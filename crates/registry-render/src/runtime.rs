@@ -1536,7 +1536,7 @@ fn findings(
         (None, Some(api_key_ref)) => {
             if let Err(error) = runtime.secret_providers.check_reference("authentication.apiKeyRef", api_key_ref) { findings.push(block_finding(&error)); }
         }
-        _ => findings.push(Finding { code: "render.runtime.authentication", pointer: "/authentication".to_owned(), message: "authentication must configure exactly one of oidc or apiKeyRef".to_owned(), action: "Configure authentication.oidc for the Render resource, or one legacy apiKeyRef; remove the other mode.".to_owned() }),
+        _ => findings.push(Finding { code: "render.runtime.authentication", pointer: "/authentication".to_owned(), message: "authentication must configure exactly one of oidc or apiKeyRef".to_owned(), action: "Configure authentication.oidc or set authentication.apiKeyRef to a shared API key reference. Omit the other member.".to_owned() }),
     }
     if let Err(error) = runtime.audit.settings() {
         findings.push(audit_finding(&error));
@@ -1665,13 +1665,13 @@ fn signing_findings(
         message,
         action: action.to_owned(),
     };
-    // With the legacy key, `authentication` already carries its own refusal when it is
+    // With the shared key, `authentication` already carries its own refusal when it is
     // neither mode; only the key mode makes sealing impossible.
     if runtime.authentication.oidc.is_none() && runtime.authentication.api_key_ref.is_some() {
         findings.push(finding(
             "render.runtime.signing-requires-oidc",
             "/signing".to_owned(),
-            "signing needs OIDC authentication: the legacy API key cannot say which client is \
+            "signing needs OIDC authentication: the shared API key cannot say which client is \
              sealing, so it can never be allowed to seal"
                 .to_owned(),
             "Configure authentication.oidc and name the sealing clients in each seal's allowedClients, or \

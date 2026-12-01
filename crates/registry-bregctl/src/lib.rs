@@ -598,7 +598,7 @@ struct CheckArgs {
     #[arg(
         long,
         value_name = "DIRECTORY",
-        conflicts_with_all = ["project", "file", "production", "runtime_config"]
+        conflicts_with_all = ["project", "file", "production", "require_package_closure", "runtime_config"]
     )]
     package: Option<PathBuf>,
 
@@ -607,12 +607,15 @@ struct CheckArgs {
     /// rehearsal receipt or backup binding, a model selection,
     /// example scenarios, session state or source preparation file. No secret, database,
     /// or network is read. With PROJECT, journeys are checked against that project.
-    #[arg(long, value_name = "FILE", conflicts_with_all = ["production", "runtime_config"])]
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["production", "require_package_closure", "runtime_config"])]
     file: Option<PathBuf>,
 
-    /// Enforce production-only package closure requirements.
-    #[arg(long)]
+    /// Compatibility shorthand for production posture and package closure.
+    #[arg(long, hide = true)]
     production: bool,
+    /// Require exact package input closure. Requires production posture.
+    #[arg(long)]
+    require_package_closure: bool,
     /// Exit 1 when a warning is reported.
     /// Development posture listings do not count.
     #[arg(long)]
@@ -3285,6 +3288,18 @@ where
                 );
             }
         };
+        if matches!(&cli.command, Command::Check(args) if args.require_package_closure)
+            && posture.posture != Posture::Production
+        {
+            return write_posture_usage(
+                "platform.posture.conflict",
+                "--require-package-closure requires production posture",
+                "Declare production posture or omit --require-package-closure.",
+                cli.format,
+                stdout,
+                stderr,
+            );
+        }
         (posture, cli.format.with_posture(posture))
     } else {
         (DEFAULT_POSTURE, cli.format)
@@ -3454,7 +3469,7 @@ where
             let request = check::Request {
                 project: args.project.as_deref(),
                 package: args.package.as_deref(),
-                production: args.production,
+                production: args.require_package_closure || args.production,
                 deny_warnings: args.deny_warnings,
                 runtime_config: args.runtime_config.as_deref(),
                 environment: args.environment,

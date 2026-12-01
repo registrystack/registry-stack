@@ -927,7 +927,7 @@ Successful assignment, claim, caseload transfer, release or task closure clears 
 
 ## Check a deployment before activation
 
-`caseworkctl check ./casework --production` reads the exact package input closure and points an unpaired context provider back to its authored `description` with the `provider pair` recovery command.
+`caseworkctl check ./casework --posture production --require-package-closure` reads the exact package input closure and points an unpaired context provider back to its authored `description` with the `provider pair` recovery command.
 It writes no package and contacts no runtime dependency.
 `plan` reads the configured database, and `doctor` also checks the audit destination.
 [Deploy Registry Casework](../../operate/casework/) covers activation.

@@ -343,6 +343,36 @@ mod tests {
     }
 
     #[test]
+    fn production_check_closure_is_separate_from_posture_in_help() {
+        let catalog = catalog();
+        for (command, closure) in [
+            ("bregctl check", "--require-package-closure"),
+            ("caseworkctl check", "--require-package-closure"),
+            ("evidencectl check", "--require-deployment-closure"),
+        ] {
+            let check = find_command(&catalog.binaries, command);
+            assert!(
+                check
+                    .options
+                    .iter()
+                    .any(|arg| arg.display == "--posture <POSTURE>"),
+                "{command}"
+            );
+            assert!(
+                check.options.iter().any(|arg| arg.display == closure),
+                "{command}"
+            );
+            assert!(
+                !check
+                    .options
+                    .iter()
+                    .any(|arg| arg.display == "--production"),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
     fn coordinator_publishes_authoring_and_authenticated_recovery_commands() {
         let catalog = catalog();
         for invocation in [

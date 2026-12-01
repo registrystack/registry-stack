@@ -421,7 +421,7 @@ export function registerServerLiveMatrix(
       },
     }
     const rendered = await client.call('postV1RenderByType', {
-      path: { type: manifest.metadata.renderDocumentType },
+      path: { documentType: manifest.metadata.renderDocumentType },
       body: renderBody,
       accept: 'application/json',
     })
@@ -430,7 +430,7 @@ export function registerServerLiveMatrix(
     assert.ok('pdfDigest' in rendered.data)
 
     const replayed = await client.call('postV1RenderByType', {
-      path: { type: manifest.metadata.renderDocumentType },
+      path: { documentType: manifest.metadata.renderDocumentType },
       body: renderBody,
       accept: 'application/json',
       idempotencyKey: rendered.idempotencyKey,

@@ -17,7 +17,7 @@ tutorial_test:
 ---
 
 You have a [registry project](../../reference/glossary/#registry-project) that passes
-`bregctl check --production`, and you want it serving. This page takes you from an empty
+`bregctl check --posture production --require-package-closure`, and you want it serving. This page takes you from an empty
 PostgreSQL server to a `breg` process that serves the project's first
 [package](../../reference/glossary/#package) and answers `GET /ready`. The examples use the
 facility template that `bregctl init --template facility-registry facility` creates.
@@ -469,7 +469,7 @@ These three commands turn the project into a package the database can activate. 
 the runtime file you will serve, so it also checks that file against the project:
 
 ```sh
-bregctl check facility --runtime-config /etc/breg/runtime.yaml --production
+bregctl check facility --runtime-config /etc/breg/runtime.yaml --posture production --require-package-closure
 ```
 
 ```text
@@ -478,7 +478,7 @@ Production check passed; registry revision sha256:4877be0dd9ded0447278206d829445
 
 Warnings follow the success line. Read each one.
 
-`check --production` declares production and checks package closure. A check
+`--posture production` declares production. Add `--require-package-closure` to check the exact package inputs. A check
 without the flag still defaults to production for the runtime file. Use
 `--posture development` to report development settings as warnings in a laptop file.
 

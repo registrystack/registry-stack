@@ -241,7 +241,7 @@ That coverage does not extend to actual `bregctl` process logging or to every fa
 Run the normal authoring checks and inspect the compiled access report:
 
 ```sh
-bregctl check ./registry --production
+bregctl check ./registry --posture production --require-package-closure
 bregctl --format json explain access ./registry
 ```
 

@@ -58,7 +58,7 @@ bytes is the `dataDigest` the caller stores on the record.
 - `locale` is present only when the request sent one, and is validated.
 - `issuedAt` is the document's issuance claim. It is also the world clock and the PDF date.
 - `document` carries the document type's `id` and its `version` from the manifest.
-- `signing` is present only on the seal route, `POST /v1/seal/{type}`, and in
+- `signing` is present only on the seal route, `POST /v1/seal/{documentType}`, and in
   `compile --preview-seal`.
 
 {/* Evidence: crates/registry-render/src/envelope.rs, EnvelopeInput, SigningPayload and
