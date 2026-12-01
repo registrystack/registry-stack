@@ -1326,6 +1326,144 @@ class DevelopmentAttachments(unittest.TestCase):
             self.assertNotIn("postgresql://", refused.stderr)
 
 
+class ManagedSchedulingStartup(unittest.TestCase):
+    def run_interrupted_start(self, mode, stop_failure=False):
+        source = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        managed = source[source.index("COMPOSED_MANAGED_RUN=''\n"):
+                         source.index("composed_scheduling_url() {")]
+        driver = r"""
+source "$1/lib.sh"
+journey_init own-provider -- --product scheduling --out "$FIXTURE/run"
+journey_cell_begin scheduling
+SECRETS=$JOURNEY_OUT/secrets
+ADMIN_URL_FILE=$FIXTURE/admin-url
+COMPOSED_RSTACK_BIN=$FIXTURE/launcher
+SERVER_BIN=$COMPOSED_RSTACK_BIN TOOL_BIN=$COMPOSED_RSTACK_BIN
+if [[ "$2" == timeout ]]; then
+    eval "$(declare -f journey__watchdog | sed '1s/journey__watchdog/fixture_watchdog/')"
+    journey__watchdog() {
+        [[ "$2" != 120 ]] || set -- "$1" 2 "$3" "$4"
+        fixture_watchdog "$@"
+    }
+fi
+""" + managed + r"""
+start_composed_managed_scheduling "$FIXTURE" "$FIXTURE/start.json"
+journey_finish
+"""
+        launcher = r"""#!/usr/bin/env python3
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+fixture = Path(os.environ["FIXTURE"])
+run = Path(os.environ["RSTACK_DEV_STATE_DIR"]) / ("a" * 32)
+if sys.argv[6] == "stop":
+    if os.environ.get("RSTACK_SCHEDULINGCTL_BIN") != sys.argv[0]:
+        sys.exit(6)
+    if sys.argv[7] != run.name or not (run / "recovery").exists():
+        sys.exit(7)
+    if not (fixture / "term").exists() or not (fixture / "child-stopped").exists():
+        sys.exit(8)
+    (fixture / "stop").touch()
+    if os.environ["STOP_FAILURE"] == "1":
+        sys.exit(9)
+    shutil.rmtree(run)
+    sys.exit(0)
+
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(8)"])
+
+def terminate(_signal, _frame):
+    (fixture / "term").touch()
+    sys.exit(143)
+
+signal.signal(signal.SIGTERM, terminate)
+try:
+    run.mkdir(parents=True)
+    (run / "recovery").write_text("owned recovery fixture", encoding="utf-8")
+    (fixture / "pids.tmp").write_text(f"{os.getpid()} {child.pid}", encoding="utf-8")
+    (fixture / "pids.tmp").rename(fixture / "pids")
+    time.sleep(7)
+finally:
+    child.terminate()
+    child.wait(timeout=2)
+    (fixture / "child-stopped").touch()
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory)
+            (fixture / "admin-url").write_text("postgresql://fixture@127.0.0.1/test")
+            executable = fixture / "launcher"
+            executable.write_text(launcher, encoding="utf-8")
+            executable.chmod(0o700)
+            pids = fixture / "pids"
+            with subprocess.Popen(
+                ["bash", "-euo", "pipefail", "-c", driver,
+                 "managed-scheduling-start", str(TABLES), mode],
+                env={**os.environ, "JOURNEY_TABLES_DIR": str(TABLES),
+                     "FIXTURE": directory, "STOP_FAILURE": str(int(stop_failure))},
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                start_new_session=True,
+            ) as process:
+                try:
+                    deadline = time.monotonic() + 8
+                    while not pids.exists() and process.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    if not pids.exists():
+                        _, errors = process.communicate(timeout=10)
+                        self.fail(f"managed launcher never reached startup: {errors}")
+                    if mode == "cancel":
+                        process.terminate()
+                    _, errors = process.communicate(timeout=10)
+                    term_seen = (fixture / "term").exists()
+                    stop_seen = (fixture / "stop").exists()
+                    managed_root = fixture / "run/secrets/scheduling-managed"
+                    retained = (managed_root / "state" / ("a" * 32) / "recovery").is_file()
+                    live = []
+                    for pid in pids.read_text(encoding="utf-8").split():
+                        status = subprocess.run(
+                            ["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True,
+                        ).stdout.strip()
+                        if status and not status.startswith("Z"):
+                            live.append(pid)
+                    report = json.loads((fixture / "run/run.json").read_text(encoding="utf-8"))
+                    self.assertEqual(process.returncode, 143 if mode == "cancel" else 3, errors)
+                    if mode == "timeout":
+                        self.assertIn("did not finish within 120 seconds", report["harnessFailure"])
+                    self.assertFalse((fixture / "start.json").exists(), "unexpected start report")
+                    self.assertEqual(
+                        (term_seen, stop_seen, live, retained),
+                        (True, True, [], stop_failure), errors,
+                    )
+                    self.assertEqual(managed_root.exists(), stop_failure)
+                    failures = report["cleanup"]["failures"]
+                    self.assertEqual(
+                        "cleanup hook cleanup_composed_managed_scheduling failed" in failures,
+                        stop_failure, failures,
+                    )
+                    if not stop_failure:
+                        self.assertEqual(failures, [], errors)
+                    else:
+                        self.assertIn(f"managed Scheduling recovery state retained at {managed_root}", failures)
+                finally:
+                    # The group contains only the fixture. Reap any escaped
+                    # fake launcher and child when running against a broken runner.
+                    subprocess.run(
+                        ["kill", "-TERM", "--", f"-{process.pid}"], capture_output=True,
+                    )
+
+    def test_startup_timeout_reaches_launcher_and_waits_for_child(self):
+        self.run_interrupted_start("timeout")
+
+    def test_cancellation_before_run_id_stops_owned_state_after_launcher(self):
+        self.run_interrupted_start("cancel")
+
+    def test_failed_shutdown_keeps_owned_recovery_state(self):
+        self.run_interrupted_start("cancel", stop_failure=True)
+
+
 class HookReceiverAndAdapterSource(unittest.TestCase):
     def test_hook_receiver_signature_verification(self):
         spec = importlib.util.spec_from_file_location(

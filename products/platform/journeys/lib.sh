@@ -2630,8 +2630,7 @@ journey__cleanup_problem() {
 	_journey_cleanup_failures+="$*"$'\n'
 }
 
-journey__stop_processes() {
-	local index pid failed=0
+journey__stop_foreground() {
 	if [[ -n "$_journey_watchdog_pid" ]]; then
 		journey__end_watchdog "$_journey_watchdog_pid"
 		_journey_watchdog_pid=''
@@ -2640,6 +2639,10 @@ journey__stop_processes() {
 		journey__terminate "$_journey_foreground_pid" "$JOURNEY_KILL_GRACE"
 		_journey_foreground_pid=''
 	fi
+}
+
+journey__stop_processes() {
+	local index pid failed=0
 	for ((index = 0; index < ${#_journey_process_pids[@]}; index++)); do
 		pid=${_journey_process_pids[$index]}
 		[[ -n "$pid" ]] || continue
@@ -2786,6 +2789,8 @@ journey__dispose_secrets() {
 
 journey__cleanup() {
 	local index failed=0
+	# A cancelled step can still be writing the state inspected by its cleanup hook.
+	journey__stop_foreground
 	for ((index = ${#_journey_cleanup_hooks[@]} - 1; index >= 0; index--)); do
 		if ! "${_journey_cleanup_hooks[$index]}"; then
 			journey__cleanup_problem "cleanup hook ${_journey_cleanup_hooks[$index]} failed"
