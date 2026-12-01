@@ -2200,6 +2200,48 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("3 cells: 3 pass", stdout)
 
 
+class BregWarningControlTest(unittest.TestCase):
+    def test_exact_warning_and_refusal_control_rejects_an_extra_warning_or_canary(self) -> None:
+        for variant in ("expected", "extra warning", "stdout canary", "stderr canary"):
+            with self.subTest(variant=variant):
+                diagnostics = [{"code": "breg.access.profile-higher-classification"}]
+                report = {"ok": True, "status": "complete", "diagnostics": diagnostics.copy()}
+                if variant == "extra warning":
+                    report["diagnostics"].append({"code": "breg.unexpected.warning"})
+                stdout = json.dumps(report).encode()
+                if variant == "stdout canary":
+                    stdout += runner.MARKER.encode()
+                stderr = runner.MARKER.encode() if variant == "stderr canary" else b""
+                with unittest.mock.patch.object(runner, "run_command", return_value=(0, stdout, stderr)):
+                    problems = runner.check_breg_warning_answer(
+                        [], Path("/work"), {}, "authored warning baseline", diagnostics
+                    )
+                self.assertEqual(bool(problems), variant != "expected")
+                for problem in problems:
+                    self.assertTrue(runner.unmaskable(problem))
+                    self.assertNotIn(runner.MARKER, problem)
+
+    def test_warning_control_preserves_unicode_paths_and_checks_each_native_call(self) -> None:
+        phases = []
+
+        def verify(argv, work, env, phase, diagnostics, *, refusal=False):
+            phases.append((phase, refusal, len(diagnostics)))
+            self.assertIn("é", str(work))
+            self.assertIn(str(work / "project"), argv)
+            for entry in diagnostics:
+                self.assertIn(str(work), entry["source"]["file"])
+            return []
+
+        with unittest.mock.patch.object(runner, "check_breg_warning_answer", side_effect=verify):
+            self.assertEqual(runner.breg_warning_controls(ROOT, Path("/tools"), {}), [])
+        self.assertEqual(phases, [
+            ("authored warning baseline", False, 6),
+            ("authored duplicate refusal", True, 1),
+            ("operator warning baseline", False, 6),
+            ("operator duplicate refusal", True, 7),
+        ])
+
+
 class CommittedCorpusTest(unittest.TestCase):
     """The committed corpus, harness, and expected failures load and agree."""
 
