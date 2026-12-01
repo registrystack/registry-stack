@@ -1745,7 +1745,11 @@ def verify_offline_plan(root, bin_dir, project):
     refused = dev(bin_dir, check_env, invalid, "check", ".", expected=1)
     [diagnostic] = refused["diagnostics"]
     assert refused["status"] == "domain-refusal"
-    assert diagnostic["path"] == "/people"
+    assert diagnostic["code"] == "identity.deployment.unknown-profile", diagnostic
+    assert diagnostic["path"] == "/roles/intake/accessProfiles/casework", diagnostic
+    source = diagnostic["source"]
+    assert Path(source["file"]) == plan, diagnostic
+    assert source["line"] > 0 and source["column"] > 0, diagnostic
     assert diagnostic["suggestedAction"]
     assert unknown not in diagnostic["message"] + diagnostic["suggestedAction"]
     assert not state.exists()
