@@ -27,8 +27,9 @@ Copy either maintained example, `medical-renewal` or `business-registration`, fr
 `products/platform/examples/service-previews/` in the matching Stack source.
 Install Node.js 24, Docker, and the matching `rstack`, `breg`, and `bregctl` components.
 The examples use Base Registry Engine (BReg) to store their Records.
-In your service directory, install `@registrystack/client` at the exact Stack version and
-keep the resulting lockfile. Use `npm ci` when you have that lockfile.
+Place the client tarball that matches the starter lock beside `package-lock.json`.
+Name it `registry-preview-client.tgz` and run `npm ci` in the starter directory.
+If npm reports an integrity error, use the tarball delivered with that lock.
 
 From the directory that holds your service project, run:
 
@@ -73,6 +74,7 @@ returns 401 to an anonymous function request.
     crates/registry-rstack-dev/src/products.rs;
     clients/typescript/preview/build.mjs;
     clients/typescript/preview/gateway.mjs;
+    products/platform/examples/service-previews/README.md;
     products/platform/scripts/test-service-previews.mjs. */}
 
 ## Generate the application client
