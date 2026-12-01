@@ -40,7 +40,7 @@ contracts:
   households:
     type: breg
     source: generated/households.contract.json
-functions:
+transforms:
   proposal-request:
     runtime: rhai
     source: functions.rhai
@@ -132,8 +132,8 @@ workflow:
       type: call
       operation: submit-household
       input:
-        type: function
-        function: proposal-request
+        type: transform
+        transform: proposal-request
         inputs:
           event: {type: input, path: /event}
       next: await-proposal
@@ -155,8 +155,8 @@ workflow:
       type: call
       operation: lookup-household
       input:
-        type: function
-        function: lookup-request
+        type: transform
+        transform: lookup-request
         inputs:
           event: {type: input, path: /event}
       next: review-resolved
@@ -165,8 +165,8 @@ workflow:
       type: call
       operation: submit-review
       input:
-        type: function
-        function: resolved-review-request
+        type: transform
+        transform: resolved-review-request
         inputs:
           event: {type: input, path: /event}
           lookup: {type: step, step: lookup-revised}
@@ -181,8 +181,8 @@ workflow:
       type: call
       operation: submit-review
       input:
-        type: function
-        function: unresolved-review-request
+        type: transform
+        transform: unresolved-review-request
         inputs:
           event: {type: input, path: /event}
       next: await-unresolved-review
@@ -196,8 +196,8 @@ workflow:
       type: call
       operation: submit-review
       input:
-        type: function
-        function: returned-review-request
+        type: transform
+        transform: returned-review-request
         inputs:
           event: {type: input, path: /event}
       next: await-returned-review

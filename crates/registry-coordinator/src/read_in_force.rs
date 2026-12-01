@@ -173,7 +173,7 @@ pub(crate) async fn read_in_force(
 }
 
 /// The subject fields a call names, when the mapping spells them out as a
-/// literal or as nested fields. A subject built by a Function or read whole
+/// literal or as nested fields. A subject built by a Transform or read whole
 /// from input is not known until the run.
 fn literal_subject_fields(input: &Mapping) -> Option<BTreeSet<&str>> {
     let subject = match input {

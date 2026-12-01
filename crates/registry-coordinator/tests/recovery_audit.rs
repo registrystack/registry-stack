@@ -132,7 +132,7 @@ async fn harness() -> Harness {
         r#"apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
 kind: CoordinatorProject
 project: {id: recovery-audit, version: v1}
-functions:
+transforms:
   timer:
     runtime: rhai
     source: functions.rhai
@@ -146,7 +146,7 @@ workflow:
   steps:
     wait:
       type: wait-until
-      waitUntil: {type: function, function: timer, inputs: {input: {type: input}}}
+      waitUntil: {type: transform, transform: timer, inputs: {input: {type: input}}}
       next: done
     done: {type: finish, outcome: done}
   outcomes: {done: {type: 'null'}}

@@ -39,9 +39,9 @@ cannot restore that definition holds the run.
 A workflow is built from five step types:
 
 - `call` runs one product operation.
-- `choose` routes on one typed value, on a pure [Function](../../reference/glossary/#function)
+- `choose` routes on one typed value, on a pure [Transform](../../reference/glossary/#function)
   written in bounded [Rhai](../../reference/glossary/#rhai), or on a `compare` of typed values that
-  needs no Function. In a `compare`, a value that is missing or of the wrong type fails the run
+  needs no Transform. In a `compare`, a value that is missing or of the wrong type fails the run
   instead of routing to `unmatched`. The `present` test is the exception, because it reads absence.
 - `wait-until` waits for an instant.
 - `wait-for` waits for a named result, such as a Casework review decision.
@@ -49,7 +49,7 @@ A workflow is built from five step types:
 
 `coordinatorctl check` compiles the project offline. It proves that each step a mapping reads has
 run on every route that reaches it, and it checks each path against the declared schemas. Values a
-schema leaves open, and values a Function computes, are left to scenarios and the runtime.
+schema leaves open, and values a Transform computes, are left to scenarios and the runtime.
 `coordinatorctl package` freezes the project into an immutable
 [package](../../reference/glossary/#package) whose digest the deployment pins.
 

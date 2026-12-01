@@ -137,9 +137,9 @@ fn only(error: &CoordinatorError) -> &Diagnostic {
 fn declare_test_functions(project: &Value) -> Value {
     fn mapping(value: &Value, functions: &mut serde_json::Map<String, Value>) {
         if let Some(object) = value.as_object() {
-            if object.get("type") == Some(&json!("function")) {
+            if object.get("type") == Some(&json!("transform")) {
                 if let (Some(name), Some(inputs)) = (
-                    object.get("function").and_then(Value::as_str),
+                    object.get("transform").and_then(Value::as_str),
                     object.get("inputs").and_then(Value::as_object),
                 ) {
                     let signature = inputs
@@ -157,7 +157,7 @@ fn declare_test_functions(project: &Value) -> Value {
     let mut project = project.clone();
     let mut functions = serde_json::Map::new();
     mapping(&project["workflow"]["steps"], &mut functions);
-    project["functions"] = Value::Object(functions);
+    project["transforms"] = Value::Object(functions);
     project
 }
 
@@ -342,7 +342,7 @@ fn a_nested_member_reads_only_outputs_available_on_every_route() {
 fn a_nested_member_never_holds_a_function() {
     let mut project = project();
     project["workflow"]["steps"]["lookup"]["input"]["fields"]["query"]["fields"]["page"] =
-        json!({"type": "function", "function": "page", "inputs": {}});
+        json!({"type": "transform", "transform": "page", "inputs": {}});
     let error = parse_refused(&project);
     let finding = &error.diagnostics[0];
     assert_eq!(finding.code, "config.unknown-variant");
@@ -357,7 +357,7 @@ fn a_nested_member_never_holds_a_function() {
 
     // Function inputs stay plain references.
     let mut project = self::project();
-    project["workflow"]["steps"]["lookup"]["input"] = json!({"type": "function", "function": "build", "inputs": {
+    project["workflow"]["steps"]["lookup"]["input"] = json!({"type": "transform", "transform": "build", "inputs": {
         "page": {"type": "fields", "fields": {}}
     }});
     let error = parse_refused(&project);
@@ -377,11 +377,11 @@ fn a_nested_member_never_holds_a_function() {
 fn a_nested_mapping_freezes_the_input_a_function_would_build() {
     let declarative = load(&project(), "").unwrap();
     let mut computed = project();
-    computed["workflow"]["steps"]["lookup"]["input"] = json!({"type": "function", "function": "build_query", "inputs": {
+    computed["workflow"]["steps"]["lookup"]["input"] = json!({"type": "transform", "transform": "build_query", "inputs": {
         "page": {"type": "input", "path": "/page"},
         "record": {"type": "step", "step": "read", "path": "/data/recordId"}
     }});
-    computed["workflow"]["steps"]["done"]["output"] = json!({"type": "function", "function": "build_outcome", "inputs": {
+    computed["workflow"]["steps"]["done"]["output"] = json!({"type": "transform", "transform": "build_outcome", "inputs": {
         "id": {"type": "input", "path": "/applicationId"},
         "record": {"type": "step", "step": "read", "path": "/data/recordId"}
     }});
@@ -485,7 +485,7 @@ fn a_snapshot_refuses_unknown_members_of_a_nested_mapping() {
     reference_with_fields["fields"]["page"]["fields"] = json!({});
     let mut function_shaped = query.clone();
     function_shaped["fields"]["page"] =
-        json!({"type": "function", "function": "page", "inputs": {}});
+        json!({"type": "transform", "transform": "page", "inputs": {}});
     let mut wrong_case = query.clone();
     wrong_case["type"] = json!("Fields");
     for (case, query) in [

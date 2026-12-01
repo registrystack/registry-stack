@@ -25,7 +25,7 @@ Deployment steps are in [Deploy Registry Coordinator](../../operate/coordinator/
   Adapter payment connection.
   Operator configuration is trusted; workflow data is not.
 - A workflow author writes a project that Coordinator freezes into a definition.
-  The author supplies bodies, mappings and pure Functions.
+  The author supplies bodies, mappings and pure Transforms.
   The author does not choose destinations, headers, credentials or recovery behaviour; the closed
   operation catalogue does.
 - Providers decide every effect a run requests: Registry Casework, Registry Scheduling, BReg, the
@@ -232,12 +232,12 @@ Enforcement:
   Once the request may have left, a lost or broken exchange, a timeout, a redirect, any other 5xx,
   and an oversize, malformed or schema-invalid response are uncertain and hold the run.
 - Coordinator checks the response against the alias's `responseSchema`, then runs the project's
-  pinned pure Function.
+  pinned pure Transform.
   Only `accepted` with a result matching the step's declared output, or `refused` with a declared
-  code, leaves the hold; everything else, including a Function error, is uncertain.
-  The worker and offline scenarios use the same Function, and scenario validation
+  code, leaves the hold; everything else, including a Transform error, is uncertain.
+  The worker and offline scenarios use the same Transform, and scenario validation
   (`scenario.reply`) refuses a `success` or `declared-refusal` reply to the step, so no scenario
-  reaches a result or refusal route the Function would not produce.
+  reaches a result or refusal route the Transform would not produce.
   Transport and scenario validation share one status classification, so a `response` reply with a
   status the worker holds or retries before interpretation (a redirect, a 429 or any 5xx) is
   refused too.
@@ -489,9 +489,9 @@ Refused: a metadata answer beyond 8 MiB; any business answer beyond 64 KiB.
     derived_response_limits_retain_credentials_and_leave_the_original_bound_unchanged.
     These HTTP fixtures do not establish database transaction or deployed service behavior. */}
 
-### COORDINATOR-INV-09: the pure Function profile is bounded and deterministic
+### COORDINATOR-INV-09: the pure Transform profile is bounded and deterministic
 
-Threat: a pure Function runs author-supplied code inside the worker.
+Threat: a pure Transform runs author-supplied code inside the worker.
 An argument-controlled loop or allocation could hold a worker thread or exhaust memory.
 A host-dependent result could differ when a wait replays or a job attempt recomputes, and a changed
 engine could reinterpret a frozen definition.
@@ -535,18 +535,18 @@ Enforcement:
   functions take results from the platform math library and may differ in the last digits between
   operating systems, CPU architectures or library versions.
   Results are recomputed, not only read back: a held wait is recomputed when waits replay, the next
-  WaitUntil is evaluated again, and each job attempt runs the Function again.
+  WaitUntil is evaluated again, and each job attempt runs the Transform again.
   A deadline computed with such a function could therefore land a second apart on two hosts.
   Coordinator registers only deterministic functions: `sqrt`, `floor`, `ceiling`, `round`, `int`,
   `fraction`, `is_nan`, `is_finite`, `is_infinite`, `to_degrees`, `to_radians`, `PI`, `E`,
   `parse_int`, `parse_float`, `to_int` and `to_float`, next to the arithmetic package's `abs`,
   `sign`, `min` and `max`.
-- A Function result holding NaN or an infinite float (`0.0 / 0.0`, `sqrt(-1.0)`) is refused with
+- A Transform result holding NaN or an infinite float (`0.0 / 0.0`, `sqrt(-1.0)`) is refused with
   `function.execution` where results turn into JSON, instead of becoming `null`.
 - The unknown-call check walks the syntax tree and function table, which Rhai exposes only under
   its `internals` feature, enabled in the build.
   It is an authoring aid, not a security boundary: the engine refuses any name it lacks when the
-  Function runs.
+  Transform runs.
 
 Refused: empty-padding `pad`; `pad` or `replace` results over the string budget; NaN and infinity
 results; a definition frozen under another interpreter identity; any function outside the
@@ -616,7 +616,7 @@ admission. Startup refuses a profile without `subjects`.
 
 Threat: every workflow in a deployment calls Casework under the same review producer identity, so
 Casework cannot tell which run submitted a review request.
-A cancel whose `request` is built from input, a literal, a Function or another step could withdraw
+A cancel whose `request` is built from input, a literal, a Transform or another step could withdraw
 a review that another run submitted.
 
 Enforcement: check refuses a `casework.cancel-review-request/v1` step unless its input is a fields
@@ -891,7 +891,7 @@ The residuals refer to them by number.
    A live run whose retained definition a version does not restore, under another interpreter
    identity or a restore rule it breaks, is held with `definition-refused`, and only a release
    that accepts its definition can end it (COORDINATOR-INV-12).
-9. Treat a project's Function as reviewed code: a Function that maps an ambiguous provider answer
+9. Treat a project's Transform as reviewed code: a Transform that maps an ambiguous provider answer
    to `accepted` is an authoring defect that scenarios and review must catch.
 10. List in each access profile's `subjects` only the identities it is meant to admit: a producer
     client's own service-account subject, or the named operators.
@@ -987,10 +987,10 @@ Each residual names the condition under which it applies, its consequence, and t
 - Consequence: `reconcile` cannot settle an uncertain command.
 - Mitigation: check the provider's records, then retry or cancel the held run.
 
-### COORDINATOR-RES-08: an accepted result is the Function's reading
+### COORDINATOR-RES-08: an accepted result is the Transform's reading
 
 - Condition: Coordinator does not independently verify the provider's effect.
-- Consequence: a Function that maps an ambiguous answer to `accepted` records an effect that may
+- Consequence: a Transform that maps an ambiguous answer to `accepted` records an effect that may
   not have happened.
 - Mitigation: cover ambiguous answers in scenarios and review.
 
@@ -1106,7 +1106,7 @@ Each residual names the condition under which it applies, its consequence, and t
 
 ### COORDINATOR-RES-19: float `**` is not on the deterministic math list
 
-- Condition: a Function uses float `**` (`powf`, in the arithmetic package).
+- Condition: a Transform uses float `**` (`powf`, in the arithmetic package).
 - Consequence: its result is not covered by the deterministic-math rule, so last digits could
   differ across hosts.
 - Mitigation: do not derive a deadline or a comparison threshold from float `**`.

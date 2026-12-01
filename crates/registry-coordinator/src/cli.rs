@@ -106,8 +106,8 @@ impl ListTurn {
 /// What `explain` describes without a project.
 #[derive(Subcommand)]
 enum ExplainTopic {
-    /// List the helpers a pure Function may call, with the interpreter ABI and limits.
-    Functions,
+    /// List the helpers a pure Transform may call, with the interpreter ABI and limits.
+    Transforms,
 }
 mod identity_facts;
 
@@ -155,7 +155,7 @@ enum Command {
         #[command(subcommand)]
         topic: GenerateTopic,
     },
-    /// Validate the workflow, functions and root YAML companions offline.
+    /// Validate the workflow, Transforms and root YAML companions offline.
     Check {
         #[arg(long)]
         /// Directory containing workflow.yaml and its declared code and contract assets.
@@ -174,7 +174,7 @@ enum Command {
         /// Check under the production posture.
         production: bool,
     },
-    /// Explain a checked graph, mappings and execution bounds offline, or the helpers Functions may call.
+    /// Explain a checked graph, mappings and execution bounds offline, or the helpers Transforms may call.
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Explain {
         #[arg(long, required = true)]
@@ -971,7 +971,7 @@ async fn execute(
             Ok(json!({"status":"generated","output":output}))
         }
         Command::Check { project, explain, deny_warnings, environment, .. } => check(project.as_deref(), runtime_config(cli)?.as_deref(), *explain, *deny_warnings, *environment, declared, explicit_settings),
-        Command::Explain { topic: Some(ExplainTopic::Functions), .. } => Ok(crate::functions::explain()),
+        Command::Explain { topic: Some(ExplainTopic::Transforms), .. } => Ok(crate::functions::explain()),
         Command::Explain { project, .. } => check(project.as_deref(), runtime_config(cli)?.as_deref(), true, false, false, declared, explicit_settings),
         Command::Test { project, fixtures } => test(project, fixtures.as_deref()),
         Command::Package { project, output } => {
@@ -1623,9 +1623,9 @@ fn render_human(cli: &Cli, value: &Value) -> String {
             render_explain(value)
         }
         Command::Explain {
-            topic: Some(ExplainTopic::Functions),
+            topic: Some(ExplainTopic::Transforms),
             ..
-        } => render_functions(value),
+        } => render_transforms(value),
         Command::Check { .. } => {
             let mut out = String::new();
             if let Some(workflow) = value["workflow"].as_str() {
@@ -1780,15 +1780,15 @@ fn render_explain(value: &Value) -> String {
         .map(|(limit, bound)| format!("{limit} {bound}"))
         .collect::<Vec<_>>()
         .join(", ");
-    out.push_str(&format!("Function limits: {limits}\n"));
+    out.push_str(&format!("Transform limits: {limits}\n"));
     out.push_str(&format!("Recovery: {}\n", text(&value["recovery"])));
     out
 }
 
 /// The profile, then its helper names in lines a terminal can show.
-fn render_functions(value: &Value) -> String {
+fn render_transforms(value: &Value) -> String {
     let mut out = format!(
-        "Pure function helpers, profile {}\nInterpreter ABI: {}\nFunction limits: {}\nHelpers:\n",
+        "Transform helpers, profile {}\nInterpreter ABI: {}\nFunction limits: {}\nHelpers:\n",
         text(&value["profile"]),
         text(&value["interpreterAbi"]),
         value["limits"]
@@ -1822,7 +1822,7 @@ fn render_functions(value: &Value) -> String {
 /// A step mapping as one phrase: `f(input, step a /b)`, `{m: input /n}` or
 /// one reference.
 fn mapping(value: &Value) -> String {
-    if let Some(function) = value["function"].as_str() {
+    if let Some(function) = value["transform"].as_str() {
         let arguments = value["arguments"]
             .as_array()
             .into_iter()

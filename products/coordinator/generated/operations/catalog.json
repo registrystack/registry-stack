@@ -2258,7 +2258,7 @@
     },
     "output": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "The bounded provider response. The operation's interpret Function receives it with the command and returns the step result, a declared refusal, or an uncertain outcome.",
+      "description": "The bounded provider response. The operation's interpret Transform receives it with the command and returns the step result, a declared refusal, or an uncertain outcome.",
       "properties": {
         "body": {
           "description": "The parsed JSON response body, or null for an empty body."

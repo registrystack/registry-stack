@@ -214,7 +214,7 @@ fn references_and_fields_carry_plumbing_without_a_function() {
 #[test]
 fn function_arguments_accept_paths_and_literals() {
     let mut project = project();
-    project["workflow"]["steps"]["done"]["output"] = json!({"type": "function", "function": "combine", "inputs": {"arg0": {"type": "input", "path": "/applicationId"}, "arg1": {"type": "literal", "value": {"nested": [1, true, null]}}, "arg2": {"type": "step", "step": "read", "path": "/data"}, "arg3": {"type": "step", "step": "read"}}});
+    project["workflow"]["steps"]["done"]["output"] = json!({"type": "transform", "transform": "combine", "inputs": {"arg0": {"type": "input", "path": "/applicationId"}, "arg1": {"type": "literal", "value": {"nested": [1, true, null]}}, "arg2": {"type": "step", "step": "read", "path": "/data"}, "arg3": {"type": "step", "step": "read"}}});
     let definition = load(
         &project,
         "fn combine(__named) { let id = __named.arg0; let literal = __named.arg1; let data = __named.arg2; let whole = __named.arg3;  let count = if literal.nested.len() == 3 && literal.nested[1] { \"3\" } else { \"?\" }; #{ record: data.recordId + \":\" + id + \":\" + count + \":\" + whole.meta.datasetId, note: () } }",
@@ -319,21 +319,21 @@ fn a_malformed_pointer_is_refused_at_its_member() {
 fn an_input_names_its_form_function_or_fields() {
     for (value, path, code, message, action) in [
         (
-            json!({"function": "f", "inputs": {}}),
+            json!({"transform": "f", "inputs": {}}),
             "/workflow/steps/read/input",
             "config.missing-key",
             "the member `type` is missing; it names which form this mapping takes",
-            "Add `type` with one of `function`, `fields`, `compare`, `input`, `step`, `literal`.",
+            "Add `type` with one of `transform`, `fields`, `compare`, `input`, `step`, `literal`.",
         ),
         (
             json!({"type": "unknown"}),
             "/workflow/steps/read/input/type",
             "config.unknown-variant",
-            "expected one of `function`, `fields`, `compare`, `input`, `step`, `literal`",
-            "Use one of `function`, `fields`, `compare`, `input`, `step`, `literal`.",
+            "expected one of `transform`, `fields`, `compare`, `input`, `step`, `literal`",
+            "Use one of `transform`, `fields`, `compare`, `input`, `step`, `literal`.",
         ),
         (
-            json!({"type": "function", "function": "f"}),
+            json!({"type": "transform", "transform": "f"}),
             "/workflow/steps/read/input",
             "config.missing-key",
             "the required member `inputs` is missing",
@@ -347,11 +347,11 @@ fn an_input_names_its_form_function_or_fields() {
             "Add `fields`.",
         ),
         (
-            json!({"type": "function", "function": "f", "inputs": {}, "fields": {}}),
+            json!({"type": "transform", "transform": "f", "inputs": {}, "fields": {}}),
             "/workflow/steps/read/input/fields",
             "config.unknown-key",
             "`fields` is not a member of this mapping",
-            "Remove `fields`; the accepted keys are `type`, `function`, `inputs`.",
+            "Remove `fields`; the accepted keys are `type`, `transform`, `inputs`.",
         ),
     ] {
         let mut project = project();
@@ -368,18 +368,18 @@ fn an_input_names_its_form_function_or_fields() {
 fn a_selector_names_its_form_function_or_one_reference() {
     for (value, path, code, message, action) in [
         (
-            json!({"function": "f", "inputs": {}}),
+            json!({"transform": "f", "inputs": {}}),
             "/workflow/steps/route/choose",
             "config.missing-key",
             "the member `type` is missing; it names which form this mapping takes",
-            "Add `type` with one of `function`, `fields`, `compare`, `input`, `step`, `literal`.",
+            "Add `type` with one of `transform`, `fields`, `compare`, `input`, `step`, `literal`.",
         ),
         (
             json!({"type": "unknown"}),
             "/workflow/steps/route/choose/type",
             "config.unknown-variant",
-            "expected one of `function`, `fields`, `compare`, `input`, `step`, `literal`",
-            "Use one of `function`, `fields`, `compare`, `input`, `step`, `literal`.",
+            "expected one of `transform`, `fields`, `compare`, `input`, `step`, `literal`",
+            "Use one of `transform`, `fields`, `compare`, `input`, `step`, `literal`.",
         ),
         (
             json!({"type": "step"}),
@@ -410,11 +410,11 @@ fn a_selector_names_its_form_function_or_one_reference() {
             "Remove `path`; the accepted keys are `type`, `value`.",
         ),
         (
-            json!({"type": "function", "function": "f", "inputs": {}, "path": "/x"}),
+            json!({"type": "transform", "transform": "f", "inputs": {}, "path": "/x"}),
             "/workflow/steps/route/choose/path",
             "config.unknown-key",
             "`path` is not a member of this mapping",
-            "Remove `path`; the accepted keys are `type`, `function`, `inputs`.",
+            "Remove `path`; the accepted keys are `type`, `transform`, `inputs`.",
         ),
     ] {
         let mut project = project();
@@ -554,9 +554,9 @@ fn reference_selectors_keep_their_result_contracts() {
 fn declare_test_functions(project: &Value) -> Value {
     fn mapping(value: &Value, functions: &mut serde_json::Map<String, Value>) {
         if let Some(object) = value.as_object() {
-            if object.get("type") == Some(&json!("function")) {
+            if object.get("type") == Some(&json!("transform")) {
                 if let (Some(name), Some(inputs)) = (
-                    object.get("function").and_then(Value::as_str),
+                    object.get("transform").and_then(Value::as_str),
                     object.get("inputs").and_then(Value::as_object),
                 ) {
                     let signature = inputs
@@ -578,6 +578,6 @@ fn declare_test_functions(project: &Value) -> Value {
     let mut project = project.clone();
     let mut functions = serde_json::Map::new();
     mapping(&project["workflow"]["steps"], &mut functions);
-    project["functions"] = Value::Object(functions);
+    project["transforms"] = Value::Object(functions);
     project
 }

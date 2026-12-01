@@ -15,7 +15,7 @@ kind: CoordinatorProject
 project:
   id: leased-timer
   version: v1
-functions:
+transforms:
   timer:
     runtime: rhai
     source: functions.rhai
@@ -35,11 +35,11 @@ workflow:
   steps:
     wait:
       type: wait-until
-      waitUntil: {type: function, function: timer, inputs: {input: {type: input}}}
+      waitUntil: {type: transform, transform: timer, inputs: {input: {type: input}}}
       next: choose
     choose:
       type: choose
-      choose: {type: function, function: choice, inputs: {input: {type: input}}}
+      choose: {type: transform, transform: choice, inputs: {input: {type: input}}}
       cases: {done: done}
     done: {type: finish, outcome: done}
   outcomes:
@@ -175,7 +175,7 @@ async fn leased_finish_preserves_outcome_under_restore_review_and_after_retentio
 apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
 kind: CoordinatorProject
 project: {id: leased-finish, version: v1}
-functions:
+transforms:
   keep:
     runtime: rhai
     source: functions.rhai
@@ -190,7 +190,7 @@ workflow:
     done:
       type: finish
       outcome: done
-      output: {type: function, function: keep, inputs: {input: {type: input}}}
+      output: {type: transform, transform: keep, inputs: {input: {type: input}}}
   outcomes:
     done: {type: object}
 "#,

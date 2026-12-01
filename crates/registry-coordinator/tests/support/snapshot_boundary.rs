@@ -15,11 +15,11 @@ pub fn project_at_snapshot_size(path: &Path, size: usize) {
     let mut workflow = json!({
         "apiVersion": "id.registrystack.org/formats/coordinator/project/v1alpha1",
         "kind": "CoordinatorProject", "project": {"id": "snapshot-boundary", "version": "1"},
-        "functions":{"branch":{"runtime":"rhai","source":"functions.rhai","entrypoint":"branch","inputs":{"input":{"type":"null"}},"output":{"enum":["one","two","three"]}}},
+        "transforms":{"branch":{"runtime":"rhai","source":"functions.rhai","entrypoint":"branch","inputs":{"input":{"type":"null"}},"output":{"enum":["one","two","three"]}}},
         "workflow":{
             "input": schema, "deadlineSeconds": 3600, "start": "select",
             "steps": {
-                "select": {"type": "choose", "choose": {"type": "function", "function": "branch", "inputs": {"input":{"type":"input"}}},
+                "select": {"type": "choose", "choose": {"type": "transform", "transform": "branch", "inputs": {"input":{"type":"input"}}},
                     "cases": {"one": "first", "two": "second", "three": "third"}},
                 "first": {"type": "finish", "outcome": "one"}, "second": {"type": "finish", "outcome": "two"},
                 "third": {"type": "finish", "outcome": "three"}

@@ -290,7 +290,7 @@ async fn harness_with_options(on_timeout: bool, on_cancel: bool, cleanup_wait: b
         workflow_with_cancel(on_timeout, on_cancel, cleanup_wait),
     )
     .expect("workflow");
-    std::fs::write(project.path().join("functions.rhai"), FUNCTIONS).expect("functions");
+    std::fs::write(project.path().join("functions.rhai"), FUNCTIONS).expect("transforms");
     let definition = Definition::load(project.path()).expect("valid synthetic definition");
     Harness {
         url,

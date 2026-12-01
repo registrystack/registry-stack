@@ -36,8 +36,8 @@ receives the call, which decides it under its own authorization.
   that contract. Wake-ups only advance an eligible
   authoritative read and start no run. Keep the durable observation floor, budget,
   correlation, and original deadline intact across recovery.
-- Keep the canonical authoring separation: contracts, types, named pure Functions,
-  local exact Operation aliases, and one Workflow graph. Functions take one typed
+- Keep the canonical authoring separation: contracts, types, named pure Transforms,
+  local exact Operation aliases, and one Workflow graph. Transforms take one typed
   object of named inputs and gain no I/O capability. Runtime uses one tagged
   connections map. Each exact verified client identity resolves one access profile, which
   scopes run actions through workflows. Start requires the expected workflowRevision.
