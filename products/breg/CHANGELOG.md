@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The Evidence provider `trustedJwksRef` key set is read as a public document
+  and refused when it holds a private or symmetric member.
+
 ## 0.49.0 - 2026-12-01
 
 - BREAKING: `bregctl data export` JSONL uses `recordId` and `revisionId` in place of v0.48.0's `recordIdentifier` and `revisionIdentifier`. Migration: Update export file consumers for both keys. Finish an in-progress export with the matching v0.48.0 `bregctl`, serving runtime, and compiled package before upgrading, or start a fresh output and checkpoint pair after upgrading. Convert archived exports on a separate copy to preserve any checkpoint digest.

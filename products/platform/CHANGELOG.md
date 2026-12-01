@@ -5,15 +5,27 @@
 - The file secret provider accepts `mountPolicy: compose-native`, an explicit
   production setting that also admits a root-owned, single-link regular file
   with mode exactly `0444`, the Docker Compose secret mount shape, under the
-  declared root. Startup and `check` report
+  declared root. Startup, `check` (including `registry-mcp check` and
+  `registry-session check`) and the `provision` tools report
   `platform.posture.compose-native-secret-mount`. The default rule still
   refuses that shape, and writable files, other owners, extra links and paths
-  outside the root stay refused in every case.
-- Every runtime reads a static JWKS (`jwksSource.documentRef`) and every CA
-  bundle (`caBundleRef`, Messaging `tlsTrustProfiles.*.bundleRef`) as a public
-  document: group and other may read the file, with no setting. Owner, link,
-  write and walk checks still apply, and the document is still parsed before
-  use.
+  outside the root stay refused in every case. Registry Evidence and both
+  wallet adapters refuse the setting, and saved CLI connections and task
+  connection files do not accept it.
+- Every runtime reads a static JWKS (`jwksSource.documentRef`, BReg
+  `trustedJwksRef`) and every CA bundle (`caBundleRef`, Messaging
+  `tlsTrustProfiles.*.bundleRef`) as a public document, and so do the
+  `provision` tools for `database.caBundleRef`: group and other may read the
+  file, with no setting. Owner, link, write and walk checks still apply, and
+  the document is still parsed before use. A public document that holds a PEM
+  private key block is refused, and a refused public document is described
+  with public-document wording.
+- BREAKING for Rust callers of `registry-platform-config`: `SecretError` gains
+  `UnsafePublicDocument` and `PrivateKeyInPublicDocument`, and
+  `ProvisionInput` gains `explicit_settings`. Migration: add arms for the two
+  variants to exhaustive matches (`SecretFileCheck::public_message` and
+  `public_suggested_action` give their text), and fill `explicit_settings`
+  from `PostureReport::explicit_setting_notices`.
 - Numbered releases ship `registry-session` for Linux amd64, Linux arm64 and
   macOS arm64. It is a standalone release asset: `rstack` does not install it,
   and it has no installer or container image. Upgrade: `rstack update` from

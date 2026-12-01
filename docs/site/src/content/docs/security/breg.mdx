@@ -862,6 +862,13 @@ and its ancestors. Deny other write access in every posture and group write acce
     If data subjects must see Proposal review reads and attachment downloads, cover them in your own
     audit, because they write no subject-log entry.
 
+Secret files follow the [hardening checklist](../hardening-checklist/#secret-files). The
+explicit `secretProviders.file.mountPolicy: compose-native` setting lets every user in the
+container read root-owned `0444` secret mounts. Write it only for a container that runs this
+service alone under one runtime identity.
+
+{/* Evidence: crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}
+
 ## Accepted residuals
 
 The residuals are ordered by operator impact.
