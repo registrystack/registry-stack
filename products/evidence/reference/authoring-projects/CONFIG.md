@@ -238,9 +238,10 @@ Function to `assertion-derive/v1` does not migrate its behavior.
    `connection` and explicit selector `inputs`. Replace each definition's
    acquisition program with `acquisition: {source: <source-id>}`. Keep the
    Requirement URI, selector authority, Outputs and derivation meaning.
-3. Remove acquisition Functions from the authored `functions` list after their
-   behavior is represented in the pack. Keep requirement derivations under
-   `assertion-derive/v1`. Update the named target connection's endpoints to
+3. Replace the legacy `functions` list with a `derivations` map keyed by each
+   retained `assertion-derive/v1` Derivation's identifier. Rename each
+   `derive.function` reference to `derive.derivation`. Keep acquisition logic
+   in the reviewed pack. Update the named target connection's endpoints to
    match the pack; credentials remain target secret references. A 0.44.0
    flat connection moves its endpoint members under one entry per pack
    endpoint:
