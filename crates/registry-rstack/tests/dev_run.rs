@@ -2184,6 +2184,10 @@ fn dev_check_reports_unknown_products_in_unassigned_service_roles() {
             );
             assert_eq!(diagnostic["source"]["line"], 8);
             assert_eq!(diagnostic["source"]["column"], 7);
+            assert_eq!(
+                diagnostic["suggestedAction"],
+                "Use a recognized product key in service.yaml or remove this reference."
+            );
             assert!(!diagnostic.to_string().contains("private-profile-marker"));
         }
         assert!(!state.exists());
@@ -2209,6 +2213,10 @@ fn start_reports_an_actionable_value_free_role_for_an_unstarted_product() {
         .as_str()
         .unwrap()
         .ends_with("/service.yaml"));
+    assert_eq!(
+        diagnostic["suggestedAction"],
+        "List this product in dev.yaml if supported, or change the role in service.yaml."
+    );
     assert!(!diagnostic.to_string().contains("private-profile-marker"));
     assert!(!state.exists());
 
@@ -2228,8 +2236,9 @@ fn start_reports_an_actionable_value_free_role_for_an_unstarted_product() {
         "{error}"
     );
     assert!(
-        error
-            .contains("Supply identity facts for this product or change the role in service.yaml."),
+        error.contains(
+            "List this product in dev.yaml if supported, or change the role in service.yaml."
+        ),
         "{error}"
     );
     for supplied in [

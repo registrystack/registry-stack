@@ -354,6 +354,10 @@ mod tests {
                 );
             };
             assert_eq!(diagnostic.code, "identity.deployment.unknown-product");
+            assert_eq!(
+                diagnostic.suggested_action,
+                "Use a recognized product or supply its identity facts to the hosted check."
+            );
             assert_eq!(diagnostic.artifact.as_deref(), Some("RStackService"));
             assert_eq!(
                 diagnostic.path,

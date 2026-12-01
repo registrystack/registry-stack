@@ -130,29 +130,59 @@ impl RoleDocument {
         assigned: &BTreeSet<&str>,
         has_profile: impl Fn(&str, &str) -> Option<bool>,
     ) -> Result<(), Report> {
+        self.validate_references_with_actions(
+            assigned,
+            has_profile,
+            "Supply identity facts for this product or change the role in service.yaml.",
+            "Use a recognized product or supply its identity facts to the hosted check.",
+        )
+    }
+
+    /// Apply the same role validation with remedies for a development plan.
+    pub fn validate_development_references(
+        &self,
+        assigned: &BTreeSet<&str>,
+        has_profile: impl Fn(&str, &str) -> Option<bool>,
+    ) -> Result<(), Report> {
+        self.validate_references_with_actions(
+            assigned,
+            has_profile,
+            "List this product in dev.yaml if supported, or change the role in service.yaml.",
+            "Use a recognized product key in service.yaml or remove this reference.",
+        )
+    }
+
+    fn validate_references_with_actions(
+        &self,
+        assigned: &BTreeSet<&str>,
+        has_profile: impl Fn(&str, &str) -> Option<bool>,
+        missing_facts_action: &str,
+        unknown_product_action: &str,
+    ) -> Result<(), Report> {
         let mut findings = Vec::new();
         for (role_id, role) in &self.roles {
             for (product, profiles) in &role.access_profiles {
-                let Some((code, message, action)) = profiles
-                    .iter()
-                    .find_map(|profile| match has_profile(product, profile) {
-                        None if assigned.contains(role_id.as_str()) => Some((
-                            "identity.deployment.unknown-product",
-                            "The role names a product with no identity facts.",
-                            "Supply identity facts for this product or change the role in service.yaml.",
-                        )),
-                        None if !known_role_product(product) => Some((
-                            "identity.deployment.unknown-product",
-                            "The role names an unknown product.",
-                            "Use a recognized product or supply its identity facts to the hosted check.",
-                        )),
-                        Some(false) => Some((
-                            "identity.deployment.unknown-profile",
-                            "The product declares no identity facts for this access profile.",
-                            "Use a profile declared in the product's identity facts.",
-                        )),
-                        _ => None,
-                    })
+                let Some((code, message, action)) =
+                    profiles
+                        .iter()
+                        .find_map(|profile| match has_profile(product, profile) {
+                            None if assigned.contains(role_id.as_str()) => Some((
+                                "identity.deployment.unknown-product",
+                                "The role names a product with no identity facts.",
+                                missing_facts_action,
+                            )),
+                            None if !known_role_product(product) => Some((
+                                "identity.deployment.unknown-product",
+                                "The role names an unknown product.",
+                                unknown_product_action,
+                            )),
+                            Some(false) => Some((
+                                "identity.deployment.unknown-profile",
+                                "The product declares no identity facts for this access profile.",
+                                "Use a profile declared in the product's identity facts.",
+                            )),
+                            _ => None,
+                        })
                 else {
                     continue;
                 };
