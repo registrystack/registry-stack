@@ -319,7 +319,7 @@ production_outcome() {
 		printf '%s\n' remediate
 	elif [[ "$state" == started && "$status" == 0 && -z "$codes" ]]; then
 		case "$product" in
-		casework | messaging | scheduling | documents | coordinator) printf '%s\n' compatible ;;
+		casework | messaging | scheduling | documents | coordinator | render) printf '%s\n' compatible ;;
 		*) printf '%s\n' missing-refusal ;;
 		esac
 	else

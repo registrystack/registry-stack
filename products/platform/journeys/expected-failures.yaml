@@ -101,14 +101,6 @@ expectedFailures:
     observedOn: "origin/main cd83550e, journey run 20261127023442-18b4 against own-provider run 20261127021546-ddef"
     reason: "The development journey did not finish for this product, so there are no files to promote."
   - journey: promote
-    product: render
-    step: refusals
-    code: journey.promote.nothing-refused
-    removedBy: rstack-dev-products
-    basis: observed
-    observedOn: "PR #2798, promote run 20261128133333-b78e on own-provider run 20261128133312-c739"
-    reason: "Render passes own-provider with a runtime file that carries no development-only setting (loopback listener, loopback HTTP issuer, explicit allowedClients, no database), so registry-render check and serve accept it under the default production posture and refuse nothing."
-  - journey: promote
     product: discovery
     step: input
     code: journey.promote.no-input
@@ -253,6 +245,10 @@ unreached:
 #     observedOn: "origin/main cd83550e, promote run 20261127025000-816f on own-provider run 20261127024425-265d (assisted: sql, certificate, token-type, mapper)"
 #     reason: "The assisted Scheduling cell reached T1. Started with no development declaration, schedulingctl check (which has no --production flag) lists no refusal and the server starts and answers /readyz, so zero refusals are listed. No shared posture exists on main, so nothing can refuse. The count becomes meaningful once the posture change lands."
 passes:
+  - journey: promote
+    product: render
+    basis: observed
+    observedOn: "v0.49.0 binaries, promote run 20261201091716-e777"
   - journey: own-provider
     product: casework
     basis: observed
