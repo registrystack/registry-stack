@@ -1,0 +1,235 @@
+x-native: &native
+  image: ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
+  user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+x-envoy: &envoy
+  image: envoyproxy/envoy:v1.39.6@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed
+  user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
+  entrypoint: [envoy, --disable-hot-restart]
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+x-thunderid: &thunderid
+  image: ghcr.io/thunder-id/thunderid:1.0.1@sha256:d3c0613ff447a551fd440768a15bdfb6668948e80809cbb50f82d6752f22ab3e
+  entrypoint: [bash, /run/reference/thunderid.sh]
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: [/tmp]
+  environment:
+    PGSSLROOTCERT: /run/trust/postgres-ca.pem
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  edge:
+    <<: *envoy
+    command: [-c, /run/reference/edge.yaml]
+    ports:
+      - "127.0.0.1:8443:8080"
+      - "127.0.0.1:9443:9443"
+    volumes:
+      - ./edge.yaml:/run/reference/edge.yaml:ro
+      - ${REFERENCE_CONFIG:?Set REFERENCE_CONFIG}/issuer-tls:/run/tls:ro
+      - ${REFERENCE_CONFIG}/relay:/run/relay:ro
+    networks:
+      ingress:
+      issuer:
+        aliases: [identity.reference.test]
+      issuer-front:
+
+  upstreams:
+    <<: *envoy
+    command: [-c, /run/reference/upstreams.yaml]
+    volumes:
+      - ./upstreams.yaml:/run/reference/upstreams.yaml:ro
+      - ${REFERENCE_CONFIG}/relay:/run/relay
+    networks: [issuer, database]
+
+  gateway-check:
+    <<: *native
+    network_mode: none
+    entrypoint: [bash, /run/reference/check-gateway.sh]
+    volumes:
+      - ./check-gateway.sh:/run/reference/check-gateway.sh:ro
+      - ./session.yaml:/run/reference/session.yaml:ro
+      - ${REFERENCE_ARTIFACTS:?Set REFERENCE_ARTIFACTS}/registry-session:/opt/native/registry-session:ro
+      - ${REFERENCE_CONFIG}/gateway:/run/gateway-input:ro
+      - ${REFERENCE_CONFIG}/gateway-checked:/run/gateway
+      - ${REFERENCE_CONFIG}/thunderid/identity-receipt.json:/run/reference/identity-receipt.json:ro
+
+  gateway:
+    <<: *envoy
+    network_mode: service:edge
+    command: [-c, /run/gateway/envoy.yaml]
+    volumes:
+      - ${REFERENCE_CONFIG}/gateway-checked:/run/gateway:ro
+      - ${REFERENCE_CONFIG}/app-tls:/run/tls:ro
+    depends_on:
+      gateway-check:
+        condition: service_completed_successfully
+
+  session:
+    <<: *native
+    network_mode: service:edge
+    entrypoint: [/opt/native/registry-session]
+    command: [--runtime-config, /run/reference/session.yaml, --posture, production]
+    environment:
+      SSL_CERT_FILE: /run/trust/https-ca.pem
+    volumes:
+      - ./session.yaml:/run/reference/session.yaml:ro
+      - ${REFERENCE_ARTIFACTS}/registry-session:/opt/native/registry-session:ro
+      - ${REFERENCE_CONFIG}/session/secrets:/run/session-secrets:ro
+      - ${REFERENCE_CONFIG}/session/audit:/var/lib/session
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro
+
+  application:
+    build: .
+    user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
+    network_mode: service:upstreams
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      BUSINESS_BUNDLE: /run/bundle
+      BUSINESS_BUNDLE_SHA256: ${BUSINESS_BUNDLE_SHA256:?Set BUSINESS_BUNDLE_SHA256}
+    volumes:
+      - ${BUSINESS_BUNDLE:?Set BUSINESS_BUNDLE}:/run/bundle:ro
+
+  issuer-ready:
+    image: node:24.22.3@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+    user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
+    network_mode: service:upstreams
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: [node, /run/reference/issuer-ready.mjs]
+    environment:
+      NODE_EXTRA_CA_CERTS: /run/trust/https-ca.pem
+    volumes:
+      - ./issuer-ready.mjs:/run/reference/issuer-ready.mjs:ro
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro
+    depends_on:
+      edge:
+        condition: service_started
+      identity-gateway:
+        condition: service_started
+      thunderid:
+        condition: service_started
+
+  breg:
+    <<: *native
+    network_mode: service:upstreams
+    entrypoint: [/opt/native/breg]
+    command: [--runtime-config, /run/breg/runtime.yaml, --posture, production]
+    environment:
+      SSL_CERT_FILE: /run/trust/https-ca.pem
+    volumes:
+      - ${REFERENCE_ARTIFACTS}/breg:/opt/native/breg:ro
+      - ${REFERENCE_CONFIG}/breg/runtime:/run/breg:ro
+      - ${REFERENCE_CONFIG}/breg/audit:/var/lib/breg
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      issuer-ready:
+        condition: service_completed_successfully
+
+  breg-admin:
+    <<: *native
+    profiles: [setup]
+    networks: [database]
+    entrypoint: [/opt/native/bregctl]
+    environment:
+      SSL_CERT_FILE: /run/trust/https-ca.pem
+    volumes:
+      - ${REFERENCE_ARTIFACTS}/bregctl:/opt/native/bregctl:ro
+      - ${REFERENCE_CONFIG}/breg/admin:/run/breg:ro
+      - ${REFERENCE_CONFIG}/breg/audit:/var/lib/breg
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  identity-gateway:
+    <<: *envoy
+    command: [-c, /run/identity/envoy.yaml]
+    volumes:
+      - ${REFERENCE_CONFIG}/thunderid/front-gateway:/run/identity:ro
+    networks: [issuer-front, identity-backend]
+
+  thunderid:
+    <<: *thunderid
+    command: [serve]
+    networks: [identity-backend, identity-database]
+    volumes:
+      - &issuer-launch ./thunderid.sh:/run/reference/thunderid.sh:ro
+      - ${REFERENCE_CONFIG}/thunderid/deployment.yaml:/opt/thunderid/deployment.yaml:ro
+      - ${REFERENCE_CONFIG}/thunderid/resources:/opt/thunderid/config/resources:ro
+      - ${REFERENCE_CONFIG}/thunderid/secrets:/run/identity-secrets:ro
+      - &issuer-trust ${REFERENCE_CONFIG}/trust:/run/trust:ro
+      - &issuer-certs issuer-certs:/opt/thunderid/config/certs
+      - &issuer-secrets issuer-secrets:/opt/thunderid/config/secrets
+
+  thunderid-setup:
+    <<: *thunderid
+    command: [setup]
+    profiles: [setup]
+    networks: [identity-database]
+    volumes:
+      - *issuer-launch
+      - ${REFERENCE_CONFIG}/thunderid/bootstrap.yaml:/opt/thunderid/deployment.yaml:ro
+      - ${REFERENCE_CONFIG}/thunderid/bootstrap-secrets:/run/identity-secrets:ro
+      - *issuer-trust
+      - *issuer-certs
+      - *issuer-secrets
+
+  postgres:
+    image: postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/postgres/bootstrap-password
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/run/postgres/server.crt
+      - -c
+      - ssl_key_file=/run/postgres/server.key
+      - -c
+      - hba_file=/run/reference/pg_hba.conf
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ${REFERENCE_CONFIG}/postgres:/run/postgres:ro
+      - ./pg_hba.conf:/run/reference/pg_hba.conf:ro
+      - ./init-postgres.sh:/docker-entrypoint-initdb.d/10-identity.sh:ro
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    networks: [database, identity-database]
+
+networks:
+  ingress:
+  issuer:
+    internal: true
+  issuer-front:
+    internal: true
+  identity-backend:
+    internal: true
+  database:
+    internal: true
+  identity-database:
+    internal: true
+
+volumes:
+  postgres-data:
+  issuer-certs:
+  issuer-secrets:

@@ -1,0 +1,80 @@
+"""Check the reference's published listeners and private service boundaries."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import unittest
+
+
+EXAMPLE = Path(__file__).resolve().parents[1]
+DOCKER = shutil.which("docker")
+
+
+@unittest.skipUnless(DOCKER, "Docker Compose is needed to render the reference")
+class ComposeReference(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if subprocess.run([DOCKER, "compose", "version"], capture_output=True).returncode:
+            raise unittest.SkipTest("The Docker Compose plugin is unavailable")
+        env = dict(os.environ, REFERENCE_CONFIG="/reference/config", REFERENCE_ARTIFACTS="/reference/bin",
+                   BUSINESS_BUNDLE="/reference/bundle", BUSINESS_BUNDLE_SHA256="0" * 64)
+        rendered = subprocess.run(
+            [DOCKER, "compose", "-f", str(EXAMPLE / "compose.yaml"), "--profile", "setup",
+             "config", "--format", "json"], env=env, check=True, capture_output=True, text=True,
+        )
+        cls.compose = json.loads(rendered.stdout)
+        cls.services = cls.compose["services"]
+
+    def test_only_the_loopback_edge_publishes_ports(self):
+        bindings = {name: service["ports"] for name, service in self.services.items() if service.get("ports")}
+        self.assertEqual(list(bindings), ["edge"])
+        self.assertEqual(
+            {(row["host_ip"], row["published"], row["target"]) for row in bindings["edge"]},
+            {("127.0.0.1", "8443", 8080), ("127.0.0.1", "9443", 9443)},
+        )
+
+    def test_credential_endpoints_and_plaintext_hops_are_separate(self):
+        self.assertEqual(self.services["gateway"]["network_mode"], "service:edge")
+        self.assertEqual(self.services["session"]["network_mode"], "service:edge")
+        self.assertEqual(self.services["application"]["network_mode"], "service:upstreams")
+        self.assertEqual(self.services["breg"]["network_mode"], "service:upstreams")
+        backend = set(self.services["thunderid"]["networks"])
+        self.assertTrue(backend.isdisjoint(self.services["upstreams"]["networks"]))
+        self.assertTrue(backend.isdisjoint(self.services["edge"]["networks"]))
+        self.assertTrue(set(self.services["identity-gateway"]["networks"]).isdisjoint(
+            self.services["upstreams"]["networks"]
+        ))
+        self.assertEqual(set(self.services["postgres"]["networks"]), {"database", "identity-database"})
+        self.assertEqual(set(self.compose["volumes"]), {"issuer-certs", "issuer-secrets", "postgres-data"})
+
+    def test_checked_snapshot_and_bundle_are_read_only_in_consumers(self):
+        gateway = self.services["gateway"]
+        self.assertEqual(gateway["depends_on"]["gateway-check"]["condition"], "service_completed_successfully")
+        self.assertEqual(self.services["gateway-check"]["network_mode"], "none")
+        checked = next(mount for mount in gateway["volumes"] if mount["target"] == "/run/gateway")
+        self.assertEqual(checked["source"], "/reference/config/gateway-checked")
+        self.assertTrue(checked["read_only"])
+        app = self.services["application"]
+        self.assertEqual([mount["target"] for mount in app["volumes"]], ["/run/bundle"])
+        self.assertTrue(app["volumes"][0]["read_only"])
+        self.assertEqual(app["environment"]["BUSINESS_BUNDLE_SHA256"], "0" * 64)
+
+    def test_one_shots_keep_bootstrap_authority_out_of_serving_mounts(self):
+        for name in ("breg-admin", "thunderid-setup"):
+            self.assertEqual(self.services[name]["profiles"], ["setup"])
+        boot = self.services["thunderid-setup"]["volumes"]
+        serve = self.services["thunderid"]["volumes"]
+        self.assertTrue(any("bootstrap-secrets" in mount["source"] for mount in boot))
+        self.assertFalse(any("bootstrap-secrets" in mount["source"] for mount in serve))
+        self.assertFalse(any("/config/resources" in mount["target"] for mount in boot))
+        self.assertFalse(any("/breg/admin" in mount["source"] for mount in self.services["breg"]["volumes"]))
+
+    def test_breg_waits_for_the_issuer_from_its_own_namespace(self):
+        readiness = self.services["issuer-ready"]
+        self.assertEqual(readiness["network_mode"], self.services["breg"]["network_mode"])
+        self.assertEqual(
+            self.services["breg"]["depends_on"]["issuer-ready"]["condition"], "service_completed_successfully"
+        )
+        self.assertTrue(all(mount["read_only"] for mount in readiness["volumes"]))

@@ -1,0 +1,7 @@
+{
+  "name": "registry-business-registration-reference",
+  "private": true,
+  "engines": { "node": ">=24 <25" },
+  "dependencies": { "srvx": "1.0.8" },
+  "scripts": { "test": "node --test tests/host.test.mjs" }
+}
