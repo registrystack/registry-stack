@@ -248,6 +248,18 @@ impl SecretProvidersConfig {
         providers
     }
 
+    /// Whether the file provider states `mountPolicy: compose-native`. A
+    /// product whose contract keeps the strict file rule refuses the block
+    /// when this is true.
+    #[must_use]
+    pub fn compose_native_mounts(&self) -> bool {
+        self.file.as_ref().is_some_and(|file| {
+            file.mount_policy
+                .as_ref()
+                .is_some_and(|policy| *policy.get() == SecretMountPolicy::ComposeNative)
+        })
+    }
+
     /// A resolver for exactly the providers this block enables. When the
     /// process holds a [`DevelopmentWitness`], the file provider relaxes the
     /// read and mode-bit checks to a warning.
@@ -263,11 +275,7 @@ impl SecretProvidersConfig {
         )
         .map(|resolver| {
             let resolver = resolver.in_development(witness);
-            if self.file.as_ref().is_some_and(|file| {
-                file.mount_policy
-                    .as_ref()
-                    .is_some_and(|policy| *policy.get() == SecretMountPolicy::ComposeNative)
-            }) {
+            if self.compose_native_mounts() {
                 resolver.with_compose_native_mounts()
             } else {
                 resolver
