@@ -834,6 +834,38 @@ class ProviderSelectionAndPromoteGuard(unittest.TestCase):
             self.assertIn("keycloak", result.stderr)
 
 
+class CaseworkProducerFixture(unittest.TestCase):
+    def test_binds_either_standalone_starter_issuer(self):
+        script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        functions = []
+        for name in ("harness_edit", "bind_casework_producer"):
+            match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.M | re.S)
+            self.assertIsNotNone(match, name)
+            functions.append(match.group(0))
+        driver = r"""
+journey_harness_failure() { printf '%s\n' "$1" >&2; exit 3; }
+edit() { harness_edit "$1" "$2" "$3"; }
+bind_casework_producer "$1" http://127.0.0.1:19000/realms/registry fixture-subject
+"""
+        for issuer in ("http://127.0.0.1:8093", "https://identity.casework.example.test"):
+            with self.subTest(issuer=issuer), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "casework.yaml"
+                path.write_text(
+                    "trustedProducers:\n  requester:\n    profile: requester\n"
+                    f"    issuer: {issuer}\n    subject: b75315b2-5854-70f3-8867-511dd771a6da\n"
+                    "    sourceNamespaces: [standalone]\n", encoding="utf-8",
+                )
+                result = subprocess.run(
+                    ["bash", "-eu", "-c", "\n".join(functions) + driver, "casework-producer", str(path)],
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(yaml.safe_load(path.read_text(encoding="utf-8"))["trustedProducers"]["requester"], {
+                    "profile": "requester", "issuer": "http://127.0.0.1:19000/realms/registry",
+                    "subject": "fixture-subject", "sourceNamespaces": ["standalone"],
+                })
+
+
 class LocalHookWalk(unittest.TestCase):
     def walk(self, product, delivered):
         script = (TABLES / "rstack-dev.sh").read_text(encoding="utf-8")

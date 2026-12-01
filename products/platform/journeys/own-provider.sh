@@ -1003,6 +1003,16 @@ unrecognized_subcommand() {
 # ---------------------------------------------------------------------------
 # The steps
 
+# Bind the standalone producer to the issuer and subject this run provisions.
+bind_casework_producer() {
+	local path=$1 issuer=$2 subject=$3 starter_issuer=https://identity.casework.example.test
+	if ! grep -Fxq "    issuer: $starter_issuer" "$path"; then
+		starter_issuer=http://127.0.0.1:8093
+	fi
+	edit "$path" "    issuer: $starter_issuer" "    issuer: $issuer" issuer-url
+	edit "$path" "    subject: b75315b2-5854-70f3-8867-511dd771a6da" "    subject: $subject"
+}
+
 # prepare: the product's starter, its package and its runtime file, with the
 # paths and ports of this machine.
 step_prepare() {
@@ -1031,8 +1041,7 @@ step_prepare() {
 	casework)
 		reader_command prepare --concepts project -- "$TOOL_BIN" init "$PROJECT"
 		[[ $CELL_OVER -eq 0 ]] || return 0
-		edit "$PROJECT/casework.yaml" "    issuer: http://127.0.0.1:8093" "    issuer: $ACTIVE_ISSUER" issuer-url
-		edit "$PROJECT/casework.yaml" "    subject: b75315b2-5854-70f3-8867-511dd771a6da" "    subject: $CASEWORK_SUBJECT"
+		bind_casework_producer "$PROJECT/casework.yaml" "$ACTIVE_ISSUER" "$CASEWORK_SUBJECT"
 		reader_command prepare --concepts package -- "$TOOL_BIN" package --output "$PROJECT/.casework/package" "$PROJECT"
 		[[ $CELL_OVER -eq 0 ]] || return 0
 		RUNTIME_FILE=$PROJECT/runtime.yaml
