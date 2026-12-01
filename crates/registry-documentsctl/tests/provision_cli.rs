@@ -201,6 +201,32 @@ fn print_sql_writes_the_script_and_no_password() {
 }
 
 #[test]
+fn print_sql_notices_the_compose_mount_policy_on_stderr() {
+    let directory = scratch();
+    let runtime = write_runtime(directory.path());
+    let text = std::fs::read_to_string(&runtime).unwrap();
+    let stated = text.replacen(
+        "secretProviders:\n  file:\n",
+        "secretProviders:\n  file:\n    mountPolicy: compose-native\n",
+        1,
+    );
+    assert_ne!(stated, text, "the member is written");
+    std::fs::write(&runtime, stated).unwrap();
+
+    let output = ctl(&["provision", "--runtime-config", &runtime, "--print-sql"]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "Explicit production setting platform.posture.compose-native-secret-mount at /secretProviders/file/mountPolicy."
+        ),
+        "{stderr}"
+    );
+    assert!(!stdout.contains("compose-native"), "{stdout}");
+}
+
+#[test]
 fn print_sql_as_json_reports_nothing_executed() {
     let directory = scratch();
     let runtime = write_runtime(directory.path());
