@@ -40,24 +40,38 @@ async function copySource(path, target, exclude) {
   })
 }
 
-async function runGenerator(plan, staged) {
+// An actors preview names no Proposal author: each actor's gateway pins its own
+// BReg profile, so no single author profile fits every actor's page.
+export function generatorArguments(plan, staged) {
   const { id, member, profile } = plan.product
   const project = plan.sourceProject ?? plan.product.project
+  return [
+    join(clientPackage, 'registry-generate.js'),
+    '--register', member + '=' + project,
+    '--route-prefix', member + '=/registry/' + id,
+    ...(plan.preview.actors === undefined ? ['--author-profile', member + '=' + profile] : []),
+    '--preview', ...plan.preview.functions.flatMap(name => ['--preview-function', name]),
+    '--output', join(staged, 'generated', 'service.ts'),
+  ]
+}
+
+export function generationError(stderr, actors) {
+  const diagnostic = stderr.trim()
+  if (actors && /has Proposals, so the service description needs authorProfiles/u.test(diagnostic)) {
+    return new Error(diagnostic + '\nAn actors preview cannot start Proposals: no single actor profile authors them. Use the single-actor form for a register with Proposals.')
+  }
+  if (/cannot start Proposals/u.test(diagnostic)) {
+    return new Error(diagnostic + '\nSelect a preview actor whose BReg profile can start Proposals.')
+  }
+  return new Error(diagnostic || 'Preview client generation failed. Check the native project and install matching BReg tools.')
+}
+
+async function runGenerator(plan, staged) {
   try {
-    await runFile(process.execPath, [
-      join(clientPackage, 'registry-generate.js'),
-      '--register', member + '=' + project,
-      '--route-prefix', member + '=/registry/' + id,
-      '--author-profile', member + '=' + profile,
-      '--preview', ...plan.preview.functions.flatMap(name => ['--preview-function', name]),
-      '--output', join(staged, 'generated', 'service.ts'),
-    ], { cwd: staged, timeout: 90_000, maxBuffer: 1024 * 1024 })
+    await runFile(process.execPath, generatorArguments(plan, staged),
+      { cwd: staged, timeout: 90_000, maxBuffer: 1024 * 1024 })
   } catch (error) {
-    const diagnostic = String(error.stderr ?? '').trim()
-    if (/cannot start Proposals/u.test(diagnostic)) {
-      throw new Error(diagnostic + '\nSelect a preview actor whose BReg profile can start Proposals.')
-    }
-    throw new Error(diagnostic || 'Preview client generation failed. Check the native project and install matching BReg tools.')
+    throw generationError(String(error.stderr ?? ''), plan.preview.actors !== undefined)
   }
 }
 

@@ -5,9 +5,9 @@ import { join } from 'node:path'
 import { createServer, request } from 'node:http'
 import { test } from 'node:test'
 import { coordinatorBearer, functionHostAuthorizer, startFunctionHost } from '../host.mjs'
-import { collectStaticFiles, compileRoutes, previewPolicy, startPreviewGateway } from '../gateway.mjs'
+import { actorGatewayOptions, collectStaticFiles, compileRoutes, previewPolicy, startPreviewGateway } from '../gateway.mjs'
 import { configure, prepareRuntimeConfig, readHostKey } from '../config.mjs'
-import { buildPreview } from '../build.mjs'
+import { buildPreview, generationError, generatorArguments } from '../build.mjs'
 import { createHash } from 'node:crypto'
 
 test('preview policy matches both Record revision parameters without expanding methods or routes', () => {
@@ -336,6 +336,7 @@ test('a gateway relays each product with its own credential, profile and routes'
   const gateway = await startPreviewGateway({
     origin: null, port: 0, application: 'http://127.0.0.1:1', publicDirectory: root,
     preview: { page: '/', functions: ['assess-permit'], actors: { applicant: {} } },
+    actor: 'applicant',
     functionAuthorization: () => 'Bearer applicant.breg',
     products: {
       'permit-flow': { origin: origin(upstream), profile: null, authorization: () => 'Bearer applicant.coordinator',
@@ -357,6 +358,15 @@ test('a gateway relays each product with its own credential, profile and routes'
   assert.equal((await refused.json()).code, 'profile.not-authorized')
   assert.equal((await post('/registry/permit-review/v1/review-tasks/' + task + '/decisions?accessProfile=permit-officer')).status, 403)
   assert.equal((await post('/registry/unknown/v1/runs')).status, 404)
+  // The page learns which actor this origin serves, and nothing else.
+  const actor = await fetch(gateway.origin + '/_rstack/actor', { headers: { 'registry-client': 'page' } })
+  assert.equal(actor.status, 200)
+  assert.deepEqual(await actor.json(), { actor: 'applicant' })
+  assert.equal((await fetch(gateway.origin + '/_rstack/actor')).status, 403)
+  for (const foreign of [{ origin: 'http://127.0.0.1:1' }, { 'sec-fetch-site': 'cross-site' }]) {
+    const answer = await fetch(gateway.origin + '/_rstack/actor', { headers: { 'registry-client': 'page', ...foreign } })
+    assert.equal(answer.status, 403, JSON.stringify(foreign))
+  }
   assert.deepEqual(seen.map(([, url, authorization]) => [url, authorization]), [
     ['/v1/runs', 'Bearer applicant.coordinator'],
     ['/v1/review-tasks/' + task + '/decisions?accessProfile=permit-requester', 'Bearer applicant.casework'],
@@ -408,18 +418,166 @@ test('prepare checks each actor origin, product, profile and credential against 
     change(copy.preview.actors)
     return copy
   }
-  for (const invalid of [
-    changed(actors => actors.reverse()),
-    changed(actors => { actors[1].port = 23456; actors[1].origin = 'http://127.0.0.1:23456' }),
-    changed(actors => { actors[1].port = 45678; actors[1].origin = 'http://127.0.0.1:45678' }),
-    changed(actors => { delete actors[1].products.casework }),
-    changed(actors => { actors[0].products['permit-flow'].profile = 'permit-starter' }),
-    changed(actors => { actors[1].products.casework.profile = null }),
-    changed(actors => { actors[1].products.casework.audience = 'urn:other' }),
-    changed(actors => { actors[1].products.casework.authorizationFile = 'relative' }),
-    changed(actors => { actors[1].products.unknown = actors[1].products.casework }),
-    { ...run, preview: { ...run.preview, authorizationFile: file('single') } },
+  for (const [invalid, message] of [
+    [changed(actors => actors.reverse()), /actors differ from the checked plan/u],
+    [changed(actors => { actors[0].port = 23458; actors[0].origin = 'http://127.0.0.1:23458' }), /first preview actor must serve the run origin/u],
+    [changed(actors => { actors[1].port = 23456; actors[1].origin = 'http://127.0.0.1:23456' }), /own reserved loopback address/u],
+    [changed(actors => { actors[1].port = 45678; actors[1].origin = 'http://127.0.0.1:45678' }), /own reserved loopback address/u],
+    [changed(actors => { delete actors[1].products.casework }), /reaches a product it has no credential for/u],
+    [changed(actors => { actors[0].products['permit-flow'].profile = 'permit-starter' }), /actor product differs from the checked plan/u],
+    [changed(actors => { actors[1].products.casework.profile = null }), /actor product differs from the checked plan/u],
+    [changed(actors => { actors[1].products.casework.audience = 'urn:other' }), /actor product differs from the checked plan/u],
+    [changed(actors => { actors[1].products.casework.authorizationFile = 'relative' }), /actor product differs from the checked plan/u],
+    [changed(actors => { actors[1].products.casework.baseUrl = 'http://127.0.0.1:23457' }), /product on the actor's own origin/u],
+    [changed(actors => { actors[1].products.unknown = actors[1].products.casework }), /product the plan does not route/u],
+    [{ ...run, preview: { ...run.preview, authorizationFile: file('single') } }, /takes no single authorization file/u],
   ]) {
-    await assert.rejects(prepareRuntimeConfig({ artifact, deployment, run: invalid }), JSON.stringify(invalid.preview.actors?.map(actor => actor.name)))
+    await assert.rejects(prepareRuntimeConfig({ artifact, deployment, run: invalid }), message)
   }
+  // The single-actor form takes no actors list.
+  const single = { ...artifact, preview: { page: '/', functions: [], breg: {} } }
+  await assert.rejects(prepareRuntimeConfig({ artifact: single, deployment, run }), /single-actor preview takes no actors/u)
+})
+
+test('configure refuses an actor credential file that is not owner-only or is a link', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-actor-files-'))
+  t.after(() => rm(root, { recursive: true }))
+  const deployment = join(root, 'service.yaml')
+  await writeFile(deployment, 'service declaration')
+  const declarationDigest = createHash('sha256').update('service declaration').digest('hex')
+  const artifact = {
+    declarationDigest,
+    product: { id: 'permits', member: 'permits', audience: 'urn:permits', profile: 'permit-applicant' },
+    routeProducts: [],
+    preview: { page: '/', functions: [], actors: { applicant: { breg: { get: ['/v1/records/permits'] } } } },
+  }
+  const file = name => join(root, name)
+  const runFile = file('application-run.json')
+  await writeFile(runFile, JSON.stringify({
+    schema: 'registry-stack.local-service-preview/v1',
+    runId: 'fixture-run', origin: 'http://127.0.0.1:23456', port: 23456, insecureLocal: true,
+    breg: { baseUrl: 'http://127.0.0.1:34567', audience: 'urn:permits' },
+    preview: {
+      productId: 'permits', profile: 'permit-applicant', declarationDigest,
+      functionHost: { port: 45678, keyFile: file('key') },
+      actors: [{ name: 'applicant', origin: 'http://127.0.0.1:23456', port: 23456, products: {
+        permits: { baseUrl: 'http://127.0.0.1:34567', audience: 'urn:permits', profile: 'permit-applicant', authorizationFile: file('a-breg') },
+      } }],
+    },
+  }))
+  await writeFile(file('key'), 'synthetic-function-host-key-0123456789abcdefghij\n', { mode: 0o600 })
+  await writeFile(file('a-breg'), 'Authorization: Bearer applicant.permits\n', { mode: 0o600 })
+  await configure({ artifact, deployment, runFile })
+  await chmod(file('a-breg'), 0o640)
+  await assert.rejects(configure({ artifact, deployment, runFile }), /owner-only/u)
+  await rm(file('a-breg'))
+  await writeFile(file('elsewhere'), 'Authorization: Bearer applicant.permits\n', { mode: 0o600 })
+  await symlink(file('elsewhere'), file('a-breg'))
+  await assert.rejects(configure({ artifact, deployment, runFile }), /owner-only/u)
+})
+
+test('each actor gateway carries only its own credentials and routes', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-isolation-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  const seen = []
+  const upstream = createServer((request, response) => {
+    seen.push([request.url, request.headers.authorization])
+    response.writeHead(200, { 'content-type': 'application/json' }).end('{}')
+  })
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => upstream.close(resolve)))
+  const base = 'http://127.0.0.1:' + upstream.address().port
+  const artifact = {
+    product: { id: 'permits', audience: 'urn:permits', profile: 'permit-applicant' },
+    routeProducts: [
+      { id: 'casework', kind: 'casework', audience: 'urn:review' },
+      { id: 'permit-flow', kind: 'coordinator', audience: 'urn:flow' },
+    ],
+    preview: { page: '/', functions: ['assess-permit'], actors: {
+      applicant: { breg: { post: ['/v1/actions/submit-application'] }, coordinator: { post: ['/v1/runs'] } },
+      officer: { casework: { get: ['/v1/review-tasks'] } },
+    } },
+  }
+  const credential = async (name, id) => {
+    const path = join(root, name + '-' + id)
+    await writeFile(path, 'Authorization: Bearer ' + name + '.' + id + '\n', { mode: 0o600 })
+    return path
+  }
+  const product = async (name, id, profile) => ({ baseUrl: base, audience: 'urn:' + id, profile, authorizationFile: await credential(name, id) })
+  const actors = [
+    { name: 'applicant', origin: null, port: 0, products: {
+      permits: await product('applicant', 'permits', 'permit-applicant'),
+      'permit-flow': await product('applicant', 'permit-flow', null),
+    } },
+    { name: 'officer', origin: null, port: 0, products: {
+      permits: await product('officer', 'permits', 'permit-reader'),
+      casework: await product('officer', 'casework', 'permit-officer'),
+    } },
+  ]
+  const options = actorGatewayOptions(artifact, actors)
+  assert.deepEqual(options.map(option => option.actor), ['applicant', 'officer'])
+  const gateways = {}
+  for (const option of options) {
+    gateways[option.actor] = await startPreviewGateway({
+      ...option, application: base, publicDirectory: root, preview: artifact.preview, functionKey: 'k'.repeat(32),
+    })
+    t.after(() => gateways[option.actor].close())
+  }
+  const call = async (name, method, path) => {
+    const gateway = gateways[name]
+    const response = await fetch(gateway.origin + path, {
+      method, headers: { origin: gateway.origin, 'registry-client': 'page', 'content-type': 'application/json' },
+      body: method === 'POST' ? '{}' : undefined,
+    })
+    return response.status
+  }
+  assert.equal(await call('applicant', 'POST', '/registry/permits/v1/actions/submit-application'), 200)
+  assert.equal(await call('applicant', 'POST', '/registry/permit-flow/v1/runs'), 200)
+  assert.equal(await call('applicant', 'GET', '/registry/casework/v1/review-tasks'), 404)
+  assert.equal(await call('applicant', 'POST', '/api/functions/assess-permit'), 200)
+  assert.equal(await call('officer', 'GET', '/registry/casework/v1/review-tasks'), 200)
+  assert.equal(await call('officer', 'POST', '/registry/permit-flow/v1/runs'), 404)
+  assert.equal(await call('officer', 'POST', '/registry/permits/v1/actions/submit-application'), 404)
+  assert.equal(await call('officer', 'POST', '/api/functions/assess-permit'), 200)
+  assert.deepEqual(seen, [
+    ['/v1/actions/submit-application?accessProfile=permit-applicant', 'Bearer applicant.permits'],
+    ['/v1/runs', 'Bearer applicant.permit-flow'],
+    ['/functions/assess-permit', 'Bearer applicant.permits'],
+    ['/v1/review-tasks?accessProfile=permit-officer', 'Bearer officer.casework'],
+    ['/functions/assess-permit', 'Bearer officer.permits'],
+  ])
+})
+
+test('a gateway without a function credential serves no function route', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-nofunction-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, application: 'http://127.0.0.1:1', publicDirectory: root,
+    preview: { page: '/', functions: ['assess-permit'], actors: { officer: {} } },
+    actor: 'officer', functionAuthorization: null,
+    products: { casework: { origin: 'http://127.0.0.1:2', profile: 'permit-officer',
+      authorization: () => 'Bearer officer.casework', allows: compileRoutes({}) } },
+  })
+  t.after(() => gateway.close())
+  const answer = await fetch(gateway.origin + '/api/functions/assess-permit', {
+    method: 'POST', headers: { origin: gateway.origin, 'registry-client': 'page', 'content-type': 'application/json' }, body: '{}',
+  })
+  assert.equal(answer.status, 404)
+})
+
+test('an actors preview names no Proposal author and refuses a register with Proposals', () => {
+  const product = { id: 'permits', member: 'permits', project: '/project', profile: 'permit-applicant' }
+  const single = generatorArguments({ product, preview: { functions: ['assess-permit'] } }, '/staged')
+  assert.deepEqual(single.slice(single.indexOf('--author-profile'), single.indexOf('--author-profile') + 2),
+    ['--author-profile', 'permits=permit-applicant'])
+  const actors = generatorArguments({ product, preview: { functions: ['assess-permit'], actors: { applicant: {} } } }, '/staged')
+  assert.equal(actors.includes('--author-profile'), false)
+  assert.match(generationError('The register permits has Proposals, so the service description needs authorProfiles.', true).message,
+    /actors preview cannot start Proposals/u)
+  assert.match(generationError('The authorProfile "x" cannot start Proposals in permits.', false).message,
+    /Select a preview actor whose BReg profile can start Proposals/u)
+  assert.equal(generationError('generator diagnostic', true).message, 'generator diagnostic')
+  assert.match(generationError('', true).message, /Preview client generation failed/u)
 })

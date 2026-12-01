@@ -808,52 +808,19 @@ impl<'a> ProductRunner<'a> {
             if let Some(file) = &authorization.single {
                 run_preview["authorizationFile"] = json!(file);
             } else {
-                // One gateway origin per actor: the first takes the run's
-                // reserved address, every further actor its own.
-                let mut actors = Vec::new();
-                for (index, (name, files)) in authorization.actors.iter().enumerate() {
-                    let (actor_origin, port) = if index == 0 {
-                        (origin.clone(), address.port())
-                    } else {
-                        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-                            .context("reserve preview actor loopback listener")
-                            .map_err(operational)?;
-                        let address = listener.local_addr()?;
-                        held.push(listener);
-                        (format!("http://{address}"), address.port())
-                    };
-                    let person = &self.input.plan.people[name];
-                    let mut products = serde_json::Map::new();
-                    for (product, file) in files {
-                        let id = if *product == Product::Breg {
-                            build.product.id.as_str().to_owned()
-                        } else {
-                            build
-                                .route_products
-                                .iter()
-                                .find(|route| route.kind == product.name())
-                                .context("missing preview route product")?
-                                .id
-                                .as_str()
-                                .to_owned()
-                        };
-                        let profile = (*product != Product::Coordinator)
-                            .then(|| person.grants[product].profile.clone());
-                        products.insert(
-                            id,
-                            json!({
-                                "baseUrl": urls[product],
-                                "audience": self.input.plan.product(*product).audience,
-                                "profile": profile,
-                                "authorizationFile": file,
-                            }),
-                        );
-                    }
-                    actor_origins.push((name.clone(), actor_origin.clone()));
-                    actors.push(json!({
-                        "name": name, "origin": actor_origin, "port": port, "products": products,
-                    }));
-                }
+                let PreviewActorInputs {
+                    actors,
+                    origins,
+                    held: listeners,
+                } = preview_actor_inputs(
+                    &self.input.plan,
+                    build,
+                    authorization,
+                    urls,
+                    (&origin, address.port()),
+                )?;
+                held.extend(listeners);
+                actor_origins.extend(origins);
                 run_preview["actors"] = json!(actors);
             }
             (
@@ -4261,6 +4228,89 @@ fn checked_coordinator_review_runtime(plan: &Plan, casework: &Path, runtime: &Va
         ));
     }
     Ok(())
+}
+
+/// The run input for each preview actor, in name order: one gateway origin
+/// per actor, the first on the run's reserved address and every further actor
+/// on its own reserved listener, with a credential file, audience and pinned
+/// profile (none for the Coordinator) for each product the actor reaches.
+pub(super) struct PreviewActorInputs {
+    /// The `preview.actors` run input.
+    pub actors: Vec<Value>,
+    /// Each actor's name and gateway origin.
+    pub origins: Vec<(String, String)>,
+    /// The further actors' reserved listeners, held until their gateways bind.
+    pub held: Vec<TcpListener>,
+}
+
+pub(super) fn preview_actor_inputs(
+    plan: &Plan,
+    build: &super::preview::BuildPlan,
+    authorization: &super::preview::PreviewAuthorization,
+    urls: &BTreeMap<Product, String>,
+    first: (&str, u16),
+) -> Result<PreviewActorInputs> {
+    let mut actors = Vec::new();
+    let mut origins = Vec::new();
+    let mut held = Vec::new();
+    for (index, (name, files)) in authorization.actors.iter().enumerate() {
+        let (actor_origin, port) = if index == 0 {
+            (first.0.to_owned(), first.1)
+        } else {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .context("reserve preview actor loopback listener")
+                .map_err(operational)?;
+            let address = listener.local_addr()?;
+            held.push(listener);
+            (format!("http://{address}"), address.port())
+        };
+        let person = plan.people.get(name).context("missing preview actor")?;
+        let mut products = serde_json::Map::new();
+        for (product, file) in files {
+            let id = if *product == Product::Breg {
+                build.product.id.as_str().to_owned()
+            } else {
+                build
+                    .route_products
+                    .iter()
+                    .find(|route| route.kind == product.name())
+                    .context("missing preview route product")?
+                    .id
+                    .as_str()
+                    .to_owned()
+            };
+            let profile = if *product == Product::Coordinator {
+                None
+            } else {
+                Some(
+                    person
+                        .grants
+                        .get(product)
+                        .context("missing preview actor grant")?
+                        .profile
+                        .clone(),
+                )
+            };
+            products.insert(
+                id,
+                json!({
+                    "baseUrl": urls.get(product).context("missing preview product origin")?,
+                    "audience": plan.product(*product).audience,
+                    "profile": profile,
+                    "authorizationFile": file,
+                }),
+            );
+        }
+        origins.push((name.clone(), actor_origin.clone()));
+        actors.push(json!({
+            "name": name, "origin": actor_origin, "port": port, "products": products,
+        }));
+    }
+    Ok(PreviewActorInputs {
+        actors,
+        origins,
+        held,
+    })
 }
 
 /// Refuses, at the dev.yaml pointer, a Coordinator BReg client binding whose

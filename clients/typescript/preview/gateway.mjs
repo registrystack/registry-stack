@@ -2,7 +2,7 @@ import { constants } from 'node:fs'
 import { lstat, open, readdir } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { extname, join } from 'node:path'
-import { healthPath, localId, loopbackOrigin } from './config.mjs'
+import { healthPath, localId, loopbackOrigin, readAuthorization } from './config.mjs'
 import { maxRequestBodySize } from './host.mjs'
 
 const maxResponseSize = 4 * 1024 * 1024
@@ -61,6 +61,37 @@ export function compileRoutes(routes = {}) {
       }),
     ))
   }
+}
+
+// The gateway options for each actor, in plan order. An actor's gateway gets
+// only that actor's credential files, and for each product only the routes the
+// actor declares for its kind. Functions run under the actor's own BReg
+// credential, and an actor without one serves no function route.
+export function actorGatewayOptions(artifact, actors) {
+  const policy = previewPolicy(artifact.preview)
+  const kinds = new Map((artifact.routeProducts ?? []).map(product => [product.id, product.kind]))
+  kinds.set(artifact.product.id, 'breg')
+  const none = compileRoutes({})
+  return actors.map(actor => {
+    const routes = policy.actors.get(actor.name)
+    const products = Object.fromEntries(Object.entries(actor.products).map(([id, product]) => {
+      const kind = kinds.get(id)
+      return [id, {
+        origin: product.baseUrl,
+        profile: product.profile,
+        authorization: () => readAuthorization(product.authorizationFile),
+        allows: kind !== undefined && Object.hasOwn(routes, kind) ? routes[kind] : none,
+      }]
+    }))
+    const breg = Object.hasOwn(actor.products, artifact.product.id) ? actor.products[artifact.product.id] : undefined
+    return {
+      origin: actor.origin,
+      port: actor.port,
+      actor: actor.name,
+      products,
+      functionAuthorization: breg ? () => readAuthorization(breg.authorizationFile) : null,
+    }
+  })
 }
 
 export function previewPolicy(preview) {
@@ -192,6 +223,7 @@ export async function startPreviewGateway({
   profile,
   breg,
   products: declaredProducts,
+  actor = null,
   application,
   authorization,
   functionAuthorization = authorization,
@@ -240,6 +272,17 @@ export async function startPreviewGateway({
     }
     if (method === 'GET' && rawTarget === healthPath) {
       response.writeHead(204, responseSecurity).end()
+      return
+    }
+    // The actor this origin serves, so one built page can show its controls.
+    // It carries no credential and answers only the page.
+    if (actor !== null && method === 'GET' && rawTarget === '/_rstack/actor') {
+      if (headers['registry-client'] !== 'page' || (headers.origin !== undefined && headers.origin !== origin)
+        || (headers['sec-fetch-site'] !== undefined && headers['sec-fetch-site'] !== 'same-origin')) {
+        throw new RequestError(403, 'Open the service page to make this request')
+      }
+      response.writeHead(200, { ...responseSecurity, 'content-type': 'application/json' })
+        .end(JSON.stringify({ actor }))
       return
     }
     if (!rawPath.startsWith('/') || rawTarget.length > 8192 || rawTarget.includes('#') ||

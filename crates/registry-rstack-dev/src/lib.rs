@@ -755,6 +755,20 @@ fn error_report(error: &anyhow::Error) -> (Value, u8) {
     (report, code)
 }
 
+/// The substitution a multi-actor preview makes for development.
+const PREVIEW_ACTOR_SUBSTITUTION: &str = "per-actor gateway origin (development)";
+
+/// Report each actor's origin and append the development substitution: one
+/// gateway origin per actor, over the same page bytes, stands in for one
+/// origin with sign-in.
+fn add_preview_actors(report: &mut Value, actors: &BTreeMap<String, String>) {
+    report["previewActors"] = json!(actors);
+    match report["substitutions"].as_array_mut() {
+        Some(substitutions) => substitutions.push(json!(PREVIEW_ACTOR_SUBSTITUTION)),
+        None => report["substitutions"] = json!([PREVIEW_ACTOR_SUBSTITUTION]),
+    }
+}
+
 fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Result<()> {
     if machine {
         return writeln!(output, "{report}");
@@ -861,6 +875,20 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
     }
     if let Some(application) = report["application"].as_str() {
         writeln!(output, "  Application {application}")?;
+    }
+    for (name, origin) in report["previewActors"].as_object().into_iter().flatten() {
+        writeln!(
+            output,
+            "  Actor {name} {}",
+            origin.as_str().unwrap_or_default()
+        )?;
+    }
+    for substitution in report["substitutions"].as_array().into_iter().flatten() {
+        writeln!(
+            output,
+            "  Substitution {}",
+            substitution.as_str().unwrap_or_default()
+        )?;
     }
     for journey in report["scenarios"].as_array().into_iter().flatten() {
         let Some(result) = journey["result"].as_str() else {
@@ -1789,10 +1817,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         });
         add_run_addresses(&mut report, &input.plan, application);
         if let Some(actors) = &preview_actors {
-            // A development substitution: one gateway origin per actor, over
-            // the same page bytes, stands in for one origin with sign-in.
-            report["previewActors"] = json!(actors);
-            report["substitutions"] = json!(["one preview gateway origin per actor"]);
+            add_preview_actors(&mut report, actors);
         }
 
         if let (Some(state), Some(key)) = (&project_state, &input.project_key) {
@@ -3188,6 +3213,46 @@ mod tests {
     }
 
     #[test]
+    fn preview_actors_append_the_development_substitution_and_print_each_origin() {
+        let mut report = json!({
+            "run_id": RUN_ID, "status": "ready",
+            "application": "http://127.0.0.1:4201/",
+            "substitutions": ["earlier substitution"],
+        });
+        add_preview_actors(
+            &mut report,
+            &BTreeMap::from([
+                ("applicant".to_owned(), "http://127.0.0.1:4201/".to_owned()),
+                ("officer".to_owned(), "http://127.0.0.1:4202/".to_owned()),
+            ]),
+        );
+        assert_eq!(
+            report["substitutions"],
+            json!(["earlier substitution", PREVIEW_ACTOR_SUBSTITUTION])
+        );
+        assert_eq!(
+            report["previewActors"],
+            json!({"applicant": "http://127.0.0.1:4201/", "officer": "http://127.0.0.1:4202/"})
+        );
+        let mut output = Vec::new();
+        emit(&mut output, &report, false).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(
+            text.contains("  Actor applicant http://127.0.0.1:4201/\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("  Actor officer http://127.0.0.1:4202/\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("  Substitution earlier substitution\n")
+                && text.contains("  Substitution per-actor gateway origin (development)\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn human_run_report_gives_each_product_one_line_that_starts_with_its_name() {
         // The tutorials read a product's address with
         // `awk '$1 == "breg" {print $2}'`, so no other line may start with it.
@@ -3966,6 +4031,13 @@ mod tests {
             "completion-key",
         )
         .unwrap();
+        let actor_files = [
+            format!("{}-applicant-breg", preview::AUTHORIZATION_FILE),
+            format!("{}-officer-casework", preview::AUTHORIZATION_FILE),
+        ];
+        for file in &actor_files {
+            fs::write(root.join(file), "Authorization: Bearer token\n").unwrap();
+        }
         fs::write(root.join(REPORT), "{}").unwrap();
         // A non-empty directory at the removal name makes the rename fail, as
         // an interrupted deletion would leave the run behind.
@@ -3977,6 +4049,9 @@ mod tests {
         assert!(!root.join(products::FIELD_KEY).exists());
         assert!(!root.join(products::FUNCTION_HOST_KEY).exists());
         assert!(!root.join(bindings::COORDINATOR_COMPLETION_KEY).exists());
+        for file in &actor_files {
+            assert!(!root.join(file).exists(), "{file}");
+        }
         assert!(root.join(REPORT).exists());
     }
 

@@ -72,10 +72,21 @@ To show several identities at once, replace `actor` and `breg` with `actors`. Ea
 declared person with a BReg grant, and lists the BReg, Casework and Coordinator paths it may
 reach, with a grant for each of those products. The run serves the same built page to each
 actor on its own loopback gateway origin, with that actor's own credential and profile for each
-product, and reports the origins under `previewActors`. One origin per actor is a development
-substitution for one origin with real sign-in, listed under `substitutions` in the report.
+product. The terminal prints one `Actor NAME URL` line for each actor, and the JSON report
+lists the same origins under `previewActors`. The `application` URL is the first actor's, in
+name order. One origin per actor is a development substitution for one origin with real
+sign-in: the terminal prints it on a `Substitution` line, and the JSON report lists it under
+`substitutions`.
 Casework and the Coordinator are reachable only through `actors`, by their service product ID
-under `/registry/`, and the Coordinator path takes no query.
+under `/registry/`, and the Coordinator path takes no query. An actors preview reaches one
+Casework project and one Coordinator project at most.
+Every actor has a BReg grant, so every preview function is callable from every actor's origin,
+and runs under that actor's own BReg credential.
+The generated client names no Proposal author in an actors preview, because each actor's
+origin pins its own BReg profile. A register with Proposals therefore needs the single-actor
+form, and the build refuses it in an actors preview.
+A path may hold one `{recordId}`, `{taskId}` or `{runId}` segment, each matching only a UUID,
+for any product. The name documents the path and does not restrict where it may appear.
 
 ```yaml
 preview:
