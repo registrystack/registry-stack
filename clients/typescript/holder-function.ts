@@ -22,6 +22,7 @@ interface HolderCommand<Input extends object> {
 /** Host-owned parsing and invocation for one generated BReg Action and its fixed access profile. */
 interface HolderActionBinding<Preparation extends object, Input extends object> {
   path: string
+  preparationTimeoutMs: number
   parseSubmission: (body: unknown) => HolderSubmission<Preparation> | undefined
   parsePreparation: (body: unknown) => Input | undefined
   invoke: (credential: string, command: HolderCommand<Input>) => Promise<{ recordId: string }>
@@ -29,6 +30,13 @@ interface HolderActionBinding<Preparation extends object, Input extends object> 
 
 function reply(body: object, status: number): Response {
   return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } })
+}
+
+function unresolvedOutcome(status = 502): Response {
+  return reply({
+    code: 'holder-action.outcome-unresolved',
+    message: 'The Action outcome is unconfirmed. Keep the original attempt.',
+  }, status)
 }
 
 function parseJson(source: string): unknown {
@@ -76,12 +84,38 @@ async function readSubmission(request: Request): Promise<unknown> {
   }
 }
 
+async function prepareInTime(run: () => unknown, signal: AbortSignal, timeoutMs: number): Promise<unknown> {
+  signal.throwIfAborted()
+  const deadlineAt = performance.now() + timeoutMs
+  const expired = new Error('The preparation deadline expired.')
+  let stop!: (reason: unknown) => void
+  const stopped = new Promise<never>((_resolve, reject) => { stop = reject })
+  const abort = () => stop(signal.reason)
+  signal.addEventListener('abort', abort, { once: true })
+  const timer = setTimeout(() => stop(expired), timeoutMs)
+  try {
+    const result = await Promise.race([stopped, Promise.resolve().then(() => {
+      signal.throwIfAborted()
+      return run()
+    })])
+    signal.throwIfAborted()
+    if (performance.now() >= deadlineAt) throw expired
+    return result
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', abort)
+  }
+}
+
 /** Use on the trusted invoker's gateway-only listener. Preparation must reproduce the same input on retry. */
 export function createHolderActionHandler<Preparation extends object, Input extends object>(
-  { path, parseSubmission, parsePreparation, invoke }: HolderActionBinding<Preparation, Input>,
+  { path, preparationTimeoutMs, parseSubmission, parsePreparation, invoke }: HolderActionBinding<Preparation, Input>,
   prepare: (input: Preparation) => unknown | Promise<unknown>,
 ): (request: Request) => Promise<Response> {
   if (!/^\/api\/functions\/[a-z][a-z0-9_-]{0,63}$/u.test(path)) throw new TypeError('Expected a declared function path.')
+  if (!Number.isSafeInteger(preparationTimeoutMs) || preparationTimeoutMs < 1 || preparationTimeoutMs > 2_147_483_647) {
+    throw new TypeError('Expected a bounded preparation deadline.')
+  }
 
   return async request => {
     const url = new URL(request.url)
@@ -104,15 +138,15 @@ export function createHolderActionHandler<Preparation extends object, Input exte
     } catch {
       return reply({ message: 'Send a valid JSON request.' }, 400)
     }
-    if (!submission || !uuid.test(submission.recordId) || !strongTag.test(submission.ifMatch)) {
+    if (typeof submission?.recordId !== 'string' || typeof submission.ifMatch !== 'string' ||
+      !uuid.test(submission.recordId) || !strongTag.test(submission.ifMatch)) {
       return reply({ message: 'Send a record and its reviewed condition.' }, 400)
     }
     const { recordId, ifMatch, preparation } = submission
 
     let input: Input | undefined
     try {
-      request.signal.throwIfAborted()
-      input = parsePreparation(await prepare(preparation))
+      input = parsePreparation(await prepareInTime(() => prepare(preparation), request.signal, preparationTimeoutMs))
     } catch {
       return reply({ message: 'The function could not prepare the request.' }, 502)
     }
@@ -124,9 +158,11 @@ export function createHolderActionHandler<Preparation extends object, Input exte
     } catch (error) {
       if (error instanceof RegistryError && error.kind === 'refused' && !error.outcomeUnknown &&
         error.status !== undefined && error.status >= 400 && error.status < 500) {
+        if (error.status === 409 && error.code === 'idempotency.key-reused' ||
+          error.status === 410 && error.code === 'idempotency.expired') return unresolvedOutcome(error.status)
         return reply({ message: 'BReg refused the request.' }, error.status)
       }
     }
-    return reply({ message: 'The Action outcome is unavailable. Retry the same attempt.' }, 502)
+    return unresolvedOutcome()
   }
 }
