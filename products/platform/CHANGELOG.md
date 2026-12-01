@@ -26,6 +26,10 @@
   owner-only. Migration: if `caBundleRef` named a combined certificate and
   key file, split the key into its own secret file and point
   `caBundleRef` at the certificates alone.
+- The shared runtime blocks document publishes `StrictSecretProvidersConfig`
+  and `StrictFileSecretProviderConfig`, the secret providers without
+  `mountPolicy`. The Evidence OID4VCI and OID4VP runtime schemas embed them,
+  so the published contract does not offer a member those runtimes refuse.
 - BREAKING for Rust callers of `registry-platform-config`: `SecretError` gains
   `UnsafePublicDocument` and `PrivateKeyInPublicDocument`, and
   `ProvisionInput` gains `explicit_settings`. Migration: add arms for the two

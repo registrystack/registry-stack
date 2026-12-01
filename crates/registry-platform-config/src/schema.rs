@@ -6,7 +6,7 @@ use crate::blocks::{
     AttachmentVerifierConfig, AuditKeyConfig, DatabaseConfig, JwksSource, ListenerConfig,
     MetricsListenerConfig, ObjectStorageConfig, OidcClientsConfig, OidcIssuerConfig,
     OidcPackageClientsConfig, PackageConfig, PrivateListenerConfig, SecretProvidersConfig,
-    TaskGrantStatusConfig, UrlHookDestinationConfig,
+    StrictSecretProvidersConfig, TaskGrantStatusConfig, UrlHookDestinationConfig,
 };
 use crate::caller_issuers::{
     AccessProfileClients, AllowedClients, CallerIssuerCore, CallerIssuers, ClientList,
@@ -22,6 +22,7 @@ pub const SHARED_BLOCKS_SCHEMA_FILE: &str = "runtime-config-blocks.schema.json";
 #[allow(dead_code)]
 struct SharedBlocks {
     secret_providers: SecretProvidersConfig,
+    strict_secret_providers: StrictSecretProvidersConfig,
     database: DatabaseConfig,
     jwks_source: JwksSource,
     package: PackageConfig,
@@ -60,21 +61,6 @@ pub fn shared_blocks_document() -> Result<String, serde_json::Error> {
     let mut rendered = serde_json::to_string_pretty(&Value::Object(document))?;
     rendered.push('\n');
     Ok(rendered)
-}
-
-/// Remove the Compose mount policy from a runtime schema whose product keeps
-/// the strict secret file rule and refuses `secretProviders.file.mountPolicy`,
-/// so the published contract does not offer a member the reader refuses.
-pub fn without_compose_mount_policy(schema: &mut Value) {
-    if let Some(properties) = schema
-        .pointer_mut("/$defs/FileSecretProviderConfig/properties")
-        .and_then(Value::as_object_mut)
-    {
-        properties.remove("mountPolicy");
-    }
-    if let Some(definitions) = schema.pointer_mut("/$defs").and_then(Value::as_object_mut) {
-        definitions.remove("SecretMountPolicy");
-    }
 }
 
 /// Root `allOf` members stating that a static JWKS document at

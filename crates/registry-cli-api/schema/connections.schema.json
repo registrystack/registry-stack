@@ -183,10 +183,10 @@
     },
     "StrictFileSecretProviderConfig": {
       "additionalProperties": false,
-      "description": "The file secret provider of an operator-local file.",
+      "description": "The file secret provider without the Compose mount policy.",
       "properties": {
         "root": {
-          "description": "Absolute directory holding one file per secret. A name may be a\nrelative link that stays below this directory, through at most 8 links.\nThe file it reaches must be a regular file with one hard link, owned by\nthe user running the tool with mode 0400 or 0600, or owned by root with\nno access beyond group read (0440 or 0640) when that user is not root.\nA command that declared development loads a file with looser read or\nmode bits and logs a warning.",
+          "description": "Absolute directory holding one file per secret. A name may be a\nrelative link that stays below this directory, through at most 8 links.\nThe file it reaches must be a regular file with one hard link, owned by\nthe user running the process with mode 0400 or 0600, or owned by root\nwith no access beyond group read (0440 or 0640) when that user is not\nroot. A process that declared development loads a file with looser read\nor mode bits and logs a warning.",
           "pattern": "^/",
           "type": "string"
         }
@@ -220,7 +220,7 @@
           ]
         }
       ],
-      "description": "The secret providers of an operator-local file read outside any runtime,\nsuch as a saved CLI connection or a task connection. It enables the same\nproviders as a runtime's `secretProviders` without the Compose mount\npolicy: nothing reports an explicit production setting for these files,\nso the strict file rule always applies.",
+      "description": "The secret providers without the Compose mount policy, so the strict file\nrule always applies. An operator-local file read outside any runtime, such\nas a saved CLI connection or a task connection, uses it because nothing\nreports an explicit production setting for that file. A runtime whose keys\nkeep the strict rule publishes it as the shape of its `secretProviders`.",
       "properties": {
         "environment": {
           "$ref": "#/$defs/EnvironmentSecretProviderConfig",

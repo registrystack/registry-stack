@@ -684,7 +684,14 @@ pub struct VerifierDocument {
     /// endpoint exists.
     #[serde(default)]
     pub metrics_listener: Option<registry_platform_config::MetricsListenerConfig>,
-    /// The secret providers the `*Ref` members may name.
+    /// The secret providers the `*Ref` members may name. The file provider takes no
+    /// `mountPolicy`: these keys keep the strict file rule.
+    // The schema publishes the shared strict block; the reader keeps the
+    // runtime block so it can refuse `mountPolicy` with a positioned finding.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "registry_platform_config::StrictSecretProvidersConfig")
+    )]
     pub secret_providers: SecretProvidersConfig,
     /// The required durable audit journal.
     pub audit: AuditDocument,

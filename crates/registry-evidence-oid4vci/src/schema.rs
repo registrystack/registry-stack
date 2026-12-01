@@ -26,8 +26,6 @@ use crate::config::{
 pub fn runtime_documents() -> Result<BTreeMap<&'static str, String>, serde_json::Error> {
     let mut derived = serde_json::to_value(schemars::schema_for!(DeliveryDocument))?;
     refuse_null_outside_shared_blocks(&mut derived)?;
-    // The reader refuses the Compose mount policy under the Evidence key rule.
-    registry_platform_config::schema::without_compose_mount_policy(&mut derived);
     set_const(&mut derived, "apiVersion", OID4VCI_RUNTIME_API_VERSION);
     set_const(&mut derived, "kind", OID4VCI_RUNTIME_KIND);
     let mut object = match derived {
