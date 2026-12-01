@@ -134,13 +134,17 @@ fn public_bregctl_rehearses_and_packages_a_successor_over_historical_action_plan
     let initial_build = initial.project_root.join("initial-build");
     assert_command_succeeded(&initial.package(&initial_build, None));
 
+    let check_package = |package: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_bregctl"))
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .args(["--format", "json", "check", "--package", path(package)])
+            .output()
+            .expect("strict check starts")
+    };
     let predecessor = initial_build.join("package");
+    assert_command_succeeded(&check_package(&predecessor));
     seal_historical_vocabulary(&predecessor);
-    let strict = Command::new(env!("CARGO_BIN_EXE_bregctl"))
-        .env_remove("REGISTRY_STACK_POSTURE")
-        .args(["--format", "json", "check", "--package", path(&predecessor)])
-        .output()
-        .expect("strict check starts");
+    let strict = check_package(&predecessor);
     assert_eq!(strict.status.code(), Some(1), "{strict:?}");
     let refusal: Value = serde_json::from_slice(&strict.stdout).unwrap();
     let diagnostic = &refusal["diagnostics"][0];
@@ -161,7 +165,7 @@ fn public_bregctl_rehearses_and_packages_a_successor_over_historical_action_plan
     assert_command_succeeded(&rehearsal);
     let successor_build = successor.project_root.join("successor-build");
     assert_command_succeeded(&successor.package(&successor_build, Some(&predecessor)));
-    assert!(successor_build.join("package/SHA256SUMS").is_file());
+    assert_command_succeeded(&check_package(&successor_build.join("package")));
 }
 
 fn seal_historical_vocabulary(root: &Path) {
@@ -183,7 +187,7 @@ fn seal_historical_vocabulary(root: &Path) {
     ] {
         let file = root.join(relative);
         let mut text = fs::read_to_string(&file).unwrap();
-        for (current, historical) in renames {
+        for &(current, historical) in renames {
             assert!(text.contains(current), "{relative} lacks {current}");
             text = text.replace(current, historical);
         }
