@@ -89,7 +89,8 @@ loopback HTTP issuer URLs, `private-network-plaintext` observer hook destination
 Document Store and Registry Scheduling,
 `anonymousHttps: operator-approved` in Registry Adapter, or
 `secretProviders.file.mountPolicy: compose-native`, which accepts root-owned Docker Compose
-secret mounts at mode `0444` (Registry Evidence and both wallet adapters refuse it).
+secret mounts at mode `0444`. Registry Evidence and both wallet adapters do not accept that
+member, so it is never an explicit production setting there.
 
 Explicit production settings never refuse and are never diagnostics or warnings:
 
