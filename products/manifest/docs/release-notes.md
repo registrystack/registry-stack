@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.50.0
+
+- Registry Manifest has no user-visible changes in this release.
+
 ## 0.49.0
 
 - BREAKING: Metadata manifests and profile descriptors use the

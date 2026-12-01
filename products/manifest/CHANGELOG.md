@@ -7,6 +7,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.50.0] - 2026-12-01
+
+- No user-visible product changes in this release.
+
 ## [0.49.0] - 2026-12-01
 
 - BREAKING: Metadata and profile descriptors use apiVersion and kind envelopes with camelCase members. Migration: replace schema_version with the ManifestMetadata or ManifestProfile apiVersion and kind, rename authored snake_case members to camelCase, and use externalReference for external_ref.

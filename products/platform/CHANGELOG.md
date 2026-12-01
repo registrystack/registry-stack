@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.50.0 - 2026-12-01
+
+- BREAKING: Existing local service projects must declare roles in `service.yaml` and assign them under `people.<id>.roles` in `dev.yaml`. See the [Stack migration notes](../../release/notes/v0.50.0.md#development-roles).
+- `rstack dev start` can launch local previews for explicitly selected actors in synthetic registry projects.
+- Configuration ownership diagnostics name the expected owner without relying on an external program.
+
 ## 0.49.0 - 2026-12-01
 
 ### Operator and application changes
