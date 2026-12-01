@@ -1734,6 +1734,10 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         if let Some(hook_sink) = products.breg_hook_report() {
             report["bregHookSink"] = hook_sink;
         }
+        let hook_sinks = products.signed_hook_reports();
+        if !hook_sinks.is_empty() {
+            report["hookSinks"] = json!(hook_sinks);
+        }
         let created_keys = products.created_kept_keys();
         if !created_keys.is_empty() {
             report["createdKeptKeys"] = json!(created_keys.as_slice());

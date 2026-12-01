@@ -41,6 +41,7 @@ registry-cli-report.workspace = true
 registry-platform-buildinfo.workspace = true
 registry-platform-config.workspace = true
 registry-platform-crypto.workspace = true
+registry-platform-hooks = { workspace = true, features = ["receiver"] }
 registry-platform-httputil.workspace = true
 registry-platform-postgres.workspace = true
 registry-platform-provision.workspace = true

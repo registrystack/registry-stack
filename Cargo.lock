@@ -8401,6 +8401,7 @@ dependencies = [
  "registry-platform-buildinfo",
  "registry-platform-config",
  "registry-platform-crypto",
+ "registry-platform-hooks",
  "registry-platform-httputil",
  "registry-platform-postgres",
  "registry-platform-provision",

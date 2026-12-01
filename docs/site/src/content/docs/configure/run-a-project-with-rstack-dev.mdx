@@ -746,6 +746,17 @@ A journey can call the Messaging API as a test person and poll for the delivery 
     crates/registry-rstack-dev/src/docker.rs org.registrystack.rstack.dev-run;
     products/messaging/examples/starter/dev.yaml. */}
 
+### Document Store and Scheduling hook captures
+
+When a Document Store or Scheduling project declares URL observers, the run binds their destinations
+to a loopback receiver. The receiver verifies the webhook signature with a separate key for each
+destination. Read the captured synthetic events at `hookSinks.<product>.receivedUrl` in the start
+report. Trigger the observer through the product's authorised operation, then match the event type
+and identifier in the capture.
+
+{/* Evidence: crates/registry-rstack-dev/src/products.rs, bind_signed_hooks, signed_hook_reports;
+    crates/registry-rstack-dev/src/sinks.rs, start_signed_hooks, receive_signed_hook. */}
+
 ### Authored journey file
 
 `dev.yaml` must set `journeyFile`, for example `journeyFile: dev-journeys.yaml`.

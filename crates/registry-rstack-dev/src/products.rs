@@ -350,6 +350,7 @@ pub(super) struct ProductRunner<'a> {
     /// run.
     gateway: Option<GatewayServer>,
     hook_sink: Option<GatewayServer>,
+    signed_hook_sinks: BTreeMap<Product, GatewayServer>,
     /// Where each Messaging provider's sent messages can be read, by provider
     /// ID.
     sinks: BTreeMap<String, Value>,
@@ -389,6 +390,7 @@ impl<'a> ProductRunner<'a> {
             coordinator_issuer: None,
             gateway: None,
             hook_sink: None,
+            signed_hook_sinks: BTreeMap::new(),
             sinks: BTreeMap::new(),
             messaging_providers: None,
             runtime_configs: BTreeMap::new(),
@@ -1298,6 +1300,88 @@ impl<'a> ProductRunner<'a> {
         })
     }
 
+    pub(super) fn signed_hook_reports(&self) -> serde_json::Map<String, Value> {
+        self.signed_hook_sinks
+            .iter()
+            .map(|(product, sink)| {
+                (
+                    product.name().to_owned(),
+                    json!({"receivedUrl": format!("{}/received", sink.origin)}),
+                )
+            })
+            .collect()
+    }
+
+    fn bind_signed_hooks(
+        &mut self,
+        product: Product,
+        project: &Path,
+        runtime: &mut Value,
+    ) -> Result<()> {
+        use registry_platform_crypto::delivery_signature::{DeliveryKey, DeliveryKeys};
+        use registry_platform_yaml::LocalId;
+
+        let project_file = match product {
+            Product::Documents => "documents.yaml",
+            Product::Scheduling => "scheduling.yaml",
+            _ => return Ok(()),
+        };
+        // The product has already validated and packaged the authored policy.
+        // Read only the URL destination names the development runtime must bind.
+        let document = authored_document(&project.join(project_file))?;
+        let hooks = match &document["hooks"] {
+            Value::Null => Vec::new(),
+            Value::Array(hooks) if product == Product::Documents => hooks.iter().collect(),
+            Value::Object(hooks) if product == Product::Scheduling => hooks.values().collect(),
+            _ => anyhow::bail!("unexpected observer hook inventory in the checked project"),
+        };
+        let destinations = hooks
+            .into_iter()
+            .filter(|hook| hook["handler"]["type"] == "url")
+            .map(|hook| {
+                let id = hook["handler"]["destinationId"]
+                    .as_str()
+                    .context("the URL observer must name a destination")?;
+                LocalId::new(id).context("invalid URL observer destination identifier")?;
+                Ok::<_, anyhow::Error>(id)
+            })
+            .collect::<Result<BTreeSet<_>>>()?;
+        if destinations.is_empty() {
+            return Ok(());
+        }
+
+        let mut keys = BTreeMap::new();
+        let mut references = BTreeMap::new();
+        for id in destinations {
+            let key = random_key_bytes()?;
+            let reference =
+                self.secret(&format!("{}-hook-{id}", product.name()), key.as_slice())?;
+            references.insert(id, reference);
+            keys.insert(
+                id.to_owned(),
+                DeliveryKeys::new(DeliveryKey::new(key.as_slice())?, None)?,
+            );
+        }
+        let sink = GatewayServer::start_signed_hooks(keys)?;
+        let configs: serde_json::Map<String, Value> = references
+            .into_iter()
+            .map(|(id, reference)| {
+                (
+                    id.to_owned(),
+                    json!({
+                        "url": format!("{}/events/{id}", sink.origin),
+                        "hmacSha256KeyRef": reference,
+                        "attemptTimeoutMilliseconds": 2000,
+                        "maximumAttempts": 5,
+                    }),
+                )
+            })
+            .collect();
+        runtime["destinations"]["hooks"] = json!(configs);
+        self.signed_hook_sinks.insert(product, sink);
+        Ok(())
+    }
+
     fn activate_casework(
         &self,
         database: &mut Database,
@@ -1363,7 +1447,7 @@ impl<'a> ProductRunner<'a> {
     }
 
     fn activate_additional(
-        &self,
+        &mut self,
         product: Product,
         database: Option<&mut Database>,
         project: &Path,
@@ -1397,8 +1481,9 @@ impl<'a> ProductRunner<'a> {
         } else {
             None
         };
-        let configuration =
+        let mut configuration =
             self.additional_config(product, project, bind, &package, database_urls.as_ref())?;
+        self.bind_signed_hooks(product, project, &mut configuration)?;
         let path = self.root.join(format!("{name}-runtime.yaml"));
         write_private(&path, &serde_json::to_vec(&configuration)?)?;
 
@@ -1971,6 +2056,7 @@ impl<'a> ProductRunner<'a> {
         drop(self.coordinator_issuer.take());
         drop(self.gateway.take());
         drop(self.hook_sink.take());
+        self.signed_hook_sinks.clear();
         Ok(())
     }
 
@@ -5555,6 +5641,56 @@ INVENTORY
                     "maximumAttempts": attempts,
                 })
             );
+        }
+    }
+
+    #[test]
+    fn signed_observer_hooks_connect_only_declared_destinations_to_the_run_sink() {
+        let root = tempfile::tempdir().unwrap();
+        let terminate = AtomicBool::new(false);
+        let mut runner =
+            ProductRunner::new(Arc::new(breg_input(false)), root.path(), &terminate).unwrap();
+        for (product, name) in [
+            (Product::Documents, "documents.yaml"),
+            (Product::Scheduling, "scheduling.yaml"),
+        ] {
+            let policy = root.path().join(name);
+            let (empty, declared) = match product {
+                Product::Documents => (
+                    "hooks: []\n",
+                    "hooks:\n  - handler: {type: url, destinationId: events}\n  - handler: {type: url, destinationId: events}\n",
+                ),
+                Product::Scheduling => (
+                    "hooks: {}\n",
+                    "hooks:\n  booking: {handler: {type: url, destinationId: events}}\n  cancellation: {handler: {type: url, destinationId: events}}\n",
+                ),
+                _ => unreachable!(),
+            };
+            fs::write(&policy, empty).unwrap();
+            let mut config = json!({});
+            runner
+                .bind_signed_hooks(product, root.path(), &mut config)
+                .unwrap();
+            assert_eq!(config, json!({}));
+            assert!(!runner.signed_hook_reports().contains_key(product.name()));
+
+            fs::write(&policy, declared).unwrap();
+            runner
+                .bind_signed_hooks(product, root.path(), &mut config)
+                .unwrap();
+            let hooks = config["destinations"]["hooks"].as_object().unwrap();
+            assert_eq!(hooks.len(), 1);
+            let report = runner.signed_hook_reports();
+            let received = report[product.name()]["receivedUrl"].as_str().unwrap();
+            let origin = received.strip_suffix("/received").unwrap();
+            assert!(origin.starts_with("http://127.0.0.1:"));
+            assert_eq!(hooks["events"]["url"], format!("{origin}/events/events"));
+            let file = format!("{}-hook-events", product.name());
+            assert_eq!(
+                hooks["events"]["hmacSha256KeyRef"],
+                format!("secret:file/{file}")
+            );
+            assert_eq!(fs::metadata(runner.root.join(file)).unwrap().len(), 32);
         }
     }
 
