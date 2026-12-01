@@ -173,6 +173,96 @@ fn stored_field_ceiling_widens_compiled_access_on_successor_field_changes() {
 
 #[cfg(feature = "tooling")]
 #[test]
+fn a_widened_list_or_read_path_ceiling_requires_review_before_apply() {
+    use serde_json::Value;
+
+    let fixture = json!({
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+        "kind":"BRegProject",
+        "project":{"id":"ceiling-change", "version":"1", "defaultLanguage":"en",
+            "canonicalBaseIri":"https://ceiling.example.test"},
+        "package":{"sourceRevision":SOURCE_REVISION},
+        "datasets":{"records":{}},
+        "recordTypes":{
+            "record":{"primaryDataset":"records","route":"records","mutationMode":"mutable",
+                "fields":[{"id":"label","type":"string","maximumLength":64,"classification":"internal"}]},
+            "target":{"primaryDataset":"records","route":"targets","mutationMode":"mutable",
+                "fields":[{"id":"label","type":"string","maximumLength":64,"classification":"internal"}]},
+            "link":{"primaryDataset":"records","route":"links","mutationMode":"mutable","fields":[
+                {"id":"record","type":"reference","target":"record","classification":"internal"},
+                {"id":"target","type":"reference","target":"target","classification":"internal"}
+            ]}
+        },
+        "accessProfiles":{"reader":{
+            "principalClaim":"sub","requiredScopes":["records:read"],
+            "permissions":{"records":[{
+                "recordType":"record","operations":["get"],"rowBoundaries":"unrestricted",
+                "readableFields":["label"]
+            }]}
+        }}
+    });
+    let compile = |value: &Value| {
+        let project = parse_project_json(&serde_json::to_vec(value).unwrap()).unwrap();
+        compile_project(&project, &[], CompileProfile::Production).unwrap()
+    };
+    for (record, query) in [
+        ("record", "records.record.reader.list"),
+        ("target", "records.record.reader.path.targets"),
+    ] {
+        let mut before = fixture.clone();
+        let ceiling = json!({"upToClassification": "internal"});
+        if record == "record" {
+            let grant = &mut before["accessProfiles"]["reader"]["permissions"]["records"][0];
+            grant["operations"] = json!(["get", "list"]);
+            grant["readableFields"] = ceiling;
+        } else {
+            before["recordTypes"]["record"]["readPaths"] =
+                json!([{"id":"targets","route":"targets","through":"link","to":"target"}]);
+            before["accessProfiles"]["reader"]["permissions"]["records"][0]["readPaths"] =
+                json!([{"path":"targets","readableFields":ceiling}]);
+        }
+        let mut after = before.clone();
+        after["recordTypes"][record]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(
+                json!({"id":"note","type":"string","maximumLength":64,"classification":"internal"}),
+            );
+        let previous = compile(&before);
+        let candidate = compile(&after);
+        let change_set = compiled_registry_change_set(&previous, &candidate, PRIOR_REVISION);
+        assert!(
+            change_set.changes.iter().any(|change| {
+                change.code == CompiledRegistryChangeCode::QueryInventoryChanged
+                    && change.target.member_id.as_deref() == Some(query)
+            }),
+            "the existing query projection changes for {query}"
+        );
+        assert_eq!(
+            change_set_to_applicable_migration_plan(&change_set),
+            Err(PackageError::MigrationPlan),
+            "an automatic apply plan must refuse this change for {query}"
+        );
+
+        let mut request = build_request(
+            Some(PRIOR_REVISION),
+            serde_json::to_vec(&after).unwrap(),
+            Vec::new(),
+            PackageMigrationPlanInput::Successor {
+                prior_registry: Box::new(previous),
+            },
+        );
+        request.modules.clear();
+        assert_eq!(
+            prepare_package(request).unwrap_err(),
+            PackageError::MigrationPlan,
+            "a package suitable for apply needs a reviewed migration for {query}"
+        );
+    }
+}
+
+#[cfg(feature = "tooling")]
+#[test]
 fn geojson_only_successor_uses_existing_metadata_review_without_dummy_sql() {
     let previous = compile_source(&geojson_source(None));
     let source = geojson_source(Some("location"));

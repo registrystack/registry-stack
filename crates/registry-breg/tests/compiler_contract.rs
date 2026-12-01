@@ -1771,7 +1771,7 @@ fn a_module_ceiling_round_trips_and_selects_only_eligible_stored_fields() {
         .unwrap();
     derived[0]["fields"][0]["classification"] = json!("internal");
     let ceiling = json!({"upToClassification": "internal"});
-    let module_source = json!({
+    let mut module_source = json!({
         "apiVersion": "id.registrystack.org/formats/breg/module/v1alpha1",
         "kind": "BRegModule",
         "id": "disclosure-extension",
@@ -1806,12 +1806,41 @@ fn a_module_ceiling_round_trips_and_selects_only_eligible_stored_fields() {
         path: "sql/household-demographics.sql".to_owned(),
         bytes: DERIVED_HOUSEHOLD_SQL.as_bytes().to_vec(),
     }];
-    let digest = registry_breg::compiler::module_digest_with_assets(&reread, &assets);
-    source["modules"] = json!({"disclosure-extension": {"version": "1", "digest": digest}});
-    let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
-    let compiled =
-        compile_project_with_assets(&project, &[reread], &assets, CompileProfile::Authoring)
-            .expect("the module extension and its lock compile after round trip");
+    let mut compile_module = |module| {
+        let digest = registry_breg::compiler::module_digest_with_assets(&module, &assets);
+        source["modules"] = json!({"disclosure-extension": {"version": "1", "digest": digest}});
+        let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+        compile_project_with_assets(&project, &[module], &assets, CompileProfile::Authoring)
+            .expect("the module extension and its lock compile")
+    };
+    let compiled = compile_module(reread);
+    module_source["extendRecordTypes"]["household"]["accessProfiles"]["module-reader"]
+        ["readableFields"] = json!([
+        "administrative-area",
+        "extension-note",
+        "household-code",
+        "local-household-number"
+    ]);
+    let explicit =
+        compile_module(parse_module_json(&serde_json::to_vec(&module_source).unwrap()).unwrap());
+    assert_eq!(compiled.access(), explicit.access());
+    assert_ne!(
+        compiled.revision(),
+        explicit.revision(),
+        "the authored module lock changes"
+    );
+    assert_eq!(
+        compiled
+            .artifacts()
+            .get("generated/openapi.json")
+            .unwrap()
+            .bytes,
+        explicit
+            .artifacts()
+            .get("generated/openapi.json")
+            .unwrap()
+            .bytes,
+    );
     let household = &compiled.entities()["household"];
     assert!(household.fields.contains_key("restricted-note"));
     assert!(household.derived_fields.contains_key("child-count"));

@@ -548,6 +548,32 @@ fn gated_permissions_refuse_spatial_queries() {
 }
 
 #[test]
+fn a_consent_scope_requires_explicit_fields_on_direct_reads_and_read_paths() {
+    compile(&source()).expect("the explicit direct and path grants remain valid");
+    let base = "recordTypes[id=person].accessProfiles[id=food-targeting]";
+    for (member, expected) in [
+        ("/readableFields", format!("{base}.readableFields")),
+        (
+            "/readPaths/0/readableFields",
+            format!("{base}.readPaths[path=households].readableFields"),
+        ),
+    ] {
+        let mut value = source();
+        let grant = &mut value["accessProfiles"][FOOD_TARGETING]["permissions"]["records"][0];
+        *grant.pointer_mut(member).unwrap() = json!({"upToClassification": "restricted"});
+        let Err(failure) = compile(&value) else {
+            panic!("the consent scope must keep explicit fields at {expected}");
+        };
+        let finding = failure
+            .diagnostics()
+            .iter()
+            .find(|diagnostic| diagnostic.code == "breg.consent.readable-fields-explicit-required")
+            .expect("the compiler identifies the ceiling on the consent scope");
+        assert_eq!(finding.path, expected);
+    }
+}
+
+#[test]
 fn gated_permissions_refuse_data_export() {
     let mut value = source();
     value["accessProfiles"][FOOD_TARGETING]["permissions"]["records"][0]["allowDataExport"] =

@@ -123,14 +123,16 @@ the package the database has activated. For an access change the diff also marks
 `widening`, `narrowing`, or `review-required`.
 
 When a permission uses `readableFields.upToClassification`, compare its compiled grant in both packages.
-A new stored field within the ceiling enters the successor grant automatically.
-Lowering a stored field's classification can also bring it into the grant.
+The compiler includes newly eligible stored fields in the successor grant.
+A field addition or a lower classification can make a field eligible.
 The diff lists a widened direct field grant as `widening` and a changed read path as `review-required`.
+If the ceiling changes an existing list or read-path query's projection, prepare a reviewed migration before applying the successor.
 The holder of the migration credential reviews the changed access before applying the successor.
 
 {/* Evidence: crates/registry-breg/src/compiler.rs, resolve_readable_fields();
     crates/registry-breg/src/tooling.rs, classify_registry_diff();
-    crates/registry-breg/tests/package_change_plan.rs, stored_field_ceiling_widens_compiled_access_on_successor_field_changes. */}
+    crates/registry-breg/tests/package_change_plan.rs, stored_field_ceiling_widens_compiled_access_on_successor_field_changes,
+    a_widened_list_or_read_path_ceiling_requires_review_before_apply. */}
 
 Removing a field or a Record type is not erasure. The successor drops the live column or table, but
 every earlier revision snapshot and every backup still holds the removed values, and the diff warns
