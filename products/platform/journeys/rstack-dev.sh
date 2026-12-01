@@ -604,8 +604,10 @@ walk_product() {
 		sink=$(jq -er '.bregHookSink.receivedUrl' "$START_FILE")
 		journey_poll 30 -- hook_received "$sink" "A retained contact"
 		journey_http hook GET "$sink" || unexpected_answer hook
+		journey_pass hook
+	else
+		journey_unexercised hook
 	fi
-	journey_pass hook
 
 	if [[ "$uses_postgres" == true ]]; then
 		if [[ "$product" != breg ]]; then

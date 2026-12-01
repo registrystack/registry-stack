@@ -149,6 +149,10 @@ Threshold outcomes are report-only in CI. The functional ratchet controls
 journey acceptance, and comparison code errors fail the harness. Promote
 uses its functional ratchet.
 
+In `rstack-dev`, the run log and `cells.tsv` mark the hook step `unexercised`
+when the journey has no hook delivery to check. The cell still runs its later
+steps, including retention and cleanup.
+
 ## Running the static check
 
 The check reads these files and a few source files. It starts no container and

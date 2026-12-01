@@ -2295,6 +2295,17 @@ journey_unreached() {
 	_jc_reason=$reason
 }
 
+# journey_unexercised STEP: record an optional step and continue the cell.
+journey_unexercised() {
+	local step=${1:-}
+	journey__require_step_start "$step"
+	[[ "$step" != "$_journey_last_step" ]] ||
+		journey__script_error "the final step of $_jc_product cannot be marked unexercised"
+	journey__record_line "$step" unexercised - 0.000
+	_jc_recorded+="$step"$'\n'
+	journey__say "$_jc_product $step: unexercised"
+}
+
 # journey_assist_enabled NAME: true when --assist lists NAME.
 journey_assist_enabled() {
 	[[ ",$JOURNEY_ASSISTS," == *",${1:-},"* ]]
