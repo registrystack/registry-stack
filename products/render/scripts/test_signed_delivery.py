@@ -60,7 +60,7 @@ def sign_token(key, scope):
     return data + "." + b64url(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
 
 
-def issue_certificate(public_key, name, issuer, issuer_key, *, purpose=None):
+def issue_certificate(public_key, name, issuer, issuer_key, *, purpose=None, names=None):
     now = datetime.now(timezone.utc)
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
     is_root = issuer is None
@@ -83,10 +83,12 @@ def issue_certificate(public_key, name, issuer, issuer_key, *, purpose=None):
         builder = builder.add_extension(
             x509.ExtendedKeyUsage([purpose]), critical=purpose == ExtendedKeyUsageOID.TIME_STAMPING
         )
+    if names is not None:
+        builder = builder.add_extension(x509.SubjectAlternativeName(names), critical=False)
     return builder.sign(issuer_key, hashes.SHA256())
 
 
-def write_fixture(binary, directory):
+def write_fixture(binary, directory, *, transit_socket=None):
     def run(*args):
         subprocess.run([binary, *args], check=True, stdout=subprocess.DEVNULL, timeout=30)
 
@@ -94,7 +96,13 @@ def write_fixture(binary, directory):
     secrets = directory / "secrets"
     secrets.mkdir(mode=0o700)
     csr_path = directory / "seal.csr"
-    run("keygen", "--key", secrets / "seal.jwk", "--csr", csr_path,
+    key_settings = ["--key", secrets / "seal.jwk"]
+    if transit_socket is not None:
+        key_settings = [
+            "--transit-unix-socket-path", transit_socket, "--transit-mount", "transit",
+            "--transit-key-name", "render-seal", "--transit-key-version", "1",
+        ]
+    run("keygen", *key_settings, "--csr", csr_path,
         "--common-name", "Qualification test seal", "--country", "FR")
     signer_key = x509.load_pem_x509_csr(csr_path.read_bytes()).public_key()
     root_key = ec.generate_private_key(ec.SECP256R1())
@@ -122,7 +130,7 @@ def write_fixture(binary, directory):
 
 
 @contextmanager
-def timestamp_authority(directory):
+def timestamp_authority(directory, *, tls=None):
     root_key = ec.generate_private_key(ec.SECP256R1())
     root = issue_certificate(root_key.public_key(), "Qualification TSA root", None, root_key)
     (directory / "tsa-root.pem").write_bytes(root.public_bytes(serialization.Encoding.PEM))
@@ -158,10 +166,14 @@ def timestamp_authority(directory):
             self.wfile.write(response)
 
     with HTTPServer(("127.0.0.1", 0), TimestampHandler) as server:
+        scheme = "http"
+        if tls is not None:
+            server.socket = tls.wrap_socket(server.socket, server_side=True)
+            scheme = "https"
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
-            yield f"http://127.0.0.1:{server.server_port}/timestamp", timestamp_digests
+            yield f"{scheme}://127.0.0.1:{server.server_port}/timestamp", timestamp_digests
         finally:
             server.shutdown()
             thread.join()
@@ -184,7 +196,10 @@ def request(port, path, *, token=None):
         connection.close()
 
 
-def delivery(binary, directory, issuer_key, *, tsa_url=None):
+def delivery(
+    binary, directory, issuer_key, *, tsa_url=None, transit_socket=None,
+    tsa_ca=False, expect_timestamp_failure=False,
+):
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
@@ -194,6 +209,20 @@ def delivery(binary, directory, issuer_key, *, tsa_url=None):
         timestamp_settings = "withoutTimestamp: seal-stops-validating-when-certificate-expires"
     else:
         timestamp_settings = f"timestampAuthority:\n        url: {tsa_url}"
+        if tsa_ca:
+            timestamp_settings += "\n        caBundleRef: secret:file/tsa-tls-root.pem"
+    posture = "development"
+    assurance = "local"
+    signer = "type: local-jwk\n        privateKeyRef: secret:file/seal.jwk"
+    expected_warnings = ["render.posture.local-assurance"]
+    if transit_socket is not None:
+        posture = assurance = "production"
+        signer = (
+            f"type: transit\n        unixSocketPath: {json.dumps(str(transit_socket))}\n"
+            "        mount: transit\n        keyName: render-seal\n        keyVersion: 1\n"
+            "        attemptTimeoutMilliseconds: 2000"
+        )
+        expected_warnings = []
     runtime.write_text(f"""\
 apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1
 kind: RenderRuntimeConfig
@@ -216,30 +245,27 @@ authentication:
           documentRef: secret:file/jwks.json
 audit:
   path: {json.dumps(str(audit))}
-assuranceProfile: local
+assuranceProfile: {assurance}
 signing:
   seals:
     ministry:
       signer:
-        type: local-jwk
-        privateKeyRef: secret:file/seal.jwk
+        {signer}
       certificateChainFile: {json.dumps(str(directory / 'chain.pem'))}
       {timestamp_settings}
       allowedClients: [{CLIENT}]
 """)
     checked = subprocess.run(
         [binary, "check", "--bundle", directory / "package", "--runtime-config", runtime,
-         "--environment", "--posture", "development", "--format", "json"],
+         "--environment", "--posture", posture, "--format", "json"],
         capture_output=True, timeout=30,
     )
     report = json.loads(checked.stdout)
     assert checked.returncode == 0 and report["ok"], report
-    assert [item["code"] for item in report["diagnostics"]] == [
-        "render.posture.local-assurance"
-    ], report
+    assert [item["code"] for item in report["diagnostics"]] == expected_warnings, report
     log_path = directory / "serve.jsonl"
     with log_path.open("w") as log, subprocess.Popen(
-        [binary, "serve", "--runtime-config", runtime, "--posture", "development"],
+        [binary, "serve", "--runtime-config", runtime, "--posture", posture],
         stdout=subprocess.DEVNULL, stderr=log,
     ) as server:
         try:
@@ -259,17 +285,29 @@ signing:
 
             path = "/v1/seal/notice"
             status, headers, body = request(port, path, token=sign_token(issuer_key, "render:seal"))
-            assert status == 200, f"seal returned HTTP {status}"
-            assert headers.get_content_type() == "application/pdf"
-            assert headers["Registry-Posture"] == "development"
-            assert headers["X-Registry-Seal-Test-Only"] == "true"
-            assert headers["X-Registry-Seal-Id"] == "ministry"
-            assert headers["X-Registry-Seal-Level"] == ("B-B" if tsa_url is None else "B-T")
-            assert ("X-Registry-Timestamped-At" in headers) == (tsa_url is not None)
+            if expect_timestamp_failure:
+                assert status == 502 and headers.get_content_type() == "application/problem+json"
+                assert json.loads(body)["code"] == "render.timestamp-failed"
+            else:
+                assert status == 200, f"seal returned HTTP {status}"
+                assert headers.get_content_type() == "application/pdf"
+                assert headers["X-Registry-Seal-Id"] == "ministry"
+                assert headers["X-Registry-Seal-Level"] == ("B-B" if tsa_url is None else "B-T")
+                assert ("X-Registry-Timestamped-At" in headers) == (tsa_url is not None)
+                if posture == "development":
+                    assert headers["Registry-Posture"] == "development"
+                    assert headers["X-Registry-Seal-Test-Only"] == "true"
+                else:
+                    assert "Registry-Posture" not in headers
+                    assert "X-Registry-Seal-Test-Only" not in headers
             refused, _, problem = request(port, path, token=sign_token(issuer_key, "render:render"))
             assert refused == 403, f"wrong scope returned HTTP {refused}"
             refusal = json.loads(problem)
-            assert refusal["code"] == "render.forbidden" and refusal["failedCheck"] == "scope"
+            assert refusal["code"] == "render.forbidden"
+            if posture == "development":
+                assert refusal["failedCheck"] == "scope"
+            else:
+                assert "failedCheck" not in refusal
         finally:
             if server.poll() is None:
                 server.terminate()
@@ -281,12 +319,18 @@ signing:
                     raise
     assert server.returncode == 0, f"Render shutdown exited {server.returncode}"
     warnings = [
-        event["fields"].get("error_code")
+        event["fields"].get("error_code") or event["fields"].get("problem")
         for event in map(json.loads, log_path.read_text().splitlines())
         if event["level"] in ("WARN", "ERROR")
     ]
-    assert warnings == ["render.posture.local-assurance"], warnings
+    if expect_timestamp_failure:
+        expected_warnings.append("timestamp-failed")
+    assert warnings == expected_warnings, warnings
     entries = [json.loads(line) for line in audit.read_text().splitlines()]
+    if expect_timestamp_failure:
+        assert not any(entry["record"].get("outcome") == "sealed" for entry in entries)
+        assert any(entry["record"].get("problem") == "timestamp-failed" for entry in entries)
+        return headers, body, None
     sealed, = (entry for entry in entries if entry["record"].get("outcome") == "sealed")
     matching = [entry["phase"] for entry in entries
                 if entry["correlation"] == sealed["correlation"]]
