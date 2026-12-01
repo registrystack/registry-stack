@@ -800,10 +800,12 @@ fn run_with(
             return output.refusal(&report);
         }
     };
+    // The notice is the only report of an explicit setting for this run, so
+    // a notice that cannot reach stderr is an operational failure.
     for notice in &input.explicit_settings {
-        // A notice that cannot reach stderr leaves nothing else to tell; the
-        // run continues and the report still carries its outcome.
-        let _ = writeln!(output.stderr, "{notice}");
+        if writeln!(output.stderr, "{notice}").is_err() {
+            return output.write_failed(false);
+        }
     }
     report.product = Some(input.product.product.to_owned());
     let dotted_section = section.replace('/', ".");
@@ -1418,6 +1420,40 @@ mod tests {
             assert!(run.stderr.contains(notice), "{arguments:?}: {}", run.stderr);
             assert!(!run.stdout.contains(notice), "{arguments:?}");
         }
+    }
+
+    #[test]
+    fn an_explicit_setting_notice_that_cannot_be_written_is_an_operational_failure() {
+        struct Closed;
+        impl Write for Closed {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut input = split_input();
+        input.explicit_settings = vec!["Explicit production setting".to_owned()];
+        let args = parse(&["--print-sql", "--runtime-config", "runtime.yaml"]).expect("arguments");
+        let mut stdout = Vec::new();
+        let exit = run_with(
+            "casectl",
+            "database",
+            "1.2.3-test",
+            &args,
+            OutputFormat::Human,
+            registry_cli_report::declared_from(None, None).unwrap(),
+            |_| Ok(input),
+            &must_not_run,
+            &mut stdout,
+            &mut Closed,
+        );
+        assert_eq!(exit, 3);
+        assert!(
+            stdout.is_empty(),
+            "the script must not follow a lost notice"
+        );
     }
 
     #[test]
