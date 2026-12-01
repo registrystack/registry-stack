@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Pure functions under one pinned, bounded interpreter profile.
+//! Pure Transforms under one pinned, bounded interpreter profile.
 
 use crate::definition::{compile_schema, FunctionDefinition};
 use chrono::{DateTime, Datelike, SecondsFormat, TimeDelta, Utc};
@@ -55,7 +55,7 @@ const PROFILE: RhaiProfile = RhaiProfile {
 };
 
 #[derive(Clone)]
-pub(crate) struct Functions {
+pub(crate) struct Transforms {
     entries: BTreeMap<String, CompiledFunction>,
 }
 
@@ -83,7 +83,7 @@ fn profile(function: &FunctionDefinition) -> RhaiProfile {
     }
 }
 
-impl Functions {
+impl Transforms {
     pub(crate) fn compile(
         sources: &BTreeMap<String, String>,
         definitions: &BTreeMap<String, FunctionDefinition>,
@@ -96,7 +96,7 @@ impl Functions {
             let result = (|| {
                 let source = sources
                     .get(&function.source)
-                    .ok_or_else(|| failure("function.definition"))?;
+                    .ok_or_else(|| failure("transform.definition"))?;
                 let limits = &function.limits;
                 let ceiling = crate::definition::FunctionLimits::default();
                 if function.runtime != "rhai"
@@ -119,20 +119,20 @@ impl Functions {
                     || limits.source_bytes > ceiling.source_bytes
                     || function.inputs.len() > 16
                 {
-                    return Err(failure("function.limits")
-                        .at("workflow.yaml", format!("/functions/{name}/limits")));
+                    return Err(failure("transform.limits")
+                        .at("workflow.yaml", format!("/transforms/{name}/limits")));
                 }
                 let ast = platform::compile_entrypoint(&profile(function), source, &function.entrypoint, &[1])
                     .map_err(|error| match error {
-                        platform::RhaiCompileError::SourceBound => failure("function.source-limit").at(&function.source, "/"),
-                        platform::RhaiCompileError::Parse(position) if refused_only_for_curry(source) => CoordinatorError::new("function.definition", "function source uses `curry`, which Coordinator Functions do not offer")
+                        platform::RhaiCompileError::SourceBound => failure("transform.source-limit").at(&function.source, "/"),
+                        platform::RhaiCompileError::Parse(position) if refused_only_for_curry(source) => CoordinatorError::new("transform.definition", "Transform source uses `curry`, which Coordinator Transforms do not offer")
                             .at(&function.source, format!("line {} column {}", position.line().unwrap_or(0), position.position().unwrap_or(0)))
                             .suggest("Pass the value as an argument where the function is called, for example add(1, x) instead of Fn(\"add\").curry(1).call(x)."),
-                        platform::RhaiCompileError::Parse(position) => CoordinatorError::new("function.definition", syntax_refusal(source))
+                        platform::RhaiCompileError::Parse(position) => CoordinatorError::new("transform.definition", syntax_refusal(source))
                             .at(&function.source, format!("line {} column {}", position.line().unwrap_or(0), position.position().unwrap_or(0)))
-                            .suggest("Correct the named Function source syntax and rerun check."),
-                        platform::RhaiCompileError::Entrypoint => CoordinatorError::new("function.definition", "the Function entrypoint must name one public Rhai function taking one named-input object")
-                            .at("workflow.yaml", format!("/functions/{name}/entrypoint"))
+                            .suggest("Correct the named Transform source syntax and rerun check."),
+                        platform::RhaiCompileError::Entrypoint => CoordinatorError::new("transform.definition", "the Transform entrypoint must name one public Rhai function taking one named-input object")
+                            .at("workflow.yaml", format!("/transforms/{name}/entrypoint"))
                             .suggest("Declare one public function with exactly one parameter for its named input object."),
                     })?;
                 let mut names = std::collections::BTreeSet::new();
@@ -141,7 +141,7 @@ impl Functions {
                     .any(|function| !names.insert(function.name.to_owned()))
                     || names.len() > 128
                 {
-                    return Err(failure("function.definition").at(&function.source, "/"));
+                    return Err(failure("transform.definition").at(&function.source, "/"));
                 }
                 let properties = function
                     .inputs
@@ -160,8 +160,8 @@ impl Functions {
                 let output = std::sync::Arc::new(compile_schema(&function.output)?);
                 let revision = revision(function, source)?;
                 if function.revision != revision {
-                    return Err(failure("function.revision")
-                        .at("workflow.yaml", format!("/functions/{name}")));
+                    return Err(failure("transform.revision")
+                        .at("workflow.yaml", format!("/transforms/{name}")));
                 }
                 Ok(CompiledFunction {
                     definition: function.clone(),
@@ -172,7 +172,7 @@ impl Functions {
             })();
             match result {
                 Ok(compiled) => {
-                    // Functions share one source, so each walk finds the same
+                    // Transforms share one source, so each walk finds the same
                     // calls; a call is reported once, at its position.
                     let unknown = unknown_calls(&compiled);
                     if unknown.is_empty() {
@@ -203,46 +203,46 @@ impl Functions {
         let function = self
             .entries
             .get(name)
-            .ok_or_else(|| failure("function.definition"))?;
+            .ok_or_else(|| failure("transform.definition"))?;
         check_value(inputs)?;
         if !function.input.is_valid(inputs) {
             return Err(contract_failure(
                 name,
-                "function.input",
+                "transform.input",
                 &function.input,
                 inputs,
                 synthetic,
             ));
         }
         let arguments =
-            vec![rhai::serde::to_dynamic(inputs).map_err(|_| failure("function.input"))?];
+            vec![rhai::serde::to_dynamic(inputs).map_err(|_| failure("transform.input"))?];
         let engine =
             platform::build_engine(&profile(&function.definition), None, register_pure_packages);
         let value = platform::call_with_fresh_scope(&engine, &function.ast, &function.definition.entrypoint, arguments)
             .map_err(|error| {
                 let refusal = failure(match platform::classify_failure(&error) {
-                    platform::RhaiFailureCategory::ResourceExhausted => "function.resource-limit",
-                    platform::RhaiFailureCategory::Other => "function.execution",
+                    platform::RhaiFailureCategory::ResourceExhausted => "transform.resource-limit",
+                    platform::RhaiFailureCategory::Other => "transform.execution",
                 });
-                if synthetic { CoordinatorError { message: format!("function {name} failed: {}", located(&function.definition.entrypoint, &error)), ..refusal }
-                    .suggest(format!("Correct Function {name} in {} at the named position, or correct its synthetic inputs.", function.definition.source)) }
+                if synthetic { CoordinatorError { message: format!("Transform {name} failed: {}", located(&function.definition.entrypoint, &error)), ..refusal }
+                    .suggest(format!("Correct Transform {name} in {} at the named position, or correct its synthetic inputs.", function.definition.source)) }
                 else { refusal }
             })?;
         if holds_non_finite(&value, 0) {
-            let refusal = failure("function.execution");
+            let refusal = failure("transform.execution");
             return Err(if synthetic {
-                CoordinatorError { message: format!("function {name} returned NaN or an infinite number, which has no JSON form"), ..refusal }
-                    .suggest(format!("Correct Function {name} so it never divides by zero or takes the square root of a negative number; test with is_finite first."))
+                CoordinatorError { message: format!("Transform {name} returned NaN or an infinite number, which has no JSON form"), ..refusal }
+                    .suggest(format!("Correct Transform {name} so it never divides by zero or takes the square root of a negative number; test with is_finite first."))
             } else {
                 refusal
             });
         }
-        let value = rhai::serde::from_dynamic(&value).map_err(|_| failure("function.output"))?;
+        let value = rhai::serde::from_dynamic(&value).map_err(|_| failure("transform.output"))?;
         check_value(&value)?;
         if !function.output.is_valid(&value) {
             return Err(contract_failure(
                 name,
-                "function.output",
+                "transform.output",
                 &function.output,
                 &value,
                 synthetic,
@@ -263,21 +263,21 @@ fn contract_failure(
     if !synthetic {
         return refusal;
     }
-    let role = if code == "function.input" {
+    let role = if code == "transform.input" {
         "named inputs"
     } else {
         "output"
     };
     let rule = crate::definition::schema_refusal(schema, value).unwrap_or_default();
-    CoordinatorError {message:format!("function {name} returned a value of class {}; its declared {role} schema refuses it{rule}",crate::definition::class(value)),..refusal}
-        .suggest(format!("Correct Function {name} or its synthetic input mappings to satisfy the named signature rule."))
+    CoordinatorError {message:format!("Transform {name} returned a value of class {}; its declared {role} schema refuses it{rule}",crate::definition::class(value)),..refusal}
+        .suggest(format!("Correct Transform {name} or its synthetic input mappings to satisfy the named signature rule."))
 }
 
 pub(crate) fn revision(function: &FunctionDefinition, source: &str) -> Result<String> {
     let semantic = serde_json::json!({"runtime":function.runtime,"profile":function.profile,"capabilities":function.capabilities,"abi":function.abi,"entrypoint":function.entrypoint,
         "inputs":function.inputs.iter().map(|(name,schema)| (name,crate::definition::semantic_schema(schema))).collect::<BTreeMap<_,_>>(),"output":crate::definition::semantic_schema(&function.output),"limits":function.limits,"valueLimits":value_limits(),"sourceDigest":registry_platform_config::sha256_uri(source.as_bytes())});
     let bytes = registry_platform_canonical_json::canonicalize_json(&semantic)
-        .map_err(|_| failure("function.definition"))?;
+        .map_err(|_| failure("transform.definition"))?;
     Ok(registry_platform_config::sha256_uri(&bytes))
 }
 
@@ -349,7 +349,7 @@ fn syntax_refusal(source: &str) -> String {
         .err()
         .map(|error| format!(": {}", error.err_type()))
         .unwrap_or_default();
-    format!("function source has invalid or disabled syntax{reason}")
+    format!("Transform source has invalid or disabled syntax{reason}")
 }
 
 /// Bound structured values before conversion and after execution as well as
@@ -376,23 +376,23 @@ pub(crate) fn check_value(value: &Value) -> Result<()> {
         }
     }
     if !walk(value, 0, &mut 0) {
-        return Err(failure("function.value-limit"));
+        return Err(failure("transform.value-limit"));
     }
     let bytes = registry_platform_canonical_json::canonicalize_json(value)
-        .map_err(|_| failure("function.json"))?;
+        .map_err(|_| failure("transform.json"))?;
     if bytes.len() > MAXIMUM_VALUE_BYTES {
-        return Err(failure("function.value-limit"));
+        return Err(failure("transform.value-limit"));
     }
     Ok(())
 }
 
 fn failure(code: &'static str) -> CoordinatorError {
     CoordinatorError::new(code, match code {
-        "function.resource-limit" => "the function exceeded its operation, call-depth or value-size budget",
-        "function.value-limit" => "the structured value exceeded its size or depth budget",
-        "function.execution" => "the function could not evaluate its supplied values",
-        "function.source-limit" => "functions.rhai exceeds the 65536-byte source budget",
-        _ => "the pure function boundary refused the definition or value",
+        "transform.resource-limit" => "the Transform exceeded its operation, call-depth or value-size budget",
+        "transform.value-limit" => "the structured value exceeded its size or depth budget",
+        "transform.execution" => "the Transform could not evaluate its supplied values",
+        "transform.source-limit" => "functions.rhai exceeds the 65536-byte source budget",
+        _ => "the pure Transform boundary refused the definition or value",
     }).suggest("Inspect the named mapping and reduce bounded work or correct its declared arguments; values are omitted.")
 }
 
@@ -424,7 +424,7 @@ fn register_pure_packages(engine: &mut Engine) {
 /// every host: IEEE 754 arithmetic (`sqrt` is correctly rounded), rounding,
 /// parsing and conversion. The package's libm functions (`sin`, `exp`, `ln`,
 /// `hypot` and the like) are left out because their last digits depend on the
-/// host's math library, and Function results are recomputed when waits replay.
+/// host's math library, and Transform results are recomputed when waits replay.
 fn register_deterministic_math(engine: &mut Engine) {
     engine
         .register_fn("PI", || std::f64::consts::PI)
@@ -643,7 +643,7 @@ const INTERPRETER_CALLS: [&str; 6] = [
     "type_of",
 ];
 
-/// The names a Function may call: every callable the pure profile registers,
+/// The names a Transform may call: every callable the pure profile registers,
 /// listed once from a real engine so the list cannot drift from what runs.
 /// Operators, property accessors and the symbols the profile disables are not
 /// calls an author writes by name.
@@ -668,7 +668,7 @@ pub(crate) fn helpers() -> &'static BTreeSet<String> {
 }
 
 /// Array methods that take a function by value or by name. A string literal
-/// given to one of them names a Function to call. `index_of` and `contains`
+/// given to one of them names a Transform to call. `index_of` and `contains`
 /// are left out: they search for the string.
 const CALLBACK_METHODS: [&str; 16] = [
     "for_each",
@@ -694,7 +694,7 @@ const NAMING_CALLS: [&str; 2] = ["Fn", "is_def_fn"];
 
 /// One finding for each call, in `name`'s source, to a name that is neither a
 /// profile helper nor a function the source defines. Calls are matched by
-/// name alone, so a wrong argument count still fails when the Function runs.
+/// name alone, so a wrong argument count still fails when the Transform runs.
 /// A string literal given to `Fn`, `is_def_fn` or an array method such as
 /// `map` is read as a function name. A method call is skipped when the source
 /// also uses its name as a map key or property, since it may call a function
@@ -761,14 +761,14 @@ fn unknown_calls(function: &CompiledFunction) -> Vec<CoordinatorError> {
                 _ => "/".to_owned(),
             };
             CoordinatorError::new(
-                "function.unknown-call",
+                "transform.unknown-call",
                 format!(
                     "`{callee}` is not available: it is neither a helper of {PURE_PROFILE} nor a function defined in {}",
                     function.definition.source
                 ),
             )
             .at(&function.definition.source, location)
-            .suggest("Call a listed helper, such as trim, split and starts_with for strings or parse_int and abs for numbers, or define the function in the same source; `coordinatorctl explain functions` lists every helper.")
+            .suggest("Call a listed helper, such as trim, split and starts_with for strings or parse_int and abs for numbers, or define the function in the same source; `coordinatorctl explain transforms` lists every helper.")
         })
         .collect()
 }
@@ -831,8 +831,8 @@ const HELPER_NOTES: [&str; 2] = [
     "A top-level const is not visible inside a function: read it as global::NAME, or pass it as an input.",
 ];
 
-/// What `coordinatorctl explain functions` reports: the profile, its
-/// interpreter ABI and limits, and every helper a Function may call.
+/// What `coordinatorctl explain transforms` reports: the profile, its
+/// interpreter ABI and limits, and every helper a Transform may call.
 pub(crate) fn explain() -> Value {
     json!({
         "profile": PURE_PROFILE,
@@ -874,7 +874,7 @@ fn instant_refused() -> Box<EvalAltResult> {
 }
 
 /// Structured JSON custody limits, shared by every host Operation boundary.
-/// These are distinct from a pure Function's narrowed interpreter limits.
+/// These are distinct from a pure Transform's narrowed interpreter limits.
 pub(crate) fn value_limits() -> Value {
     serde_json::json!({
         "maximumBytes": MAXIMUM_VALUE_BYTES,

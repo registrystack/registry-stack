@@ -325,7 +325,7 @@ fn a_review_cancel_built_by_a_function_is_refused() {
             ),
             (
                 "      input:\n        type: fields\n        fields:\n          request: {type: step, step: submit-review}\n          reason: {type: literal, value: \"No decision within fourteen days.\"}\n",
-                "      input: {type: function, function: withdrawal, inputs: {request: {type: step, step: submit-review}}}\n",
+                "      input: {type: transform, transform: withdrawal, inputs: {request: {type: step, step: submit-review}}}\n",
             ),
         ],
     );

@@ -50,7 +50,7 @@ types:
         properties:
           state: {type: string, const: uncertain}
 
-functions:
+transforms:
   bill-request:
     runtime: rhai
     source: functions.rhai
@@ -84,8 +84,8 @@ workflow:
       type: call
       operation: create-bill
       input:
-        type: function
-        function: bill-request
+        type: transform
+        transform: bill-request
         inputs:
           request: {type: input}
       next: billed

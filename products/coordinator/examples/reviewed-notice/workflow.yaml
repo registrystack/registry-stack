@@ -23,7 +23,7 @@ types:
       applicationDigest:
         type: string
         pattern: ^sha256:[0-9a-f]{64}$
-functions:
+transforms:
   review-subject-route:
     runtime: rhai
     source: functions.rhai
@@ -114,8 +114,8 @@ workflow:
     verify-review-subject:
       type: choose
       choose:
-        type: function
-        function: review-subject-route
+        type: transform
+        transform: review-subject-route
         inputs:
           input:
             type: input
@@ -129,8 +129,8 @@ workflow:
       type: call
       operation: review-submit-review-request
       input:
-        type: function
-        function: review-request
+        type: transform
+        transform: review-request
         inputs:
           input:
             type: input
@@ -176,8 +176,8 @@ workflow:
     verify-notice:
       type: choose
       choose:
-        type: function
-        function: notice-route
+        type: transform
+        transform: notice-route
         inputs:
           input:
             type: input
@@ -192,8 +192,8 @@ workflow:
       type: call
       operation: notices-submit-message
       input:
-        type: function
-        function: notice-request
+        type: transform
+        transform: notice-request
         inputs:
           input:
             type: input

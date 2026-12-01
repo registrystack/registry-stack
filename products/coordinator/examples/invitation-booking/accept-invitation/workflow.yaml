@@ -22,7 +22,7 @@ contracts:
   invitations:
     type: breg
     source: generated/invitations.contract.json
-functions:
+transforms:
   invitation-route:
     runtime: rhai
     source: functions.rhai
@@ -131,8 +131,8 @@ workflow:
     current-state:
       type: choose
       choose:
-        type: function
-        function: invitation-route
+        type: transform
+        transform: invitation-route
         inputs:
           invitation: {type: step, step: read-invitation}
       cases:
@@ -147,8 +147,8 @@ workflow:
       type: call
       operation: invitations-claim
       input:
-        type: function
-        function: claim-request
+        type: transform
+        transform: claim-request
         inputs:
           input: {type: input}
       next: read-claimed-invitation
@@ -170,16 +170,16 @@ workflow:
       type: call
       operation: catalogue-read-availability
       input:
-        type: function
-        function: availability-request
+        type: transform
+        transform: availability-request
         inputs:
           invitation: {type: step, step: read-claimed-invitation}
       next: capacity
     capacity:
       type: choose
       choose:
-        type: function
-        function: capacity-route
+        type: transform
+        transform: capacity-route
         inputs:
           availability: {type: step, step: availability}
       cases:
@@ -189,8 +189,8 @@ workflow:
       type: call
       operation: invitations-record-no-capacity
       input:
-        type: function
-        function: record-no-capacity-request
+        type: transform
+        transform: record-no-capacity-request
         inputs:
           invitation: {type: step, step: read-claimed-invitation}
       next: no-capacity
@@ -198,8 +198,8 @@ workflow:
       type: call
       operation: book-appointment
       input:
-        type: function
-        function: booking-request
+        type: transform
+        transform: booking-request
         inputs:
           input: {type: input}
           invitation: {type: step, step: read-claimed-invitation}
@@ -210,8 +210,8 @@ workflow:
       type: call
       operation: invitations-record-booking-result
       input:
-        type: function
-        function: record-result-request
+        type: transform
+        transform: record-result-request
         inputs:
           invitation: {type: step, step: read-claimed-invitation}
           appointment: {type: step, step: book}
@@ -220,8 +220,8 @@ workflow:
       type: call
       operation: notices-submit-message
       input:
-        type: function
-        function: notice-request
+        type: transform
+        transform: notice-request
         inputs:
           invitation: {type: step, step: read-claimed-invitation}
           appointment: {type: step, step: book}

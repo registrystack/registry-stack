@@ -201,7 +201,7 @@ fn init_check_and_explain_work_without_database_or_signing_keys() {
     ]);
     assert!(explained.status.success());
     let result: Value = serde_json::from_slice(&explained.stdout).unwrap();
-    assert!(result["functions"]
+    assert!(result["transforms"]
         .as_object()
         .unwrap()
         .values()

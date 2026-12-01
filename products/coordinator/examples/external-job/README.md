@@ -11,11 +11,11 @@ coordinatorctl test --project products/coordinator/examples/external-job
 ```
 
 The `read-job` Operation alias uses `external.get/v1`, specializes its response schema, and exposes
-a named `terminal` completion. Its `bounded-poll` declaration names pure Function `job-observation`
+a named `terminal` completion. Its `bounded-poll` declaration names pure Transform `job-observation`
 and a 30-second interval. The workflow reads once, then waits on
 `completion: {step: read, name: terminal}` for up to 600 seconds within a 900-second run deadline.
 
-The request Function takes one named-input object and selects only the configured `jobs/status`
+The request Transform takes one named-input object and selects only the configured `jobs/status`
 path and `id` query parameter. The interpreter receives the saved original `command` and latest
 validated `response`. It checks the job ID, returns `pending` for queued/running, `complete` with
 a typed job result for succeeded, or a declared `external-job-failed` refusal for failed.

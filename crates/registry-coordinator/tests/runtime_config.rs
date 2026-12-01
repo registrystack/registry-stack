@@ -806,7 +806,7 @@ fn init_writes_eight_entries_for_an_offline_checkable_project_and_never_overwrit
     let explanation = definition.explain().unwrap();
     assert_eq!(explanation["workflowRevision"], definition.digest);
     assert!(explanation["operations"].is_object());
-    assert!(explanation["functions"].is_object());
+    assert!(explanation["transforms"].is_object());
     assert_eq!(explanation["steps"].as_array().unwrap().len(), 6);
     assert_eq!(explanation["limits"]["operations"], 100000);
     fs::write(path.join("functions.rhai"), CANARY).unwrap();
@@ -926,7 +926,7 @@ fn appointment_workflow_refuses_ordinary_authority_before_admission_or_activatio
     )
     .unwrap();
     read_only["workflow"]["start"] = json!("metadata");
-    read_only.as_object_mut().unwrap().remove("functions");
+    read_only.as_object_mut().unwrap().remove("transforms");
     read_only["operations"]
         .as_object_mut()
         .unwrap()

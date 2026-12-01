@@ -111,7 +111,7 @@ Product names are always in English, including on future translated pages.
   <dd>An `evidence.yaml` file and the scripts it names, kept in version control, declaring <a href="#assertion-definition">assertion definitions</a>, sources, <a href="#lookup">lookups</a>, and Functions. `evidencectl` checks, tests, and packages it with a target into a <a href="#deployment-candidate">deployment candidate</a>.</dd>
 
   <dt id="function">Function</dt>
-  <dd>A project-local typed implementation asset. In BReg, an Action's <a href="#planner">Plan</a> uses one to compute effects within the Action's declared write ceiling; it cannot grant authority or invent a review decision. In an <a href="#evidence-project">Evidence project</a>, a <a href="#rhai">Rhai</a> script with the `assertion-derive/v1` interface that turns a <a href="#source">source</a> route's validated facts into declared outputs, under fixed operation and size limits. Provider response normalisation belongs to the reviewed Adapter pack. In a Registry Coordinator <a href="#workflow">workflow</a>, a Rhai script that routes a `choose` step or computes a value a call's input maps with `type: function`, with no clock, file, network, database, or credentials.</dd>
+  <dd>A project-local typed implementation asset. In BReg, an Action's <a href="#planner">Plan</a> uses one to compute effects within the Action's declared write ceiling; it cannot grant authority or invent a review decision. In an <a href="#evidence-project">Evidence project</a>, a <a href="#rhai">Rhai</a> script with the `assertion-derive/v1` interface that turns a <a href="#source">source</a> route's validated facts into declared outputs, under fixed operation and size limits. Provider response normalisation belongs to the reviewed Adapter pack.</dd>
 
   <dt id="grant-ceiling">grant ceiling</dt>
   <dd>The widest authority a Registry Evidence <a href="#assertion-definition">assertion definition</a> lets any grant give for it: the authorities, actor kinds, value origins, and audiences a grant may name. A <a href="#target">target</a> authority's grant may only narrow it; Registry Evidence refuses to activate one that widens it.</dd>
@@ -295,6 +295,9 @@ Product names are always in English, including on future translated pages.
 
   <dt id="team">team</dt>
   <dd>A named Casework group that serves <a href="#queue">queues</a> and declares the profiles its members and supervisors must hold; its membership lives in the <a href="#directory">directory</a>.</dd>
+
+  <dt id="transform">Transform</dt>
+  <dd>A bounded <a href="#rhai">Rhai</a> computation in a Registry Coordinator <a href="#workflow">workflow</a>. A `type: transform` mapping calls it with named, typed inputs. It can select a branch or compute an operation value using only the supplied data.</dd>
 
   <dt id="trust-domain">trust domain</dt>
   <dd>The institutional boundary whose operators, runtime identities, policy, keys, and approval govern one deployment. A Registry Evidence process serves one trust domain, named by the URI in `service.trustDomain`, with one signer and one audit boundary.</dd>

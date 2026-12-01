@@ -204,7 +204,7 @@ pub(crate) fn check_key_references(
 }
 
 /// Resolved governed trigger. The package revision covers every member, the
-/// event schema and all referenced Function implementation bytes.
+/// event schema and all referenced Transform implementation bytes.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EventTrigger {
@@ -217,7 +217,7 @@ pub struct EventTrigger {
 
 impl EventTrigger {
     /// Evaluate only after durable duplicate lookup. Exact replay must not be
-    /// reinterpreted by an edited active mapping or Function.
+    /// reinterpreted by an edited active mapping or Transform.
     pub(crate) fn map(&self, definition: &Definition, event: &Value) -> Result<Value> {
         crate::functions::check_value(event)?;
         let schema = crate::definition::compile_schema(&self.event)?;
@@ -463,7 +463,7 @@ pub fn verify_delivery(
     let event_source = envelope.source.as_str();
     let value = serde_json::to_value(&envelope).map_err(|_| invalid_event())?;
     crate::functions::check_value(&value).map_err(|error| {
-        if error.code == "function.value-limit" {
+        if error.code == "transform.value-limit" {
             event_too_large()
         } else {
             invalid_event()

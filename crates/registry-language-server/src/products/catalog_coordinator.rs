@@ -6,7 +6,7 @@ use super::spec::{DocumentRules, FileRule, NameRule as N};
 const DECLARATIONS: &[N] = &[
     N::global("project/id", "Coordinator workflow"),
     N::global("types/$key", "Coordinator type"),
-    N::global("functions/$key", "Coordinator Function"),
+    N::global("transforms/$key", "Coordinator Transform"),
     N::global("contracts/$key", "Coordinator contract import"),
     N::global("operations/$key", "Coordinator Operation"),
     N::global("workflow/steps/$key", "Coordinator Step"),
@@ -31,13 +31,13 @@ const REFERENCES: &[N] = &[
     ),
     N::global(
         "operations/*/completions/*/interpret",
-        "Coordinator Function",
+        "Coordinator Transform",
     ),
-    N::global("operations/*/interpret", "Coordinator Function"),
+    N::global("operations/*/interpret", "Coordinator Transform"),
     // Mapping inputs and fields hold References, so literal JSON payloads are never walked.
     N {
-        only_when: Some(("type", "function")),
-        ..N::global("workflow/steps/*/input/function", "Coordinator Function")
+        only_when: Some(("type", "transform")),
+        ..N::global("workflow/steps/*/input/transform", "Coordinator Transform")
     },
     N {
         only_when: Some(("type", "step")),
@@ -52,8 +52,8 @@ const REFERENCES: &[N] = &[
         ..N::global("workflow/steps/*/input/fields/*/step", "Coordinator Step")
     },
     N {
-        only_when: Some(("type", "function")),
-        ..N::global("workflow/steps/*/choose/function", "Coordinator Function")
+        only_when: Some(("type", "transform")),
+        ..N::global("workflow/steps/*/choose/transform", "Coordinator Transform")
     },
     N {
         only_when: Some(("type", "step")),
@@ -68,10 +68,10 @@ const REFERENCES: &[N] = &[
         ..N::global("workflow/steps/*/choose/fields/*/step", "Coordinator Step")
     },
     N {
-        only_when: Some(("type", "function")),
+        only_when: Some(("type", "transform")),
         ..N::global(
-            "workflow/steps/*/waitUntil/function",
-            "Coordinator Function",
+            "workflow/steps/*/waitUntil/transform",
+            "Coordinator Transform",
         )
     },
     N {
@@ -93,8 +93,8 @@ const REFERENCES: &[N] = &[
         )
     },
     N {
-        only_when: Some(("type", "function")),
-        ..N::global("workflow/steps/*/output/function", "Coordinator Function")
+        only_when: Some(("type", "transform")),
+        ..N::global("workflow/steps/*/output/transform", "Coordinator Transform")
     },
     N {
         only_when: Some(("type", "step")),
@@ -109,10 +109,10 @@ const REFERENCES: &[N] = &[
         ..N::global("workflow/steps/*/output/fields/*/step", "Coordinator Step")
     },
     N {
-        only_when: Some(("type", "function")),
+        only_when: Some(("type", "transform")),
         ..N::global(
-            "workflow/eventTriggers/*/input/function",
-            "Coordinator Function",
+            "workflow/eventTriggers/*/input/transform",
+            "Coordinator Transform",
         )
     },
     N {
@@ -142,35 +142,38 @@ const REFERENCES: &[N] = &[
         "types/*/completionOutput/operation",
         "Coordinator Operation",
     ),
-    N::global("functions/*/inputs/*/typeRef", "Coordinator type"),
+    N::global("transforms/*/inputs/*/typeRef", "Coordinator type"),
     N::global(
-        "functions/*/inputs/*/operationInput",
+        "transforms/*/inputs/*/operationInput",
         "Coordinator Operation",
     ),
     N::global(
-        "functions/*/inputs/*/operationOutput",
+        "transforms/*/inputs/*/operationOutput",
         "Coordinator Operation",
     ),
     N::global(
-        "functions/*/inputs/*/operationRefusal",
+        "transforms/*/inputs/*/operationRefusal",
         "Coordinator Operation",
     ),
     N::global(
-        "functions/*/inputs/*/completionOutput/operation",
+        "transforms/*/inputs/*/completionOutput/operation",
         "Coordinator Operation",
     ),
-    N::global("functions/*/output/typeRef", "Coordinator type"),
-    N::global("functions/*/output/operationInput", "Coordinator Operation"),
+    N::global("transforms/*/output/typeRef", "Coordinator type"),
     N::global(
-        "functions/*/output/operationOutput",
-        "Coordinator Operation",
-    ),
-    N::global(
-        "functions/*/output/operationRefusal",
+        "transforms/*/output/operationInput",
         "Coordinator Operation",
     ),
     N::global(
-        "functions/*/output/completionOutput/operation",
+        "transforms/*/output/operationOutput",
+        "Coordinator Operation",
+    ),
+    N::global(
+        "transforms/*/output/operationRefusal",
+        "Coordinator Operation",
+    ),
+    N::global(
+        "transforms/*/output/completionOutput/operation",
         "Coordinator Operation",
     ),
     N::global("operations/*/responseSchema/typeRef", "Coordinator type"),
@@ -252,7 +255,7 @@ pub(super) const DOCUMENTS: &[DocumentRules] = &[
         references: REFERENCES,
         // Assets remain navigation targets; no Rhai or generated contract bytes are indexed.
         files: &[
-            FileRule::root("functions/*/source", false),
+            FileRule::root("transforms/*/source", false),
             FileRule::root("contracts/*/source", false),
         ],
     },

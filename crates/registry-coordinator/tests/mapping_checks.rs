@@ -289,7 +289,7 @@ fn a_mapping_that_fits_every_schema_loads() {
 #[test]
 fn open_members_accept_any_path_beneath_them() {
     let mut project = project();
-    project["workflow"]["steps"]["done"]["output"] = json!({"type": "function", "function": "combine", "inputs": {"arg0": {"type": "input", "path": "/labels/lname"}, "arg1": {"type": "input", "path": "/labels/other"}, "arg2": {"type": "input", "path": "/tree/child/child/child/name"}, "arg3": {"type": "input", "path": "/slots/3"}, "arg4": {"type": "input", "path": "/extra/any/depth"}, "arg5": {"type": "step", "step": "read", "path": "/data/domainData/any/0/depth"}, "arg6": {"type": "step", "step": "read", "path": "/data/extension"}, "arg7": {"type": "step", "step": "read", "path": "/links/self"}, "arg8": {"type": "step", "step": "lookup", "path": "/body/0/a~1b"}}});
+    project["workflow"]["steps"]["done"]["output"] = json!({"type": "transform", "transform": "combine", "inputs": {"arg0": {"type": "input", "path": "/labels/lname"}, "arg1": {"type": "input", "path": "/labels/other"}, "arg2": {"type": "input", "path": "/tree/child/child/child/name"}, "arg3": {"type": "input", "path": "/slots/3"}, "arg4": {"type": "input", "path": "/extra/any/depth"}, "arg5": {"type": "step", "step": "read", "path": "/data/domainData/any/0/depth"}, "arg6": {"type": "step", "step": "read", "path": "/data/extension"}, "arg7": {"type": "step", "step": "read", "path": "/links/self"}, "arg8": {"type": "step", "step": "lookup", "path": "/body/0/a~1b"}}});
     load(&project, "fn combine(__named) { let a = __named.arg0; let b = __named.arg1; let c = __named.arg2; let d = __named.arg3; let e = __named.arg4; let f = __named.arg5; let g = __named.arg6; let h = __named.arg7; let i = __named.arg8;  () }").unwrap();
 }
 
@@ -335,7 +335,7 @@ fn a_path_the_operation_output_does_not_declare_is_refused() {
 #[test]
 fn function_arguments_have_their_paths_checked_and_nothing_else() {
     let mut project = project();
-    project["workflow"]["steps"]["done"]["output"] = json!({"type": "function", "function": "combine", "inputs": {"arg0": {"type": "input", "path": "/count"}, "arg1": {"type": "input", "path": "/tree/child/nmae"}}});
+    project["workflow"]["steps"]["done"]["output"] = json!({"type": "transform", "transform": "combine", "inputs": {"arg0": {"type": "input", "path": "/count"}, "arg1": {"type": "input", "path": "/tree/child/nmae"}}});
     assert_finding(
         &refused(&project),
         "coordinator.mapping.path",
@@ -642,9 +642,9 @@ fn an_admitted_snapshot_is_not_held_to_the_static_checks() {
 fn declare_test_functions(project: &Value) -> Value {
     fn mapping(value: &Value, functions: &mut serde_json::Map<String, Value>) {
         if let Some(object) = value.as_object() {
-            if object.get("type") == Some(&json!("function")) {
+            if object.get("type") == Some(&json!("transform")) {
                 if let (Some(name), Some(inputs)) = (
-                    object.get("function").and_then(Value::as_str),
+                    object.get("transform").and_then(Value::as_str),
                     object.get("inputs").and_then(Value::as_object),
                 ) {
                     let signature = inputs
@@ -666,6 +666,6 @@ fn declare_test_functions(project: &Value) -> Value {
     let mut project = project.clone();
     let mut functions = serde_json::Map::new();
     mapping(&project["workflow"]["steps"], &mut functions);
-    project["functions"] = Value::Object(functions);
+    project["transforms"] = Value::Object(functions);
     project
 }

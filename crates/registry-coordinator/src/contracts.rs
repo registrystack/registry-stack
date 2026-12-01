@@ -28,7 +28,7 @@ pub struct OperationContract {
     output_validator: JSONSchema,
     refusal_validator: Option<JSONSchema>,
     /// The complete provider response an `external.command/v1` interpretation
-    /// Function reads, before it becomes an accepted result or a refusal.
+    /// Transform reads, before it becomes an accepted result or a refusal.
     response_validator: Option<JSONSchema>,
 }
 
@@ -172,7 +172,7 @@ impl OperationContract {
         Ok(self)
     }
 
-    /// Checks a provider response before an interpretation Function reads it.
+    /// Checks a provider response before an interpretation Transform reads it.
     /// An operation without a declared response accepts none.
     pub fn check_response(&self, value: &Value) -> Result<(), Violation> {
         match &self.response_validator {
@@ -1255,13 +1255,13 @@ mod derived {
         (input::<GetRequest>(), output::<ExternalResponse>())
     }
 
-    /// The command body is a JSON object a pinned pure Function builds; the
+    /// The command body is a JSON object a pinned pure Transform builds; the
     /// output is the bounded provider response the pinned interpretation
-    /// Function receives, never the step result itself.
+    /// Transform receives, never the step result itself.
     pub(super) fn external_command() -> (Value, Value) {
         let mut response = output::<ExternalResponse>();
         response["description"] = json!(
-            "The bounded provider response. The operation's interpret Function \
+            "The bounded provider response. The operation's interpret Transform \
              receives it with the command and returns the step result, a declared \
              refusal, or an uncertain outcome."
         );

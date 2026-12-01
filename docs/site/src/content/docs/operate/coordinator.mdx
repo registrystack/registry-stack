@@ -150,7 +150,7 @@ Retain the keys needed to read those snapshots and the custody metadata needed f
 
 Pin the package digest for exact bytes; use `workflowRevision` for execution semantics.
 
-- The computed workflow revision hashes the input, graph, outcomes, used Operation and Function revisions, and host execution contracts.
+- The computed workflow revision hashes the input, graph, outcomes, used Operation and Transform revisions, and host execution contracts.
   Presentation labels and descriptions do not change it.
   `check` prints it on its `Definition:` line, and start, status, list, and inspect report it as `workflowRevision`.
   Existing runs keep their admitted revision.
@@ -1067,7 +1067,7 @@ An `external.command/v1` call has no read-only receipt, so `reconcile` reports `
   The run holds at once with the effect unknown, and `retry-same` resends the same command while the deadline is still in the future.
   A 429 the deadline ends still ends the run `expired`.
 - A command ignores a `Retry-After` it cannot use, such as a date, a duplicate field, a malformed value, or a wait over 86,400 seconds, and retries on the ordinary backoff instead.
-- Any other server error, a redirect, a timeout, a lost acknowledgement, or a response the interpretation Function cannot settle holds the run as uncertain.
+- Any other server error, a redirect, a timeout, a lost acknowledgement, or a response the interpretation Transform cannot settle holds the run as uncertain.
 - After an uncertain attempt, including a retried 503, a declared refusal or 429 keeps the run held.
   Check the provider's record and cancel the run if no further step is wanted.
 

@@ -102,7 +102,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "The product returned a package-declared, no-effect business refusal.\nA supported call takes its `onDeclaredRefusal` edge when it has one;\notherwise the run stops as refused. An `external.command/v1` step\ntakes a `response` reply instead, which its interpretation Function\nmay turn into a declared refusal.",
+          "description": "The product returned a package-declared, no-effect business refusal.\nA supported call takes its `onDeclaredRefusal` edge when it has one;\notherwise the run stops as refused. An `external.command/v1` step\ntakes a `response` reply instead, which its interpretation Transform\nmay turn into a declared refusal.",
           "properties": {
             "refusalCode": {
               "$ref": "#/$defs/DeclaredRefusalCode",
@@ -140,7 +140,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "The provider answered an `external.command/v1` call with `value`. The\noperation's pinned interpretation Function turns it into an accepted\nresult, a declared refusal or an uncertain outcome, as it would at run\ntime. The status must be one the worker hands to that Function: a\nredirect, a 429 or a 5xx never reaches it, so a fixture models those\nwith an `uncertain` or `retryable` reply.",
+          "description": "The provider answered an `external.command/v1` call with `value`. The\noperation's pinned interpretation Transform turns it into an accepted\nresult, a declared refusal or an uncertain outcome, as it would at run\ntime. The status must be one the worker hands to that Transform: a\nredirect, a 429 or a 5xx never reaches it, so a fixture models those\nwith an `uncertain` or `retryable` reply.",
           "properties": {
             "type": {
               "const": "response",
@@ -196,7 +196,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "The host repeats the accepted external read and interprets these\nsynthetic typed responses under the completion's named Function.",
+          "description": "The host repeats the accepted external read and interprets these\nsynthetic typed responses under the completion's named Transform.",
           "properties": {
             "responses": {
               "description": "One to 128 bounded response objects in observation order.",
