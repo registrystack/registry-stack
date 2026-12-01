@@ -516,7 +516,7 @@ fn optional_set<'de, D: Deserializer<'de>>(
 }
 
 /// [`set`] for each value of a mapping.
-fn sets_by_name<'de, D: Deserializer<'de>>(
+pub(crate) fn sets_by_name<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<BTreeMap<String, Vec<String>>, D::Error> {
     BTreeMap::<String, UniqueList<String>>::deserialize(deserializer).map(|sets| {
