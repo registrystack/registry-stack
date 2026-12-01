@@ -157,7 +157,7 @@ export function registerServerLiveMatrix(
       token: () => manifest.tokens.coordinatorCaller,
     }))
     const workflow = await client.call('workflowContract', {
-      path: { workflow: manifest.metadata.coordinatorWorkflow },
+      path: { workflowId: manifest.metadata.coordinatorWorkflow },
     })
     assert.equal(workflow.status, 200)
     assert.equal(workflow.developmentPeer, true)
@@ -180,12 +180,12 @@ export function registerServerLiveMatrix(
     })
     assert.equal(replayed.data.runId, started.data.runId)
 
-    const status = await client.call('runStatus', { path: { run: started.data.runId } })
+    const status = await client.call('runStatus', { path: { runId: started.data.runId } })
     assert.equal(status.data.runId, started.data.runId)
 
     const anon = new CoordinatorClient(new Transport({ baseUrl: manifest.products.coordinator, token: () => undefined }))
     await expectUnauthorized(anon.call('workflowContract', {
-      path: { workflow: manifest.metadata.coordinatorWorkflow },
+      path: { workflowId: manifest.metadata.coordinatorWorkflow },
     }))
   })
 

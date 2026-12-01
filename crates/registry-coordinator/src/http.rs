@@ -1281,6 +1281,55 @@ mod problem_tests {
     }
 
     #[test]
+    fn openapi_uses_explicit_path_identifier_names() {
+        let document = openapi();
+        let operations: [(&str, &str, &str, &[&str]); 8] = [
+            (
+                "/v1/workflows/{workflowId}",
+                "get",
+                "workflowContract",
+                &["workflowId"],
+            ),
+            ("/v1/runs/{runId}", "get", "runStatus", &["runId"]),
+            ("/v1/runs/{runId}/inspect", "get", "inspectRun", &["runId"]),
+            ("/v1/runs/{runId}/check", "post", "checkNow", &["runId"]),
+            (
+                "/v1/runs/{runId}/retry-same",
+                "post",
+                "retrySame",
+                &["runId"],
+            ),
+            ("/v1/runs/{runId}/cancel", "post", "cancelRun", &["runId"]),
+            (
+                "/v1/runs/{runId}/reconcile",
+                "post",
+                "reconcileRun",
+                &["runId"],
+            ),
+            (
+                "/v1/events/{workflowId}/{triggerId}",
+                "post",
+                "admitEvent",
+                &["workflowId", "triggerId"],
+            ),
+        ];
+        for (path, method, id, expected_names) in operations {
+            let operation = &document["paths"][path][method];
+            assert_eq!(operation["operationId"], id, "{method} {path}");
+            let parameters = operation["parameters"].as_array().unwrap();
+            let names: Vec<_> = parameters
+                .iter()
+                .filter(|parameter| parameter["in"] == "path")
+                .map(|parameter| {
+                    assert_eq!(parameter["required"], true, "{method} {path}");
+                    parameter["name"].as_str().unwrap()
+                })
+                .collect();
+            assert_eq!(names.as_slice(), expected_names, "{method} {path}");
+        }
+    }
+
+    #[test]
     fn openapi_summarizes_every_operation_once() {
         let document = openapi();
         let mut seen = std::collections::BTreeSet::new();
@@ -1963,7 +2012,7 @@ const BODY_PROBLEMS: [ProblemCode; 3] = [
     ProblemCode::RequestBodyTooLarge,
     ProblemCode::RequestUnsupportedMediaType,
 ];
-/// Every problem resolving the `{run}` path segment can answer.
+/// Every problem resolving the `{runId}` path segment can answer.
 const RUN_PROBLEMS: [ProblemCode; 2] = [ProblemCode::RequestInvalid, ProblemCode::RunNotVisible];
 /// Every problem a review completion sender can be answered with.
 const REVIEW_COMPLETION_PROBLEMS: [ProblemCode; 6] = [
@@ -2052,11 +2101,11 @@ fn summary(operation_id: &str) -> &'static str {
 pub fn openapi() -> Value {
     use ProblemCode as P;
     let run_state = json!({"type":"string","enum":["running","finished","failed","cancelled","cancelled-after-effect","expired","attention","cancel-requested"]});
-    let run_param = json!({"name":"run","in":"path","required":true,"schema":{"type":"string","format":"uuid"}});
+    let run_param = json!({"name":"runId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}});
     let mut paths = serde_json::Map::new();
     let operations: [DocumentedOperation; 15] = [
         (
-            "/v1/workflows/{workflow}",
+            "/v1/workflows/{workflowId}",
             "get",
             "workflowContract",
             None,
@@ -2102,7 +2151,7 @@ pub fn openapi() -> Value {
             .concat(),
         ),
         (
-            "/v1/runs/{run}",
+            "/v1/runs/{runId}",
             "get",
             "runStatus",
             None,
@@ -2110,7 +2159,7 @@ pub fn openapi() -> Value {
             RUN_PROBLEMS.to_vec(),
         ),
         (
-            "/v1/runs/{run}/inspect",
+            "/v1/runs/{runId}/inspect",
             "get",
             "inspectRun",
             None,
@@ -2126,7 +2175,7 @@ pub fn openapi() -> Value {
             .concat(),
         ),
         (
-            "/v1/runs/{run}/check",
+            "/v1/runs/{runId}/check",
             "post",
             "checkNow",
             Some("CheckNow"),
@@ -2134,7 +2183,7 @@ pub fn openapi() -> Value {
             [&BODY_PROBLEMS[..], &RUN_PROBLEMS[..], &[P::CheckNotWaiting]].concat(),
         ),
         (
-            "/v1/runs/{run}/retry-same",
+            "/v1/runs/{runId}/retry-same",
             "post",
             "retrySame",
             Some("Reason"),
@@ -2157,7 +2206,7 @@ pub fn openapi() -> Value {
             .concat(),
         ),
         (
-            "/v1/runs/{run}/cancel",
+            "/v1/runs/{runId}/cancel",
             "post",
             "cancelRun",
             Some("Reason"),
@@ -2170,7 +2219,7 @@ pub fn openapi() -> Value {
             .concat(),
         ),
         (
-            "/v1/runs/{run}/reconcile",
+            "/v1/runs/{runId}/reconcile",
             "post",
             "reconcileRun",
             Some("Reason"),
@@ -2257,11 +2306,11 @@ pub fn openapi() -> Value {
             json!({"description":"Authorized result","content":{"application/json":{"schema":{"$ref":format!("#/components/schemas/{response}")}}}}),
         );
         let mut op = json!({"operationId":id,"summary":summary(id),"security":[{"bearer":[]}],"responses":responses});
-        if path.contains("{run}") {
+        if path.contains("{runId}") {
             op["parameters"] = json!([run_param.clone()]);
         }
-        if path.contains("{workflow}") {
-            op["parameters"] = json!([{"name":"workflow","in":"path","required":true,"schema":{"type":"string","minLength":1,"maxLength":64}}]);
+        if path.contains("{workflowId}") {
+            op["parameters"] = json!([{"name":"workflowId","in":"path","required":true,"schema":{"type":"string","minLength":1,"maxLength":64}}]);
         }
         if id == "listRuns" {
             op["parameters"] = json!([
