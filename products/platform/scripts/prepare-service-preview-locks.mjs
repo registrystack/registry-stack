@@ -11,6 +11,7 @@ const run = promisify(execFile)
 const clientKey = 'node_modules/@registrystack/client'
 const archiveName = 'registry-preview-client.tgz'
 const archiveReference = 'file:' + archiveName
+const integrity = bytes => 'sha512-' + createHash('sha512').update(bytes).digest('base64')
 
 export async function previewClientArchive(archive) {
   const { stdout } = await run('tar', ['-xOf', archive, 'package/package.json'], { maxBuffer: 128 * 1024 })
@@ -18,12 +19,13 @@ export async function previewClientArchive(archive) {
   assert.equal(name, '@registrystack/client')
   return {
     path: archive, version, dependencies,
-    integrity: 'sha512-' + createHash('sha512').update(await readFile(archive)).digest('base64'),
+    integrity: integrity(await readFile(archive)),
   }
 }
 
 export async function stagePreviewClient(project, archive, { pin = false } = {}) {
   const lockPath = join(project, 'package-lock.json')
+  const destination = join(project, archiveName)
   const lock = JSON.parse(await readFile(lockPath, 'utf8'))
   const pkg = JSON.parse(await readFile(join(project, 'package.json'), 'utf8'))
   const client = lock.packages[clientKey]
@@ -40,8 +42,16 @@ export async function stagePreviewClient(project, archive, { pin = false } = {})
   } else {
     assert.equal(client.version, archive.version, 'The delivered lock names another client version.')
     assert.equal(client.integrity, archive.integrity, 'The delivered lock names different client bytes.')
+    const delivered = await readFile(destination).catch(error => {
+      if (error.code !== 'ENOENT') throw error
+      return undefined
+    })
+    if (delivered) {
+      assert.equal(integrity(delivered), archive.integrity, 'The delivered example contains different client bytes.')
+      return
+    }
   }
-  await copyFile(archive.path, join(project, archiveName))
+  if (archive.path !== destination) await copyFile(archive.path, destination)
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
