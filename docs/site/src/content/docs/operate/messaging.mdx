@@ -227,7 +227,7 @@ Set `secretProviders.file.root` to `/run/secrets/registry-messaging` and use
 `secret:file/<name>` references. Add the bind to the `messaging` service alongside its runtime,
 package, and writable audit mounts. For the runtime file bind, use a root-owned file at
 mode `0644`. Set `MESSAGING_SECRET_ROOT` to the absolute path of the host secret directory in
-the deployment’s Compose interpolation file (`.env` or the file you pass with `--env-file`).
+the deployment's Compose interpolation file (`.env` or the file you pass with `--env-file`).
 If you use `--env-file`, pass the same file to every Compose command below.
 
 ```yaml
@@ -250,8 +250,8 @@ the staged directory.
 
 Have the custodian prepare a complete directory at a distinct host path. Install the replacement
 as a fresh file with the same name, owner, group, and mode. Copy the other serving inputs with
-the same permissions. Keep the contents of `messaging-audit-key` unchanged so the journal’s
-pseudonyms still match. Keep migration credentials in the operator’s secret directory.
+the same permissions. Keep the contents of `messaging-audit-key` unchanged so the journal's
+pseudonyms still match. Keep migration credentials in the operator's secret directory.
 
 Have the custodian inspect the staged directory and its files with
 `stat -c '%F %u:%g %a %h %n' -- "$MESSAGING_SECRET_ROOT" "$MESSAGING_SECRET_ROOT"/*` after
@@ -272,7 +272,7 @@ file checks above to verify staged custody. Clear the shell override with
 service on its active directory.
 
 After both checks pass, save the previous directory path and keep its credentials valid. Set
-`MESSAGING_SECRET_ROOT` to the staged path in the deployment’s Compose interpolation file.
+`MESSAGING_SECRET_ROOT` to the staged path in the deployment's Compose interpolation file.
 Recreate Messaging with the persisted path.
 
 ```sh test-skip="requires an activated PostgreSQL database and the deployment Compose project"
@@ -290,8 +290,8 @@ value or removing the previous directory:
   accepts a test callback the provider signs with the replacement key.
 
 If startup or the credential check fails, restore the previous path in the Compose
-interpolation file, clear any shell override, and run the same recreate command. Restore the
-provider’s previous configuration as needed and repeat the applicable checks.
+interpolation file. Clear any shell override and run the same recreate command. Restore the
+provider's previous configuration as needed and repeat the applicable checks.
 
 {/* Evidence: release/docker/Dockerfile.messaging;
     crates/registry-platform-config/src/secrets.rs, judge and open_secret_file;
