@@ -4,18 +4,17 @@ These two synthetic services run independently. Each uses a real BReg and a
 managed development PostgreSQL database.
 
 Install `rstack`, `breg`, and `bregctl` from the same Registry Stack release.
-Use Node 24 and a local Docker engine. Install the matching
-`@registrystack/client` in each copy you plan to start. In the commands
-below, replace `VERSION` with the installed Registry Stack version.
+Use Node 24 and a local Docker engine. Each starter has an exact npm lock.
+Place the matching release's `@registrystack/client` tarball beside that
+starter's lockfile as `registry-preview-client.tgz`, then install:
 
 ```sh
-npm install --prefix ./medical-renewal --save-exact @registrystack/client@VERSION
-npm install --prefix ./business-registration --save-exact @registrystack/client@VERSION
+npm ci --prefix ./medical-renewal
+npm ci --prefix ./business-registration
 ```
 
-This creates a lockfile per project. Keep the lockfile with your project and
-use `npm ci` for subsequent installs. The package supplies the preview helper
-and build tools for both examples.
+The lock matches the tarball by version and SHA-512. The client package supplies
+the preview helper and build tools for both examples.
 
 From a directory containing clean copies of the examples, start either preview.
 
@@ -52,9 +51,18 @@ absolute paths to the installed candidate `rstack`, Playwright's `index.mjs`,
 and the matching `@registrystack/client` npm tarball. Install matching Chromium
 first. For a source build, run `npm ci` and `npm run build` in
 `clients/typescript/`, then use `npm pack` there to produce the tarball.
-The driver installs that tarball in clean copies of both examples, starts each
-preview and checks the browser reads and mutations, managed database cleanup
-and authored files.
+The source driver pins that local archive in scratch copies before installing.
+
+To assemble delivered examples, run `node prepare-service-preview-locks.mjs
+/absolute/client.tgz /absolute/service-previews` from the scripts directory
+against clean copies of the starters. It updates the archive version and
+integrity, keeps the locked dependency versions, and places the tarball beside
+each lock. For candidate smoke, set `RSTACK_PREVIEW_EXAMPLES_DIR` to that
+absolute examples directory. Set `RSTACK_PREVIEW_INSTALL_ROOT` and
+`RSTACK_PREVIEW_BIN_DIR` to the managed candidate installation's absolute
+roots. The driver uses those roots and checks that `npm ci` preserves the
+delivered files. Both modes check the browser reads and mutations and managed
+database cleanup.
 
 - [Renew a medical licence](medical-renewal/README.md)
 - [Register a business](business-registration/README.md)
