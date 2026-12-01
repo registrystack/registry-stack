@@ -3,7 +3,7 @@
     reason = "tests read back a published contract or fixture to assert on it; they read no operator configuration"
 )]
 // SPDX-License-Identifier: Apache-2.0
-//! The generated development plan and journey schemas accept each format's
+//! The generated development plan, journey and service schemas accept each format's
 //! committed example and refuse the shapes the reader refuses.
 
 use std::path::Path;
@@ -22,13 +22,42 @@ const EXAMPLES: &[(&str, &str)] = &[
         "journeys.v1alpha1.schema.json",
         "products/platform/conformance/projects/breg-project-dev/dev-journeys.yaml",
     ),
+    (
+        "service.v1alpha1.schema.json",
+        "products/platform/conformance/projects/breg-project-dev/service.yaml",
+    ),
 ];
 
 /// The identifiers the catalog records, in file-name order.
-const IDENTIFIERS: [&str; 2] = [
+const IDENTIFIERS: [&str; 3] = [
     "https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json",
     "https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json",
+    "https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json",
 ];
+
+#[test]
+fn service_schema_accepts_role_free_public_projects_and_checks_role_members() {
+    let documents = documents().expect("the development schemas generate");
+    let schema = compile(&documents["service.v1alpha1.schema.json"]);
+    let public = example("products/discovery/examples/starter/service.yaml");
+    let dev = example("products/discovery/examples/starter/dev.yaml");
+    assert_eq!(dev["people"], json!({}));
+    assert!(schema.is_valid(&public));
+    assert!(
+        registry_platform_config::service_roles::decode_service_roles(
+            "service.yaml",
+            &serde_json::to_vec(&public).unwrap()
+        )
+        .is_err()
+    );
+    let mut empty = public;
+    empty["roles"] = json!({});
+    assert!(!schema.is_valid(&empty));
+    let mut invalid =
+        example("products/platform/conformance/projects/breg-project-dev/service.yaml");
+    invalid["roles"]["operator"]["accessProfiles"]["invalid product"] = json!(["reader"]);
+    assert!(!schema.is_valid(&invalid));
+}
 
 fn repository_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -41,6 +41,10 @@ pub(super) struct AuthoredPerson {
     roles: Vec<String>,
     /// Values of claim names declared by the person's roles, grouped by product.
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BTreeMap<Product, AuthoredClaimsSchema>")
+    )]
     claims: BTreeMap<Product, BTreeMap<String, Value>>,
     /// Choose a purpose from the purposes the selected product profiles supply.
     #[serde(default)]
@@ -48,6 +52,24 @@ pub(super) struct AuthoredPerson {
     /// Synthetic-only variations that keep refusal and observability fixtures reproducible.
     #[serde(default)]
     token_fixtures: BTreeMap<Product, TokenFixture>,
+}
+
+#[cfg(feature = "schema")]
+struct AuthoredClaimsSchema;
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for AuthoredClaimsSchema {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "AuthoredClaims".into()
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        super::plan::claims_schema(generator)
+    }
 }
 
 #[cfg(feature = "schema")]

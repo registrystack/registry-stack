@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Generated JSON Schemas for the development plan and journey files the
+//! Generated JSON Schemas for the development plan, journey and service files the
 //! runner reads.
 //!
 //! Each schema is derived from the types the plan reader decodes and
@@ -10,7 +10,8 @@
 
 use std::collections::BTreeMap;
 
-use registry_platform_yaml::{EnvelopeRule, FormatSpec, VersionStatus};
+use registry_platform_config::service_roles::{self, ServiceRole};
+use registry_platform_yaml::{EnvelopeRule, FormatSpec, LocalId, VersionStatus};
 use serde_json::{json, Map, Value};
 
 use crate::plan;
@@ -28,7 +29,7 @@ struct DevFormat {
     members: fn() -> schemars::Schema,
 }
 
-fn formats() -> [DevFormat; 2] {
+fn formats() -> [DevFormat; 3] {
     [
         DevFormat {
             namespace: "rstack",
@@ -44,7 +45,36 @@ fn formats() -> [DevFormat; 2] {
             spec: plan::JOURNEYS_FORMAT,
             members: plan::journeys_schema,
         },
+        DevFormat {
+            namespace: "rstack",
+            format: "service",
+            title: "Registry Stack service",
+            spec: service_roles::FORMAT,
+            members: service_schema,
+        },
     ]
+}
+
+#[derive(schemars::JsonSchema)]
+#[schemars(deny_unknown_fields)]
+#[allow(
+    dead_code,
+    reason = "This type defines the schema for role-only service files."
+)]
+struct ServiceFile {
+    /// Jobs that development people and deployment principals can hold.
+    #[schemars(default, schema_with = "roles_schema")]
+    roles: Option<service_roles::ServiceRoles>,
+}
+
+fn roles_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let mut schema = plan::keyed_schema::<LocalId, ServiceRole>(generator);
+    schema.insert("minProperties".to_owned(), 1.into());
+    schema
+}
+
+fn service_schema() -> schemars::Schema {
+    schemars::schema_for!(ServiceFile)
 }
 
 /// Every development file schema under its committed file name,
