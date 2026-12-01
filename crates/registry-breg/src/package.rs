@@ -4846,10 +4846,20 @@ fn load_closure(
 
 /// The refusal for stored sources that do not parse. A package closure holds
 /// sources an earlier release may have written, so the refusal carries the
-/// reader's diagnostics for the operator to act on.
+/// reader's diagnostics for the operator to act on. No release seals a file
+/// that mixes or doubles the Action Plan spellings, so such a file is a
+/// modified package rather than an earlier release's sources.
 fn source_refusal(failure: &CompileFailure) -> PackageError {
     const SHOWN: usize = 3;
     let diagnostics = failure.diagnostics();
+    if diagnostics.iter().any(|diagnostic| {
+        diagnostic.code == "breg.action-plan.mixed-spelling"
+            || (diagnostic.code == "yaml.duplicate-key"
+                && (diagnostic.path.ends_with(".functions")
+                    || diagnostic.path.ends_with(".function")))
+    }) {
+        return PackageError::Integrity;
+    }
     let mut detail = diagnostics
         .iter()
         .take(SHOWN)

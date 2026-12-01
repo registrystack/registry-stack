@@ -40,7 +40,9 @@
   instead of `breg.package.integrity-refused`. Update alerts for that refusal.
   Strict checks use the same code for historical Action Plan spelling, even
   when the generated artifacts match. A predecessor may use one spelling
-  per source file.
+  per source file. A sealed source file that mixes the historical and current
+  spellings, or declares both for one key, is refused as
+  `breg.package.integrity-refused`, because no release writes one.
 
 ## 0.49.0 - 2026-12-01
 
