@@ -323,7 +323,8 @@ pub struct StrictFileSecretProviderConfig {
     /// the user running the process with mode 0400 or 0600, or owned by root
     /// with no access beyond group read (0440 or 0640) when that user is not
     /// root. A process that declared development loads a file with looser read
-    /// or mode bits and logs a warning.
+    /// or mode bits and logs a warning. A public document, such as a static
+    /// JWKS or a CA bundle, may also be readable by group and others.
     #[cfg_attr(feature = "schema", schemars(extend("pattern" = "^/")))]
     pub root: PathBuf,
 }
