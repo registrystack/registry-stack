@@ -81,6 +81,9 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
 5. Terminate TLS in front of the public listener.
    The service accepts `development-loopback` only in development posture.
    Use it for local HTTP in a browser that supports `Secure` cookies on loopback.
+   For checked browser route export, use the dedicated loopback HTTPS Envoy assembly and deploy
+   the verified configuration. The browser verifies the ingress certificate. The operator
+   controls the gateway namespace, private Session sockets and upstream endpoints.
 6. Name every host HTTP filter in `gateway.hostFilters`.
    Retain a filter on a module or page only through `upstream.keepHostFilters`.
    A retained filter must preserve the path, route cache and authorisation header.
