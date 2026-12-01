@@ -18,6 +18,7 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import subprocess
 import tempfile
 import time
@@ -647,6 +648,164 @@ class ProductionOutcome(unittest.TestCase):
                      "bash", product, state, str(status), codes], text=True,
                 )
                 self.assertEqual(result.strip(), expected)
+
+
+class AdapterPromotion(unittest.TestCase):
+    def run_promotion(self, mode, check_report="", check_exit=0, stubborn=False):
+        source = (TABLES / "promote.sh").read_text(encoding="utf-8")
+        start = source[source.index("# diagnostic_codes FILE"):
+                       source.index("# FIX_TABLE:")]
+        walk = re.search(r"^walk_product\(\) \{\n.*?^\}\n", source, re.M | re.S)
+        self.assertIsNotNone(walk)
+        driver = r"""
+source "$1/lib.sh"
+journey_init promote -- --product adapter --out "$FIXTURE/run"
+FROM=$FIXTURE/input
+recorded=$FROM/work/adapter
+mkdir -p "$recorded"
+printf 'fixture response\n' >"$recorded/call.response"
+printf 'fixture contract\n' >"$recorded/call.contract"
+printf 'aud\n' >"$recorded/call.claims"
+input_outcome() { printf -v "$2" finished; }
+locate_input() { PORT=12345; READY_PATH=/ready; }
+recipe() { SERVE_COMMAND=("$FIXTURE/adapter"); CHECK_COMMAND=(fixture_check); }
+call_recipe() { CALL_METHOD=POST; CALL_PATH=/v1/records/person; CALL_OPTIONS=(); }
+take_over_input() { :; }
+curl() { [[ "$MODE" == check && -f "$FIXTURE/pid" ]]; }
+fixture_check() { printf '%s' "$CHECK_REPORT"; return "$CHECK_EXIT"; }
+fetch_token() { printf -v "$2" fixture; }
+apply_fix() { [[ "$1" == adapter.config.invalid-fixture ]]; }
+journey_claim_names() { printf 'aud\n'; }
+journey_request_contract() { printf 'fixture contract\n'; }
+journey_start() { :; }
+journey_ready() { :; }
+journey_http() { JOURNEY_HTTP_STATUS=201; JOURNEY_STEP_STDOUT=$recorded/call.response; }
+journey_stop() { :; }
+if [[ "$MODE" == timeout ]]; then
+    eval "$(declare -f journey__watchdog | sed '1s/journey__watchdog/fixture_watchdog/')"
+    journey__watchdog() {
+        [[ "$2" != 90 ]] || set -- "$1" 2 "$3" "$4"
+        fixture_watchdog "$@"
+    }
+fi
+""" + start + "\nport_is_free() { :; }\n" + walk.group(0) + "\nwalk_product adapter\njourney_finish\n"
+        adapter = r"""#!/usr/bin/env python3
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+if os.environ["MODE"] == "refusal":
+    print("error[adapter.config.invalid-fixture] synthetic refusal", file=sys.stderr)
+    sys.exit(1)
+
+fixture = Path(os.environ["FIXTURE"])
+
+def terminate(_signal, _frame):
+    (fixture / "term").touch()
+    if os.environ["STUBBORN"] != "1":
+        sys.exit(143)
+
+signal.signal(signal.SIGTERM, terminate)
+(fixture / "pid.tmp").write_text(str(os.getpid()))
+(fixture / "pid.tmp").rename(fixture / "pid")
+time.sleep(8)
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory)
+            executable = fixture / "adapter"
+            executable.write_text(adapter, encoding="utf-8")
+            executable.chmod(0o700)
+            with subprocess.Popen(
+                ["bash", "-euo", "pipefail", "-c", driver, "promote-adapter", str(TABLES)],
+                env={**os.environ, "JOURNEY_TABLES_DIR": str(TABLES),
+                     "JOURNEY_KILL_GRACE": "1", "FIXTURE": directory, "MODE": mode,
+                     "CHECK_REPORT": check_report, "CHECK_EXIT": str(check_exit),
+                     "STUBBORN": str(int(stubborn))},
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+            ) as process:
+                try:
+                    pid_file = fixture / "pid"
+                    if mode == "cancel":
+                        deadline = time.monotonic() + 8
+                        while not pid_file.exists() and process.poll() is None and time.monotonic() < deadline:
+                            time.sleep(0.02)
+                        self.assertTrue(pid_file.exists(), "Adapter never reached startup")
+                        process.terminate()
+                    _, errors = process.communicate(timeout=14)
+                    run = fixture / "run"
+                    report = json.loads((run / "run.json").read_text(encoding="utf-8"))
+                    if mode in ("timeout", "cancel"):
+                        self.assertTrue(pid_file.exists(), errors)
+                        status = subprocess.run(
+                            ["ps", "-o", "stat=", "-p", pid_file.read_text()],
+                            capture_output=True, text=True,
+                        ).stdout.strip()
+                        self.assertEqual(
+                            ((fixture / "term").exists(), bool(status and not status.startswith("Z"))),
+                            (True, False), errors,
+                        )
+                        self.assertFalse((run / "adapter/production-start.state").exists())
+                        self.assertEqual(report["cleanup"]["failures"], [], errors)
+                    summary = run / "summary.json"
+                    return report, json.loads(summary.read_text()) if summary.exists() else None
+                finally:
+                    # The group contains only the fixture, including an escaped
+                    # fake Adapter when the runner under test is broken.
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        self.assertIsNotNone(process.poll())
+
+    def test_startup_watchdog_stops_the_server(self):
+        report, _ = self.run_promotion("timeout")
+        self.assertEqual(report["exitStatus"], 3)
+        self.assertIn("did not finish within 90 seconds", report["harnessFailure"])
+
+    def test_cancellation_reaps_the_server_even_if_term_is_ignored(self):
+        report, _ = self.run_promotion("cancel", stubborn=True)
+        self.assertEqual(report["exitStatus"], 143)
+
+    @staticmethod
+    def envelope(**fields):
+        return json.dumps({
+            "apiVersion": "id.registrystack.org/formats/adapter/ctl-report/v1alpha1",
+            "kind": "AdapterCtlReport", "command": "check", "status": "complete",
+            "ok": True, "diagnostics": [], **fields,
+        })
+
+    def test_unmatched_check_envelope_fails_before_refusal_count(self):
+        valid = self.envelope()
+        cases = {
+            "blank": "", "malformed": '{"ok":', "two objects": valid + "\n" + valid,
+            "wrong command": self.envelope(command="provision"),
+            "wrong outcome": self.envelope(ok=False),
+            "wrong diagnostics": self.envelope(diagnostics={}),
+            "malformed diagnostic": self.envelope(diagnostics=[{"code": "bad", "message": 1}]),
+        }
+        for label, output in cases.items():
+            with self.subTest(label=label):
+                report, summary = self.run_promotion("check", output)
+                self.assertEqual(report["exitStatus"], 3)
+                self.assertIn("Adapter production check report", report["harnessFailure"])
+                self.assertIsNone(summary)
+
+    def test_valid_check_counts_distinct_matched_refusals(self):
+        refusal = {"code": "adapter.config.invalid-fixture", "message": "synthetic refusal",
+                   "suggestedAction": "Correct the fixture."}
+        cases = (
+            ("check", self.envelope(), 0, 0),
+            ("refusal", self.envelope(ok=False, status="domain-refusal",
+                                      diagnostics=[refusal, refusal]), 1, 1),
+        )
+        for mode, output, exit_status, count in cases:
+            with self.subTest(mode=mode):
+                report, summary = self.run_promotion(mode, output, check_exit=exit_status)
+                self.assertEqual(report["exitStatus"], 0, report["harnessFailure"])
+                cell, = summary["cells"]
+                self.assertEqual(cell["productionRefusals"], count)
+                self.assertEqual(cell["total"]["refusalsMet"], count)
 
 
 class LoggedStage(unittest.TestCase):

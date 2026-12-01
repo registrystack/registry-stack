@@ -108,6 +108,17 @@ and grant exchange, commit a hold and an appointment, and verify a signed
 appointment hook correlated to that appointment. A skipped hook cannot
 satisfy the ThunderID cell.
 
+Run the same composed check with a managed Scheduling runtime by passing
+`--issuer thunderid --product scheduling --scheduling-runtime managed` to
+`own-provider.sh`, using a prebuilt `rstack`, `schedulingctl`, and the composed
+fixture tools. Use `expected-failures-thunderid.yaml` for the strict run. The
+managed dev plan binds the named `task-agent` client to the exact Casework
+assertion issuer and uses a separate status client to check live Casework
+grant status. The journey checks the missing and wrong authority, an ordinary
+bearer without a grant, and the signed hook for the confirmed appointment.
+The generic `rstack-dev.sh` Scheduling smoke reports its hook as unexercised
+without this composed fixture.
+
 ## Adapter promotion
 
 The Adapter facade uses loopback PostgreSQL and a disposable Basic Auth source.
@@ -164,14 +175,16 @@ T1 is captured at the first successful authenticated read. If the local
 journey's first operation is a write, its authenticated readback can provide
 T1. T2 is captured after the runner has verified the write across a restart
 and checked delivery for paths that exercise a hook. The current local T2
-receipts cover BReg, Coordinator, and Messaging.
+receipts cover BReg, Coordinator, Documents, and Messaging.
 
 Threshold outcomes are report-only in CI. The functional ratchet controls
 journey acceptance, and comparison code errors fail the harness. Promote
 uses its functional ratchet. Its `productionRefusals` field counts distinct
 codes matched by the initial production startup and check. It is `null` until
 the comparison was measured, and `0` when the comparison found no refusals.
-The existing `total.refusalsMet` counts refusals across the cell.
+`total.refusalsMet` counts blocking or explicitly counted refusals across the
+cell, including matched production refusals. An expected HTTP refusal that
+satisfies a negative control stays in the step receipt as a passing assertion.
 
 The stock Keycloak BReg editor requests an optional client scope for the
 fixture's static claims. Keycloak keeps the issued `scope` claim unchanged.

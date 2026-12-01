@@ -285,42 +285,54 @@ port_is_free() {
 # attempt has an answer, so a refused start is an observation.
 # shellcheck disable=SC2329 # run through journey_step
 production_start() {
-	local pid attempt=0 state=''
+	local stop_grace=$1 pid deadline interrupted=0 state=''
+	# Record signals even between starting the server and saving its PID.
+	# This watched shell owns the child until it has reaped it.
+	trap 'interrupted=129' HUP
+	trap 'interrupted=130' INT
+	trap 'interrupted=143' TERM
 	"${SERVE_COMMAND[@]}" &
 	pid=$!
-	while ((attempt < 60)); do
-		if ! kill -0 "$pid" 2>/dev/null; then
+	deadline=$((SECONDS + 30))
+	while ((interrupted == 0 && SECONDS < deadline)); do
+		if ! journey__process_alive "$pid"; then
 			state=refused
 			break
 		fi
-		if curl --silent --fail --output /dev/null "http://127.0.0.1:$PORT$READY_PATH"; then
+		if curl --silent --fail --max-time 1 --output /dev/null "http://127.0.0.1:$PORT$READY_PATH"; then
 			state=started
 			break
 		fi
 		sleep 0.5
-		attempt=$((attempt + 1))
 	done
-	if [[ -z "$state" ]]; then
-		printf 'the product neither answered %s nor exited within 30 seconds\n' "$READY_PATH" >&2
-		kill -TERM "$pid" 2>/dev/null || true
-		wait "$pid" 2>/dev/null || true
-		return 1
-	fi
 	if [[ "$state" == refused ]]; then
 		wait "$pid" 2>/dev/null || printf 'the product exited with status %s\n' "$?" >&2
 	else
-		kill -TERM "$pid"
-		for attempt in $(seq 1 100); do
-			kill -0 "$pid" 2>/dev/null || break
-			sleep 0.1
+		while :; do
+			journey__terminate "$pid" "$stop_grace"
+			# A trapped signal can interrupt wait before the child exits.
+			journey__process_alive "$pid" || break
 		done
-		if kill -0 "$pid" 2>/dev/null; then
-			kill -KILL "$pid"
+		# shellcheck disable=SC2154 # journey__terminate sets this status.
+		if [[ $_journey_terminate_killed -eq 1 ]]; then
 			printf 'the product ignored SIGTERM and was killed\n' >&2
+			return "$((interrupted == 0 ? 1 : interrupted))"
 		fi
-		wait "$pid" 2>/dev/null || true
+	fi
+	((interrupted == 0)) || return "$interrupted"
+	if [[ -z "$state" ]]; then
+		printf 'the product neither answered %s nor exited within 30 seconds\n' "$READY_PATH" >&2
+		return 1
 	fi
 	printf '%s\n' "$state" >"$STATE_FILE"
+}
+
+observe_production_start() {
+	local stop_grace=$JOURNEY_KILL_GRACE
+	# Leave the wrapper enough time to finish a readiness probe, then stop
+	# and reap the server before its own watchdog can escalate.
+	local JOURNEY_KILL_GRACE=$((stop_grace + 4))
+	journey_step start-as-production --timeout 90 --typed "${SERVE_COMMAND[*]##*/}" -- production_start "$stop_grace"
 }
 
 # production_check: the production check, whatever it answers. Its exit status
@@ -330,6 +342,20 @@ production_check() {
 	local status=0
 	"${CHECK_COMMAND[@]}" || status=$?
 	printf 'check exit status %s\n' "$status" >&2
+}
+
+adapter_check_envelope() {
+	jq -e -s --arg exit "$2" '
+		({"0":"complete","1":"domain-refusal","2":"usage-error","3":"operational-failure"}[$exit]) as $status |
+		length == 1 and (.[0] |
+			type == "object" and
+			.apiVersion == "id.registrystack.org/formats/adapter/ctl-report/v1alpha1" and
+			.kind == "AdapterCtlReport" and .command == "check" and
+			$status != null and .status == $status and .ok == ($exit == "0") and
+			(.diagnostics | type == "array" and ($exit == "0" or length > 0) and
+				all(.[]; type == "object" and (.code | type == "string" and length > 0) and
+					(.message | type == "string") and
+					($exit == "0" or (.suggestedAction | type == "string" and length > 0)))))' "$1" >/dev/null 2>&1
 }
 
 # The stock own-provider paths for these products use narrow loopback transport
@@ -538,7 +564,7 @@ walk_product() {
 	# start-as-production
 	STATE_FILE=$JOURNEY_OUT/$product/production-start.state
 	port_is_free "$PORT" || journey_harness_failure "port $PORT is in use; promote cannot start $product on it"
-	journey_step start-as-production --timeout 90 --typed "${SERVE_COMMAND[*]##*/}" -- production_start ||
+	observe_production_start ||
 		journey_harness_failure "the start of $product neither answered nor exited; see $JOURNEY_STEP_STDERR"
 	[[ -f "$STATE_FILE" ]] || journey_harness_failure "the start attempt of $product left no state; see $JOURNEY_STEP_STDERR"
 	START_CODES=$(diagnostic_codes "$JOURNEY_STEP_STDOUT" "$JOURNEY_STEP_STDERR")
@@ -553,11 +579,17 @@ walk_product() {
 	# refusals
 	journey_step refusals --typed "${CHECK_COMMAND[*]##*/}" -- production_check ||
 		journey_harness_failure "the production check of $product did not run; see $JOURNEY_STEP_STDERR"
-	CHECK_CODES=$(diagnostic_codes "$JOURNEY_STEP_STDOUT" "$JOURNEY_STEP_STDERR")
+	check_status=$(sed -n 's/^check exit status \([0-9][0-9]*\)$/\1/p' "$JOURNEY_STEP_STDERR")
+	if [[ "$product" == adapter ]]; then
+		adapter_check_envelope "$JOURNEY_STEP_STDOUT" "$check_status" ||
+			journey_harness_failure "Adapter production check report must be one check envelope matching its exit status; see $JOURNEY_STEP_STDOUT"
+		CHECK_CODES=$(diagnostic_codes "$JOURNEY_STEP_STDOUT")
+	else
+		CHECK_CODES=$(diagnostic_codes "$JOURNEY_STEP_STDOUT" "$JOURNEY_STEP_STDERR")
+	fi
 	if [[ "$CHECK_CODES" != "$START_CODES" ]]; then
 		journey_harness_failure "the production check of $product lists [${CHECK_CODES//$'\n'/ }] and its start lists [${START_CODES//$'\n'/ }]; the two lists must be equal (see $JOURNEY_STEP_STDOUT)"
 	fi
-	check_status=$(sed -n 's/^check exit status \([0-9][0-9]*\)$/\1/p' "$JOURNEY_STEP_STDERR")
 	production_case=$(production_outcome "$product" "$(<"$STATE_FILE")" "$check_status" "$CHECK_CODES")
 	case "$production_case" in
 	invalid)
