@@ -54,8 +54,9 @@ pub struct ExternalHttpConfig {
     pub maximum_response_bytes: BoundedU64<1, { crate::operations::MAXIMUM_HTTP_RESPONSE_BYTES }>,
 }
 
-/// One service function declared in the service's `service.yaml`, bound by the
-/// deployment to its function host and to a credential for that host alone.
+/// One service function, bound by the deployment to its function host and to a
+/// credential for that host alone. `rstack dev` checks the name against the
+/// service's `service.yaml`; an operator recipe binds a name it has checked.
 /// The workflow names the function; it never supplies the destination or the
 /// credential. The function host serves the function at `functions/<id>`
 /// under the base URL.
@@ -67,7 +68,7 @@ pub struct ServiceFunctionConfig {
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::Url"))]
     #[cfg_attr(feature = "schema", schemars(extend("pattern" = "^[^\\s\\\\]+$")))]
     pub base_url: Url,
-    /// The one function this connection binds, as `service.yaml` declares it.
+    /// The one function this connection binds.
     pub function: LocalId,
     /// An OAuth client credential for the function host. Its client, key and
     /// resource are the function host's own and are never a product
@@ -110,7 +111,24 @@ impl ServiceFunctionConfig {
     }
 
     pub fn findings(&self, prefix: &str) -> Vec<CoordinatorError> {
-        self.transport().findings(prefix)
+        let mut transport = self.transport();
+        let task_authority = transport
+            .authorization
+            .as_mut()
+            .and_then(|authorization| authorization.task_authority.take())
+            .is_some();
+        let mut errors = transport.findings(prefix);
+        if task_authority {
+            errors.push(
+                CoordinatorError::new(
+                    "coordinator.external-http.configuration",
+                    "the service function credential was refused",
+                )
+                .at("runtime.yaml", format!("{prefix}.authorization.taskAuthority"))
+                .suggest("Remove taskAuthority; a service function call runs under the function host credential alone and never under task authority."),
+            );
+        }
+        errors
     }
 }
 

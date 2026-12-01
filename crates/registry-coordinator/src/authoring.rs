@@ -163,10 +163,11 @@ struct AuthoredOperation {
     /// Fix a Messaging template version, its locales and its data schema.
     #[serde(default)]
     template: Option<TemplateReference>,
-    /// The one service function `service.invoke-function/v1` calls, as the
-    /// service's `service.yaml` declares it. Required on, and accepted only
-    /// on, that Operation. The runtime connection binds its host and
-    /// credential; the workflow supplies neither.
+    /// The one service function `service.invoke-function/v1` calls. Required
+    /// on, and accepted only on, that Operation. `check` matches it against
+    /// the function the runtime connection binds; `rstack dev` also checks it
+    /// against `service.yaml`. The runtime connection binds the host and
+    /// credential, and the workflow supplies neither.
     #[serde(default)]
     service_function: Option<LocalId>,
     /// An optional typed response specialization for the bounded external GET
@@ -1294,7 +1295,7 @@ fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
             (true, None) => {
                 return Err(schema_error(
                     format!("/operations/{id}/serviceFunction"),
-                    "service.invoke-function/v1 requires serviceFunction: the one function declared in service.yaml that this Operation calls",
+                    "service.invoke-function/v1 requires serviceFunction: the one function this Operation calls, which its runtime connection must bind",
                 ));
             }
             (false, Some(_)) => {

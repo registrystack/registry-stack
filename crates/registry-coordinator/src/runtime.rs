@@ -1072,53 +1072,73 @@ impl RuntimeConfig {
         self.validate_workflow_effect_bindings(workflow)
     }
 
-    /// A service function credential is for its function host alone. Its
-    /// resource, client and signing key may not be any product or external
-    /// connection's, so the token it yields is never one a product accepts and
-    /// a function holds no record authority through it.
+    /// A service function credential is distinct from every credential and
+    /// product audience this runtime file declares: no resource equal, after
+    /// normalisation, to a product, external or task authority resource or to
+    /// the Coordinator's own audience, no shared client, and no shared key
+    /// reference. Startup also compares the resolved key material. Each
+    /// refusal names the colliding connection, never a value.
     fn function_credential_findings(
         &self,
         field: &str,
         function: &crate::external_http::ServiceFunctionConfig,
     ) -> Vec<CoordinatorError> {
-        let mut others = Vec::new();
-        let mut other_keys = Vec::new();
-        for binding in self.connections.values() {
+        let mut resources: Vec<(String, &str)> = Vec::new();
+        let mut clients: Vec<(&str, &str)> = Vec::new();
+        let mut keys: Vec<(&str, &SecretReference)> = Vec::new();
+        for (name, binding) in &self.connections {
+            let mut credentials: Vec<&AuthorizationConfig> = Vec::new();
             if let Some(product) = binding.product_binding() {
-                others.push(product.authorization);
-                others.extend(product.observation_authorization);
+                credentials.push(product.authorization);
+                credentials.extend(product.observation_authorization);
             } else if let Some(external) = binding.external_http() {
-                others.extend(external.authorization.as_ref());
+                credentials.extend(external.authorization.as_ref());
             } else if let Some(reference) = binding.decision().and_then(|d| d.token_ref()) {
-                other_keys.push(reference);
+                keys.push((name, reference));
+            }
+            for credential in credentials {
+                resources.push((normalised_resource(&credential.resource), name));
+                if let Some(task) = &credential.task_authority {
+                    resources.push((normalised_resource(&task.bootstrap_resource), name));
+                    resources.push((normalised_resource(&task.exchange_audience), name));
+                }
+                clients.push((&credential.client_id, name));
+                keys.push((name, &credential.signing_key_ref));
             }
         }
-        other_keys.extend(others.iter().map(|other| &other.signing_key_ref));
-        let action = "give the service function host its own resource, client and key; a product or external connection's credential would let the function act with product authority";
+        if let Some(deployment) = &self.deployment {
+            for (_, issuer) in deployment.authentication.issuers.iter() {
+                resources.push((
+                    normalised_resource(&issuer.core.provider.audience),
+                    "deployment.authentication",
+                ));
+            }
+        }
+        let refusal = |member: String, other: &str| {
+            config_error(
+                &format!("{field}.{member}"),
+                &format!("give the service function host its own resource, client and key; the value matches the credential of {other}, which would let the function act with that authority"),
+            )
+        };
         let mut errors = Vec::new();
         if let Some(own) = &function.authorization {
-            for (member, reused) in [
-                (
-                    "resource",
-                    others.iter().any(|other| other.resource == own.resource),
-                ),
-                (
-                    "clientId",
-                    others.iter().any(|other| other.client_id == own.client_id),
-                ),
-                ("signingKeyRef", other_keys.contains(&&own.signing_key_ref)),
-            ] {
-                if reused {
-                    errors.push(config_error(
-                        &format!("{field}.authorization.{member}"),
-                        action,
-                    ));
-                }
+            let resource = normalised_resource(&own.resource);
+            if let Some((_, other)) = resources.iter().find(|(value, _)| *value == resource) {
+                errors.push(refusal("authorization.resource".into(), other));
+            }
+            if let Some((_, other)) = clients.iter().find(|(value, _)| *value == own.client_id) {
+                errors.push(refusal("authorization.clientId".into(), other));
+            }
+            if let Some((other, _)) = keys
+                .iter()
+                .find(|(_, reference)| **reference == own.signing_key_ref)
+            {
+                errors.push(refusal("authorization.signingKeyRef".into(), other));
             }
         }
         if let Some(reference) = &function.host_key_ref {
-            if other_keys.contains(&reference) {
-                errors.push(config_error(&format!("{field}.hostKeyRef"), action));
+            if let Some((other, _)) = keys.iter().find(|(_, value)| *value == reference) {
+                errors.push(refusal("hostKeyRef".into(), other));
             }
         }
         errors
@@ -1204,7 +1224,7 @@ impl RuntimeConfig {
                             format!("/operations/{}/serviceFunction", call.alias),
                         )
                         .suggest(format!(
-                            "Name a function declared in service.yaml and bound as connections.{}.function in runtime.yaml, or add one service-function connection for it.",
+                            "Name the function bound as connections.{}.function in runtime.yaml, or add one service-function connection for this function.",
                             call.connection
                         )));
                     }
@@ -1435,6 +1455,22 @@ fn runtime_id_collision_diagnostics(
         &config.event_sources,
     ));
     diagnostics
+}
+
+/// The form a resource indicator is compared in: a URL with its scheme and
+/// host in lower case, its default port dropped and a lone `/` path removed.
+/// Any other identifier is compared exactly.
+fn normalised_resource(resource: &str) -> String {
+    match Url::parse(resource) {
+        Ok(url) if url.has_host() => {
+            let text = url.to_string();
+            match text.strip_suffix('/') {
+                Some(origin) if url.path() == "/" && url.query().is_none() => origin.to_owned(),
+                _ => text,
+            }
+        }
+        _ => resource.to_owned(),
+    }
 }
 
 fn config_error(field: &str, action: &str) -> CoordinatorError {

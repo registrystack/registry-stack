@@ -944,8 +944,9 @@ The operation has no original-result receipt, so `reconcile` cannot settle it.
 
 ## Call a service function
 
-`service.invoke-function/v1` calls one function the service declares in `service.yaml`.
-The alias names it with `serviceFunction`; the runtime connection binds the function host, the same function, and a credential for that host alone.
+`service.invoke-function/v1` calls one service function.
+The alias names it with `serviceFunction`.
+The runtime connection binds the function host, the same function, and a credential for that host alone.
 The call is an external command in every other respect: a pure Transform builds the JSON body, a required `interpret` Transform reads the `{status, body}` answer, and recovery, retries and fixtures follow [Call an external provider](#call-an-external-provider).
 
 ```yaml
@@ -959,7 +960,8 @@ operations:
 ```
 
 `check` refuses an alias without `serviceFunction`, a `serviceFunction` on any other operation, and an alias whose connection binds another function.
-A function holds no record authority: the function host credential is never one a product accepts.
+It checks the name against the runtime connection only, and `rstack dev` also refuses a name the service's `service.yaml` does not declare.
+The function host credential is distinct from every product credential and audience the runtime file declares, so the call gives the function none of them.
 Write any record change as its own step, such as a `breg.invoke-action/v1` call, under the run's BReg connection.
 The reference page covers the [connection](../../reference/coordinator-configuration/#service-function-connections).
 

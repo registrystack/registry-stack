@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Authoring, checking and synthetic scenarios for
-//! `service.invoke-function/v1`. A project names one service function declared
-//! in the service's `service.yaml`, a pure Transform that builds its body, and a
+//! `service.invoke-function/v1`. A project names one service function, a pure
+//! Transform that builds its body, and a
 //! pure Transform that interprets the answer. The runtime file alone binds the
 //! function host, the function and the credential.
 use registry_coordinator::{
@@ -342,4 +342,50 @@ fn the_step_output_is_the_accepted_result() {
     assert!(contract
         .check_refusal(&json!({"refusalCode":"not-eligible"}))
         .is_ok());
+}
+
+#[test]
+fn unresolved_routed_straight_to_a_service_function_is_refused() {
+    // The function's effect is unknown to Coordinator, so "not found, so call
+    // the function" is refused as "not found, so create" is.
+    let findings = refused(&[
+        (
+            "operations:\n",
+            "operations:\n  find:\n    uses: breg.lookup-record/v1\n    connection: register\n",
+        ),
+        ("  start: draft\n", "  start: lookup\n"),
+        (
+            "  steps:\n",
+            concat!(
+                "  steps:\n",
+                "    lookup:\n",
+                "      type: call\n",
+                "      operation: find\n",
+                "      input:\n",
+                "        type: fields\n",
+                "        fields:\n",
+                "          entity: {type: literal, value: notices}\n",
+                "          selector: {type: literal, value: by-reference}\n",
+                "          values:\n",
+                "            type: fields\n",
+                "            fields:\n",
+                "              reference: {type: input, path: /reference}\n",
+                "      next: known\n",
+                "      onDeclaredRefusal: draft\n",
+                "    known:\n",
+                "      type: finish\n",
+                "      outcome: known\n",
+            ),
+        ),
+        (
+            "  outcomes:\n",
+            "  outcomes:\n    known: {type: \"null\"}\n",
+        ),
+    ]);
+    assert!(
+        findings
+            .iter()
+            .any(|finding| finding["code"] == "coordinator.definition.unresolved-route"),
+        "{findings:#?}"
+    );
 }

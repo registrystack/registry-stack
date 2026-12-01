@@ -473,7 +473,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "One service function declared in the service's `service.yaml`, bound by the\ndeployment to its function host and to a credential for that host alone.\nThe workflow names the function; it never supplies the destination or the\ncredential. The function host serves the function at `functions/<id>`\nunder the base URL.",
+          "description": "One service function, bound by the deployment to its function host and to a\ncredential for that host alone. `rstack dev` checks the name against the\nservice's `service.yaml`; an operator recipe binds a name it has checked.\nThe workflow names the function; it never supplies the destination or the\ncredential. The function host serves the function at `functions/<id>`\nunder the base URL.",
           "properties": {
             "attemptTimeoutMilliseconds": {
               "default": 2000,
@@ -497,7 +497,7 @@
             },
             "function": {
               "$ref": "#/$defs/LocalId",
-              "description": "The one function this connection binds, as `service.yaml` declares it."
+              "description": "The one function this connection binds."
             },
             "hostKeyRef": {
               "$ref": "#/$defs/SecretReference",

@@ -392,8 +392,7 @@ pub struct ResolvedOperation {
     /// interpreted accepted result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response: Option<Value>,
-    /// The one service function, declared in `service.yaml`, that
-    /// `service.invoke-function/v1` calls. Present only on that operation; the
+    /// The one service function `service.invoke-function/v1` calls. Present only on that operation; the
     /// runtime connection must bind the same function.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_function: Option<String>,

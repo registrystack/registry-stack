@@ -14,7 +14,7 @@ standards_referenced: []
 This page states what Registry Coordinator holds, what it does not hold, and what you must do for
 its guarantees to hold.
 Each guarantee carries a stable identifier from `COORDINATOR-INV-01` to `COORDINATOR-INV-17`, and
-each accepted residual risk one from `COORDINATOR-RES-01` to `COORDINATOR-RES-28`.
+each accepted residual risk one from `COORDINATOR-RES-01` to `COORDINATOR-RES-29`.
 Terms follow [Author a Coordinator workflow](../../configure/coordinator/).
 Deployment steps are in [Deploy Registry Coordinator](../../operate/coordinator/).
 
@@ -30,8 +30,9 @@ Deployment steps are in [Deploy Registry Coordinator](../../operate/coordinator/
   operation catalogue does.
 - Providers decide every effect a run requests: Registry Casework, Registry Scheduling, BReg, the
   Registry Adapter payment host and external HTTP providers.
-  A service function is not a provider of record authority: Coordinator calls it with a credential
-  for its function host only, so a record change stays a separate step to the owning product.
+  A service function is not a provider of record authority.
+  Coordinator calls it with a credential distinct from every product credential the runtime file
+  declares, so a record change stays a separate step to the owning product.
   Coordinator holds workload identity, not decision authority, and each receiving product still
   authorises the call.
 - Coordinator verifies the access token against the matching entry in
@@ -862,10 +863,10 @@ unknown, a timeout or a missing receipt authorises release or replacement.
     provider_confirmation_report_is_one_exact_keyed_command,
     disbursement_completion_settles_only_terminal_exactly_bound_state. */}
 
-### COORDINATOR-INV-17: a service function call holds no product authority
+### COORDINATOR-INV-17: a service function call holds no credential the runtime file gives a product
 
-Threat: `service.invoke-function/v1` calls code a service declares in `service.yaml`, outside every
-product's authorization.
+Threat: `service.invoke-function/v1` calls code a service declares, outside every product's
+authorization.
 A workflow could steer the call to another function, host or credential.
 A deployment could hand the function host a token a product accepts, such as the BReg connection's
 credential, so a function that forwards its incoming bearer would change records under the
@@ -877,34 +878,47 @@ Enforcement:
   Transform builds.
   The runtime connection (`type: service-function`) fixes the function host `baseUrl`, the one
   bound `function`, and the credential.
-  Coordinator sends one POST to `functions/<function>` under `baseUrl` and nowhere else; the
-  function name is a local identifier, so it cannot add a path segment.
+  Coordinator sends one POST to `functions/<function>` under `baseUrl` and nowhere else.
+  The function name is a local identifier, so it cannot add a path segment.
 - `coordinatorctl check` refuses an alias without `serviceFunction`, a `serviceFunction` on any
   other operation, and an alias whose function is not the one its connection binds
   (`workflow-binding`).
+  It checks the name against the runtime connection only.
+  `rstack dev` also refuses a name the service's `service.yaml` does not declare.
   A connection of another type cannot carry the call.
   The function name is part of the Operation revision and the connection's binding digest, so a
   live Run cannot be moved to another function.
-- The connection requires exactly one credential: an OAuth `authorization` without `taskAuthority`,
+- The connection holds exactly one credential: an OAuth `authorization` without `taskAuthority`,
   or a `hostKeyRef` key only the function host accepts.
   `rstack dev` generates a per-run host key for the preview function host.
-  The runtime refuses a `resource`, `clientId`, `signingKeyRef` or `hostKeyRef` equal to any
-  product, external or evaluation connection's credential (`coordinator.runtime-config.refused` at
-  that member), so the function host credential is never one a product accepts.
-  A function that forwards that token to BReg is refused by BReg; any record change is a separate
-  BReg Action or Proposal step under the run's own connection.
-- The call is an external command in every other respect (COORDINATOR-INV-03): the request id is
-  frozen before the first send and sent as `Idempotency-Key`, redirects are never followed, bodies
-  and responses are bounded, an ambiguous exchange holds the run, and only the pinned
-  interpretation Transform turns the response into an accepted result or a declared refusal.
+- The credential is distinct from every credential and product audience the runtime file declares.
+  The runtime refuses a function `resource` equal to a product or external connection's
+  `resource`, a task authority `bootstrapResource` or `exchangeAudience`, or the Coordinator's own
+  `deployment.authentication.issuers.*.audience`.
+  URL resources are compared with the scheme and host in lower case, the default port dropped and a
+  lone `/` path removed.
+  It refuses a `clientId`, `signingKeyRef` or `hostKeyRef` such a connection uses.
+  Each refusal names the colliding connection and no value.
+  At startup the resolved keys are compared too, a JWK by its RFC 7638 thumbprint and any other key
+  by its bytes, so the same key under another reference is refused.
+- The call is an external command in every other respect (COORDINATOR-INV-03).
+  The request id is frozen before the first send and sent as `Idempotency-Key`, redirects are never
+  followed, bodies and responses are bounded, an ambiguous exchange holds the run, and only the
+  pinned interpretation Transform turns the response into an accepted result or a declared refusal.
   Nothing an operator reads carries the body, request id or credential.
 
-Refused: a workflow-chosen function, host, header or credential; a function the connection does not
-bind; an anonymous function connection; a function credential shared with a product or external
-connection; task authority on a function connection.
+These checks prove only that the credential differs from the ones this file declares.
+Whether a product elsewhere accepts the function host token is RES-28, and a function host bound as
+`external-http` is not checked at all (RES-29).
+
+Refused: a workflow-chosen function, host, header or credential.
+Also refused: a function the connection does not bind, a function connection with no credential or
+two, a function credential matching a product, external or task authority credential or the
+Coordinator's audience, and task authority on a function connection.
 
 {/* Evidence: crates/registry-coordinator/src/runtime.rs function_credential_findings,
-    validate_workflow_effect_bindings;
+    normalised_resource, validate_workflow_effect_bindings;
+    crates/registry-coordinator/src/adapters.rs distinct_function_keys;
     crates/registry-coordinator/src/external_http.rs ServiceFunctionConfig;
     crates/registry-coordinator/tests/service_function.rs
     a_call_posts_to_the_bound_function_with_the_function_host_credential,
@@ -915,14 +929,23 @@ connection; task authority on a function connection.
     a_service_function_credential_is_never_a_product_credential,
     a_host_key_credential_is_sent_as_the_bearer_to_the_bound_function,
     a_function_connection_names_exactly_one_credential,
-    a_host_key_is_never_a_product_signing_key;
+    a_host_key_is_never_a_product_signing_key,
+    a_function_resource_is_compared_after_normalisation,
+    a_function_resource_is_never_a_casework_or_exchange_audience,
+    a_function_resource_is_never_a_scheduling_messaging_or_external_audience,
+    a_function_resource_is_never_the_coordinator_audience,
+    a_taskauthority_refusal_names_the_service_function_remedy,
+    the_same_signing_key_under_another_reference_is_refused_at_startup,
+    the_runtime_routes_a_function_call_with_its_oauth_token_and_frozen_request_id,
+    a_lost_acknowledgement_is_uncertain_and_the_same_request_id_is_sent_again.
     crates/registry-coordinator/tests/service_function_project.rs
     a_missing_function_name_is_refused_at_the_operation,
     only_the_service_function_operation_names_a_function,
     an_unbound_function_name_is_refused_against_the_runtime_binding,
     the_workflow_cannot_name_a_destination_or_credential,
     the_named_function_is_part_of_the_operation_revision,
-    a_function_reply_reaches_its_result_only_through_the_interpret_transform;
+    a_function_reply_reaches_its_result_only_through_the_interpret_transform,
+    unresolved_routed_straight_to_a_service_function_is_refused.
     crates/registry-coordinator/tests/service_function_postgres.rs
     an_accepted_function_call_records_the_step_and_its_typed_result,
     a_declared_refusal_takes_the_workflow_refusal_route,
@@ -982,9 +1005,11 @@ The residuals refer to them by number.
     identities.
     Investigate an unresolved original-request receipt before any same-command recovery or
     cancellation decision (COORDINATOR-INV-16).
-15. Give each `service-function` connection a client, signing key and resource that only its
-    function host accepts, scoped to the one function it binds, and add one connection per bound
-    function.
+15. Bind every function host as `type: service-function`, never as `external-http`, so the
+    credential checks of COORDINATOR-INV-17 apply (RES-29).
+    Give each `service-function` connection a client, key and resource that only its function host
+    accepts, scoped to the one function it binds, and add one connection per bound function.
+    Register the function host resource only for the function host at the authorization server.
     Run the function host so that the function forwards the `Idempotency-Key` it receives to any
     effect it makes, as obligation 1 asks of an external provider (COORDINATOR-INV-17).
 
@@ -1063,13 +1088,15 @@ Each residual names the condition under which it applies, its consequence, and t
 
 ### COORDINATOR-RES-07: no receipt settles an uncertain external command
 
-- Condition: `external.command/v1` has no original-result receipt.
-- Consequence: `reconcile` cannot settle an uncertain command.
+- Condition: `external.command/v1` and `service.invoke-function/v1` have no original-result
+  receipt.
+- Consequence: `reconcile` cannot settle an uncertain command or function call.
 - Mitigation: check the provider's records, then retry or cancel the held run.
 
 ### COORDINATOR-RES-08: an accepted result is the Transform's reading
 
-- Condition: Coordinator does not independently verify the provider's effect.
+- Condition: Coordinator does not independently verify the effect of an external command or a
+  service function call.
 - Consequence: a Transform that maps an ambiguous answer to `accepted` records an effect that may
   not have happened.
 - Mitigation: cover ambiguous answers in scenarios and review.
@@ -1289,18 +1316,32 @@ Each residual names the condition under which it applies, its consequence, and t
 
 ### COORDINATOR-RES-28: a function credential is distinct, not proven unusable at a product
 
-- Condition: a `service-function` connection names a resource, client and signing key no other
-  connection in the same runtime file uses.
+- Condition: a `service-function` connection names a resource, client and key that no product,
+  external or task authority credential in the same runtime file uses.
 - Consequence: Coordinator cannot see the authorization server or the products of other
   deployments, so it cannot prove that the function host token is refused everywhere else.
-  An authorization server that mints the same audience for that resource, or a product that
-  accepts the function host resource, would give a function product authority.
-- Mitigation: obligation 15; register the function host resource only for the function host at the
-  authorization server, and never list it as a product audience.
+  An authorization server that mints a product audience for the function host resource, or a
+  product that accepts the function host resource, would give a function product authority.
+- Mitigation: obligation 15.
+  Register the function host resource only for the function host, and never list it as a product
+  audience.
 
 {/* Evidence: crates/registry-coordinator/src/runtime.rs function_credential_findings;
     crates/registry-coordinator/tests/service_function.rs
     a_service_function_credential_is_never_a_product_credential. */}
+
+### COORDINATOR-RES-29: a function host bound as `external-http` is not checked
+
+- Condition: an operator binds a function host as `type: external-http` with a `commandPath` such
+  as `functions/<id>`, and calls it with `external.command/v1`.
+- Consequence: `external-http` credentials are never compared with product credentials, so that
+  connection can carry the BReg connection's resource, client and key, and a function that
+  forwards its bearer would act with product authority.
+- Mitigation: obligation 15.
+  Bind function hosts as `service-function`.
+  A later release is planned to refuse product credentials on `external-http` connections too.
+
+{/* Evidence: crates/registry-coordinator/src/runtime.rs function_credential_findings. */}
 
 ## Report a vulnerability
 

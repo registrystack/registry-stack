@@ -246,7 +246,7 @@ fn a_service_function_credential_is_never_a_product_credential() {
             error
                 .suggested_action
                 .as_deref()
-                .is_some_and(|action| action.contains("product")),
+                .is_some_and(|action| action.contains("registry")),
             "{member}: {error:?}"
         );
     }
@@ -354,4 +354,410 @@ fn a_host_key_is_never_a_product_signing_key() {
             .contains("/connections/notices/hostKeyRef"),
         "{error:?}"
     );
+}
+
+/// The refusal for one function resource, against the given runtime.
+fn resource_refusal(mut document: Value, resource: &str) -> registry_coordinator::CoordinatorError {
+    document["connections"]["notices"]["authorization"]["resource"] = json!(resource);
+    load(&document)
+        .err()
+        .unwrap_or_else(|| panic!("the function resource {resource} is refused"))
+}
+
+#[test]
+fn a_function_resource_is_compared_after_normalisation() {
+    let mut document = runtime_document();
+    document["connections"]["registry"]["authorization"]["resource"] =
+        json!("https://breg.example.org");
+    for spelling in [
+        "https://breg.example.org/",
+        "https://BREG.example.org",
+        "HTTPS://breg.example.org",
+        "https://breg.example.org:443/",
+    ] {
+        let error = resource_refusal(document.clone(), spelling);
+        assert!(
+            error
+                .field
+                .as_deref()
+                .unwrap_or_default()
+                .contains("/connections/notices/authorization/resource"),
+            "{spelling}: {error:?}"
+        );
+        // The remedy names the colliding connection, never a value.
+        let action = error.suggested_action.as_deref().unwrap_or_default();
+        assert!(action.contains("registry"), "{spelling}: {action}");
+        assert!(!action.contains("breg.example.org"), "{spelling}: {action}");
+    }
+    // Another path on the same origin is another resource.
+    document["connections"]["notices"]["authorization"]["resource"] =
+        json!("https://breg.example.org/functions");
+    load(&document).unwrap();
+}
+
+#[test]
+fn a_function_resource_is_never_a_casework_or_exchange_audience() {
+    let mut document = runtime_document();
+    document["connections"]["registry"]["authorization"]["taskAuthority"] = json!({
+        "baseUrl":"https://casework.example.org", "issuer":"https://casework.example.org",
+        "subject":"coordinator", "exchangeAudience":"https://issuer.example.org/oauth/token",
+        "bootstrapResource":"urn:example:casework"
+    });
+    for audience in [
+        "urn:example:casework",
+        "https://issuer.example.org/oauth/token",
+    ] {
+        resource_refusal(document.clone(), audience);
+    }
+}
+
+#[test]
+fn a_function_resource_is_never_a_scheduling_messaging_or_external_audience() {
+    let mut document = runtime_document();
+    let connections = document["connections"].as_object_mut().unwrap();
+    connections.insert(
+        "bookings".into(),
+        json!({
+            "type":"scheduling", "baseUrl":"http://127.0.0.1:9022",
+            "authorization":{
+                "tokenEndpoint":"http://127.0.0.1:9999/token",
+                "clientAssertionAudience":"http://127.0.0.1:9999",
+                "clientId":"coordinator-bookings",
+                "signingKeyRef":"secret:file/bookings-client-key",
+                "resource":"urn:example:scheduling", "scopes":["scheduling:book"],
+                "taskAuthority":{
+                    "baseUrl":"https://casework.example.org", "issuer":"https://casework.example.org",
+                    "subject":"coordinator", "exchangeAudience":"urn:example:exchange",
+                    "bootstrapResource":"urn:example:casework"
+                }
+            },
+            "observationAuthorization":{
+                "tokenEndpoint":"http://127.0.0.1:9999/token",
+                "clientAssertionAudience":"http://127.0.0.1:9999",
+                "clientId":"coordinator-bookings",
+                "signingKeyRef":"secret:file/bookings-client-key",
+                "resource":"urn:example:scheduling", "scopes":["scheduling:read"]
+            }
+        }),
+    );
+    connections.insert(
+        "letters".into(),
+        json!({
+            "type":"messaging", "baseUrl":"http://127.0.0.1:9023",
+            "authorization":{
+                "tokenEndpoint":"http://127.0.0.1:9999/token",
+                "clientAssertionAudience":"http://127.0.0.1:9999",
+                "clientId":"coordinator-letters",
+                "signingKeyRef":"secret:file/letters-client-key",
+                "resource":"urn:example:messaging", "scopes":["messaging:send"]
+            }
+        }),
+    );
+    connections.insert(
+        "legacy".into(),
+        json!({
+            "type":"external-http", "baseUrl":"https://legacy.example.org/",
+            "paths":["requests/status"], "commandPath":"requests",
+            "authorization":{
+                "tokenEndpoint":"http://127.0.0.1:9999/token",
+                "clientAssertionAudience":"http://127.0.0.1:9999",
+                "clientId":"coordinator-legacy",
+                "signingKeyRef":"secret:file/legacy-client-key",
+                "resource":"https://legacy.example.org", "scopes":["requests:create"]
+            },
+            "responseSchema":{"type":"object"}
+        }),
+    );
+    load(&document).unwrap();
+    for (audience, connection) in [
+        // An observation credential shares its primary resource by rule.
+        ("urn:example:scheduling", "bookings"),
+        ("urn:example:messaging", "letters"),
+        ("https://legacy.example.org/", "legacy"),
+    ] {
+        let error = resource_refusal(document.clone(), audience);
+        let action = error.suggested_action.as_deref().unwrap_or_default();
+        assert!(action.contains(connection), "{audience}: {action}");
+    }
+    let mut document = document.clone();
+    document["connections"]["notices"]["authorization"]["clientId"] = json!("coordinator-letters");
+    assert!(load(&document).is_err(), "a messaging client is refused");
+}
+
+#[test]
+fn a_function_resource_is_never_the_coordinator_audience() {
+    let example =
+        include_str!("../../../products/coordinator/examples/delayed-follow-up/runtime.yaml");
+    let function = "  drafts:\n    type: service-function\n    baseUrl: http://127.0.0.1:9020/\n    function: draft-notice\n    authorization:\n      tokenEndpoint: http://127.0.0.1:8090/token\n      clientAssertionAudience: http://127.0.0.1:8090\n      clientId: coordinator-functions\n      signingKeyRef: secret:file/function-key\n      resource: RESOURCE\n      scopes: [functions:invoke]\n    responseSchema: {type: object}\n";
+    let write = |resource: &str| {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap().join("runtime.yaml");
+        let text = example.replacen(
+            "connections:\n",
+            &format!("connections:\n{}", function.replace("RESOURCE", resource)),
+            1,
+        );
+        std::fs::write(&path, text).unwrap();
+        RuntimeConfig::load(&path)
+    };
+    write("urn:example:notice-functions").unwrap();
+    let error = write("urn:example:coordinator")
+        .err()
+        .expect("the Coordinator's own audience is refused");
+    assert!(
+        error
+            .field
+            .as_deref()
+            .unwrap_or_default()
+            .contains("/connections/drafts/authorization/resource"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_taskauthority_refusal_names_the_service_function_remedy() {
+    let mut document = runtime_document();
+    document["connections"]["notices"]["authorization"]["taskAuthority"] = json!({
+        "baseUrl":"http://127.0.0.1:9022", "issuer":"https://identity.example.test",
+        "subject":"coordinator", "exchangeAudience":"urn:example:tasks",
+        "bootstrapResource":"urn:example:tasks"
+    });
+    let error = load(&document).err().unwrap();
+    let action = error.suggested_action.as_deref().unwrap_or_default();
+    assert!(action.contains("service function"), "{action}");
+    assert!(!action.contains("external GET"), "{action}");
+}
+
+/// Two distinct private signing keys.
+const KEY: &str = registry_platform_testing::fixtures::ED25519_PRIVATE_JWK;
+const OTHER_KEY: &str = registry_platform_testing::fixtures::ED25519_ROTATED_PRIVATE_JWK;
+
+/// A runtime file in a private secret directory holding the named secrets.
+fn with_secrets(document: &Value, secrets: &[(&str, &str)]) -> (tempfile::TempDir, RuntimeConfig) {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().canonicalize().unwrap();
+    for (name, value) in secrets {
+        let path = directory.join(name);
+        std::fs::write(&path, value).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let mut document = document.clone();
+    document["secretProviders"]["file"] = json!({"root":directory});
+    let path = directory.join("runtime.yaml");
+    std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    let config = RuntimeConfig::load(&path).unwrap();
+    (root, config)
+}
+
+#[test]
+fn the_same_signing_key_under_another_reference_is_refused_at_startup() {
+    let shared = KEY;
+    let (_root, config) = with_secrets(
+        &runtime_document(),
+        &[
+            ("function-client-key", shared),
+            ("registry-client-key", shared),
+        ],
+    );
+    let error = registry_coordinator::adapters::HttpAdapters::new(&config)
+        .err()
+        .expect("one key behind two references is refused");
+    assert!(error.message.contains("notices"), "{error:?}");
+    assert!(error.message.contains("registry"), "{error:?}");
+    assert!(!error.message.contains(shared));
+
+    let (_root, config) = with_secrets(
+        &runtime_document(),
+        &[
+            ("function-client-key", OTHER_KEY),
+            ("registry-client-key", shared),
+        ],
+    );
+    registry_coordinator::adapters::HttpAdapters::new(&config).unwrap();
+}
+
+fn call(operation: Operation, key: Option<&str>) -> registry_coordinator::protocol::CallRequest {
+    registry_coordinator::protocol::CallRequest {
+        connection: "notices".into(),
+        operation,
+        input: body(),
+        idempotency_key: key.map(str::to_owned),
+        operation_contract: None,
+    }
+}
+
+#[tokio::test]
+async fn the_runtime_routes_a_function_call_with_its_oauth_token_and_frozen_request_id() {
+    use registry_coordinator::protocol::AdapterSet;
+    let token = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token":"fixture-function-token", "token_type":"Bearer", "expires_in":60,
+            "issued_token_type":"urn:ietf:params:oauth:token-type:access_token"
+        })))
+        .mount(&token)
+        .await;
+    let host = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/functions/draft-notice"))
+        .and(header("authorization", "Bearer fixture-function-token"))
+        .and(header("idempotency-key", REQUEST_ID))
+        .and(body_json(body()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"draftId":"draft-001"})))
+        .expect(1)
+        .mount(&host)
+        .await;
+    let mut document = runtime_document();
+    document["connections"]["notices"]["baseUrl"] = json!(format!("{}/", host.uri()));
+    document["connections"]["notices"]["authorization"]["tokenEndpoint"] =
+        json!(format!("{}/token", token.uri()));
+    let (_root, config) = with_secrets(
+        &document,
+        &[
+            ("function-client-key", OTHER_KEY),
+            ("registry-client-key", KEY),
+        ],
+    );
+    let adapters = registry_coordinator::adapters::HttpAdapters::new(&config).unwrap();
+    let outcome = adapters
+        .call_attempt(
+            &call(Operation::InvokeServiceFunction, Some(REQUEST_ID)),
+            None,
+            false,
+        )
+        .await;
+    assert!(
+        matches!(&outcome, CallOutcome::Success(reply) if reply["status"] == 200),
+        "{}",
+        describe(&outcome)
+    );
+    // A call without its frozen request id, and any other operation on the
+    // function connection, is refused before anything is sent.
+    for (operation, key) in [
+        (Operation::InvokeServiceFunction, None),
+        (Operation::ExternalCommand, Some(REQUEST_ID)),
+        (Operation::ExternalGet, None),
+    ] {
+        let refused = adapters.call(&call(operation, key)).await;
+        assert!(
+            matches!(&refused, CallOutcome::Refused { .. }),
+            "{}: {}",
+            operation.as_str(),
+            describe(&refused)
+        );
+    }
+    host.verify().await;
+}
+
+#[tokio::test]
+async fn a_lost_acknowledgement_is_uncertain_and_the_same_request_id_is_sent_again() {
+    use registry_coordinator::protocol::AdapterSet;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    const HOST_KEY: &str = "synthetic-function-host-key-canary";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        for attempt in 0..2 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            while !buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = socket.read(&mut chunk).await.unwrap();
+                assert!(read > 0);
+                buffer.extend_from_slice(&chunk[..read]);
+            }
+            let head = String::from_utf8_lossy(&buffer).to_string();
+            assert!(
+                head.starts_with("POST /functions/draft-notice HTTP/1.1\r\n"),
+                "{head}"
+            );
+            let key = head
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("idempotency-key")
+                        .then(|| value.trim().to_owned())
+                })
+                .unwrap();
+            seen.push(key);
+            if attempt == 0 {
+                drop(socket);
+                continue;
+            }
+            let reply = br#"{"draftId":"draft-001"}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                reply.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            socket.write_all(reply).await.unwrap();
+            socket.shutdown().await.unwrap();
+        }
+        seen
+    });
+    let document = host_key_document(&format!("http://{address}/"));
+    let (_root, config) = with_secrets(
+        &document,
+        &[
+            ("function-host-key", HOST_KEY),
+            ("registry-client-key", KEY),
+        ],
+    );
+    let adapters = registry_coordinator::adapters::HttpAdapters::new(&config).unwrap();
+    let request = call(Operation::InvokeServiceFunction, Some(REQUEST_ID));
+    let first = adapters.call_attempt(&request, None, false).await;
+    assert!(
+        matches!(&first, CallOutcome::Uncertain { code } if code == "transport-uncertain"),
+        "{}",
+        describe(&first)
+    );
+    let second = adapters.call_attempt(&request, None, true).await;
+    assert!(
+        matches!(&second, CallOutcome::Success(reply) if reply["status"] == 200),
+        "{}",
+        describe(&second)
+    );
+    let seen = tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(seen, [REQUEST_ID, REQUEST_ID]);
+}
+
+#[tokio::test]
+async fn a_busy_answer_on_the_final_attempt_holds_instead_of_retrying() {
+    use registry_coordinator::protocol::AdapterSet;
+    const HOST_KEY: &str = "synthetic-function-host-key-canary";
+    let host = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/functions/draft-notice"))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(2)
+        .mount(&host)
+        .await;
+    let (_root, config) = with_secrets(
+        &host_key_document(&format!("{}/", host.uri())),
+        &[
+            ("function-host-key", HOST_KEY),
+            ("registry-client-key", KEY),
+        ],
+    );
+    let adapters = registry_coordinator::adapters::HttpAdapters::new(&config).unwrap();
+    let request = call(Operation::InvokeServiceFunction, Some(REQUEST_ID));
+    let early = adapters.call_attempt(&request, None, false).await;
+    assert!(
+        matches!(&early, CallOutcome::UncertainRetryable { code, .. } if code == "external-unavailable"),
+        "{}",
+        describe(&early)
+    );
+    let last = adapters.call_attempt(&request, None, true).await;
+    assert!(
+        matches!(&last, CallOutcome::Uncertain { code } if code == "external-uncertain"),
+        "{}",
+        describe(&last)
+    );
+    host.verify().await;
 }

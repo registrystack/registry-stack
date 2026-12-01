@@ -192,6 +192,7 @@ impl HttpAdapters {
                 .resolver(config.development.as_ref())
                 .map_err(|_| config_error())?,
         );
+        distinct_function_keys(config, &secrets)?;
         let mut connections = BTreeMap::new();
         for (name, configured) in &config.connections {
             if let Some(binding) = configured.external_http() {
@@ -462,6 +463,79 @@ impl HttpAdapters {
             config: config.clone(),
         })
     }
+}
+
+/// A service function host never holds the key of another connection, even
+/// under another secret reference: a JWK is compared by its RFC 7638
+/// thumbprint, any other key by a digest of its bytes. The refusal names the
+/// two connections and no key value.
+fn distinct_function_keys(
+    config: &RuntimeConfig,
+    secrets: &registry_platform_config::SecretResolver,
+) -> Result<()> {
+    use sha2::Digest as _;
+    let identity = |reference: &registry_platform_config::SecretReference| -> Result<String> {
+        let secret = secrets
+            .resolve_reference(reference)
+            .map_err(|_| config_error())?;
+        let bytes = secret.expose_secret();
+        let jwk = std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|text| PrivateJwk::parse(text).ok())
+            .and_then(|key| key.public().jkt().ok());
+        Ok(match jwk {
+            Some(thumbprint) => format!("jwk:{thumbprint}"),
+            None => format!("bytes:{}", hex::encode(sha2::Sha256::digest(bytes))),
+        })
+    };
+    let mut functions = Vec::new();
+    let mut others = Vec::new();
+    for (name, configured) in &config.connections {
+        if let Some(function) = configured.service_function() {
+            for reference in function
+                .authorization
+                .as_ref()
+                .map(|auth| &auth.signing_key_ref)
+                .into_iter()
+                .chain(function.host_key_ref.as_ref())
+            {
+                functions.push((name, identity(reference)?));
+            }
+            continue;
+        }
+        let mut references = Vec::new();
+        if let Some(product) = configured.product_binding() {
+            references.push(&product.authorization.signing_key_ref);
+            references.extend(
+                product
+                    .observation_authorization
+                    .map(|auth| &auth.signing_key_ref),
+            );
+        } else if let Some(external) = configured.external_http() {
+            references.extend(
+                external
+                    .authorization
+                    .as_ref()
+                    .map(|auth| &auth.signing_key_ref),
+            );
+        } else if let Some(reference) = configured.decision().and_then(|d| d.token_ref()) {
+            references.push(reference);
+        }
+        for reference in references {
+            others.push((name, identity(reference)?));
+        }
+    }
+    for (function, key) in &functions {
+        if let Some((other, _)) = others.iter().find(|(_, value)| value == key) {
+            return Err(CoordinatorError::new(
+                "coordinator.runtime-config.refused",
+                format!("connections {function} and {other} resolve to the same key; a service function host must hold a key no other connection uses"),
+            )
+            .at("runtime.yaml", format!("/connections/{function}"))
+            .suggest(format!("Give connections.{function} its own key, distinct from connections.{other}.")));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn refused(code: &str) -> CallOutcome {

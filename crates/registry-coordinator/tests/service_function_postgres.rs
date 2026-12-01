@@ -217,5 +217,10 @@ async fn an_authority_refusal_the_interpretation_does_not_recognise_holds_the_ru
         .mount(&server)
         .await;
     let inspection = h.run(&server.uri()).await;
-    assert_ne!(inspection["run"]["state"], "finished", "{inspection}");
+    assert_eq!(inspection["run"]["state"], "attention", "{inspection}");
+    assert_eq!(inspection["run"]["uncertain"], true);
+    assert_eq!(inspection["run"]["failureCode"], "external-uncertain");
+    assert_eq!(inspection["effects"][0]["step"], "draft");
+    assert_eq!(inspection["effects"][0]["state"], "unknown");
+    assert_eq!(inspection["recovery"]["retryAllowed"], true);
 }

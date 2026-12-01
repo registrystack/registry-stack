@@ -204,18 +204,24 @@ Coordinator trusts a 429 to mean the provider did not process the command, so th
 
 ### Service function connections
 
-A `service-function` connection serves `service.invoke-function/v1` and binds exactly one service function, as the service's `service.yaml` declares it.
+A `service-function` connection serves `service.invoke-function/v1` and binds exactly one service function.
+`rstack dev` checks the name against the service's `service.yaml`, and an operator recipe binds a name it has checked.
 Set `baseUrl` to the function host, `function` to the function's identifier, exactly one credential, and the required `responseSchema` for `{status, body}`.
 The credential is either `authorization`, an OAuth client for the function host, or `hostKeyRef`, a secret reference to a key only the function host accepts, sent as the bearer token.
 `rstack dev` supplies `baseUrl` and a per-run `hostKeyRef` for the preview function host.
 Coordinator sends each call as one POST to `functions/<function>` under `baseUrl`.
 The attempt timeout, response size and request body bounds are those of an external command.
-Use HTTPS for institutional endpoints; HTTP requires numeric loopback.
+Use HTTPS for institutional endpoints.
+HTTP requires numeric loopback.
 `authorization.taskAuthority` is refused.
 
 Add one connection for each function a workflow calls.
-The credential is for the function host alone: its `resource`, `clientId`, `signingKeyRef` or `hostKeyRef` must differ from those of every product, external and evaluation connection in the same file, and the runtime refuses a match.
-A function therefore holds no record authority through the call, and a record change stays a separate BReg step in the workflow.
+The credential is for the function host alone.
+The runtime refuses a `resource` equal to a product or external connection's resource, a task authority `bootstrapResource` or `exchangeAudience`, or the Coordinator's own issuer audience, comparing URLs with the scheme and host in lower case, no default port and no lone trailing `/`.
+It also refuses a `clientId`, `signingKeyRef` or `hostKeyRef` another connection uses, and at startup a key whose material another connection holds under another reference.
+Each refusal names the colliding connection.
+Bind every function host as `service-function`: an `external-http` connection gets none of these checks.
+A record change stays a separate BReg step in the workflow.
 
 ```yaml
 connections:
