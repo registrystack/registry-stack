@@ -2055,21 +2055,40 @@ fn start_reports_an_actionable_value_free_role_for_an_unstarted_product() {
     let state = scratch.path().join("state");
     semantic_project(scratch.path(), "casework", "");
 
+    let checked = check(scratch.path(), &state, true);
+    assert_eq!(checked.status.code(), Some(1), "{checked:?}");
+    let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "identity.deployment.unknown-product");
+    assert_eq!(
+        diagnostic["path"],
+        "/roles/operator/accessProfiles/casework"
+    );
+    assert!(diagnostic["source"]["file"]
+        .as_str()
+        .unwrap()
+        .ends_with("/service.yaml"));
+    assert!(!diagnostic.to_string().contains("private-profile-marker"));
+    assert!(!state.exists());
+
     let result = start(scratch.path(), &state);
 
     assert_eq!(result.status.code(), Some(1));
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_error_envelope(&report, "domain");
     let error = report["error"]["message"].as_str().unwrap();
-    assert!(error.contains("/people"), "{error}");
+    assert!(error.contains("service.yaml"), "{error}");
     assert!(
-        error.contains("A profile in service.yaml has no product identity facts."),
+        error.contains("/roles/operator/accessProfiles/casework"),
         "{error}"
     );
     assert!(
-        error.contains(
-            "Check the person's roles against service.yaml and the product's identity facts."
-        ),
+        error.contains("The role names a product with no identity facts."),
+        "{error}"
+    );
+    assert!(
+        error
+            .contains("Supply identity facts for this product or change the role in service.yaml."),
         "{error}"
     );
     for supplied in [
@@ -2127,14 +2146,19 @@ journeyFile: dev-journeys.yaml\n",
     let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
     assert_eq!(report["status"], "domain-refusal");
     let diagnostic = &report["diagnostics"][0];
-    assert_eq!(diagnostic["path"], "/people");
+    assert_eq!(diagnostic["code"], "identity.deployment.unknown-profile");
+    assert_eq!(diagnostic["path"], "/roles/unused/accessProfiles/breg");
+    assert!(diagnostic["source"]["file"]
+        .as_str()
+        .unwrap()
+        .ends_with("/service.yaml"));
     assert_eq!(
         diagnostic["message"],
-        "A profile in service.yaml has no product identity facts."
+        "The product declares no identity facts for this access profile."
     );
     assert_eq!(
         diagnostic["suggestedAction"],
-        "Check the person's roles against service.yaml and the product's identity facts."
+        "Use a profile declared in the product's identity facts."
     );
     assert!(!checked
         .stdout
@@ -2148,15 +2172,17 @@ journeyFile: dev-journeys.yaml\n",
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_error_envelope(&report, "domain");
     let error = report["error"]["message"].as_str().unwrap();
-    assert!(error.contains("/people"), "{error}");
+    assert!(error.contains("service.yaml"), "{error}");
     assert!(
-        error.contains("A profile in service.yaml has no product identity facts."),
+        error.contains("/roles/unused/accessProfiles/breg"),
         "{error}"
     );
     assert!(
-        error.contains(
-            "Check the person's roles against service.yaml and the product's identity facts."
-        ),
+        error.contains("The product declares no identity facts for this access profile."),
+        "{error}"
+    );
+    assert!(
+        error.contains("Use a profile declared in the product's identity facts."),
         "{error}"
     );
     assert!(!error.contains("private-profile-marker"), "{error}");
@@ -2169,9 +2195,9 @@ fn check_and_start_resolve_casework_profiles_and_bindings_with_the_owning_report
         (
             "private-profile-marker",
             "",
-            "/people",
-            "A profile in service.yaml has no product identity facts.",
-            "Check the person's roles against service.yaml and the product's identity facts.",
+            "/roles/reviewer/accessProfiles/casework",
+            "The product declares no identity facts for this access profile.",
+            "Use a profile declared in the product's identity facts.",
             "private-profile-marker",
         ),
         (
@@ -2401,7 +2427,7 @@ fn check_refuses_a_status_profile_the_context_provider_policy_does_not_name() {
     assert_eq!(checked.status.code(), Some(1), "{checked:?}");
     let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
     let diagnostic = &report["diagnostics"][0];
-    assert_eq!(diagnostic["path"], "/people/operator/grants/breg/profile");
+    assert_eq!(diagnostic["path"], "/people/operator/roles");
     assert!(!diagnostic.to_string().contains("another-status-profile"));
     assert!(!state.exists());
 

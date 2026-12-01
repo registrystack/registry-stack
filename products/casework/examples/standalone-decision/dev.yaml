@@ -20,6 +20,4 @@ people:
     subject: requester
     client: standalone-requester
     roles: [requester]
-    tokenFixtures:
-      casework: {omitClaims: [registry_actor_kind]}
 journeyFile: dev-journeys.yaml

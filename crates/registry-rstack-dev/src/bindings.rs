@@ -253,9 +253,9 @@ fn require_machine_person<'a>(
             other => other.to_string(),
         };
         return plan::refuse(
-            &format!("{}/scopes", grant_field(alias, product)),
+            &roles_field(alias),
             &format!("The bound product could not request these scopes: {reason}."),
-            "Give the named test person between 1 and 32 distinct scopes that encode within 4096 bytes.",
+            "Assign roles whose profiles supply between 1 and 32 distinct scopes that encode within 4096 bytes.",
         );
     }
     Ok(person)
@@ -603,22 +603,19 @@ pub(super) fn casework_binding_field(
     binding: &CaseworkContextProvider,
     member: &str,
 ) -> String {
-    let grant = grant_field(&binding.identity, Product::Breg);
     match member.split('/').nth(1).unwrap_or_default() {
         "humanSourceAuthentication" => audience_field(plan, Product::Breg),
-        "statusProfile" => format!("{grant}/profile"),
+        "statusProfile" | "scopes" => roles_field(&binding.identity),
         "clientAssertionAudience" => "/issuer".to_owned(),
         "resource" => audience_field(plan, Product::Breg),
-        "scopes" => format!("{grant}/scopes"),
         _ => "/bindings/caseworkContextProvider".to_owned(),
     }
 }
 
-fn grant_field(alias: &str, product: Product) -> String {
+fn roles_field(alias: &str) -> String {
     format!(
-        "/people/{}/grants/{}",
-        registry_platform_yaml::escape_pointer_segment(alias),
-        product.name()
+        "/people/{}/roles",
+        registry_platform_yaml::escape_pointer_segment(alias)
     )
 }
 
@@ -1589,10 +1586,7 @@ mod tests {
             .scopes
             .clone_from(&too_long);
         let error = value.bindings.validate(&value).unwrap_err().to_string();
-        assert!(
-            error.contains("/people/producer/grants/casework/scopes"),
-            "{error}"
-        );
+        assert!(error.contains("/people/producer/roles"), "{error}");
         assert!(error.contains("4096"), "{error}");
 
         let mut value = plan();
@@ -1606,10 +1600,7 @@ mod tests {
             .scopes
             .clear();
         let error = value.bindings.validate(&value).unwrap_err().to_string();
-        assert!(
-            error.contains("/people/context-reader/grants/breg/scopes"),
-            "{error}"
-        );
+        assert!(error.contains("/people/context-reader/roles"), "{error}");
 
         // A person no binding names keeps the plan's own scope rule.
         let mut value = plan();
@@ -1678,18 +1669,15 @@ mod tests {
         let value = plan();
         let binding = value.bindings.casework_context_provider.as_ref().unwrap();
         for (member, field) in [
-            (
-                "/statusProfile",
-                "/people/context-reader/grants/breg/profile",
-            ),
+            ("/statusProfile", "/people/context-reader/roles"),
             (
                 "/humanSourceAuthentication/audience",
                 "/products/0/audience",
             ),
             ("/clientAssertionAudience", "/issuer"),
             ("/resource", "/products/0/audience"),
-            ("/scopes", "/people/context-reader/grants/breg/scopes"),
-            ("/scopes/0", "/people/context-reader/grants/breg/scopes"),
+            ("/scopes", "/people/context-reader/roles"),
+            ("/scopes/0", "/people/context-reader/roles"),
             ("/baseUrl", "/bindings/caseworkContextProvider"),
             ("/tokenEndpoint", "/bindings/caseworkContextProvider"),
             ("/clientIdRef", "/bindings/caseworkContextProvider"),

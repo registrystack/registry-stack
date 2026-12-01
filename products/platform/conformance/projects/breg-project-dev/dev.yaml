@@ -11,6 +11,7 @@ people:
     subject: operator
     client: operator-client
     roles: [operator]
+    # Exercise the unrestricted BReg verifier with a bearer that omits actor kind.
     tokenFixtures:
       breg: {omitClaims: [registry_actor_kind]}
 journeyFile: dev-journeys.yaml

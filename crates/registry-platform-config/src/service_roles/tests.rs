@@ -9,6 +9,66 @@ fn roles(body: &str) -> Result<ServiceRoles, Report> {
 }
 
 #[test]
+fn rejects_unknown_service_members_and_requires_roles_when_resolving() {
+    let report = roles("rolez: {}\n").unwrap_err();
+    let [diagnostic] = report.diagnostics() else {
+        panic!("expected exactly one diagnostic: {report}");
+    };
+    assert_eq!(diagnostic.code, "config.unknown-key");
+    assert_eq!(diagnostic.path, "/rolez");
+    assert_eq!(diagnostic.source.as_ref().unwrap().line, Some(3));
+
+    let report = roles("").unwrap_err();
+    assert_eq!(report.diagnostics()[0].code, "config.missing-key");
+    assert_eq!(report.diagnostics()[0].path, "/roles");
+}
+
+#[test]
+fn recognizes_the_service_compilers_inventory_keys() {
+    let decoded = roles(
+        "service: {}\nproducts: {}\nui: {}\nfunctions: []\nsession: config.yaml\nroles: {reader: {actorKind: human, accessProfiles: {breg: [read]}}}\n",
+    )
+    .unwrap();
+    assert!(decoded.contains_key("reader"));
+}
+
+#[test]
+fn validates_profiles_for_supplied_products_and_requires_facts_for_assigned_roles() {
+    let document = decode_role_document(
+        "service.yaml",
+        format!(
+            "{HEADER}roles:\n  reader:\n    actorKind: human\n    accessProfiles:\n      breg: [read]\n  publisher:\n    actorKind: human\n    accessProfiles:\n      messaging: [publish]\n"
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let profiles = |product: &str, profile: &str| (product == "breg").then_some(profile == "read");
+    assert!(document
+        .validate_references(&BTreeSet::from(["reader"]), profiles)
+        .is_ok());
+    let report = document
+        .validate_references(&BTreeSet::from(["publisher"]), profiles)
+        .unwrap_err();
+    let [diagnostic] = report.diagnostics() else {
+        panic!("expected exactly one diagnostic: {report}");
+    };
+    assert_eq!(diagnostic.code, "identity.deployment.unknown-product");
+    assert_eq!(diagnostic.path, "/roles/publisher/accessProfiles/messaging");
+    assert_eq!(diagnostic.source.as_ref().unwrap().line, Some(11));
+
+    let report = document
+        .validate_references(&BTreeSet::new(), |product, _| {
+            (product == "breg").then_some(false)
+        })
+        .unwrap_err();
+    let [diagnostic] = report.diagnostics() else {
+        panic!("expected exactly one diagnostic: {report}");
+    };
+    assert_eq!(diagnostic.code, "identity.deployment.unknown-profile");
+    assert_eq!(diagnostic.path, "/roles/reader/accessProfiles/breg");
+}
+
+#[test]
 fn rejects_empty_duplicate_and_authority_bearing_role_members() {
     for body in [
         "roles: {}\n",

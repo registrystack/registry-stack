@@ -9,6 +9,4 @@ people:
     subject: starter-reader
     client: starter-client
     roles: [records-writer]
-    tokenFixtures:
-      adapter: {omitClaims: [registry_actor_kind]}
 journeyFile: dev-journeys.yaml

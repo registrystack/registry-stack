@@ -2640,11 +2640,11 @@ fn breg_principal(
             plan::require(
                 !grant.claims.contains_key(&principal),
                 &format!(
-                    "/people/{}/grants/breg/claims",
+                    "/people/{}/claims/breg",
                     registry_platform_yaml::escape_pointer_segment(name)
                 ),
                 "The BReg grant claims cannot replace the principal claim selected by the BReg project.",
-                "Remove the selected principal claim from this grant's additional claims.",
+                "Remove the selected principal claim from this person's additional claims.",
             )?;
         }
     }
@@ -2685,11 +2685,11 @@ fn check_breg_grants(
             plan::require(
                 facts.access_profiles.contains(&grant.profile),
                 &format!(
-                    "/people/{}/grants/breg/profile",
+                    "/people/{}/roles",
                     registry_platform_yaml::escape_pointer_segment(name)
                 ),
                 "The BReg grant profile does not name an access profile in the BReg project.",
-                "Set profile to an access profile defined by the BReg project.",
+                "Assign a role that references an access profile defined by the BReg project.",
             )?;
         }
     }
@@ -2793,24 +2793,24 @@ fn casework_principals_from_facts(
         let escaped = registry_platform_yaml::escape_pointer_segment(name);
         let claim = facts.profiles.get(&grant.profile).map(String::as_str).ok_or_else(|| {
             plan::SemanticRefusal::new(
-                format!("/people/{escaped}/grants/casework/profile"),
+                format!("/people/{escaped}/roles"),
                 "The Casework grant profile does not name an access profile in the Casework project.",
-                "Set profile to an access profile defined by the Casework project.",
+                "Assign a role that references an access profile defined by the Casework project.",
             )
         })?;
         plan::require(
             matches!(claim, "sub" | "registry_principal")
                 || (!plan::reserved_claim(claim)
                     && !matches!(claim, "registry_actor_kind" | "registry_purpose")),
-            &format!("/people/{escaped}/grants/casework/profile"),
+            &format!("/people/{escaped}/roles"),
             "The Casework access profile selects an incompatible principal claim.",
             "Choose a Casework access profile whose principal claim is `sub`, `registry_principal`, or a non-reserved custom claim.",
         )?;
         plan::require(
             !grant.claims.contains_key(claim),
-            &format!("/people/{escaped}/grants/casework/claims"),
+            &format!("/people/{escaped}/claims/casework"),
             "The Casework grant claims cannot replace the principal claim selected by its access profile.",
-            "Remove the selected principal claim from this grant's additional claims.",
+            "Remove the selected principal claim from this person's additional claims.",
         )?;
         principals.insert(grant.profile.clone(), claim.to_owned());
     }
@@ -3181,11 +3181,11 @@ fn validate_casework_binding_ids(
         plan::require(
             policy_profile == status_profile,
             &format!(
-                "/people/{}/grants/breg/profile",
+                "/people/{}/roles",
                 registry_platform_yaml::escape_pointer_segment(&binding.identity)
             ),
             "The BReg grant profile is not the service-status profile the Casework context provider names.",
-            "Set the grant profile to the service-status profile in the Casework context provider's serviceProfiles.",
+            "Assign a role that references the service-status profile in the Casework context provider's serviceProfiles.",
         )?;
     }
     Ok(())
@@ -3675,9 +3675,9 @@ fn checked_casework_run_issuer(plan: &Plan, project: &Path) -> Result<Value> {
         .find(|scope| !grant.scopes.iter().any(|granted| granted == scope))
     {
         return Err(refuse(
-            format!("{person}/grants/casework/scopes"),
+            format!("{person}/roles"),
             &format!("The identity's Casework grant lacks the scope {missing} that the producer's profile requires."),
-            "Add the scope to the grant.",
+            "Assign a role whose Casework profile supplies the required scope.",
         ));
     }
     if let Some(initiator) = &guard.initiator {
@@ -3987,10 +3987,7 @@ mod tests {
         let error = breg_principal(&plan, &BTreeSet::from(["registry_principal".to_owned()]))
             .unwrap_err()
             .to_string();
-        assert!(
-            error.contains("/people/operator/grants/breg/claims"),
-            "{error}"
-        );
+        assert!(error.contains("/people/operator/claims/breg"), "{error}");
         assert!(
             error.contains("cannot replace the principal claim"),
             "{error}"
@@ -4010,10 +4007,7 @@ mod tests {
         let error = casework_principals_from_facts(&plan, &facts("registry_actor_kind"))
             .unwrap_err()
             .to_string();
-        assert!(
-            error.contains("/people/operator/grants/casework/profile"),
-            "{error}"
-        );
+        assert!(error.contains("/people/operator/roles"), "{error}");
         assert!(error.contains("incompatible principal claim"), "{error}");
 
         let plan = authority_plan(json!({}), json!({"sub": "private-claim-marker"}));
@@ -4021,7 +4015,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("/people/operator/grants/casework/claims"),
+            error.contains("/people/operator/claims/casework"),
             "{error}"
         );
         assert!(
@@ -4158,10 +4152,7 @@ mod tests {
             let error = validate_casework_binding_ids(&bindings, &facts, Some(written))
                 .unwrap_err()
                 .to_string();
-            assert!(
-                error.contains("/people/context-reader/grants/breg/profile"),
-                "{error}"
-            );
+            assert!(error.contains("/people/context-reader/roles"), "{error}");
             assert!(error.contains("service-status profile"), "{error}");
             assert!(!error.contains("other-profile"), "{error}");
         }
@@ -4921,7 +4912,7 @@ mod tests {
             ),
             (
                 "a required scope is missing from the grant",
-                "/people/authority/grants/casework/scopes".to_owned(),
+                "/people/authority/roles".to_owned(),
                 |plan, _| {
                     plan["people"]["authority"]["grants"]["casework"]["scopes"] =
                         json!(["review.read"]);
@@ -5194,12 +5185,9 @@ mod tests {
             ("typo".to_owned(), breg_person("directory-edtor")),
         ]);
         let error = check_breg_grants(&facts, &people).unwrap_err().to_string();
+        assert!(error.contains("/people/typo/roles"), "{error}");
         assert!(
-            error.contains("/people/typo/grants/breg/profile"),
-            "{error}"
-        );
-        assert!(
-            error.ends_with("Next: Set profile to an access profile defined by the BReg project."),
+            error.ends_with("Next: Assign a role that references an access profile defined by the BReg project."),
             "{error}"
         );
         assert!(!error.contains("directory-edtor"), "{error}");
