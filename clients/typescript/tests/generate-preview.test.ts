@@ -30,15 +30,23 @@ test('preview generation splits page and function bindings and scopes credential
     'cp "$BREG_TEST_OPENAPI" "$5/generated/openapi.json"',
   ].join('\n'), { mode: 0o755 })
 
-  const generate = (...extra: string[]) => spawnSync(process.execPath, [join(root, 'generate-project.ts'),
+  const generateFrom = (contract: string, ...extra: string[]) => spawnSync(process.execPath, [join(root, 'generate-project.ts'),
     '--preview', '--register', 'licences=' + project, '--route-prefix', 'licences=/registry/licence-registry',
     '--output', join(generated, 'service.ts'), ...extra], {
-    encoding: 'utf8', env: { ...process.env, RSTACK_BREGCTL_BIN: compiler, BREG_TEST_OPENAPI: fixture, BREG_TEST_VERSION: version },
+    encoding: 'utf8', env: { ...process.env, RSTACK_BREGCTL_BIN: compiler, BREG_TEST_OPENAPI: contract, BREG_TEST_VERSION: version },
   })
+  const generate = (...extra: string[]) => generateFrom(fixture, ...extra)
+  const facility = fileURLToPath(new URL('../../../products/breg/generated/facility/generated/openapi.json', import.meta.url))
+  const supported = generateFrom(facility, '--author-profile', 'licences=facility-correction-author')
+  assert.equal(supported.status, 0, supported.stderr)
+  assert.match(readFileSync(join(generated, 'service.ts'), 'utf8'), /facility-correction-author/u)
+  const refused = generateFrom(facility, '--author-profile', 'licences=facility-reader')
+  assert.equal(refused.status, 1)
+  assert.match(refused.stderr, /cannot start Proposals/u)
   const duplicate = generate('--preview-function', 'renew', '--preview-function', 'renew')
   assert.equal(duplicate.status, 1)
   assert.match(duplicate.stderr, /duplicate preview function/iu)
-  const result = generate('--preview-function', 'renew', '--preview-function', 'register-business')
+  const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew', '--preview-function', 'register-business')
   assert.equal(result.status, 0, result.stderr)
   const page = readFileSync(join(generated, 'service.ts'), 'utf8')
   assert.doesNotMatch(page, /server\.js|import .*node:|export function createRegistryServerClient/u)
