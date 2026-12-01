@@ -63,7 +63,7 @@ test('BReg covers every committed tool schema, in the order an adopter meets the
     ...await committed('products/breg/generated/tools'),
     ...await committed('products/platform/generated/dev'),
   ].sort(), TOOL_CONTRACTS.map((entry) => entry.file).sort());
-  assert.deepEqual(TOOL_CONTRACTS.map((entry) => entry.id), ['rstack-dev', 'rstack-journeys', 'example-scenarios',
+  assert.deepEqual(TOOL_CONTRACTS.map((entry) => entry.id), ['rstack-dev', 'rstack-service', 'rstack-journeys', 'example-scenarios',
     'journeys', 'schema-test-credentials', 'migration-descriptor', 'backup-binding', 'model-selection']);
 });
 
