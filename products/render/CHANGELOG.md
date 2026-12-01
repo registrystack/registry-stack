@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- BREAKING: The seal's timestamp authority is reached only at the destination the shared outbound selector chooses for its URL. Render resolves only that host, refuses a cloud metadata or other always-denied address, and refuses an https host name that resolves to loopback; an https authority on a private address is still reached. Migration: name a timestamp authority that resolves to a routable address, or use the address literal `127.0.0.1` or `[::1]` for a test authority on the same machine.
 - BREAKING: Generated Render clients use `documentType` in `path` arguments
   for rendering and sealing. Replace `type` when calling those operations.
   Operation names and concrete HTTP URLs stay the same.
