@@ -3515,13 +3515,13 @@ class CiChangesTest(unittest.TestCase):
 
     def test_review_page_command_change_runs_the_catalog_test(self) -> None:
         # `breg-review`'s Clap tree is built in its lib.rs, which the
-        # registry-cli-docs snapshot test holds to the committed catalog, so a
-        # change there runs that test rather than rebuilding the docs.
+        # registry-cli-docs snapshot test holds to the committed catalog. The
+        # same file owns a DevelopmentSetting used in the posture reference.
         outputs = classify(
             self.workspace,
             ("crates/registry-breg-review/src/lib.rs",),
         )
-        self.assertFalse(outputs["docs"])
+        self.assertTrue(outputs["docs"])
         self.assertIn("registry-breg-review", outputs["rust_packages"])
         self.assertIn("registry-cli-docs", outputs["rust_packages"])
         self.assertFalse(
@@ -4233,6 +4233,24 @@ on:
         path = "products/platform/config-formats.yaml"
         self.assertTrue(Path(path).is_file())
         self.assertTrue(classify(self.workspace, (path,))["docs"])
+
+    def test_posture_diagnostic_sources_run_docs(self) -> None:
+        data = Path("docs/site/src/data/posture-diagnostics.json")
+        sources = json.loads(data.read_text(encoding="utf-8"))["sources"]
+        self.assertIn("crates/registry-platform-config/src/blocks.rs", sources)
+        for path in sources:
+            with self.subTest(path=path):
+                self.assertTrue(Path(path).is_file())
+                selected = classify(self.workspace, (path,), pull_request=True)
+                self.assertTrue(selected["docs"])
+                self.assertTrue(selected["rust"])
+
+    def test_unrelated_rust_source_does_not_run_posture_diagnostic_drift(self) -> None:
+        path = "crates/registry-breg/src/compiler/timezone.rs"
+        self.assertTrue(Path(path).is_file())
+        selected = classify(self.workspace, (path,), pull_request=True)
+        self.assertFalse(selected["docs"])
+        self.assertTrue(selected["rust"])
 
     def test_every_published_openapi_description_runs_docs(self) -> None:
         """Whatever description the site fetches, a change to it rebuilds the docs."""
