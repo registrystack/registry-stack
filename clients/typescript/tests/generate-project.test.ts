@@ -958,13 +958,18 @@ test('project generator: packed installed package runs generator with yaml and k
   const packPkg = spawnSync('npm', ['pack', stage, '--ignore-scripts', '--pack-destination', tarballs], { encoding: 'utf8' })
   assert.equal(packPkg.status, 0, packPkg.stdout + packPkg.stderr)
   const pkgTgz = join(tarballs, packPkg.stdout.trim().split('\n').at(-1)!)
-  const packYaml = spawnSync('npm', ['pack', join(root, 'node_modules/yaml'), '--ignore-scripts', '--pack-destination', tarballs], { encoding: 'utf8' })
-  assert.equal(packYaml.status, 0, packYaml.stdout + packYaml.stderr)
-  const yamlTgz = join(tarballs, packYaml.stdout.trim().split('\n').at(-1)!)
-
   const app = join(dir, 'app')
   mkdirSync(app)
-  const install = spawnSync('npm', ['--prefix', app, 'install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', pkgTgz, yamlTgz], { encoding: 'utf8' })
+  const starter = new URL('../../../products/platform/examples/service-previews/medical-renewal/', import.meta.url)
+  for (const file of ['package.json', 'package-lock.json']) {
+    cpSync(new URL(file, starter), join(app, file))
+  }
+  // npm ci can install the exact cached tarballs without registry packuments.
+  const { previewClientArchive, stagePreviewClient } = await import(
+    new URL('../../../products/platform/scripts/prepare-service-preview-locks.mjs', import.meta.url).href
+  )
+  await stagePreviewClient(app, await previewClientArchive(pkgTgz), { pin: true })
+  const install = spawnSync('npm', ['--prefix', app, 'ci', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'], { encoding: 'utf8' })
   assert.equal(install.status, 0, install.stdout + install.stderr)
 
   const bin = join(app, 'node_modules', '.bin', 'registry-generate')
