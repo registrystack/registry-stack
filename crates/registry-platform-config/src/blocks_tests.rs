@@ -149,11 +149,24 @@ fn compose_native_mount_is_an_explicit_production_setting_at_its_member() {
     let strict = "apiVersion: registry.registrystack.org/example/v1alpha1\nkind: ExampleRuntimeConfig\nsecretProviders:\n  file:\n    root: /run/secrets\n";
     let omitted = loader.parse_str::<Runtime>(strict, |_| None).unwrap();
     assert!(omitted.posture.explicit_settings().is_empty());
+    assert!(!omitted
+        .config
+        .secret_providers
+        .resolver(None)
+        .unwrap()
+        .admits_compose_native_mounts());
 
     let explicit = format!("{strict}    mountPolicy: compose-native\n");
     let loaded = loader.parse_str::<Runtime>(&explicit, |_| None).unwrap();
     assert!(loaded.development.is_none());
     loaded.config.secret_providers.check().unwrap();
+    // The member, and only the member, switches the resolver to the Compose rule.
+    assert!(loaded
+        .config
+        .secret_providers
+        .resolver(None)
+        .unwrap()
+        .admits_compose_native_mounts());
     let [notice] = loaded.posture.explicit_settings() else {
         panic!("one explicit setting is recorded");
     };

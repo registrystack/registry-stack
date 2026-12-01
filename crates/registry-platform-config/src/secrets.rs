@@ -460,6 +460,13 @@ impl SecretResolver {
         self
     }
 
+    /// Whether this resolver admits root-owned mode 0444 Compose mounts, so a
+    /// test can prove which configurations switch the rule on.
+    #[cfg(test)]
+    pub(crate) fn admits_compose_native_mounts(&self) -> bool {
+        self.file_access.compose_native
+    }
+
     /// Run every check a read runs, without retaining the bytes. A check tool
     /// uses this to give the verdict the runtime would give.
     pub fn inspect_reference(&self, reference: &SecretReference) -> Result<(), SecretError> {
