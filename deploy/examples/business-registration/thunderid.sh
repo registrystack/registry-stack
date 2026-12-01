@@ -21,6 +21,7 @@ case "${1:-}" in
   serve)
     read_secret REGISTRAR_CLIENT_SECRET
     read_secret REGISTRAR_PASSWORD
+    read_secret SECOND_REGISTRAR_PASSWORD
     exec ./start.sh
     ;;
   setup)
