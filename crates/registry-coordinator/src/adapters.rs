@@ -2132,5 +2132,15 @@ mod tests {
         assert!(configured_endpoint_policy(&cleartext)
             .validate_dns_pinned_for_immediate_fetch(&cleartext)
             .is_err());
+        for loopback in ["http://127.0.0.1:9999/token", "http://[::1]:9999/token"] {
+            let loopback: Url = loopback.parse().unwrap();
+            assert!(configured_endpoint_policy(&loopback)
+                .validate_dns_pinned_for_immediate_fetch(&loopback)
+                .is_ok());
+        }
+        let mapped: Url = "https://[::ffff:169.254.169.254]/token".parse().unwrap();
+        assert!(configured_endpoint_policy(&mapped)
+            .validate_dns_pinned_for_immediate_fetch(&mapped)
+            .is_err());
     }
 }
