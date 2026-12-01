@@ -143,18 +143,6 @@
   "$id": "https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
-  "anyOf": [
-    {
-      "required": [
-        "products"
-      ]
-    },
-    {
-      "required": [
-        "roles"
-      ]
-    }
-  ],
   "properties": {
     "apiVersion": {
       "const": "id.registrystack.org/formats/rstack/service/v1alpha1",

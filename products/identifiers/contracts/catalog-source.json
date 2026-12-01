@@ -323,7 +323,7 @@
       "owner": "platform",
       "status": "active",
       "compatibilityLine": "v1alpha1",
-      "description": "Development plan and journey JSON Schemas that `rstack dev` reads."
+      "description": "Development plan, journey, and service JSON Schemas that `rstack dev` reads."
     },
     {
       "glob": "products/coordinator/generated/project/*.schema.json",

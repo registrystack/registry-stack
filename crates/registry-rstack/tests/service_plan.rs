@@ -611,3 +611,17 @@ roles:
         "/roles/holder/claims",
     );
 }
+
+#[test]
+fn plans_a_role_free_public_service_without_inventory() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.root.join("service.yaml"),
+        include_str!("../../../products/discovery/examples/starter/service.yaml"),
+    )
+    .unwrap();
+    let plan = fixture.plan("service.yaml", &[]);
+    assert_eq!(plan["products"], json!([]));
+    assert!(plan.get("roles").is_none());
+    assert!(plan.get("clientArguments").is_none());
+}

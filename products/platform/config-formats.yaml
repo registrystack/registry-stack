@@ -951,7 +951,7 @@ formats:
       integer: none
       boolean: none
       idList: none
-      set: none
+      set: /roles/operator/accessProfiles/breg
       reference: none
       operand: none
       relativePath: /products/breg/projects/records/path

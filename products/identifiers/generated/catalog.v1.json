@@ -5609,7 +5609,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/tools/journeys.v1.schema.json",
-        "sha256": "10006d4e4cd3b8ef2d9e742793967293c7bbdca89a8c11676310a7c4f4c1adc8",
+        "sha256": "8a220c615cfb0967b3df58baacfcdd8d3ce4309c08841d46c371c8c2bc299154",
         "mediaType": "application/schema+json"
       }
     },
@@ -6649,11 +6649,11 @@
       "description": "Registry Stack identity deployment JSON Schema.",
       "source": {
         "path": "crates/registry-thunderid-tooling/src/schema.rs",
-        "sha256": "20b561a8cbc383e477a4dbd4e68030aaedb7a107cd938ce44069bce1463182d6"
+        "sha256": "5d583b7e7284d1bf219effee0448c2db58fee08aae4aaf60f3d112de6b091f1a"
       },
       "artifact": {
         "path": "products/platform/schemas/identity-deployment.schema.json",
-        "sha256": "352e091d96564ff7b0a373f925803f45bcf0eef5dae115b798de6003ca429254",
+        "sha256": "8dbaddae58a089f74bbf7d699b3c63b9f3deb92eac31832961863de3f4496268",
         "mediaType": "application/schema+json"
       }
     },
@@ -6667,7 +6667,7 @@
       "description": "Registry Stack product identity facts JSON Schema.",
       "source": {
         "path": "crates/registry-thunderid-tooling/src/schema.rs",
-        "sha256": "20b561a8cbc383e477a4dbd4e68030aaedb7a107cd938ce44069bce1463182d6"
+        "sha256": "5d583b7e7284d1bf219effee0448c2db58fee08aae4aaf60f3d112de6b091f1a"
       },
       "artifact": {
         "path": "products/platform/schemas/identity-facts.schema.json",
@@ -6739,7 +6739,7 @@
       "description": "Registry Stack task connection JSON Schema.",
       "source": {
         "path": "crates/registry-thunderid-tooling/src/schema.rs",
-        "sha256": "20b561a8cbc383e477a4dbd4e68030aaedb7a107cd938ce44069bce1463182d6"
+        "sha256": "5d583b7e7284d1bf219effee0448c2db58fee08aae4aaf60f3d112de6b091f1a"
       },
       "artifact": {
         "path": "products/platform/schemas/task-connection.schema.json",
@@ -6826,14 +6826,14 @@
       "compatibilityLine": "v1alpha1",
       "owner": "platform",
       "title": "Registry Stack development plan",
-      "description": "Development plan and journey JSON Schemas that `rstack dev` reads.",
+      "description": "Development plan, journey, and service JSON Schemas that `rstack dev` reads.",
       "source": {
         "path": "crates/registry-rstack-dev/src/schema.rs",
-        "sha256": "2b8dead3b9689d1735e14da2aa1ad012b29538fff6150a6622c56f3e80cc4266"
+        "sha256": "a88d6d3441d7dec228dfdc61df4d8242c7d3b355003e65cda0459061f4fe9230"
       },
       "artifact": {
         "path": "products/platform/generated/dev/dev.v1alpha1.schema.json",
-        "sha256": "a9427f461bda71fd6c3db9d04b850b3dfb70e51d6fcfa78cc98bf6129e46904f",
+        "sha256": "e7e6b3f9a96d482cee80a837f3900d345cb6c75f6a075597dc24b3e2208b07c7",
         "mediaType": "application/schema+json"
       }
     },
@@ -6844,14 +6844,32 @@
       "compatibilityLine": "v1alpha1",
       "owner": "platform",
       "title": "Registry Stack authored development journeys",
-      "description": "Development plan and journey JSON Schemas that `rstack dev` reads.",
+      "description": "Development plan, journey, and service JSON Schemas that `rstack dev` reads.",
       "source": {
         "path": "crates/registry-rstack-dev/src/schema.rs",
-        "sha256": "2b8dead3b9689d1735e14da2aa1ad012b29538fff6150a6622c56f3e80cc4266"
+        "sha256": "a88d6d3441d7dec228dfdc61df4d8242c7d3b355003e65cda0459061f4fe9230"
       },
       "artifact": {
         "path": "products/platform/generated/dev/journeys.v1alpha1.schema.json",
         "sha256": "4e933255a3d9e913972661164f86dafda9aad635d1da2f76c93175bbe0506416",
+        "mediaType": "application/schema+json"
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json",
+      "kind": "schema",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "platform",
+      "title": "Registry Stack service",
+      "description": "Development plan, journey, and service JSON Schemas that `rstack dev` reads.",
+      "source": {
+        "path": "crates/registry-rstack-dev/src/schema.rs",
+        "sha256": "a88d6d3441d7dec228dfdc61df4d8242c7d3b355003e65cda0459061f4fe9230"
+      },
+      "artifact": {
+        "path": "products/platform/generated/dev/service.v1alpha1.schema.json",
+        "sha256": "422e4e3463899ab69f798c0414d18baca54a9a3674ad60a116b08c5d6afbdb5f",
         "mediaType": "application/schema+json"
       }
     },
