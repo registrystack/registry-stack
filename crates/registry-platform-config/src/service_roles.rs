@@ -123,8 +123,8 @@ impl RoleDocument {
         Ok(Self { roles, document })
     }
 
-    /// Validate profiles against the products with supplied facts. Assigned roles
-    /// also require facts for every product they reference.
+    /// Validate every product reference and check profiles wherever facts are supplied.
+    /// Assigned roles also require facts for each product they reference.
     pub fn validate_references(
         &self,
         assigned: &BTreeSet<&str>,
@@ -140,6 +140,11 @@ impl RoleDocument {
                             "identity.deployment.unknown-product",
                             "The role names a product with no identity facts.",
                             "Supply identity facts for this product or change the role in service.yaml.",
+                        )),
+                        None if !known_role_product(product) => Some((
+                            "identity.deployment.unknown-product",
+                            "The role names an unknown product.",
+                            "Use a recognized product or supply its identity facts to the hosted check.",
                         )),
                         Some(false) => Some((
                             "identity.deployment.unknown-profile",
@@ -171,6 +176,25 @@ impl RoleDocument {
             Err(self.document.report_with(findings))
         }
     }
+}
+
+/// Native service role products remain known when a check loads only some facts.
+/// A supplied facts document can also identify an external product.
+fn known_role_product(product: &str) -> bool {
+    matches!(
+        product,
+        "adapter"
+            | "breg"
+            | "breg-mcp"
+            | "casework"
+            | "coordinator"
+            | "discovery"
+            | "documents"
+            | "evidence"
+            | "messaging"
+            | "render"
+            | "scheduling"
+    )
 }
 
 /// Validate the roles section of a service document read by a caller.
