@@ -461,6 +461,42 @@ document type the route takes as `seal`, so a client can tell them apart first. 
 [configuration reference](../../reference/render-configuration/#seal-documents) lists the keys,
 problems, and response shapes.
 
+### Verify a delivered PDF
+
+Save the exact PDF bytes. For a JSON response, base64-decode `pdfBase64` to get those bytes.
+Keep the delivery record for the same response. Use `X-Registry-Signed-File-Digest` or
+`signedFileDigest` to identify the complete file. Use `X-Registry-Document-Digest` or
+`documentDigest` to identify its first revision.
+
+Obtain the trust roots and expected seal identity from your institution's trusted configuration.
+For a shared issuing CA, confirm the signature's leaf certificate against the expected
+fingerprint. Render's `certificateDigest` is the SHA-256 of that certificate in DER form.
+A digest supplied with the PDF can confirm the file matches the delivery record.
+The signature and independently established trust establish who sealed it.
+
+Set `SIGNED_FILE_DIGEST` and `DOCUMENT_DIGEST` to the labelled digests from the delivery record.
+Run these commands from a Registry Stack source checkout with the received `signed.pdf` and
+your institution's `seal-root.pem`:
+
+```bash
+printf '%s  %s\n' "${SIGNED_FILE_DIGEST#sha256:}" signed.pdf | sha256sum --check --strict
+uv run --script products/render/scripts/validate-seal.py \
+  --pdf signed.pdf --trust-root seal-root.pem --document-digest "$DOCUMENT_DIGEST"
+```
+
+Accept the file only if both commands succeed and the verified seal matches your policy.
+The validator reports `"ok": true` and the verified level. For B-T, include the approved timestamp
+trust root with another `--trust-root` if needed and require the reported level `B-T`.
+The validator checks full-file signature coverage and works offline with soft-fail revocation.
+Use your institution's revocation policy when it calls for fresh revocation evidence.
+If a digest or signature check fails, obtain the original signed file and its delivery record again.
+If trust or identity fails, confirm the expected signer and trust roots with the issuing institution.
+
+{/* Evidence: crates/registry-render/src/server.rs, respond_sealed;
+    crates/registry-render/src/seal.rs, Seal::certificate_digest;
+    products/render/scripts/validate-seal.py, validate;
+    products/render/scripts/test_signed_delivery.py, verify_delivery. */}
+
 ### Use a test seal in development
 
 Issue a test certificate from your own test authority and set `assuranceProfile: local` in the runtime file.

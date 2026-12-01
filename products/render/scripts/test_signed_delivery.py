@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pyhanko==0.38.1"]
+# ///
+# SPDX-License-Identifier: Apache-2.0
+"""Exercise the published Render seal endpoint and verify the delivered PDF."""
+
+import argparse
+import base64
+import hashlib
+import http.client
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+from asn1crypto import keys, tsp
+from asn1crypto import x509 as asn1_x509
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa, utils
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID, ObjectIdentifier
+from pyhanko.pdf_utils.reader import PdfFileReader
+from pyhanko.sign.timestamps import DummyTimeStamper
+
+HERE = Path(__file__).resolve().parent
+NOTICE = HERE.parents[2] / "crates/registry-render/tests/fixtures/sealed-notice"
+ISSUER = "https://issuer.example.test"
+AUDIENCE = "urn:render:qualification"
+CLIENT = "records-service"
+DOCUMENT_SIGNING = ObjectIdentifier("1.3.6.1.5.5.7.3.36")
+REQUEST = json.dumps({
+    "issuedAt": "2026-01-01T00:00:00Z",
+    "data": {"reference": "SYNTHETIC-01", "body": "Fictional qualification notice."},
+})
+
+
+def b64url(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def sign_token(key, scope):
+    now = int(time.time())
+    header = {"alg": "ES256", "kid": "fixture", "typ": "at+jwt"}
+    claims = {
+        "iss": ISSUER, "sub": "qualification-caller", "aud": AUDIENCE,
+        "client_id": CLIENT, "iat": now, "exp": now + 300, "scope": scope,
+    }
+    data = ".".join(b64url(json.dumps(value).encode()) for value in (header, claims))
+    r, s = utils.decode_dss_signature(key.sign(data.encode(), ec.ECDSA(hashes.SHA256())))
+    return data + "." + b64url(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+
+
+def issue_certificate(public_key, name, issuer, issuer_key, *, purpose=None):
+    now = datetime.now(timezone.utc)
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    is_root = issuer is None
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject if is_root else issuer.subject)
+        .public_key(public_key)
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=5))
+        .not_valid_after(now + timedelta(days=90))
+        .add_extension(x509.BasicConstraints(ca=is_root, path_length=None), critical=True)
+        .add_extension(x509.KeyUsage(
+            digital_signature=not is_root, content_commitment=not is_root,
+            key_encipherment=False, data_encipherment=False, key_agreement=False,
+            key_cert_sign=is_root, crl_sign=is_root, encipher_only=False, decipher_only=False,
+        ), critical=True)
+    )
+    if purpose is not None:
+        builder = builder.add_extension(
+            x509.ExtendedKeyUsage([purpose]), critical=purpose == ExtendedKeyUsageOID.TIME_STAMPING
+        )
+    return builder.sign(issuer_key, hashes.SHA256())
+
+
+def write_fixture(binary, directory):
+    def run(*args):
+        subprocess.run([binary, *args], check=True, stdout=subprocess.DEVNULL, timeout=30)
+
+    run("package", "--bundle", NOTICE, "--output", directory / "package")
+    secrets = directory / "secrets"
+    secrets.mkdir(mode=0o700)
+    csr_path = directory / "seal.csr"
+    run("keygen", "--key", secrets / "seal.jwk", "--csr", csr_path,
+        "--common-name", "Qualification test seal", "--country", "FR")
+    signer_key = x509.load_pem_x509_csr(csr_path.read_bytes()).public_key()
+    root_key = ec.generate_private_key(ec.SECP256R1())
+    root = issue_certificate(root_key.public_key(), "Qualification root", None, root_key)
+    other_key = ec.generate_private_key(ec.SECP256R1())
+    other = issue_certificate(other_key.public_key(), "Unrelated root", None, other_key)
+    leaf = issue_certificate(
+        signer_key, "Qualification test seal", root, root_key, purpose=DOCUMENT_SIGNING
+    )
+    for name, certificates in (
+        ("root.pem", [root]), ("other-root.pem", [other]), ("chain.pem", [leaf, root])
+    ):
+        (directory / name).write_bytes(b"".join(
+            certificate.public_bytes(serialization.Encoding.PEM) for certificate in certificates
+        ))
+
+    issuer_key = ec.generate_private_key(ec.SECP256R1())
+    point = issuer_key.public_key().public_numbers()
+    jwks = {"keys": [{
+        "kty": "EC", "crv": "P-256", "alg": "ES256", "kid": "fixture",
+        "x": b64url(point.x.to_bytes(32, "big")), "y": b64url(point.y.to_bytes(32, "big")),
+    }]}
+    (secrets / "jwks.json").write_text(json.dumps(jwks))
+    return issuer_key, "sha256:" + leaf.fingerprint(hashes.SHA256()).hex()
+
+
+@contextmanager
+def timestamp_authority(directory):
+    root_key = ec.generate_private_key(ec.SECP256R1())
+    root = issue_certificate(root_key.public_key(), "Qualification TSA root", None, root_key)
+    (directory / "tsa-root.pem").write_bytes(root.public_bytes(serialization.Encoding.PEM))
+    tsa_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    leaf = issue_certificate(
+        tsa_key.public_key(), "Qualification TSA", root, root_key,
+        purpose=ExtendedKeyUsageOID.TIME_STAMPING,
+    )
+    fixture = DummyTimeStamper(
+        asn1_x509.Certificate.load(leaf.public_bytes(serialization.Encoding.DER)),
+        keys.PrivateKeyInfo.load(tsa_key.private_bytes(
+            serialization.Encoding.DER, serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )),
+    )
+    timestamp_digests = []
+
+    class TimestampHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.connection.settimeout(3)
+            assert self.path == "/timestamp"
+            assert self.headers["Content-Type"] == "application/timestamp-query"
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            reply = fixture.request_tsa_response(tsp.TimeStampReq.load(data))
+            timestamp_digests.append(
+                "sha256:" + hashlib.sha256(reply["time_stamp_token"].dump()).hexdigest()
+            )
+            response = reply.dump()
+            self.send_response_only(200)
+            self.send_header("Content-Type", "application/timestamp-reply")
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
+    with HTTPServer(("127.0.0.1", 0), TimestampHandler) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/timestamp", timestamp_digests
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def request(port, path, *, token=None):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=25)
+    try:
+        if token is None:
+            connection.request("GET", path)
+        else:
+            connection.request("POST", path, REQUEST, {
+                "Authorization": "Bearer " + token,
+                "Accept": "application/pdf",
+                "Content-Type": "application/json",
+            })
+        response = connection.getresponse()
+        return response.status, response.headers, response.read()
+    finally:
+        connection.close()
+
+
+def delivery(binary, directory, issuer_key, *, tsa_url=None):
+    with socket.socket() as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        port = reservation.getsockname()[1]
+    audit = directory / "audit.jsonl"
+    runtime = directory / "runtime.yaml"
+    if tsa_url is None:
+        timestamp_settings = "withoutTimestamp: seal-stops-validating-when-certificate-expires"
+    else:
+        timestamp_settings = f"timestampAuthority:\n        url: {tsa_url}"
+    runtime.write_text(f"""\
+apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1
+kind: RenderRuntimeConfig
+listener:
+  bind: 127.0.0.1:{port}
+package:
+  root: {json.dumps(str(directory / 'package'))}
+secretProviders:
+  file:
+    root: {json.dumps(str(directory / 'secrets'))}
+authentication:
+  oidc:
+    issuers:
+      fixture:
+        issuer: {ISSUER}
+        audience: {AUDIENCE}
+        allowedClients: [{CLIENT}]
+        jwksSource:
+          type: static
+          documentRef: secret:file/jwks.json
+audit:
+  path: {json.dumps(str(audit))}
+assuranceProfile: local
+signing:
+  seals:
+    ministry:
+      signer:
+        type: local-jwk
+        privateKeyRef: secret:file/seal.jwk
+      certificateChainFile: {json.dumps(str(directory / 'chain.pem'))}
+      {timestamp_settings}
+      allowedClients: [{CLIENT}]
+""")
+    checked = subprocess.run(
+        [binary, "check", "--bundle", directory / "package", "--runtime-config", runtime,
+         "--environment", "--posture", "development", "--format", "json"],
+        capture_output=True, timeout=30,
+    )
+    report = json.loads(checked.stdout)
+    assert checked.returncode == 0 and report["ok"], report
+    assert [item["code"] for item in report["diagnostics"]] == [
+        "render.posture.local-assurance"
+    ], report
+    log_path = directory / "serve.jsonl"
+    with log_path.open("w") as log, subprocess.Popen(
+        [binary, "serve", "--runtime-config", runtime, "--posture", "development"],
+        stdout=subprocess.DEVNULL, stderr=log,
+    ) as server:
+        try:
+            for _ in range(100):
+                if server.poll() is not None:
+                    raise RuntimeError(f"Render exited before readiness ({server.returncode})")
+                try:
+                    status, _, body = request(port, "/ready")
+                except ConnectionRefusedError:
+                    time.sleep(0.1)
+                    continue
+                if status == 200 and json.loads(body)["signing"]["ministry"]["status"] == "ready":
+                    break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError("Render seal did not become ready")
+
+            path = "/v1/seal/notice"
+            status, headers, body = request(port, path, token=sign_token(issuer_key, "render:seal"))
+            assert status == 200, f"seal returned HTTP {status}"
+            assert headers.get_content_type() == "application/pdf"
+            assert headers["Registry-Posture"] == "development"
+            assert headers["X-Registry-Seal-Test-Only"] == "true"
+            assert headers["X-Registry-Seal-Id"] == "ministry"
+            assert headers["X-Registry-Seal-Level"] == ("B-B" if tsa_url is None else "B-T")
+            assert ("X-Registry-Timestamped-At" in headers) == (tsa_url is not None)
+            refused, _, problem = request(port, path, token=sign_token(issuer_key, "render:render"))
+            assert refused == 403, f"wrong scope returned HTTP {refused}"
+            refusal = json.loads(problem)
+            assert refusal["code"] == "render.forbidden" and refusal["failedCheck"] == "scope"
+        finally:
+            if server.poll() is None:
+                server.terminate()
+                try:
+                    server.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+                    server.wait()
+                    raise
+    assert server.returncode == 0, f"Render shutdown exited {server.returncode}"
+    warnings = [
+        event["fields"].get("error_code")
+        for event in map(json.loads, log_path.read_text().splitlines())
+        if event["level"] in ("WARN", "ERROR")
+    ]
+    assert warnings == ["render.posture.local-assurance"], warnings
+    entries = [json.loads(line) for line in audit.read_text().splitlines()]
+    sealed, = (entry for entry in entries if entry["record"].get("outcome") == "sealed")
+    matching = [entry["phase"] for entry in entries
+                if entry["correlation"] == sealed["correlation"]]
+    assert matching == ["request", "response"], matching
+    for name, header in (
+        ("documentDigest", "X-Registry-Document-Digest"),
+        ("signedFileDigest", "X-Registry-Signed-File-Digest"),
+        ("certificateDigest", "X-Registry-Certificate-Digest"),
+    ):
+        assert sealed["record"][name] == headers[header], name
+    return headers, body, sealed["record"]
+
+
+def verify_delivery(directory, headers, pdf, expected_certificate, *, tsa_root=None):
+    signed_digest = "sha256:" + hashlib.sha256(pdf).hexdigest()
+    assert headers["X-Registry-Signed-File-Digest"] == signed_digest
+    assert headers["X-Registry-Certificate-Digest"] == expected_certificate
+    signed = directory / "document.pdf"
+    signed.write_bytes(pdf)
+    with signed.open("rb") as stream:
+        signature, = PdfFileReader(stream).embedded_signatures
+        certificate_digest = "sha256:" + hashlib.sha256(signature.signer_cert.dump()).hexdigest()
+        assert certificate_digest == expected_certificate
+
+    def verify(path, *trust_roots):
+        roots = [argument for root in trust_roots for argument in ("--trust-root", root)]
+        result = subprocess.run(
+            [sys.executable, HERE / "validate-seal.py", "--pdf", path,
+             *roots, "--document-digest",
+             headers["X-Registry-Document-Digest"]],
+            capture_output=True, timeout=30,
+        )
+        return result.returncode, json.loads(result.stdout)
+
+    root = directory / "root.pem"
+    roots = [root]
+    if tsa_root is not None:
+        roots.append(tsa_root)
+        code, report = verify(signed, root)
+        assert code == 1 and not report["ok"], report
+        assert any(
+            check["name"] == "signature-timestamp-valid" and not check["ok"]
+            for check in report["checks"]
+        ), report
+    code, report = verify(signed, *roots)
+    assert (code, report["ok"], report["level"]) == (
+        0, True, headers["X-Registry-Seal-Level"]
+    ), report
+    code, report = verify(signed, directory / "other-root.pem")
+    assert code == 1 and not report["ok"], report
+    assert any(check["name"] == "trusted" and not check["ok"] for check in report["checks"])
+
+    # Change a byte in the original revision without breaking PDF syntax.
+    tampered = directory / "tampered.pdf"
+    assert pdf.startswith(b"%PDF-") and pdf[7:8].isdigit()
+    replacement = b"6" if pdf[7:8] != b"6" else b"7"
+    tampered.write_bytes(pdf[:7] + replacement + pdf[8:])
+    code, report = verify(tampered, *roots)
+    assert code == 1 and not report["ok"], report
+    assert any(check["name"] == "intact" and not check["ok"] for check in report["checks"]), report
+    assert "sha256:" + hashlib.sha256(tampered.read_bytes()).hexdigest() != signed_digest
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--render", type=Path, required=True, help="published Render executable")
+    parser.add_argument("--scratch", type=Path, required=True, help="parent for a private fixture")
+    args = parser.parse_args()
+    binary = args.render.resolve(strict=True)
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(prefix="render-delivery-", dir=args.scratch) as temporary:
+        directory = Path(temporary).resolve()
+        issuer_key, certificate = write_fixture(binary, directory)
+        headers, pdf, audit = delivery(binary, directory, issuer_key)
+        verify_delivery(directory, headers, pdf, certificate)
+        assert "timestampTokenDigest" not in audit
+        (directory / "timestamped").mkdir()
+        with timestamp_authority(directory) as (tsa_url, timestamp_digests):
+            # Each runtime needs its own audit file and a single fixture key set.
+            timestamped = directory / "timestamped"
+            issuer_key, certificate = write_fixture(binary, timestamped)
+            headers, pdf, audit = delivery(binary, timestamped, issuer_key, tsa_url=tsa_url)
+            verify_delivery(timestamped, headers, pdf, certificate, tsa_root=directory / "tsa-root.pem")
+            assert timestamp_digests == [audit["timestampTokenDigest"]]
+    print("B-B and B-T signed delivery passed: exact PDF, first revision, signer, audit, and refusals")
+
+
+if __name__ == "__main__":
+    main()
