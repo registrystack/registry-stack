@@ -352,6 +352,24 @@ class JourneyFiles(unittest.TestCase):
 
 
 class KeycloakRecipe(unittest.TestCase):
+    def test_breg_refusal_requires_the_control_trace(self):
+        script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        function = re.search(r"^breg_claims_refused_at_trace\(\) \{\n.*?^\}\n", script, re.S | re.M)
+        self.assertIsNotNone(function)
+        trace = "01a2329737512fef4af31980675d47a2"
+        other = "01a23294626136512634d9f00f1cf6ee"
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "server.log"
+            for second_check, accepted in (("token-time", False), ("token-claims", True)):
+                records = [{"fields": {"trace_id": id_, "decision": "refused", "failed_check": check}}
+                           for id_, check in ((other, "token-claims"), (trace, second_check))]
+                log.write_text("non-JSON output\n" + "\n".join(map(json.dumps, records)) + "\n", encoding="utf-8")
+                result = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", function.group(0) + '\nbreg_claims_refused_at_trace "$@"',
+                     "breg-control-trace", trace, str(log)], capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual(result.returncode == 0, accepted, result.stderr)
+
     def test_breg_mappers_are_static_and_only_set_authored_claims(self):
         script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
         match = re.search(r"^breg_keycloak_mappers\(\) \{\n.*?^\}\n", script, re.S | re.M)
@@ -528,8 +546,18 @@ class ProductionOutcome(unittest.TestCase):
                 {"product": product, "outcome": "pass"} for product in ("breg", "adapter")
             ]}), encoding="utf-8")
             provider = path / "own-provider.json"
-            for fixture_only, expected_breg in ((["breg"], "fixture-only"), ([], "finished")):
-                provider.write_text(json.dumps({"fixtureOnlyProducts": fixture_only}), encoding="utf-8")
+            cases = (
+                (None, "legacy-unmarked"),
+                ({}, "legacy-unmarked"),
+                ({"fixtureOnlyProducts": ["breg"]}, "fixture-only"),
+                ({"fixtureOnlyProducts": []}, "invalid-fixture-marker"),
+                ({"fixtureOnlyProducts": "breg"}, "invalid-fixture-marker"),
+                ({"fixtureOnlyProducts": ["breg", 1]}, "invalid-fixture-marker"),
+                ({"fixtureOnlyProducts": None}, "invalid-fixture-marker"),
+            )
+            for metadata, expected_breg in cases:
+                if metadata is not None:
+                    provider.write_text(json.dumps(metadata), encoding="utf-8")
                 result = subprocess.check_output(
                     ["bash", "-euo", "pipefail", "-c", function.group(0) + '\nFROM=$1\n'
                      'input_outcome breg breg; input_outcome adapter adapter; printf "%s\\n" "$breg" "$adapter"',

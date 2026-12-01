@@ -30,7 +30,7 @@
 # audience and its scope.
 # BReg's disposable fixture binds exact scopes to two callers and sets its
 # authored principal, purpose and jurisdiction with built-in static mappers.
-# A token issued before the mappers are installed must still be refused.
+# An editor token issued without the optional mapper scope must be refused.
 #
 # What the harness does that the reader does not type, and so is not counted:
 # - the secret folder of every product is the run's secrets/ folder, so each
@@ -438,8 +438,9 @@ DOCUMENTS_SUBJECT=''
 COORDINATOR_SUBJECT=''
 BREG_HOOK_PORT=''
 BREG_SCOPE_UNLINKS=0
-# shellcheck disable=SC2034 # Read by name through the token and HTTP helpers.
-BREG_CONTROL_TOKEN=''
+BREG_KEYCLOAK_CLAIM_SCOPE='breg-fixture-claims'
+BREG_EDITOR_SUBJECT=''
+BREG_FOREIGN_SUBJECT=''
 ADAPTER_SOURCE_PORT=''
 REACHED_AUTH_PRODUCTS=()
 THUNDERID_SESSION_IDS=()
@@ -551,6 +552,24 @@ breg_keycloak_add_mappers() {
 		keycloak_admin POST "/clients/$uuid/protocol-mappers/models" "$mapper"
 		[[ "$KC_STATUS" == 201 ]] || journey_harness_failure "Keycloak refused a static BReg mapper (HTTP $KC_STATUS)"
 	done <<<"$mappers"
+}
+
+# Keep the editor's static mappers on its own optional client scope. Keycloak
+# can then issue a fresh unmapped token to the same client and service account.
+breg_keycloak_editor_scope() {
+	local uuid scope_id body
+	body=$(breg_keycloak_mappers synthetic-directory-editor zone-a | jq -c --arg name "$BREG_KEYCLOAK_CLAIM_SCOPE" '
+		{name: $name, protocol: "openid-connect", attributes: {"include.in.token.scope": "false"}, protocolMappers: .}') ||
+		journey_harness_failure "cannot assemble the BReg editor's optional claim scope"
+	keycloak_admin POST /client-scopes "$body"
+	[[ "$KC_STATUS" == 201 ]] || journey_harness_failure "Keycloak refused the BReg editor's claim scope (HTTP $KC_STATUS)"
+	keycloak_admin GET /client-scopes
+	[[ "$KC_STATUS" == 200 ]] || journey_harness_failure "Keycloak cannot list its client scopes"
+	scope_id=$(jq -er --arg name "$BREG_KEYCLOAK_CLAIM_SCOPE" '.[] | select(.name == $name) | .id' <<<"$KC_BODY") ||
+		journey_harness_failure "Keycloak did not list the BReg editor's claim scope"
+	keycloak_client_uuid "$CLIENT" uuid
+	keycloak_admin PUT "/clients/$uuid/optional-client-scopes/$scope_id"
+	[[ "$KC_STATUS" == 204 ]] || journey_harness_failure "Keycloak refused to bind the editor's optional scope (HTTP $KC_STATUS)"
 }
 
 # keycloak_service_account_subject CLIENT_ID VAR: the `sub` of the client's
@@ -1345,7 +1364,7 @@ step_issuer() {
 		edit "$RUNTIME_FILE" "        allowedClients: [directory-client]" \
 			"        allowedClients: [directory-client, foreign-directory-client]"
 		if [[ "$ISSUER_KIND" == keycloak ]]; then
-			journey_count identity-provider-changes "$((2 + BREG_SCOPE_UNLINKS))"
+			journey_count identity-provider-changes "$((10 + BREG_SCOPE_UNLINKS))"
 		fi
 		reader_command issuer -- "$TOOL_BIN" --format json check "$PROJECT" --runtime-config "$RUNTIME_FILE"
 		;;
@@ -1465,11 +1484,13 @@ write_product_secrets() {
 # Get a client-credentials token into the caller's variable. Keep the token
 # response and the client secret out of the step output.
 breg_keycloak_token() {
-	local client=$1 ref=$2 variable=$3 secret_file response issued
+	local client=$1 ref=$2 variable=$3 claims_scope=${4:-} secret_file response issued
+	local -a options=()
+	[[ -z "$claims_scope" ]] || options=(--data-urlencode "scope=$claims_scope")
 	journey_secret_path "$ref" secret_file
 	response=$(curl --silent --show-error --fail --max-time 30 \
 		--data grant_type=client_credentials --data "client_id=$client" \
-		--data-urlencode "client_secret@$secret_file" "$KC_ISSUER/protocol/openid-connect/token") ||
+		--data-urlencode "client_secret@$secret_file" "${options[@]}" "$KC_ISSUER/protocol/openid-connect/token") ||
 		journey_harness_failure "Keycloak refused the BReg client credentials of $client"
 	issued=$(jq -er '.access_token | strings | select(length > 0)' <<<"$response") ||
 		journey_harness_failure "Keycloak returned no BReg access token for $client"
@@ -1479,7 +1500,7 @@ breg_keycloak_token() {
 }
 
 # Check issuer-provided identity and the exact scope before BReg sees a token.
-# An empty principal represents the control issued before mapper installation.
+# An empty principal represents an editor token issued without the mapper scope.
 breg_keycloak_token_matches() {
 	local variable=$1 client=$2 subject=$3 principal=$4 jurisdiction=$5
 	printf '%s' "${!variable}" | perl -MMIME::Base64 -e '
@@ -1505,26 +1526,18 @@ breg_keycloak_token_matches() {
 
 # Acquire exact credentials for every step in the unmodified BReg fixture suite.
 breg_schema_test_credentials() {
-	local credentials_file=$1 primary_subject foreign_subject
+	local credentials_file=$1
 	# shellcheck disable=SC2034 # Read by name through token fetch and secret helpers.
 	local breg_schema_token='' breg_foreign_schema_token=''
 	if [[ "$ISSUER_KIND" == thunderid ]]; then
 		thunderid_fetch_token "$TID_ROOT" "$TID_REGISTRATION" "$CLIENT" breg_schema_token "$AUDIENCE"
 		thunderid_fetch_token "$TID_ROOT" "$TID_REGISTRATION" foreign-directory-client breg_foreign_schema_token "$AUDIENCE"
 	else
-		keycloak_service_account_subject "$CLIENT" primary_subject
-		keycloak_service_account_subject foreign-directory-client foreign_subject
-		breg_keycloak_token "$CLIENT" client-breg BREG_CONTROL_TOKEN
-		breg_keycloak_token_matches BREG_CONTROL_TOKEN "$CLIENT" "$primary_subject" '' '' ||
-			journey_harness_failure "Keycloak no-mapper control did not issue the exact stock BReg scope and caller"
-		breg_keycloak_add_mappers "$CLIENT" synthetic-directory-editor zone-a
-		breg_keycloak_add_mappers foreign-directory-client synthetic-foreign-editor zone-b
-		journey_count identity-provider-changes 6
-		breg_keycloak_token "$CLIENT" client-breg breg_schema_token
+		breg_keycloak_token "$CLIENT" client-breg breg_schema_token "$BREG_KEYCLOAK_CLAIM_SCOPE"
 		breg_keycloak_token foreign-directory-client client-breg-foreign breg_foreign_schema_token
-		breg_keycloak_token_matches breg_schema_token "$CLIENT" "$primary_subject" synthetic-directory-editor zone-a ||
+		breg_keycloak_token_matches breg_schema_token "$CLIENT" "$BREG_EDITOR_SUBJECT" synthetic-directory-editor zone-a ||
 			journey_harness_failure "Keycloak did not issue the exact BReg editor claims and scope"
-		breg_keycloak_token_matches breg_foreign_schema_token foreign-directory-client "$foreign_subject" synthetic-foreign-editor zone-b ||
+		breg_keycloak_token_matches breg_foreign_schema_token foreign-directory-client "$BREG_FOREIGN_SUBJECT" synthetic-foreign-editor zone-b ||
 			journey_harness_failure "Keycloak did not issue the exact BReg foreign editor claims and scope"
 	fi
 	write_own_secret breg-schema-token breg_schema_token
@@ -1805,10 +1818,15 @@ step_token() {
 		journey_pass token
 		return 0
 	fi
-	local token_url=$KC_ISSUER/protocol/openid-connect/token status=0
+	local token_url=$KC_ISSUER/protocol/openid-connect/token status=0 typed_scope=''
+	local -a scope_option=()
+	if [[ "$CELL" == breg ]]; then
+		scope_option=(--form "scope=$BREG_KEYCLOAK_CLAIM_SCOPE")
+		typed_scope=" -d scope=$BREG_KEYCLOAK_CLAIM_SCOPE"
+	fi
 	journey_http token --concepts client,grant,scopes \
-		--typed "curl -X POST $token_url -d grant_type=client_credentials -d client_id=$CLIENT -d client_secret=\$SECRET" \
-		--form grant_type=client_credentials --form "client_id=$CLIENT" --form-secret "client_secret=client-$CELL" \
+		--typed "curl -X POST $token_url -d grant_type=client_credentials -d client_id=$CLIENT -d client_secret=\$SECRET$typed_scope" \
+		--form grant_type=client_credentials --form "client_id=$CLIENT" --form-secret "client_secret=client-$CELL" "${scope_option[@]}" \
 		--capture-secret .access_token ACCESS_TOKEN POST "$token_url" || status=$?
 	if [[ $status -ne 0 ]]; then
 		journey_harness_failure "Keycloak refused the client credentials of $CLIENT (HTTP $JOURNEY_HTTP_STATUS); the realm is the journey's own setup, see $JOURNEY_STEP_STDOUT"
@@ -1993,6 +2011,30 @@ check_thunderid_negative_auth() {
 		journey_harness_failure "$CELL did not refuse a wrong-audience ThunderID token with HTTP 401 (got HTTP $JOURNEY_HTTP_STATUS)"
 }
 
+# Match the claims check to the trace from the control's HTTP response.
+breg_claims_refused_at_trace() {
+	local trace=$1
+	shift
+	jq -Rne --arg trace "$trace" 'any(inputs | fromjson?;
+		.fields.trace_id == $trace and .fields.decision == "refused" and .fields.failed_check == "token-claims")' "$@" >/dev/null
+}
+
+breg_no_mapper_control() {
+	# shellcheck disable=SC2034 # Read by name through the token and HTTP helpers.
+	local control_token='' trace
+	breg_keycloak_token "$CLIENT" client-breg control_token
+	breg_keycloak_token_matches control_token "$CLIENT" "$BREG_EDITOR_SUBJECT" '' '' ||
+		journey_harness_failure "Keycloak did not issue the exact stock BReg scope and caller for the no-mapper control"
+	journey_http call --expect-status 401 --bearer control_token GET "http://127.0.0.1:$PORT$CALL_PATH" &&
+		[[ "$JOURNEY_HTTP_PROBLEM_CODE" == authentication.refused ]] ||
+		journey_harness_failure "BReg's no-mapper control returned HTTP $JOURNEY_HTTP_STATUS ($JOURNEY_HTTP_PROBLEM_CODE)"
+	trace=$(jq -er '.traceId | strings | select(test("^[0-9a-f]{32}$"))' "$JOURNEY_STEP_STDOUT") ||
+		journey_harness_failure "BReg's no-mapper response did not include a valid trace ID"
+	refresh_server_log
+	breg_claims_refused_at_trace "$trace" "$SERVER_LOG_OUT" "$SERVER_LOG_ERR" ||
+		journey_harness_failure "BReg's no-mapper trace $trace has no refusal at the authored claims check"
+}
+
 # call: the first authenticated request. A refusal is named by the HTTP status
 # and the stage the product logged, by the problem code it answered when its
 # log names no stage. Optional assists may retry the request.
@@ -2021,12 +2063,7 @@ step_call() {
 		fi
 		check_wrong_kind
 		if [[ "$CELL" == breg && "$ISSUER_KIND" == keycloak ]]; then
-			journey_http call --expect-status 401 --bearer BREG_CONTROL_TOKEN GET "http://127.0.0.1:$PORT$CALL_PATH" &&
-				[[ "$JOURNEY_HTTP_PROBLEM_CODE" == authentication.refused ]] ||
-				journey_harness_failure "BReg's no-mapper control returned HTTP $JOURNEY_HTTP_STATUS ($JOURNEY_HTTP_PROBLEM_CODE)"
-			refresh_server_log
-			grep -Eq 'failed_check"?[:=][[:space:]]*"token-claims"' "$SERVER_LOG_OUT" "$SERVER_LOG_ERR" ||
-				journey_harness_failure "BReg did not refuse the no-mapper control at the authored claims check"
+			breg_no_mapper_control
 		fi
 		journey_pass call
 		[[ "$CALL_METHOD" != GET ]] || journey_reached t1
@@ -2266,14 +2303,17 @@ breg_hook() {
 	journey_step hook -- assert_signed_hook_acceptance "$receiver_out" /events contact-created ||
 		journey_harness_failure "the BReg signed hook acceptance record did not confirm HMAC receiver authority without inbound credential headers"
 	if [[ "$ISSUER_KIND" == keycloak ]]; then
-		# shellcheck disable=SC2034 # Read by name through the secret and HTTP helpers.
-		local foreign_token=''
-		read_secret breg-foreign-schema-token foreign_token
 		journey_http hook --expect-status 200 --bearer ACCESS_TOKEN GET "$origin/v1/records/contacts/$record_id" ||
 			journey_harness_failure "the BReg editor could not read the contact named by the signed hook"
 		# shellcheck disable=SC2016 # jq binds its own variables.
 		journey_step hook -- jq -e --arg record "$record_id" '.data.recordId == $record' "$JOURNEY_STEP_STDOUT" ||
 			journey_harness_failure "the BReg editor did not receive the exact contact"
+		local foreign_token=''
+		breg_keycloak_token foreign-directory-client client-breg-foreign foreign_token
+		breg_keycloak_token_matches foreign_token foreign-directory-client "$BREG_FOREIGN_SUBJECT" synthetic-foreign-editor zone-b ||
+			journey_harness_failure "Keycloak did not issue the exact BReg foreign caller for the hook assertion"
+		[[ "$foreign_token" != "$(<"$SECRETS/breg-foreign-schema-token")" ]] ||
+			journey_harness_failure "Keycloak reused the BReg schema test token for the hook assertion"
 		journey_http hook --expect-status 404 --bearer foreign_token GET "$origin/v1/records/contacts/$record_id" &&
 			[[ "$JOURNEY_HTTP_PROBLEM_CODE" == resource.not-found ]] ||
 			journey_harness_failure "the BReg foreign caller was not concealed from the exact contact"
@@ -2967,6 +3007,10 @@ if [[ ${#PRIMARY[@]} -gt 0 ]]; then
 					keycloak_default_scope foreign-directory-client "$SCOPE"
 					breg_keycloak_exact_scope "$CLIENT"
 					breg_keycloak_exact_scope foreign-directory-client
+					keycloak_service_account_subject "$CLIENT" BREG_EDITOR_SUBJECT
+					keycloak_service_account_subject foreign-directory-client BREG_FOREIGN_SUBJECT
+					breg_keycloak_editor_scope
+					breg_keycloak_add_mappers foreign-directory-client synthetic-foreign-editor zone-b
 					;;
 				casework)
 					keycloak_default_scope "$CLIENT" casework:staff

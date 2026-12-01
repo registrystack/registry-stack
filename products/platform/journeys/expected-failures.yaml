@@ -66,8 +66,8 @@ expectedFailures:
     code: journey.promote.no-input
     removedBy: rstack-dev-products
     basis: observed
-    observedOn: "v0.49.0 binaries, retained database run 43837b0a62714a74a2564085615cf432"
-    reason: "The Keycloak proof uses a disposable static-claim fixture. Its input is scoped to own-provider verification. A separate retained development database was refused by the production runtime with platform.activation.posture-mismatch."
+    observedOn: "v0.49.0 binaries, strict promote run 20261201173525-487a from own-provider run 20261201173442-23a5"
+    reason: "The stock Keycloak input is marked as a fixture for own-provider verification. Promotion refuses it at input before attempting to start production."
   - journey: promote
     product: evidence
     step: input
