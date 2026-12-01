@@ -249,7 +249,34 @@ If a value uses an environment expression, add `--environment` with that variabl
     crates/registry-session/src/offline.rs run, receipt_diagnostics, receipt_findings;
     crates/registry-session/src/lib.rs command. */}
 
-## 3. Generate and splice the gateway fragments
+## 3. Generate the Envoy configuration
+
+### Standalone gateway on one host
+
+Use the standalone generator when Envoy, Session, and the module and page services share one
+host. Set `gateway.service.host` to a numeric loopback address in the Session runtime file.
+For a public HTTPS origin, terminate TLS in a reverse proxy on the same host and preserve the
+public authority when forwarding to Envoy. Supply the socket for each distinct cluster named
+by the configured modules and pages.
+
+```bash
+registry-session --runtime-config /etc/registry-session/runtime.yaml gateway envoy \
+  --standalone-out /etc/envoy/envoy.json --listen 127.0.0.1:8080 \
+  --upstream registry=127.0.0.1:8100 --upstream pages=127.0.0.1:8200
+registry-session --runtime-config /etc/registry-session/runtime.yaml gateway envoy \
+  --verify-assembled /etc/envoy/envoy.json
+envoy --mode validate --config-path /etc/envoy/envoy.json
+```
+
+The generator verifies the complete configuration before replacing the output file.
+The Envoy command validates the file against the installed Envoy binary. Registry Stack tests
+it with Envoy 1.39.6. Use the fragment workflow when you need custom HTTP filters or upstreams
+on other hosts.
+
+{/* Evidence: crates/registry-session/src/gateway/verify.rs, write_standalone;
+    crates/registry-session/tests/binary.rs, envoy_validates_the_generated_standalone_configuration. */}
+
+### Integrate with an existing gateway
 
 Generate into a directory you reserve for these files.
 The command writes or replaces the four fragments there:
