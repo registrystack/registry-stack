@@ -543,9 +543,13 @@ For a local server on a loopback host (`127.0.0.1`, `::1`, or `localhost` resolv
 Generated product runtime configurations then use `database.transport: loopback-plaintext`.
 
 If the runner and PostgreSQL share a private development network, such as a Docker Compose network, you can select `?transport=private-network-plaintext` explicitly.
+The connection is unencrypted and the PostgreSQL server is unauthenticated.
+Use this transport for disposable, synthetic data on an operator-isolated development network.
+Use verified TLS for shared, hosted or routed CI networks.
 The runner checks that every resolved address is eligible for private network plaintext and connects to one of those addresses directly.
 Generated product runtime configurations use `database.transport: private-network-plaintext` and the same address.
 Leave `RSTACK_DEV_DATABASE_CA` unset for either plaintext transport.
+On recovery, PostgreSQL reports its own cluster identifier. The check catches a wrong-cluster setup during recovery.
 
 With Compose, give PostgreSQL a health check and wait for it to pass before running `rstack dev start`.
 For example, run `docker compose up -d --wait postgres` when the service is named `postgres`.

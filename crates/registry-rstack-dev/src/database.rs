@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
+    cell::Cell,
     future::Future,
+    net::IpAddr,
     str::FromStr,
     thread,
     time::{Duration, Instant},
@@ -324,6 +326,24 @@ fn open_admin_session(
     Ok((client, connection_task, identity))
 }
 
+fn open_plaintext_candidates<T>(
+    admin_url: &str,
+    addresses: &[IpAddr],
+    mut open: impl FnMut(&Config) -> Result<T>,
+) -> Result<(Config, Endpoint, T)> {
+    let mut last_error = None;
+    for &address in addresses {
+        let (mut candidate, endpoint) =
+            admin_config_with_resolver(admin_url, &move |_| Ok(vec![address]))?;
+        apply_session_options(&mut candidate);
+        match open(&candidate) {
+            Ok(session) => return Ok((candidate, endpoint, session)),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow!("no checked plaintext PostgreSQL address answered")))
+}
+
 #[derive(Clone)]
 pub(super) struct DatabaseUrls {
     pub runtime: String,
@@ -451,45 +471,23 @@ impl Database {
             if matches!(transport, AdminTransport::Plaintext)
                 && admin_config.get_hostaddrs().len() > 1
             {
-                let mut last_error = None;
-                let mut connected = None;
-                for &address in admin_config.get_hostaddrs() {
-                    let (mut candidate_config, candidate_endpoint) =
-                        admin_config_with_resolver(admin_url, &move |_| Ok(vec![address]))?;
-                    apply_session_options(&mut candidate_config);
-                    match open_admin_session(
-                        &runtime,
-                        &candidate_config,
-                        &transport,
-                        &ownership_lock,
-                        expected_identity,
-                        session_deadline,
-                    ) {
-                        Ok((client, connection_task, recovery_identity)) => {
-                            connected = Some((
-                                candidate_config,
-                                candidate_endpoint,
-                                client,
-                                connection_task,
-                                recovery_identity,
-                            ));
-                            break;
-                        }
-                        Err(error) => {
-                            last_error = Some(error);
-                        }
-                    }
-                }
-                match connected {
-                    Some(found) => found,
-                    None => {
-                        return Err(last_error.unwrap_or_else(|| {
-                            anyhow!("no checked plaintext PostgreSQL address answered")
-                        }))
-                        .context(session_context)
-                        .map_err(super::operational);
-                    }
-                }
+                let (config, endpoint, (client, task, identity)) = open_plaintext_candidates(
+                    admin_url,
+                    admin_config.get_hostaddrs(),
+                    |candidate| {
+                        open_admin_session(
+                            &runtime,
+                            candidate,
+                            &transport,
+                            &ownership_lock,
+                            expected_identity,
+                            session_deadline,
+                        )
+                    },
+                )
+                .context(session_context)
+                .map_err(super::operational)?;
+                (config, endpoint, client, task, identity)
             } else {
                 let (client, connection_task, recovery_identity) = open_admin_session(
                     &runtime,
@@ -1358,7 +1356,9 @@ fn admin_config_with_resolver(
             ),
             "transport" => {
                 if private_plaintext || value != "private-network-plaintext" {
-                    bail!("the PostgreSQL admin URL transport may specify private-network-plaintext once");
+                    bail!(
+                        "the PostgreSQL admin URL transport may specify private-network-plaintext once"
+                    );
                 }
                 private_plaintext = true;
             }
@@ -1366,14 +1366,15 @@ fn admin_config_with_resolver(
             other => bail!("the PostgreSQL admin URL query parameter {other} is not supported"),
         }
     }
-    let transport =
-        if private_plaintext {
-            ensure!(requested_transport != Some(DatabaseTransport::VerifiedTls),
-            "the PostgreSQL admin URL must not combine private-network-plaintext with TLS sslmode");
-            DatabaseTransport::PrivateNetworkPlaintext
-        } else {
-            requested_transport.unwrap_or(DatabaseTransport::VerifiedTls)
-        };
+    let transport = if private_plaintext {
+        ensure!(
+            requested_transport != Some(DatabaseTransport::VerifiedTls),
+            "the PostgreSQL admin URL must not combine private-network-plaintext with TLS sslmode"
+        );
+        DatabaseTransport::PrivateNetworkPlaintext
+    } else {
+        requested_transport.unwrap_or(DatabaseTransport::VerifiedTls)
+    };
 
     // tokio-postgres does not parse verify-ca or verify-full, and the runner
     // sets its own TLS mode, so the checked sslmode is not passed on.
@@ -1416,8 +1417,23 @@ fn admin_config_with_resolver(
             config.ssl_mode(SslMode::Disable);
         }
         DatabaseTransport::PrivateNetworkPlaintext => {
-            config = registry_platform_postgres::connection_for_transport(config, transport, resolve)
-                .map_err(|_| anyhow!("the PostgreSQL admin URL with private-network-plaintext must resolve only to permitted private or loopback addresses"))?;
+            let lookup_failed = Cell::new(false);
+            let checked_resolver = |host: &str| {
+                let result = resolve(host);
+                lookup_failed.set(result.as_ref().map_or(true, Vec::is_empty));
+                result
+            };
+            config = registry_platform_postgres::private_development_postgres_connection(
+                config,
+                &checked_resolver,
+            )
+            .map_err(|_| {
+                if lookup_failed.get() {
+                    anyhow!("could not resolve the PostgreSQL admin host for private-network-plaintext")
+                } else {
+                    anyhow!("the PostgreSQL admin URL with private-network-plaintext must resolve only to permitted private or loopback addresses")
+                }
+            })?;
             config.ssl_mode(SslMode::Disable);
         }
     }
@@ -2059,6 +2075,17 @@ mod tests {
             endpoint.product_url("owned", "runtime", "pw").unwrap(),
             "postgresql://runtime:pw@172.20.0.7:5432/owned?sslmode=disable"
         );
+        let (explicit, selected) =
+            admin_config_with_resolver(&format!("{url}&sslmode=disable"), &move |_| {
+                Ok(vec![private])
+            })
+            .unwrap();
+        assert_eq!(explicit.get_ssl_mode(), SslMode::Disable);
+        assert_eq!(explicit.get_hostaddrs(), &[private]);
+        assert_eq!(
+            selected.transport,
+            DatabaseTransport::PrivateNetworkPlaintext
+        );
         for addresses in [
             vec![private, std::net::IpAddr::from([203, 0, 113, 1])],
             vec![std::net::IpAddr::from([169, 254, 169, 254])],
@@ -2080,6 +2107,61 @@ mod tests {
             "postgresql://admin:synthetic-url-value@172.20.0.7/postgres?sslmode=disable"
         )
         .is_err());
+    }
+
+    #[test]
+    fn private_admin_url_distinguishes_lookup_failure_from_refused_addresses() {
+        let base =
+            "postgresql://admin:synthetic-url-value@postgres.compose:5432/postgres?transport=";
+        for value in ["", "loopback-plaintext", "verified-tls"] {
+            assert!(admin_config_with_resolver(&format!("{base}{value}"), &|_| {
+                panic!("an invalid selector must be refused before lookup");
+            })
+            .is_err());
+        }
+        let url = format!("{base}private-network-plaintext");
+        let failure = admin_config_with_resolver(&url, &|_| {
+            Err(std::io::Error::other("synthetic-private-dns-error"))
+        })
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(failure.contains("could not resolve"), "{failure}");
+        assert!(!failure.contains("synthetic"), "{failure}");
+        let refusal =
+            admin_config_with_resolver(&url, &|_| Ok(vec!["203.0.113.1".parse().unwrap()]))
+                .err()
+                .unwrap();
+        assert!(refusal
+            .to_string()
+            .contains("permitted private or loopback addresses"));
+    }
+
+    #[test]
+    fn private_plaintext_tries_checked_candidates_in_order_and_pins_the_winner() {
+        let url = "postgresql://admin:synthetic-url-value@postgres.compose:5432/postgres?transport=private-network-plaintext";
+        let addresses = ["172.20.0.7", "172.20.0.9", "172.20.0.11"].map(|ip| ip.parse().unwrap());
+        let (checked, _) =
+            admin_config_with_resolver(url, &move |_| Ok(addresses.to_vec())).unwrap();
+        let mut attempted = Vec::new();
+        let (config, endpoint, ()) =
+            open_plaintext_candidates(url, checked.get_hostaddrs(), |config| {
+                let [address] = config.get_hostaddrs() else {
+                    panic!("expected one checked candidate")
+                };
+                attempted.push(*address);
+                if *address == addresses[0] {
+                    bail!("first address refused")
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(attempted, &addresses[..2]);
+        assert_eq!(config.get_hostaddrs(), &addresses[1..2]);
+        assert_eq!(
+            endpoint.product_url("owned", "runtime", "pw").unwrap(),
+            "postgresql://runtime:pw@172.20.0.9:5432/owned?sslmode=disable"
+        );
     }
 
     #[test]
@@ -2975,7 +3057,7 @@ mod postgres_tests {
     }
 }
 
-/// Loopback plaintext attach against a real server without TLS.
+/// Explicit plaintext attach against a real server without TLS.
 /// `RSTACK_DEV_TEST_PLAINTEXT_DATABASE_URL` names a disposable loopback
 /// PostgreSQL administrator URL with `?sslmode=disable`. Without the variable
 /// the test fails on the spot: a skipped database test is not database
@@ -3032,5 +3114,35 @@ mod plaintext_postgres_tests {
             .cleanup()
             .expect("cleanup drops every provisioned database and role");
         assert!(database.pending_names().is_empty());
+        drop(database);
+
+        // The workflow selects this test by its existing name. Exercise the
+        // private selector against the same disposable server on loopback.
+        let mut private_url = Url::parse(&admin_url).unwrap();
+        private_url
+            .query_pairs_mut()
+            .append_pair("transport", "private-network-plaintext");
+        let mut database = Database::connect(private_url.as_str(), None, &run_id)
+            .expect("attach over the explicitly selected private transport");
+        let urls = database.provision("documents", false, false).unwrap();
+        assert_eq!(urls.transport, DatabaseTransport::PrivateNetworkPlaintext);
+        let recorded_identity = database.recovery_identity().clone();
+        let mut different_cluster = recorded_identity.clone();
+        different_cluster.system_identifier ^= 1;
+        let names = database.pending_names();
+        assert!(!names.is_empty());
+        drop(database);
+        let refusal =
+            Database::connect_for_recovery(private_url.as_str(), None, &run_id, &different_cluster)
+                .err()
+                .expect("a different cluster cannot take over the run");
+        assert!(format!("{refusal:#}").contains("different PostgreSQL cluster"));
+        let mut recovery =
+            Database::connect_for_recovery(private_url.as_str(), None, &run_id, &recorded_identity)
+                .expect("recover the private attachment from the recorded cluster");
+        recovery.adopt("documents", false).unwrap();
+        assert_eq!(recovery.pending_names(), names);
+        recovery.cleanup().unwrap();
+        assert!(recovery.pending_names().is_empty());
     }
 }

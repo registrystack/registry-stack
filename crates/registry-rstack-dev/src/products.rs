@@ -4688,6 +4688,21 @@ mod tests {
         );
         assert_eq!(plaintext["database"]["transport"], "loopback-plaintext");
         assert!(plaintext["database"].get("caBundleRef").is_none());
+
+        let private = casework_config(
+            &runner.input.plan,
+            "casework",
+            &root,
+            &package,
+            &identity,
+            "127.0.0.1:0",
+            DatabaseTransport::PrivateNetworkPlaintext,
+        );
+        assert_eq!(
+            private["database"]["transport"],
+            "private-network-plaintext"
+        );
+        assert!(private["database"].get("caBundleRef").is_none());
     }
 
     #[test]

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `rstack dev` can attach to PostgreSQL on an isolated development network
+  when the administrator URL selects `transport=private-network-plaintext`.
+  The runner pins the checked numeric address in the generated product URLs.
+  Verified TLS remains the default. Production and `provision` keep their
+  existing transport rules.
+
 ## 0.50.0 - 2026-12-01
 
 - BREAKING: Projects with authored development people must replace their grants with roles defined in `service.yaml` and assigned under `people.<id>.roles` in `dev.yaml`. See the [Stack migration notes](../../release/notes/v0.50.0.md#service-roles).
