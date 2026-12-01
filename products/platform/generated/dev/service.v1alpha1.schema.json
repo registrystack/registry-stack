@@ -1,0 +1,84 @@
+{
+  "$defs": {
+    "ActorKind": {
+      "description": "The kind of principal a token represents, as `registry_actor_kind`\ncarries it.",
+      "enum": [
+        "human",
+        "agent",
+        "service"
+      ],
+      "type": "string"
+    },
+    "LocalId": {
+      "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "ServiceRole": {
+      "additionalProperties": false,
+      "properties": {
+        "accessProfiles": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/$defs/LocalId"
+            },
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "actorKind": {
+          "$ref": "#/$defs/ActorKind"
+        },
+        "claims": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "actorKind",
+        "accessProfiles"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "id.registrystack.org/formats/rstack/service/v1alpha1",
+      "description": "The format and version this file is written in.",
+      "type": "string"
+    },
+    "kind": {
+      "const": "RStackService",
+      "description": "The kind of document this file is.",
+      "type": "string"
+    },
+    "roles": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ServiceRole"
+      },
+      "description": "Jobs that development people and deployment principals can hold.",
+      "minProperties": 1,
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind"
+  ],
+  "title": "Registry Stack service",
+  "type": "object"
+}
