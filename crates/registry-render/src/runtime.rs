@@ -1770,10 +1770,12 @@ fn signing_findings(
             _ => {}
         }
         if let Some(authority) = &seal.timestamp_authority {
-            if !registry_platform_httputil::client::transport_protects_the_credential(
-                &authority.url.to_url(),
-            ) {
-                findings.push(finding(
+            // The same selection the seal's timestamp client is built on, so
+            // check refuses what serve would refuse at startup.
+            let url = authority.url.to_url();
+            match registry_platform_httputil::select::select_credential_destination(&url, None, &[])
+            {
+                Err(_) => findings.push(finding(
                     "render.runtime.insecure-timestamp-url",
                     format!("{base}/timestampAuthority/url"),
                     format!(
@@ -1782,7 +1784,34 @@ fn signing_findings(
                     ),
                     "Use the https URL of the timestamp authority; use http only for a test \
                      authority on localhost.",
-                ));
+                )),
+                Ok(selected) => {
+                    if selected.validate_literal_host().is_err() {
+                        findings.push(finding(
+                            "render.runtime.timestamp-address-refused",
+                            format!("{base}/timestampAuthority/url"),
+                            format!(
+                                "signing.seals.{id}.timestampAuthority.url names an address \
+                                 Render does not dial: link-local, multicast, unspecified or a \
+                                 cloud metadata address"
+                            ),
+                            "Use the URL of the timestamp authority on a routable or private \
+                             address.",
+                        ));
+                    }
+                    if authority.ca_bundle_ref.is_some() && url.scheme() != "https" {
+                        findings.push(finding(
+                            "render.runtime.seal-timestamp-ca-bundle-requires-https",
+                            format!("{base}/timestampAuthority/url"),
+                            format!(
+                                "signing.seals.{id}.timestampAuthority.caBundleRef applies only \
+                                 to an https timestampAuthority.url"
+                            ),
+                            "Use the https URL of the timestamp authority, or remove \
+                             caBundleRef.",
+                        ));
+                    }
+                }
             }
         }
         let clients_pointer = format!("{base}/allowedClients");
@@ -4075,6 +4104,19 @@ mod tests {
             (
                 SEAL.replace("https://tsa", "http://tsa"),
                 "render.runtime.insecure-timestamp-url",
+                "/signing/seals/ministry/timestampAuthority/url",
+            ),
+            (
+                SEAL.replace("https://tsa.example.test", "https://169.254.169.254"),
+                "render.runtime.timestamp-address-refused",
+                "/signing/seals/ministry/timestampAuthority/url",
+            ),
+            (
+                SEAL.replace(
+                    "        url: https://tsa.example.test/tsr\n",
+                    "        url: http://127.0.0.1:8318/tsr\n        caBundleRef: secret:file/tsa-ca.pem\n",
+                ),
+                "render.runtime.seal-timestamp-ca-bundle-requires-https",
                 "/signing/seals/ministry/timestampAuthority/url",
             ),
             (

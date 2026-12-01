@@ -126,7 +126,9 @@ creation, is what would close it.
 
 Render reaches the authority over TLS with the host's root certificates, or with only the CA bundle
 `timestampAuthority.caBundleRef` names, and accepts a token that matches the signature, nonce and
-key usage; it does not pin the authority's certificate or decide whether it is trusted.
+key usage; it does not pin the authority's certificate or decide whether it is trusted. It resolves
+only the authority's host and never dials a cloud metadata, link-local, multicast or unspecified
+address, nor a loopback answer for a host name.
 Validators decide trust in the seal certificate and the timestamp authority.
 
 {/* Evidence: crates/registry-render/src/runtime.rs ca_bundle_ref;

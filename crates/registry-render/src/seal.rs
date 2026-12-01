@@ -1255,9 +1255,22 @@ impl TimestampAuthority {
         }
         let client = builder
             .try_build()
-            .map_err(|error| match trusted_root_certificates {
-                None => unusable(),
-                Some(_) => refusal(
+            .map_err(|error| match (error, trusted_root_certificates) {
+                (
+                    registry_platform_httputil::OutboundClientBuildError::ConfiguredRootsRequireHttps,
+                    _,
+                ) => refusal(
+                    seal_id,
+                    "timestampAuthority/url",
+                    "render.runtime.seal-timestamp-ca-bundle-requires-https",
+                    format!(
+                        "signing.seals.{seal_id}.timestampAuthority.caBundleRef applies only to \
+                         an https timestampAuthority.url"
+                    ),
+                    "Use the https URL of the timestamp authority, or remove caBundleRef.",
+                ),
+                (_, None) => unusable(),
+                (error, Some(_)) => refusal(
                     seal_id,
                     "timestampAuthority/caBundleRef",
                     "render.runtime.seal-timestamp-ca-bundle-invalid",
@@ -1324,10 +1337,17 @@ impl TimestampAuthority {
             .execute(request)
             .await
             .map_err(|error| match error {
+                registry_platform_httputil::DestinationClientError::Request(error)
+                    if destination_refused(&error) =>
+                {
+                    self.failure(TimestampFailure::Refused, "destination-refused")
+                }
                 registry_platform_httputil::DestinationClientError::Request(error) => {
                     self.failure(TimestampFailure::Unreachable, transport_reason(&error))
                 }
-                _ => self.failure(TimestampFailure::Unreachable, "origin-not-selected"),
+                // The request URL is the selected one, so the client never
+                // refuses its origin or host.
+                _ => internal(),
             })?;
         registry_platform_httputil::validate_response_headers(response.headers(), self.peer_policy)
             .map_err(|_| self.failure(TimestampFailure::Refused, "response-headers"))?;
@@ -1361,6 +1381,23 @@ impl TimestampAuthority {
 
 /// The reason for a transport failure: the attempt timeout, or any other
 /// connection failure.
+/// Whether the selected client refused the address the authority's host
+/// resolved to, rather than failing to reach it: retrying cannot help, so
+/// it is reported as a refusal, not as unreachable.
+fn destination_refused(error: &reqwest::Error) -> bool {
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        if cause
+            .downcast_ref::<registry_platform_httputil::destination::DestinationSendError>()
+            .is_some()
+        {
+            return true;
+        }
+        source = cause.source();
+    }
+    false
+}
+
 fn transport_reason(error: &reqwest::Error) -> &'static str {
     if error.is_timeout() {
         "timed-out"
@@ -1447,6 +1484,28 @@ mod tests {
                 "{refused}: {problem:?}"
             );
         }
+    }
+
+    /// A host name whose answer the selected client refuses, here an https
+    /// name resolving to loopback, fails the seal as a refusal the operator
+    /// must fix, never as an unreachable authority to retry later.
+    #[tokio::test]
+    async fn a_refused_answer_is_a_destination_refusal_not_unreachable() {
+        let authority: TimestampAuthorityRuntime =
+            serde_json::from_value(serde_json::json!({ "url": "https://localhost.:9/tsr" }))
+                .expect("authority");
+        let authority = TimestampAuthority::new(
+            "ministry",
+            &authority,
+            None,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+        )
+        .expect("a name builds a client; its answer is checked at send");
+        let problem = authority
+            .stamp(b"signature value")
+            .await
+            .expect_err("a loopback answer is refused");
+        assert_eq!(problem.reason(), Some("destination-refused"), "{problem:?}");
     }
 
     #[test]
