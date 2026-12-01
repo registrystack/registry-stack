@@ -867,7 +867,7 @@ and its ancestors. Deny other write access in every posture and group write acce
     As the migration credential holder, compare the effective fields of each affected direct grant and read path.
     Additions and reclassification can widen the grant under the same authored ceiling.
     Revisions use the current grant, so lowering a classification can expose earlier values to a profile with history access.
-    Keep the direct and path field grants for each consent scope in explicit lists, as the compiler requires.
+    For each permission with `requireConsent`, list the direct and path fields explicitly.
     [Compare the candidate with the active package](../../operate/breg-changes/#compare-the-candidate-with-the-active-package).
     {/* Evidence: crates/registry-breg/src/compiler.rs, resolve_readable_fields(), consent_ceiling_refusal();
         crates/registry-breg/src/postgres/history_read.rs, readable_fields;

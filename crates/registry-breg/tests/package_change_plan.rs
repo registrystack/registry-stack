@@ -230,6 +230,20 @@ fn a_widened_list_or_read_path_ceiling_requires_review_before_apply() {
             );
         let previous = compile(&before);
         let candidate = compile(&after);
+        let mut explicit = after.clone();
+        let pointers = "/accessProfiles/reader/permissions/records/0";
+        let readable_fields = if record == "record" {
+            format!("{pointers}/readableFields")
+        } else {
+            format!("{pointers}/readPaths/0/readableFields")
+        };
+        *explicit.pointer_mut(&readable_fields).unwrap() = json!(["label"]);
+        let explicit = compile(&explicit);
+        let control = compiled_registry_change_set(&previous, &explicit, PRIOR_REVISION);
+        assert!(
+            change_set_to_applicable_migration_plan(&control).is_ok(),
+            "the same new field stays automatic when an explicit grant leaves the query unchanged: {query}"
+        );
         let change_set = compiled_registry_change_set(&previous, &candidate, PRIOR_REVISION);
         assert!(
             change_set.changes.iter().any(|change| {
