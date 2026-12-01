@@ -1245,6 +1245,11 @@ fn generate_client(
     arguments: &ClientGenerate,
     format: ReportFormat,
 ) -> Result<(), CliFailure> {
+    if arguments.service.is_none() && arguments.session_routes.is_some() {
+        return Err(CliFailure::domain(
+            "Checked Session route generation is unavailable. Use --route-prefix MEMBER=/PREFIX with the public path from the Session runtime configuration.".into(),
+        ));
+    }
     let service_arguments = match &arguments.service {
         Some(file) => match service_plan::plan(
             file,
@@ -1309,11 +1314,6 @@ fn generate_client(
     command.arg(generator);
     if let Some(service_arguments) = service_arguments {
         command.args(service_arguments);
-    } else if let Some(routes) = &arguments.session_routes {
-        command.arg("--session-routes").arg(routes);
-        for selection in &arguments.session_route {
-            command.arg("--session-route").arg(selection);
-        }
     }
     for (flag, values) in [
         ("--register", arguments.register.as_slice()),

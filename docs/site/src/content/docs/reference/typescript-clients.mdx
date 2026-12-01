@@ -146,8 +146,9 @@ output inside the installed package. You can generate a single register with one
 For a register behind a Session gateway, pass `--route-prefix member=/prefix`
 with the public path from that register module in the Session runtime file.
 
-For a declared service inventory, use `rstack client generate --service FILE --output FILE`.
-If the service declares Session, pass the checked routes file with `--session-routes`.
+For a service inventory without Session, use `rstack client generate --service FILE --output FILE`.
+Checked Session route generation is unavailable. For a register behind Session, use the
+explicit register and route prefix described above.
 Use `--workspace-root` to resolve declarations that refer to sibling projects in that workspace.
 
 [Starting a browser service preview](../../configure/run-a-project-with-rstack-dev/#preview-a-browser-service)

@@ -263,16 +263,15 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
             ));
         }
         None
+    } else if options.for_client && (session.is_some() || options.checked_routes.is_some()) {
+        return Err(problem(
+            doc,
+            "rstack.service.checked-routes",
+            "/session",
+            "Checked Session route generation is unavailable.",
+            "Generate with --register and --route-prefix MEMBER=/PREFIX using the public path from the Session runtime configuration.",
+        ));
     } else if session.is_some() && options.checked_routes.is_none() {
-        if options.for_client {
-            return Err(problem(
-                doc,
-                "rstack.service.checked-routes",
-                "/session",
-                "This service needs checked Session routes to generate its client.",
-                "Pass --session-routes with the file emitted by the Session gateway checker.",
-            ));
-        }
         None
     } else {
         Some(client_arguments(
