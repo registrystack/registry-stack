@@ -972,6 +972,9 @@ pub struct RuntimeCheck {
     /// Whether a member that decides a kind's audiences holds an expression
     /// the check did not substitute, so the audiences it derived are stand-ins.
     pub deferred_audiences: bool,
+    /// The explicit production settings the file states, which `check`
+    /// reports beside its diagnostics.
+    pub explicit_settings: Vec<registry_platform_config::FoundExplicitSetting>,
 }
 
 /// The route a request path belongs to.
@@ -1245,6 +1248,11 @@ pub(crate) fn read_runtime_file(
     let deferred_audiences = check.loaded.as_ref().is_some_and(|loaded| {
         deferred_audience_inputs(&loaded.config, &|pointer| check.defers(pointer))
     });
+    let explicit_settings = check
+        .loaded
+        .as_ref()
+        .map(|loaded| loaded.posture.explicit_settings().to_vec())
+        .unwrap_or_default();
     if refused {
         check.loaded = None;
     }
@@ -1254,6 +1262,7 @@ pub(crate) fn read_runtime_file(
             diagnostics,
             unavailable,
             deferred_audiences,
+            explicit_settings,
         },
     )
 }
