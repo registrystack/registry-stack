@@ -2208,18 +2208,39 @@ class BregWarningControlTest(unittest.TestCase):
                 report = {"ok": True, "status": "complete", "diagnostics": diagnostics.copy()}
                 if variant == "extra warning":
                     report["diagnostics"].append({"code": "breg.unexpected.warning"})
-                stdout = json.dumps(report).encode()
                 if variant == "stdout canary":
-                    stdout += runner.MARKER.encode()
+                    report["extraReportMember"] = runner.MARKER
+                stdout = json.dumps(report).encode()
                 stderr = runner.MARKER.encode() if variant == "stderr canary" else b""
                 with unittest.mock.patch.object(runner, "run_command", return_value=(0, stdout, stderr)):
                     problems = runner.check_breg_warning_answer(
                         [], Path("/work"), {}, "authored warning baseline", diagnostics
                     )
                 self.assertEqual(bool(problems), variant != "expected")
+                if variant.endswith(" canary"):
+                    self.assertEqual(problems, [
+                        f"{runner.BREG_WARNING_CONTROL}authored warning baseline: captured a synthetic input canary",
+                    ])
                 for problem in problems:
                     self.assertTrue(runner.unmaskable(problem))
                     self.assertNotIn(runner.MARKER, problem)
+
+    def test_exact_refusal_positions_require_json_integers(self) -> None:
+        diagnostic = runner.breg_duplicate_key(Path("/work/registry.yaml"), "BRegProject",
+                                               "/kind", (1, 1), (4, 1))
+        for member, position, malformed in (
+            ("source", "column", True), ("source", "line", 4.0), ("related", "line", True),
+        ):
+            with self.subTest(member=member, position=position):
+                different = json.loads(json.dumps(diagnostic))
+                location = different["source"] if member == "source" else different["related"][0]
+                location[position] = malformed
+                report = {"ok": False, "status": "domain-refusal", "diagnostics": [different]}
+                with unittest.mock.patch.object(runner, "run_command",
+                                                return_value=(1, json.dumps(report).encode(), b"")):
+                    self.assertTrue(runner.check_breg_warning_answer(
+                        [], Path("/work"), {}, "duplicate refusal", [diagnostic], refusal=True,
+                    ))
 
     def test_warning_control_preserves_unicode_paths_and_checks_each_native_call(self) -> None:
         phases = []
@@ -2228,6 +2249,8 @@ class BregWarningControlTest(unittest.TestCase):
             phases.append((phase, refusal, len(diagnostics)))
             self.assertIn("é", str(work))
             self.assertIn(str(work / "project"), argv)
+            if phase == "operator duplicate refusal":
+                self.assertIn(runner.OPERATOR_WARNING_CANARY, (work / "runtime.yaml").read_text())
             for entry in diagnostics:
                 self.assertIn(str(work), entry["source"]["file"])
             return []

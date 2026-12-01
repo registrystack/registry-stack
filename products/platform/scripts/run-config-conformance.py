@@ -190,6 +190,7 @@ REGISTRY = "products/platform/config-formats.yaml"
 CORPUS = "products/platform/conformance/yaml"
 
 MARKER = "CONFORMANCE-MARKER-Q7ZK2W"
+OPERATOR_WARNING_CANARY = "BREG-OPERATOR-MARKER-3H9V1Q"
 # The check command runs with VARIABLE set to the marker and UNSET_VARIABLE
 # removed, so a substitution case can name either.
 VARIABLE = "REGISTRY_CONFORMANCE_VALUE"
@@ -2209,7 +2210,9 @@ def breg_duplicate_key(file: Path, artifact: str, pointer: str, first: tuple[int
 def check_breg_warning_answer(argv: list[str], work: Path, env: dict[str, str], phase: str,
                               diagnostics: list[dict[str, Any]], *, refusal: bool = False) -> list[str]:
     code, stdout, stderr = run_command(argv, work, env)
-    if marker_problems(stdout, stderr):
+    if marker_problems(stdout, stderr) or any(
+        OPERATOR_WARNING_CANARY.encode() in stream for stream in (stdout, stderr)
+    ):
         return [f"{BREG_WARNING_CONTROL}{phase}: captured a synthetic input canary"]
     if code != int(refusal) or stderr:
         return [f"{BREG_WARNING_CONTROL}{phase}: unexpected exit status or stderr"]
@@ -2220,7 +2223,7 @@ def check_breg_warning_answer(argv: list[str], work: Path, env: dict[str, str], 
         return [f"{BREG_WARNING_CONTROL}{phase}: invalid JSON report"]
     expected_ok = not refusal
     if (not isinstance(report, dict) or report.get("ok") is not expected_ok or report.get("status") != status
-            or report.get("diagnostics") != diagnostics):
+            or json.dumps(report.get("diagnostics"), sort_keys=True) != json.dumps(diagnostics, sort_keys=True)):
         return [f"{BREG_WARNING_CONTROL}{phase}: exact diagnostics or report status changed"]
     return []
 
@@ -2257,7 +2260,8 @@ def breg_warning_controls(root: Path, bin_dir: Path, env: dict[str, str]) -> lis
             command += ["--runtime-config", str(runtime)]
             runtime.write_text(operator_text, encoding="utf-8")
             problems += check_breg_warning_answer(command, work, env, "operator warning baseline", warnings)
-            runtime.write_text(operator_text.replace(member, f"{member}, {member}"), encoding="utf-8")
+            duplicate_member = f'{member}, "maximumConnections": "{OPERATOR_WARNING_CANARY}"'
+            runtime.write_text(operator_text.replace(member, duplicate_member), encoding="utf-8")
             duplicate = breg_duplicate_key(
                 runtime, "BRegRuntimeConfig", "/database/pool/maximumConnections", (22, 7), (22, 32),
             )
