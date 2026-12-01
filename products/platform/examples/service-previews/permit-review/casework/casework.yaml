@@ -1,0 +1,75 @@
+# Casework owns the permit review: who may decide, the queue officers work,
+# and the one producer it trusts to ask for a review. The Coordinator is that
+# producer. Its issuer below is the logical name `rstack dev` rebinds to the
+# run issuer under the exact guards in dev.yaml.
+apiVersion: id.registrystack.org/formats/casework/project/v1alpha1
+kind: CaseworkProject
+project:
+  id: permit-review
+  version: "1"
+accessProfiles:
+  permit-officer:
+    principalClaim: sub
+    requiredScopes: [casework:permit:decide]
+    actsAs: staff
+  permit-supervisor:
+    principalClaim: sub
+    requiredScopes: [casework:permit:supervise]
+    actsAs: supervisor
+  permit-administrator:
+    principalClaim: sub
+    requiredScopes: [casework:permit:admin]
+    actsAs: administrator
+  permit-applicant:
+    principalClaim: sub
+    requiredScopes: [casework:permit:apply]
+    actsAs: requester
+  coordinator-producer:
+    principalClaim: sub
+    requiredScopes: [casework:permit:review]
+    actsAs: requester
+queues:
+  permit-officers:
+    label: Permit applications awaiting review
+reviewPolicies:
+  permit-review:
+    version: "1"
+    purpose: approval
+    context: {mode: submitted}
+    stages:
+      - id: decide
+        queue: permit-officers
+        decidingProfiles: [permit-officer]
+        requiredApprovals: 1
+    retention:
+      terminalRetentionDays: 90
+      accountabilityRetentionDays: 365
+    displaySchema:
+      type: object
+      additionalProperties: false
+      required: [activity, site]
+      properties:
+        activity: {type: string, maxLength: 160}
+        site: {type: string, maxLength: 160}
+    outcomes:
+      approved:
+        label: Approve the permit
+        settlement: approved
+        reasonRequired: false
+        publicReason: optional
+      rejected:
+        label: Refuse the permit
+        settlement: rejected
+        reasonRequired: true
+        publicReason: required
+trustedProducers:
+  coordinator:
+    profile: coordinator-producer
+    issuer: https://identity.permit-review.example.test
+    subject: coordinator-producer
+    sourceNamespaces: [permits]
+    reviewPolicies: [permit-review]
+    retention: {receiptRetentionDays: 30}
+    completion:
+      destinationId: coordinator-wake
+      recipientBinding: coordinator-v1

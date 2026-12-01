@@ -2484,6 +2484,146 @@ fn check_refuses_binding_configuration_the_products_would_refuse_at_the_plan_fie
     }
 }
 
+/// `rstack dev check` over the permit-review preview, with the real BReg,
+/// Casework and Coordinator tools, before any product starts.
+fn check_permit_review(root: &std::path::Path, state: &std::path::Path) -> std::process::Output {
+    rstack_dev(state, true)
+        .args(["check", utf8(root), "--deny-warnings"])
+        .env("RSTACK_CASEWORKCTL_BIN", host("caseworkctl"))
+        .env("RSTACK_COORDINATORCTL_BIN", host("coordinatorctl"))
+        .env("RSTACK_COORDINATOR_BIN", system_binary("false"))
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn permit_review_check_refuses_each_widened_coordinator_binding_at_its_dev_yaml_field() {
+    let source = example_project("platform/examples/service-previews/permit-review");
+    let copy = |root: &std::path::Path| {
+        fs::create_dir_all(root).unwrap();
+        for entry in fs::read_dir(&source).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name() == "node_modules" {
+                continue;
+            }
+            let target = root.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_tree(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    };
+
+    let scratch = tempfile::tempdir().unwrap();
+    let state = scratch.path().join("state");
+    let root = scratch.path().join("permit-review");
+    copy(&root);
+    let checked = check_permit_review(&root, &state);
+    assert!(
+        checked.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&checked.stdout),
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    assert!(!state.exists());
+
+    let unbound_review = concat!(
+        "  review-copy:\n",
+        "    type: casework-review-producer\n",
+        "    baseUrl: https://casework.example.org\n",
+        "    profile: coordinator-producer\n",
+        "    producer: coordinator\n",
+        "    authorization:\n",
+        "      tokenEndpoint: https://identity.permit-review.example.test/oauth/token\n",
+        "      clientAssertionAudience: https://identity.permit-review.example.test\n",
+        "      clientId: coordinator-producer\n",
+        "      signingKeyRef: secret:file/review-client-key\n",
+        "      resource: urn:example:permit-review\n",
+        "      scopes: [casework:permit:review]\n",
+        "    completion:\n",
+        "      recipientBinding: coordinator-copy\n",
+        "      hmacSha256KeyRef: secret:file/review-completion-key\n",
+        "  permits:\n",
+    );
+    for (case, edits, path, message) in [
+        (
+            // Casework refuses first: its producer names a completion
+            // destination that only the binding configures.
+            "producer binding removed",
+            vec![("dev.yaml", "  coordinatorReviewProducer:\n    connection: review\n    producer: coordinator\n    identity: coordinator-producer\n    completionDestination: coordinator-wake\n    runIssuerBinding:\n      producer:\n        expectedIssuer: https://identity.permit-review.example.test\n        expectedProfile: coordinator-producer\n        expectedSubject: coordinator-producer\n", "")],
+            "/products/casework/path",
+            "The owning casework tool refused this project's identity facts (casework.runtime.unconfigured-review-completion-destination).",
+        ),
+        (
+            "producer binding and completion removed",
+            vec![
+                ("dev.yaml", "  coordinatorReviewProducer:\n    connection: review\n    producer: coordinator\n    identity: coordinator-producer\n    completionDestination: coordinator-wake\n    runIssuerBinding:\n      producer:\n        expectedIssuer: https://identity.permit-review.example.test\n        expectedProfile: coordinator-producer\n        expectedSubject: coordinator-producer\n", ""),
+                (
+                    "casework/casework.yaml",
+                    "    completion:\n      destinationId: coordinator-wake\n      recipientBinding: coordinator-v1\n",
+                    "",
+                ),
+            ],
+            "/bindings",
+            "A Coordinator casework-review-producer connection needs bindings.coordinatorReviewProducer before Casework trusts it in this run.",
+        ),
+        (
+            "second producer connection",
+            vec![("coordinator/runtime.yaml", "  permits:\n", unbound_review)],
+            "/bindings/coordinatorReviewProducer/connection",
+            "Another Coordinator casework-review-producer connection has no binding, so Casework would not trust it in this run.",
+        ),
+        (
+            // The facts runtime configures the binding's destination, so
+            // Casework refuses the producer's unconfigured one first.
+            "completion destination",
+            vec![("dev.yaml", "completionDestination: coordinator-wake", "completionDestination: another-wake")],
+            "/products/casework/path",
+            "The owning casework tool refused this project's identity facts (casework.runtime.unconfigured-review-completion-destination).",
+        ),
+        (
+            "BReg profile",
+            vec![("coordinator/runtime.yaml", "    profile: permit-coordinator\n", "    profile: permit-reader\n")],
+            "/bindings/coordinatorBregClient/connection",
+            "The connection's profile is not the identity's BReg grant profile.",
+        ),
+        (
+            "BReg connection",
+            vec![("dev.yaml", "    connection: permits\n", "    connection: review\n")],
+            "/bindings/coordinatorBregClient/connection",
+            "The Coordinator runtime.yaml has no breg connection with this name.",
+        ),
+        (
+            "BReg identity shared with a preview actor",
+            vec![("dev.yaml", "    connection: permits\n    identity: coordinator-service\n", "    connection: permits\n    identity: applicant\n")],
+            "/bindings/coordinatorBregClient/identity",
+            "The Coordinator's BReg identity must be a dedicated machine person that no other binding or preview actor uses.",
+        ),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let state = scratch.path().join("state");
+        let root = scratch.path().join("permit-review");
+        copy(&root);
+        for (file, from, to) in edits {
+            let edited = root.join(file);
+            let text = fs::read_to_string(&edited).unwrap();
+            assert_eq!(text.matches(from).count(), 1, "{case}: {file}");
+            fs::write(&edited, text.replace(from, to)).unwrap();
+        }
+
+        let checked = check_permit_review(&root, &state);
+
+        assert_eq!(checked.status.code(), Some(1), "{case}: {checked:?}");
+        let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+        assert_eq!(report["status"], "domain-refusal", "{case}: {report}");
+        let diagnostic = &report["diagnostics"][0];
+        assert_eq!(diagnostic["path"], path, "{case}: {diagnostic}");
+        assert_eq!(diagnostic["message"], message, "{case}: {diagnostic}");
+        assert!(!state.exists(), "{case}");
+    }
+}
+
 #[test]
 fn check_refuses_a_context_provider_binding_with_the_rule_caseworkctl_check_names() {
     let scratch = tempfile::tempdir().unwrap();

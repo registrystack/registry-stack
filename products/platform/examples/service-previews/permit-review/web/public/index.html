@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Apply for a reviewed permit</title>
+  <link rel="stylesheet" href="/service.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a href="#main" class="skip-link">Skip to main content</a>
+  <div class="official-banner">Registry Stack demonstration</div>
+  <header><span>Permit review</span> <span id="actor"></span></header>
+  <main id="main">
+    <h1>Apply for a reviewed permit</h1>
+    <p id="error" class="error" role="alert"></p>
+    <p id="status" role="status"></p>
+    <section id="applicant" hidden>
+      <form id="application">
+        <div class="field">
+          <label for="activity">Activity</label>
+          <span class="hint">Up to 160 characters</span>
+          <input id="activity" name="activity" maxlength="160" required>
+        </div>
+        <div class="field">
+          <label for="site">Site</label>
+          <span class="hint">Up to 160 characters</span>
+          <input id="site" name="site" maxlength="160" required>
+        </div>
+        <button id="submit" type="submit">Submit application</button>
+      </form>
+      <section id="submitted" hidden aria-labelledby="submitted-heading">
+        <h2 id="submitted-heading">Application under review</h2>
+        <dl>
+          <div><dt>Application</dt><dd id="application-id"></dd></div>
+          <div><dt>Review run</dt><dd id="run-id"></dd></div>
+          <div><dt>Step</dt><dd id="run-step"></dd></div>
+          <div><dt>State</dt><dd id="run-state"></dd></div>
+          <div><dt>Outcome</dt><dd id="run-outcome"></dd></div>
+          <div><dt>Assessment</dt><dd id="run-assessment"></dd></div>
+          <div><dt>Register status</dt><dd id="application-status"></dd></div>
+        </dl>
+      </section>
+      <form id="decision-attempt">
+        <h2>Decide a review task</h2>
+        <div class="field">
+          <label for="task-id">Task</label>
+          <input id="task-id" name="taskId" maxlength="64">
+        </div>
+        <button type="submit">Approve</button>
+        <p id="decision-attempt-result" role="status"></p>
+      </form>
+    </section>
+    <section id="officer" hidden>
+      <h2>Permit applications awaiting review</h2>
+      <button id="refresh" type="button">Show tasks</button>
+      <ul id="tasks"></ul>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,40 @@
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service: {manifest: manifest.yaml, publicService: review-a-permit}
+products:
+  breg:
+    projects:
+      permits: {path: project}
+  casework: {path: casework}
+  coordinator:
+    projects:
+      permit-flow: {path: coordinator}
+ui: {project: web, output: dist}
+functions: [assess-permit]
+roles:
+  applicant:
+    actorKind: human
+    claims: [registry_office]
+    accessProfiles:
+      breg: [permit-applicant]
+      casework: [permit-applicant]
+      coordinator: [permit-starter]
+  officer:
+    actorKind: human
+    claims: [registry_office]
+    accessProfiles:
+      breg: [permit-reader]
+      casework: [permit-officer]
+  administrator:
+    actorKind: human
+    accessProfiles:
+      casework: [permit-administrator]
+  coordinator-producer:
+    actorKind: service
+    accessProfiles:
+      casework: [coordinator-producer]
+  coordinator-service:
+    actorKind: service
+    claims: [registry_office]
+    accessProfiles:
+      breg: [permit-coordinator]
