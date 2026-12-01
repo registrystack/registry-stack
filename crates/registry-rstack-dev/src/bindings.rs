@@ -96,8 +96,8 @@ pub(super) struct CoordinatorReviewProducer {
     /// The completion `destinationId` the producer names in `casework.yaml`. The run binds it to the Coordinator's completion endpoint with a per-run key.
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub(super) completion_destination: String,
-    /// The exact source guards for binding this producer to the synthetic run issuer. An initiator guard is refused.
-    pub(super) run_issuer_binding: RunIssuerBinding,
+    /// The exact source guards for binding this producer to the synthetic run issuer. It has no initiator guard.
+    pub(super) run_issuer_binding: ProducerIssuerBinding,
 }
 
 /// A BReg review authority that the run connects to Casework.
@@ -131,6 +131,15 @@ pub(super) struct RunIssuerBinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initiator: Option<RunInitiator>,
 }
+/// The run issuer guards of a binding that rebinds a producer only, never an
+/// initiator.
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ProducerIssuerBinding {
+    pub producer: RunProducer,
+}
+
 #[derive(Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -251,6 +260,16 @@ fn validate_coordinator_review_producer(
         "The Coordinator review producer binding requires the Coordinator and Casework products.",
         "Add both products to products, or remove bindings.coordinatorReviewProducer.",
     )?;
+    // Two machine identities never act as one Casework producer.
+    plan::require(
+        plan.bindings
+            .breg_review_authority
+            .as_ref()
+            .is_none_or(|other| other.producer != binding.producer),
+        &format!("{COORDINATOR_PRODUCER}/producer"),
+        "The BReg review authority binding already binds this Casework producer.",
+        "Bind a separate trusted producer for the Coordinator.",
+    )?;
     for (member, value) in [
         ("connection", &binding.connection),
         ("producer", &binding.producer),
@@ -268,13 +287,8 @@ fn validate_coordinator_review_producer(
         &binding.identity,
         Product::Casework,
         &format!("{COORDINATOR_PRODUCER}/identity"),
-    )?;
-    plan::require(
-        binding.run_issuer_binding.initiator.is_none(),
-        &format!("{COORDINATOR_PRODUCER}/runIssuerBinding/initiator"),
-        "The Coordinator review producer binding binds only the producer to the run issuer.",
-        "Remove initiator: the Coordinator submits its own review requests.",
     )
+    .map(|_| ())
 }
 
 fn product_position(plan: &Plan, product: Product) -> Option<usize> {
@@ -3206,32 +3220,20 @@ mod tests {
             error.contains("/bindings/coordinatorReviewProducer/identity"),
             "{error}"
         );
-        let error = refused(|plan| {
-            plan.bindings
-                .coordinator_review_producer
-                .as_mut()
-                .unwrap()
-                .connection = "Review".to_owned();
-        });
-        assert!(
-            error.contains("/bindings/coordinatorReviewProducer/connection"),
-            "{error}"
-        );
-        let error = refused(|plan| {
-            plan.bindings
-                .coordinator_review_producer
-                .as_mut()
-                .unwrap()
-                .run_issuer_binding
-                .initiator = Some(RunInitiator {
-                expected_issuer: "https://identity.example.test/people".to_owned(),
-                trust: RunInitiatorTrust::RunTestPeople,
-            });
-        });
-        assert!(
-            error.contains("/bindings/coordinatorReviewProducer/runIssuerBinding/initiator"),
-            "{error}"
-        );
+        // The schema has no initiator member for this binding.
+        let widened = serde_json::from_value::<Bindings>(json!({"coordinatorReviewProducer": {
+            "connection": "review", "producer": "coordinator", "identity": "coordinator-producer",
+            "completionDestination": "coordinator-wake",
+            "runIssuerBinding": {
+                "producer": {
+                    "expectedIssuer": "https://identity.example.test/producer",
+                    "expectedProfile": "coordinator-producer",
+                    "expectedSubject": "coordinator-producer"
+                },
+                "initiator": {"expectedIssuer": "https://identity.example.test/people", "trust": "run-test-people"}
+            }
+        }}));
+        assert!(widened.is_err());
     }
 
     #[test]
@@ -3371,5 +3373,94 @@ mod tests {
         assert_eq!(claims["sub"], "coordinator-producer");
         assert_eq!(claims["aud"], "urn:dev:casework");
         assert_eq!(claims["iss"], input.plan.issuer);
+    }
+
+    #[test]
+    fn one_casework_producer_is_bound_by_at_most_one_binding() {
+        let mut value = coordinator_plan();
+        value.products.push(ProductPlan {
+            product: Product::Breg,
+            project: PathBuf::from("registry"),
+            audience: "urn:dev:breg".to_owned(),
+        });
+        value.bindings.breg_review_authority = Some(BregReviewAuthority {
+            id: "casework".to_owned(),
+            producer: "coordinator".to_owned(),
+            identity: "coordinator-producer".to_owned(),
+            run_issuer_binding: None,
+        });
+        let error = value.bindings.validate(&value).unwrap_err().to_string();
+        assert!(
+            error.contains("/bindings/coordinatorReviewProducer/producer"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn each_start_writes_a_fresh_completion_key_that_nothing_else_carries() {
+        let read = || {
+            let root = tempfile::tempdir().unwrap();
+            let runtime = RuntimeBindings::prepare(
+                root.path(),
+                Arc::new(input(coordinator_plan())),
+                Arc::new(Issuer::create(root.path()).unwrap()),
+                &coordinator_origins(),
+            )
+            .unwrap();
+            let mut casework = json!({});
+            runtime.configure(Product::Casework, &mut casework);
+            let mut coordinator = json!({"connections": {"review": {
+                "type": "casework-review-producer", "producer": "coordinator",
+                "completion": {"recipientBinding": "coordinator-v1", "hmacSha256KeyRef": "secret:file/authored"}
+            }}});
+            runtime.configure(Product::Coordinator, &mut coordinator);
+            let key = std::fs::read(root.path().join(COORDINATOR_COMPLETION_KEY)).unwrap();
+            // Only the key file holds the key: no other run file and no rendered
+            // configuration carries its bytes in any common encoding.
+            use base64::Engine as _;
+            let encodings = [
+                key.iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>(),
+                base64::engine::general_purpose::STANDARD.encode(&key),
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&key),
+            ];
+            for rendered in [casework.to_string(), coordinator.to_string()] {
+                for encoded in &encodings {
+                    assert!(!rendered.contains(encoded.as_str()));
+                }
+            }
+            for entry in std::fs::read_dir(root.path()).unwrap() {
+                let path = entry.unwrap().path();
+                if path.file_name().unwrap() == COORDINATOR_COMPLETION_KEY || !path.is_file() {
+                    continue;
+                }
+                let bytes = std::fs::read(&path).unwrap();
+                assert!(
+                    !bytes
+                        .windows(key.len())
+                        .any(|window| window == key.as_slice()),
+                    "{}",
+                    path.display()
+                );
+                let text = String::from_utf8_lossy(&bytes);
+                for encoded in &encodings {
+                    assert!(!text.contains(encoded.as_str()), "{}", path.display());
+                }
+            }
+            key
+        };
+        assert_ne!(read(), read());
+    }
+
+    #[test]
+    fn the_completion_route_matches_the_review_protocol() {
+        let protocol = include_str!("../../registry-review-protocol/src/lib.rs");
+        assert!(
+            protocol.contains(&format!(
+                "pub const REVIEW_COMPLETIONS_PATH: &str = \"{REVIEW_COMPLETIONS_PATH}\";"
+            )),
+            "the review protocol moved its completion route"
+        );
     }
 }

@@ -2786,6 +2786,12 @@ fn remove_run_dir(root: &Path) -> Result<()> {
         }
         _ => {}
     }
+    match fs::remove_file(root.join(bindings::COORDINATOR_COMPLETION_KEY)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(error).context("cannot remove the run's review completion key");
+        }
+        _ => {}
+    }
     fs::rename(root, &doomed).context("cannot remove run scratch files")?;
     fs::remove_dir_all(&doomed)
         .with_context(|| format!("cannot remove run scratch files at {}", doomed.display()))
@@ -3932,6 +3938,11 @@ mod tests {
         private_directory(&root).unwrap();
         fs::write(root.join(products::FIELD_KEY), "key").unwrap();
         fs::write(root.join(products::FUNCTION_HOST_KEY), "host-key").unwrap();
+        fs::write(
+            root.join(bindings::COORDINATOR_COMPLETION_KEY),
+            "completion-key",
+        )
+        .unwrap();
         fs::write(root.join(REPORT), "{}").unwrap();
         // A non-empty directory at the removal name makes the rename fail, as
         // an interrupted deletion would leave the run behind.
@@ -3942,6 +3953,7 @@ mod tests {
         assert!(remove_run_dir(&root).is_err());
         assert!(!root.join(products::FIELD_KEY).exists());
         assert!(!root.join(products::FUNCTION_HOST_KEY).exists());
+        assert!(!root.join(bindings::COORDINATOR_COMPLETION_KEY).exists());
         assert!(root.join(REPORT).exists());
     }
 

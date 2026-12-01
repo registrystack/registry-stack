@@ -1468,7 +1468,7 @@ impl<Person> Plan<Person> {
                 || self.runs_evidence())
                 && ((self.application.is_none() && !self.bindings.binds_run_issuer()) || self.issuer == "run"),
             "/issuer",
-            "The run issuer requires a preview, an application, an explicitly bound BReg and Casework pair, or Evidence. Applications and run issuer bindings require issuer run.",
+            "The run issuer requires a preview, an application, an explicitly bound BReg or Coordinator review producer paired with Casework, or Evidence. Applications and run issuer bindings require issuer run.",
             "Use issuer `run` with a preview, an application, the exact paired runIssuerBinding, or Evidence. Other plans use a configured issuer.",
         )?;
         require(

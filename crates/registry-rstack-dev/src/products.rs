@@ -27,7 +27,7 @@ use std::{
 };
 
 use super::{
-    bindings::{Bindings, RunIssuerBinding, RuntimeBindings},
+    bindings::{Bindings, RunInitiator, RunProducer, RuntimeBindings},
     browser::BrowserClient,
     clock,
     database::{Database, DatabaseUrls},
@@ -1690,7 +1690,7 @@ impl<'a> ProductRunner<'a> {
                 if let Some(casework) =
                     product_root(&self.input.project, &self.input.plan, Product::Casework)?
                 {
-                    checked_coordinator_review_producer(&self.input.plan, &casework.root, project)?;
+                    checked_coordinator_review_runtime(&self.input.plan, &casework.root, &runtime)?;
                 }
                 let mut coordinator = json!({
                     "apiVersion": config["apiVersion"],
@@ -3935,7 +3935,8 @@ struct GuardedProducer<'a> {
     binding: &'static str,
     producer: &'a str,
     identity: &'a str,
-    guard: &'a RunIssuerBinding,
+    guard: &'a RunProducer,
+    initiator: Option<&'a RunInitiator>,
 }
 
 /// Every producer the plan binds to the run issuer.
@@ -3947,7 +3948,8 @@ fn guarded_producers(plan: &Plan) -> Vec<GuardedProducer<'_>> {
                 binding: "/bindings/bregReviewAuthority",
                 producer: &binding.producer,
                 identity: &binding.identity,
-                guard,
+                guard: &guard.producer,
+                initiator: guard.initiator.as_ref(),
             });
         }
     }
@@ -3956,7 +3958,8 @@ fn guarded_producers(plan: &Plan) -> Vec<GuardedProducer<'_>> {
             binding: "/bindings/coordinatorReviewProducer",
             producer: &binding.producer,
             identity: &binding.identity,
-            guard: &binding.run_issuer_binding,
+            guard: &binding.run_issuer_binding.producer,
+            initiator: None,
         });
     }
     producers
@@ -3977,7 +3980,7 @@ fn bind_casework_run_issuer(plan: &Plan, project: &Path, bound: &Path) -> Result
     for bound_producer in guarded_producers(plan) {
         let entry = &mut document["trustedProducers"][bound_producer.producer];
         entry["issuer"] = json!(plan.issuer);
-        if bound_producer.guard.initiator.is_some() {
+        if bound_producer.initiator.is_some() {
             entry["trustedInitiatorIssuer"] = json!(plan.issuer);
         }
     }
@@ -4012,7 +4015,8 @@ fn checked_casework_run_issuer(plan: &Plan, project: &Path) -> Result<Value> {
         binding,
         producer: id,
         identity: alias,
-        guard,
+        guard: expected,
+        initiator,
     } in producers
     {
         let run_issuer_binding = format!("{binding}/runIssuerBinding");
@@ -4031,7 +4035,6 @@ fn checked_casework_run_issuer(plan: &Plan, project: &Path) -> Result<Value> {
             ));
         }
         let text = |member: &str| producer[member].as_str().unwrap_or_default();
-        let expected = &guard.producer;
         if text("issuer") != expected.expected_issuer {
             return Err(refuse(
                 format!("{run_issuer_binding}/producer/expectedIssuer"),
@@ -4072,7 +4075,7 @@ fn checked_casework_run_issuer(plan: &Plan, project: &Path) -> Result<Value> {
                 "Assign a role whose Casework profile supplies the required scope.",
             ));
         }
-        if let Some(initiator) = &guard.initiator {
+        if let Some(initiator) = initiator {
             if producer["trustedInitiatorIssuer"].as_str()
                 != Some(initiator.expected_issuer.as_str())
             {
@@ -4098,11 +4101,17 @@ fn checked_coordinator_review_producer(
     casework: &Path,
     coordinator: &Path,
 ) -> Result<()> {
+    let runtime = authored_document(&coordinator.join("runtime.yaml"))?;
+    checked_coordinator_review_runtime(plan, casework, &runtime)
+}
+
+/// The same check over a Coordinator runtime document already read, so
+/// `start` checks exactly the document it renders.
+fn checked_coordinator_review_runtime(plan: &Plan, casework: &Path, runtime: &Value) -> Result<()> {
     const BINDING: &str = "/bindings/coordinatorReviewProducer";
     let refuse = |pointer: String, message: &str, action: &str| {
         anyhow::Error::from(plan::SemanticRefusal::new(&pointer, message, action))
     };
-    let runtime = authored_document(&coordinator.join("runtime.yaml"))?;
     let Some(binding) = &plan.bindings.coordinator_review_producer else {
         let producers = runtime["connections"]
             .as_object()
@@ -4125,6 +4134,20 @@ fn checked_coordinator_review_producer(
         }
         return Ok(());
     };
+    let unbound = runtime["connections"]
+        .as_object()
+        .is_some_and(|connections| {
+            connections.iter().any(|(name, connection)| {
+                name != &binding.connection && connection["type"] == "casework-review-producer"
+            })
+        });
+    if unbound {
+        return Err(refuse(
+            format!("{BINDING}/connection"),
+            "Another Coordinator casework-review-producer connection has no binding, so Casework would not trust it in this run.",
+            "Keep one casework-review-producer connection, the one this binding names.",
+        ));
+    }
     let connection = &runtime["connections"][&binding.connection];
     if connection["type"] != "casework-review-producer" {
         return Err(refuse(
@@ -4588,11 +4611,14 @@ mod tests {
     #[test]
     fn a_coordinator_review_producer_refuses_each_mismatch_at_its_pointer() {
         type Break = fn(&mut Value, &mut Value, &mut Value);
+        // Each case names its pointer and a fragment of its own refusal, so
+        // two refusals at one pointer cannot stand in for each other.
         const BINDING: &str = "/bindings/coordinatorReviewProducer";
-        let cases: [(&str, String, Break); 12] = [
+        let cases: [(&str, String, &str, Break); 13] = [
             (
                 "the producer issuer differs from the binding",
                 format!("{BINDING}/runIssuerBinding/producer/expectedIssuer"),
+                "issuer in casework.yaml",
                 |_, casework, _| {
                     casework["trustedProducers"]["coordinator"]["issuer"] =
                         json!("https://elsewhere.example.invalid/")
@@ -4601,6 +4627,7 @@ mod tests {
             (
                 "casework.yaml profile differs from the binding",
                 format!("{BINDING}/runIssuerBinding/producer/expectedProfile"),
+                "profile in casework.yaml",
                 |_, casework, _| {
                     casework["trustedProducers"]["coordinator"]["profile"] = json!("other-profile")
                 },
@@ -4608,11 +4635,13 @@ mod tests {
             (
                 "the identity subject differs from the binding",
                 format!("{BINDING}/runIssuerBinding/producer/expectedSubject"),
+                "subject in casework.yaml",
                 |plan, _, _| plan["people"]["coordinator"]["subject"] = json!("someone-else"),
             ),
             (
                 "the producer is not in casework.yaml",
                 format!("{BINDING}/producer"),
+                "no trusted producer",
                 |_, casework, _| {
                     casework["trustedProducers"]
                         .as_object_mut()
@@ -4623,6 +4652,7 @@ mod tests {
             (
                 "the connection is missing",
                 format!("{BINDING}/connection"),
+                "no casework-review-producer connection",
                 |_, _, coordinator| {
                     coordinator["connections"]
                         .as_object_mut()
@@ -4633,11 +4663,13 @@ mod tests {
             (
                 "the connection is of another type",
                 format!("{BINDING}/connection"),
+                "no casework-review-producer connection",
                 |_, _, coordinator| coordinator["connections"]["review"]["type"] = json!("breg"),
             ),
             (
                 "the connection names another producer",
                 format!("{BINDING}/producer"),
+                "names another Casework producer",
                 |_, _, coordinator| {
                     coordinator["connections"]["review"]["producer"] = json!("other-producer")
                 },
@@ -4645,6 +4677,7 @@ mod tests {
             (
                 "the connection profile differs from the grant",
                 format!("{BINDING}/connection"),
+                "profile is not the identity",
                 |_, _, coordinator| {
                     coordinator["connections"]["review"]["profile"] = json!("other-profile")
                 },
@@ -4652,6 +4685,7 @@ mod tests {
             (
                 "the producer has no completion destination",
                 format!("{BINDING}/completionDestination"),
+                "completion destination in casework.yaml",
                 |_, casework, _| {
                     casework["trustedProducers"]["coordinator"]
                         .as_object_mut()
@@ -4662,6 +4696,7 @@ mod tests {
             (
                 "the completion destination differs",
                 format!("{BINDING}/completionDestination"),
+                "completion destination in casework.yaml",
                 |_, casework, _| {
                     casework["trustedProducers"]["coordinator"]["completion"]["destinationId"] =
                         json!("elsewhere")
@@ -4670,6 +4705,7 @@ mod tests {
             (
                 "the recipient binding differs",
                 format!("{BINDING}/connection"),
+                "recipientBinding is not",
                 |_, _, coordinator| {
                     coordinator["connections"]["review"]["completion"]["recipientBinding"] =
                         json!("other-v1")
@@ -4678,6 +4714,7 @@ mod tests {
             (
                 "the connection has no completion key",
                 format!("{BINDING}/connection"),
+                "has no completion",
                 |_, _, coordinator| {
                     coordinator["connections"]["review"]
                         .as_object_mut()
@@ -4685,9 +4722,18 @@ mod tests {
                         .remove("completion");
                 },
             ),
+            (
+                "a second casework-review-producer connection is unbound",
+                format!("{BINDING}/connection"),
+                "Another Coordinator",
+                |_, _, coordinator| {
+                    let second = coordinator["connections"]["review"].clone();
+                    coordinator["connections"]["second-review"] = second;
+                },
+            ),
         ];
         let root = tempfile::tempdir().unwrap();
-        for (index, (name, pointer, break_it)) in cases.into_iter().enumerate() {
+        for (index, (name, pointer, fragment, break_it)) in cases.into_iter().enumerate() {
             let (mut plan, mut casework, mut coordinator) = coordinator_producer_fixture();
             break_it(&mut plan, &mut casework, &mut coordinator);
             let case_root = root.path().join(index.to_string());
@@ -4703,7 +4749,8 @@ mod tests {
             assert!(
                 refusal
                     .to_string()
-                    .starts_with(&format!("dev.yaml {pointer}: ")),
+                    .starts_with(&format!("dev.yaml {pointer}: "))
+                    && refusal.to_string().contains(fragment),
                 "{name}: {refusal}"
             );
         }
@@ -4734,21 +4781,62 @@ mod tests {
     fn a_bound_coordinator_producer_trusts_only_the_run_issuer_for_that_producer() {
         let root = tempfile::tempdir().unwrap();
         let (plan, casework, coordinator) = coordinator_producer_fixture();
-        let (project, coordinator) =
+        let (project, coordinator_project) =
             coordinator_producer_projects(root.path(), &casework, &coordinator);
         let plan: Plan = serde_json::from_value(plan).unwrap();
-        checked_coordinator_review_producer(&plan, &project, &coordinator).unwrap();
+        checked_coordinator_review_producer(&plan, &project, &coordinator_project).unwrap();
         assert!(has_run_source(&plan));
         let bound = root.path().join("bound");
         bind_casework_run_issuer(&plan, &project, &bound).unwrap();
+        // Only the bound producer's issuer changes; every other member of the
+        // document stays exactly as written.
+        let mut expected = casework.clone();
+        expected["trustedProducers"]["coordinator"]["issuer"] = json!(plan.issuer);
         let document = authored_document(&bound.join("casework.yaml")).unwrap();
+        assert_eq!(document, expected);
+    }
+
+    #[test]
+    fn both_bound_producers_are_checked_and_rebound() {
+        let (breg_plan, breg_casework) = run_issuer_fixture(false);
+        let (mut plan, mut casework, _) = coordinator_producer_fixture();
+        plan["products"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"product": "breg", "project": "breg", "audience": "registry"}));
+        plan["people"]["authority"] = breg_plan["people"]["authority"].clone();
+        plan["bindings"]["bregReviewAuthority"] =
+            breg_plan["bindings"]["bregReviewAuthority"].clone();
+        casework["accessProfiles"]["review-producer"] =
+            breg_casework["accessProfiles"]["review-producer"].clone();
+        casework["trustedProducers"]["producer"] =
+            breg_casework["trustedProducers"]["producer"].clone();
+        let root = tempfile::tempdir().unwrap();
+        let project = write_casework_project(root.path(), &casework);
+        let checked: Plan = serde_json::from_value(plan.clone()).unwrap();
+        let bound = root.path().join("bound");
+        bind_casework_run_issuer(&checked, &project, &bound).unwrap();
+        let mut expected = casework.clone();
+        expected["trustedProducers"]["producer"]["issuer"] = json!(checked.issuer);
+        expected["trustedProducers"]["coordinator"]["issuer"] = json!(checked.issuer);
         assert_eq!(
-            document["trustedProducers"]["coordinator"]["issuer"],
-            plan.issuer
+            authored_document(&bound.join("casework.yaml")).unwrap(),
+            expected
         );
-        assert_eq!(
-            document["trustedProducers"]["other-producer"]["issuer"],
-            "https://other.example.invalid/"
+
+        // The second producer's guards are checked as well as the first's.
+        let mut broken = casework.clone();
+        broken["trustedProducers"]["coordinator"]["issuer"] =
+            json!("https://elsewhere.example.invalid/");
+        let other = root.path().join("broken");
+        fs::create_dir(&other).unwrap();
+        let project = write_casework_project(&other, &broken);
+        let error = checked_casework_run_issuer(&checked, &project).unwrap_err();
+        assert!(
+            error.to_string().contains(
+                "/bindings/coordinatorReviewProducer/runIssuerBinding/producer/expectedIssuer"
+            ),
+            "{error}"
         );
     }
 

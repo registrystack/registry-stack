@@ -364,8 +364,8 @@
           "description": "The Casework trusted producer in `casework.yaml`. It must be the producer the connection names."
         },
         "runIssuerBinding": {
-          "$ref": "#/$defs/RunIssuerBinding",
-          "description": "The exact source guards for binding this producer to the synthetic run issuer. An initiator guard is refused."
+          "$ref": "#/$defs/ProducerIssuerBinding",
+          "description": "The exact source guards for binding this producer to the synthetic run issuer. It has no initiator guard."
         }
       },
       "required": [
@@ -514,6 +514,19 @@
         "page",
         "breg",
         "functions"
+      ],
+      "type": "object"
+    },
+    "ProducerIssuerBinding": {
+      "additionalProperties": false,
+      "description": "The run issuer guards of a binding that rebinds a producer only, never an\ninitiator.",
+      "properties": {
+        "producer": {
+          "$ref": "#/$defs/RunProducer"
+        }
+      },
+      "required": [
+        "producer"
       ],
       "type": "object"
     },

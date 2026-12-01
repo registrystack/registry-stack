@@ -74,8 +74,8 @@ owner-only host key for the run, which the Coordinator presents as its bearer. T
 listener then hands the function a fixed placeholder bearer instead of the key, so the key
 never leaves the listener and no product accepts what the function receives.
 Only the generated server binding hides the caller's headers from the handler. A function
-that does not export that binding can read the raw request, which runs at the same trust
-level as the function listener itself.
+runs inside the function listener's process, at its trust level, so a function that does not
+export the generated binding reads the raw request, which by then carries the placeholder.
 The same function stays callable from the page through the gateway, with the page actor's
 authority, so write a Coordinator-bound function for both callers.
 One run key admits the gateway and the Coordinator to every preview function, not only the
@@ -1051,12 +1051,16 @@ bindings:
 - the Coordinator `runtime.yaml` must name `connection` with type `casework-review-producer`,
   the same `producer`, the identity's Casework grant profile, and a `completion`;
 - `casework.yaml` must trust `producer` with exactly the expected issuer, profile and subject,
-  and the identity's subject, profile and scopes must match;
+  the identity's subject and profile must match, and its Casework grant must include the
+  profile's required scopes;
 - the producer's `completion` must name `completionDestination` and the connection's
   `recipientBinding`.
 
-An `initiator` guard is refused. The binding creates no producer, person, profile, client,
-scope or grant.
+An `initiator` guard is refused, as is a producer the BReg review authority binding already
+binds and a second `casework-review-producer` connection. The binding creates no producer,
+person, profile, client, scope or grant: it registers the existing test person's `client` on
+the run-local token endpoint with a per-run key. Like the BReg binding, the producer token carries
+the identity's whole Casework grant, which may include scopes beyond the required ones.
 `start` writes the run issuer into that one producer in a private copy of the Casework
 project, as the BReg binding does. It gives the Coordinator connection the Casework origin,
 the identity's Casework profile and a machine client on the run-local token endpoint, so its
