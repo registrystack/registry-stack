@@ -47,8 +47,8 @@ artifacts:
 
 identifier_catalog:
   path: products/identifiers/generated/catalog.v1.json
-  sha256: 78030a318b25362aac405022dfea62b8de69f090e927de909562a7af90d0fb01
-  entry_count: 372
+  sha256: 344478cb7a3399d0a8c727dfc1e4a16c4e84c4b4ed32fc645c594bb6f0f3517c
+  entry_count: 373
 
 external:
   thunderid:
