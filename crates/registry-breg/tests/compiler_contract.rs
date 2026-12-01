@@ -1702,9 +1702,7 @@ fn constraint_unions_refuse_at_the_member_inside_the_form() {
     }
 }
 
-#[test]
-fn derived_fields_selectors_and_read_paths_compile_to_route_specific_inventories() {
-    let project = br#"{"datasets":{"test-dataset": {}},
+const DERIVED_HOUSEHOLD_PROJECT: &[u8] = br#"{"datasets":{"test-dataset": {}},
       "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
       "kind":"BRegProject",
       "project":{"id":"household-demo","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
@@ -1761,7 +1759,85 @@ fn derived_fields_selectors_and_read_paths_compile_to_route_specific_inventories
         }]}
       }}
     }"#;
-    let sql = "SELECT h.id AS id, count(p.id)::bigint AS child_count, false AS single_headed, 1::bigint AS registry_derived_key_cardinality FROM registry_source.household h LEFT JOIN registry_source.group_membership gm ON gm.household = h.id LEFT JOIN registry_source.person p ON p.id = gm.person GROUP BY h.id";
+const DERIVED_HOUSEHOLD_SQL: &str = "SELECT h.id AS id, count(p.id)::bigint AS child_count, false AS single_headed, 1::bigint AS registry_derived_key_cardinality FROM registry_source.household h LEFT JOIN registry_source.group_membership gm ON gm.household = h.id LEFT JOIN registry_source.person p ON p.id = gm.person GROUP BY h.id";
+
+#[test]
+fn a_module_ceiling_round_trips_and_selects_only_eligible_stored_fields() {
+    let mut source: Value = serde_json::from_slice(DERIVED_HOUSEHOLD_PROJECT).unwrap();
+    let mut derived = source["recordTypes"]["household"]
+        .as_object_mut()
+        .unwrap()
+        .remove("derived")
+        .unwrap();
+    derived[0]["fields"][0]["classification"] = json!("internal");
+    let ceiling = json!({"upToClassification": "internal"});
+    let module_source = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/module/v1alpha1",
+        "kind": "BRegModule",
+        "id": "disclosure-extension",
+        "version": "1",
+        "extendRecordTypes": {"household": {
+            "fields": [
+                {"id": "extension-note", "type": "string", "maximumLength": 64, "classification": "internal"},
+                {"id": "restricted-note", "type": "string", "maximumLength": 64, "classification": "restricted"}
+            ],
+            "derived": derived,
+            "accessProfiles": {"module-reader": {
+                "principalClaim": "registry_principal", "requiredScopes": ["module:read"],
+                "operations": ["get", "list"], "rowBoundaries": "unrestricted",
+                "readableFields": ceiling
+            }}
+        }}
+    });
+    let module = parse_module_json(&serde_json::to_vec(&module_source).unwrap()).unwrap();
+    let mut round_trip: Value =
+        serde_json::from_slice(&source_bytes::source_bytes(&module)).unwrap();
+    round_trip["apiVersion"] = json!(MODULE_API_VERSION);
+    round_trip["kind"] = json!(MODULE_KIND);
+    assert_eq!(
+        round_trip["extendRecordTypes"]["household"]["accessProfiles"]["module-reader"]
+            ["readableFields"],
+        ceiling,
+    );
+    let reread = parse_module_json(&serde_json::to_vec(&round_trip).unwrap()).unwrap();
+    assert_eq!(reread, module);
+    let assets = [ModuleAssetSource {
+        module: Some("disclosure-extension".to_owned()),
+        path: "sql/household-demographics.sql".to_owned(),
+        bytes: DERIVED_HOUSEHOLD_SQL.as_bytes().to_vec(),
+    }];
+    let digest = registry_breg::compiler::module_digest_with_assets(&reread, &assets);
+    source["modules"] = json!({"disclosure-extension": {"version": "1", "digest": digest}});
+    let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let compiled =
+        compile_project_with_assets(&project, &[reread], &assets, CompileProfile::Authoring)
+            .expect("the module extension and its lock compile after round trip");
+    let household = &compiled.entities()["household"];
+    assert!(household.fields.contains_key("restricted-note"));
+    assert!(household.derived_fields.contains_key("child-count"));
+
+    let openapi = &compiled
+        .artifacts()
+        .get("generated/openapi.json")
+        .unwrap()
+        .bytes;
+    let openapi = parse_json_strict(openapi).unwrap();
+    assert_eq!(
+        openapi["paths"]["/v1/records/households"]["get"]["x-registry-queryProfiles"]
+            ["module-reader"]["selectableProperties"],
+        json!([
+            "administrativeArea",
+            "extensionNote",
+            "householdCode",
+            "localHouseholdNumber"
+        ]),
+    );
+}
+
+#[test]
+fn derived_fields_selectors_and_read_paths_compile_to_route_specific_inventories() {
+    let project = DERIVED_HOUSEHOLD_PROJECT;
+    let sql = DERIVED_HOUSEHOLD_SQL;
     let compiled = compile_json_with_assets(
         project,
         vec![derived_sql_asset("sql/household-demographics.sql", sql)],

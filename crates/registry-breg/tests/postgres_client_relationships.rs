@@ -105,6 +105,50 @@ async fn sdk_relationship_continuation_keeps_source_path_authority_and_target_pr
         .iter()
         .all(|record| !record.domain_data.contains_key("personCode")));
 
+    let openapi: Value = serde_json::from_slice(
+        &fixture
+            .registry
+            .artifacts()
+            .get("generated/openapi.json")
+            .unwrap()
+            .bytes,
+    )
+    .unwrap();
+    let selectable = openapi["paths"]["/v1/records/households/{record_id}/people"]["get"]
+        ["x-registry-queryProfiles"]["operator"]["selectableProperties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|field| field.as_str().unwrap())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(selectable, BTreeSet::from(["personCode"]));
+    let default_page = client
+        .list_relationship_records(
+            "households",
+            &household.value.data.record_id,
+            "people",
+            &BRegRelationshipListRequest::default().options(
+                BRegRecordOptions::default()
+                    .access_profile("operator")
+                    .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+    let mut default_ids = BTreeSet::new();
+    for record in default_page.value.value.items {
+        assert!(default_ids.insert(record.record_id));
+        assert_eq!(
+            record
+                .domain_data
+                .keys()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            selectable,
+        );
+    }
+    assert_eq!(default_ids, linked_ids);
+
     let request = BRegRelationshipListRequest::default()
         .options(
             BRegRecordOptions::default()
