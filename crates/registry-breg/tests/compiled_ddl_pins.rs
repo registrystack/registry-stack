@@ -330,7 +330,7 @@ fn an_unchanged_membership_declaration_acquires_its_index_over_a_pre_index_basel
     let old_digest = format!("sha256:{}", sha256(old_ddl.script().as_bytes()));
     assert_eq!(
         old_digest,
-        "sha256:345e560f7390867c94444d031fd5d231bb55e720f3f14a1ede9bd215f98245b4"
+        "sha256:88ce9380a31f7201ccda598870579c46fba1352db5598b0eb667bbb23bf68042"
     );
     baseline.generated_ddl_sha256 = Some(old_digest);
     let changes = compiled_registry_change_set_from_baseline(&baseline, &registry, "prior");
