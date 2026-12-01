@@ -561,9 +561,10 @@ walk_product() {
 		;;
 	documents) add_documents_hooks "$project" ;;
 	casework)
-		# Use the generated test person's issuer for the starter's
-		# trusted producer on this disposable project.
-		perl -pi -e 's@^    issuer: http://127[.]0[.]0[.]1:8093$@    issuer: https://identity.casework.example.test@' "$project/casework.yaml"
+		# Released starters can still name the old loopback issuer.
+		if grep -Fxq '    issuer: http://127.0.0.1:8093' "$project/casework.yaml"; then
+			perl -pi -e 's@^    issuer: http://127[.]0[.]0[.]1:8093$@    issuer: https://identity.casework.example.test@' "$project/casework.yaml"
+		fi
 		;;
 	adapter) start_adapter_source "$project" "$work" ;;
 	evidence) start_evidence_source "$project" ;;

@@ -1115,6 +1115,27 @@ class ProviderSelectionAndPromoteGuard(unittest.TestCase):
 
 
 class CaseworkProducerFixture(unittest.TestCase):
+    def test_managed_starter_only_rewrites_the_released_issuer(self):
+        source = (TABLES / "rstack-dev.sh").read_text(encoding="utf-8")
+        start = source[source.index("# start: one command"):source.index("start_run start")]
+        case = re.search(r"^\tcasework\)\n(.*?)^\t\t;;", start, re.M | re.S)
+        self.assertIsNotNone(case)
+        legacy = "http://127.0.0.1:8093"
+        aligned = "https://identity.casework.example.test"
+        for issuer in (legacy, aligned):
+            with self.subTest(issuer=issuer), tempfile.TemporaryDirectory() as directory:
+                project = Path(directory)
+                policy = project / "casework.yaml"
+                policy.write_text(f"    issuer: {issuer}\n    subject: fixture-subject\n", encoding="utf-8")
+                inode = policy.stat().st_ino
+                subprocess.run(
+                    ["bash", "-eu", "-c", 'project=$1\n' + case.group(1), "casework-starter", directory],
+                    check=True, timeout=5,
+                )
+                self.assertEqual(policy.read_text(), f"    issuer: {aligned}\n    subject: fixture-subject\n")
+                if issuer == aligned:
+                    self.assertEqual(policy.stat().st_ino, inode)
+
     def test_binds_either_standalone_starter_issuer(self):
         script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
         functions = []
