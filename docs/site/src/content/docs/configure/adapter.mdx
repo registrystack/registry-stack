@@ -767,7 +767,7 @@ Adapter → HTTP on 127.0.0.1:8081 → stunnel client
     → HTTP on 127.0.0.1:8080 → source
 ```
 
-On the source host, bind the HTTP source to loopback. Issue a server certificate with the source listener’s DNS name in its subject alternative name. Give the stunnel server the certificate chain and private key. Set the TLS listener's address to a source-host interface reachable by the Adapter host. Restrict its port to the Adapter hosts with network policy. This example verifies the server's identity. If the source also needs to authenticate callers, keep its application authentication or configure client-certificate verification on the tunnel server.
+On the source host, bind the HTTP source to loopback. Issue a server certificate with the source listener's DNS name in its subject alternative name. Give the stunnel server the certificate chain and private key. Set the TLS listener's address to a source-host interface reachable by the Adapter host. Restrict its port to the Adapter hosts with network policy. This example verifies the server's identity. If the source also needs to authenticate callers, keep its application authentication or configure client-certificate verification on the tunnel server.
 
 ```ini
 [source]
