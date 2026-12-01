@@ -667,9 +667,7 @@ fn validate_token_endpoint(endpoint: &registry_platform_yaml::Url) -> Result<(),
         && parsed.fragment().is_none()
         && parsed.username().is_empty()
         && parsed.password().is_none()
-        && crate::egress::profile_admits_token_endpoints(crate::egress::destination_profile(
-            &parsed,
-        ));
+        && crate::egress::token_destination_profile(&parsed).is_some();
     if usable {
         Ok(())
     } else {

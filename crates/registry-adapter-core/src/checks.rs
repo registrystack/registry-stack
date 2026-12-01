@@ -7083,30 +7083,21 @@ fn literal_origin_address(url: &registry_platform_yaml::Url) -> Option<std::net:
     host.parse::<std::net::IpAddr>().ok()
 }
 
-/// Whether the origin's host text explicitly denotes loopback: the name
-/// `localhost` or a loopback address literal, the same admission rule
-/// egress applies when it freezes the destination profile, so check and
-/// load cannot disagree about the exception.
-#[must_use]
-pub fn loopback_exception_origin(url: &registry_platform_yaml::Url) -> bool {
-    url.to_url()
-        .host_str()
-        .is_some_and(|host| registry_platform_httputil::loopback::loopback_host(host).is_some())
-}
-
 /// The one fix for a source origin the Adapter refuses.
 const SOURCE_ORIGIN_FIX: &str =
     "Serve the source over https, or reach it on loopback through a sidecar that carries the connection over TLS.";
 
 /// The one plain-HTTP rule: Adapter sources are https or loopback only.
-/// Plain HTTP is admitted inside the loopback exception and refused
-/// everywhere else, for every authentication kind; a declared private
-/// range admits an https answer, never plain HTTP. A source a deployment
-/// reaches only over a private network is reached through a loopback
-/// sidecar that holds the TLS or the tunnel.
+/// The shared outbound selector decides it without a declared transport:
+/// https is admitted, and plain HTTP only to an origin that explicitly
+/// denotes loopback (the name `localhost` or a loopback literal), for
+/// every authentication kind; a declared private range admits an https
+/// answer, never plain HTTP. A source a deployment reaches only over a
+/// private network is reached through a loopback sidecar that holds the
+/// TLS or the tunnel.
 #[must_use]
 pub fn plain_http_origin_admitted(url: &registry_platform_yaml::Url) -> bool {
-    url.is_https() || loopback_exception_origin(url)
+    select_destination(&url.to_url(), None, &[]).is_ok()
 }
 
 /// Whether a bound origin is plain HTTP on a non-loopback host.
@@ -7355,6 +7346,29 @@ mod tests {
         BoundedU32, BoundedU64, Digest, LocalId, SecretReference, UniqueIdList, UniqueList,
     };
     use std::collections::BTreeMap;
+
+    /// The plain-HTTP rule: HTTPS anywhere, and plain HTTP only to an
+    /// origin that explicitly denotes loopback, the name `localhost` or a
+    /// loopback literal. A private range never admits plain HTTP.
+    #[test]
+    fn plain_http_is_admitted_only_for_explicit_loopback() {
+        for (spelled, admitted) in [
+            ("https://records.example.invalid/", true),
+            ("https://10.0.0.7:8443/", true),
+            ("https://127.0.0.1:8443/", true),
+            ("http://127.0.0.1:8080/", true),
+            ("http://127.0.0.2/", true),
+            ("http://[::1]:8080/", true),
+            ("http://localhost:8080/", true),
+            ("http://10.0.0.7:8080/", false),
+            ("http://records.example.invalid/", false),
+            ("http://a.localhost/", false),
+            ("http://localhost./", false),
+        ] {
+            let url = Url::new(spelled).expect("url");
+            assert_eq!(plain_http_origin_admitted(&url), admitted, "{spelled}");
+        }
+    }
 
     fn digest() -> Digest {
         Digest::new("sha256:678260a56715cba21db1f0687e5a2c5e5efb2ea0b8eea687b5f3ee8723c5f6c9")

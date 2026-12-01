@@ -48,6 +48,7 @@ use registry_platform_httputil::destination::{
     DataDestinationPolicy, DestinationPolicyError, DestinationProfile, DestinationTlsMaterial,
     MAX_DESTINATION_CA_BUNDLE_BYTES,
 };
+use registry_platform_httputil::select::select_destination;
 use registry_platform_yaml::{Diagnostic, Report, SecretReference, Url};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -830,7 +831,9 @@ fn destination_policy(
             "the destination is not admitted by the frozen policy".to_owned(),
         ));
     }
-    let profile = destination_profile(base);
+    let profile = destination_profile(base).ok_or_else(|| {
+        EgressFault::Refused("the destination is not admitted by the frozen policy".to_owned())
+    })?;
     let mut origin = parsed.clone();
     origin.set_path("/");
     origin.set_query(None);
@@ -877,17 +880,19 @@ fn destination_refusal(error: &DestinationPolicyError) -> String {
     }
 }
 
-fn destination_profile(base: &Url) -> DestinationProfile {
+/// The profile the shared outbound selector chooses with no declared
+/// transport, as the runtime engine freezes it: HTTPS, or plain HTTP to an
+/// origin that explicitly denotes loopback. `None` refuses any other
+/// origin, which the offline checks have already refused.
+fn destination_profile(base: &Url) -> Option<DestinationProfile> {
     let parsed = base.to_url();
     #[cfg(feature = "tls-test")]
     if parsed.scheme() == "https" && denotes_loopback(base) {
-        return DestinationProfile::PinnedLoopbackHttpsTest;
+        return Some(DestinationProfile::PinnedLoopbackHttpsTest);
     }
-    match parsed.scheme() {
-        "https" => DestinationProfile::ProductionHttps,
-        _ if denotes_loopback(base) => DestinationProfile::LoopbackHttp,
-        _ => DestinationProfile::PrivateServiceHttp,
-    }
+    select_destination(&parsed, None, &[])
+        .ok()
+        .map(|selected| selected.profile())
 }
 
 fn denotes_loopback(origin: &Url) -> bool {
@@ -1189,6 +1194,30 @@ mod tests {
             message,
             "the runtime credential's kind (`none`) does not match the endpoint's declared kind (`basic`)"
         );
+    }
+
+    /// Verification freezes the profile the runtime engine freezes: the
+    /// shared selector's HTTPS or explicit loopback plain HTTP, and no
+    /// profile for any other plain-HTTP origin.
+    #[cfg(not(feature = "tls-test"))]
+    #[test]
+    fn the_verified_profile_follows_the_selector() {
+        let profile = |spelled: &str| destination_profile(&Url::new(spelled).expect("url"));
+        assert_eq!(
+            profile("https://records.example.invalid/"),
+            Some(DestinationProfile::ProductionHttps)
+        );
+        assert_eq!(
+            profile("http://127.0.0.1:8080/"),
+            Some(DestinationProfile::LoopbackHttp)
+        );
+        assert_eq!(
+            profile("http://localhost:8080/"),
+            Some(DestinationProfile::LoopbackHttp)
+        );
+        for spelled in ["http://10.0.0.7:8080/", "http://records.example.invalid/"] {
+            assert_eq!(profile(spelled), None, "{spelled}");
+        }
     }
 
     #[test]
