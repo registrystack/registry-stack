@@ -260,8 +260,28 @@ impl RuntimeConfig {
         environment: bool,
         declared: DeclaredPosture,
     ) -> (Report, bool) {
+        let (report, unavailable, _) = Self::check_with_settings(path, environment, declared);
+        (report, unavailable)
+    }
+
+    /// [`Self::check_status_with_posture`], with the explicit production
+    /// settings the file states, which `check` reports beside its diagnostics.
+    pub fn check_with_settings(
+        path: &Path,
+        environment: bool,
+        declared: DeclaredPosture,
+    ) -> (
+        Report,
+        bool,
+        Vec<registry_platform_config::FoundExplicitSetting>,
+    ) {
         let (checked, report) = read_runtime(path, environment, declared);
-        (report, checked.unavailable)
+        let settings = checked
+            .loaded
+            .as_ref()
+            .map(|loaded| loaded.posture.explicit_settings().to_vec())
+            .unwrap_or_default();
+        (report, checked.unavailable, settings)
     }
     pub fn validate(
         &self,
