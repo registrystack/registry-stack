@@ -12,7 +12,9 @@
 
 use std::borrow::Cow;
 
-use chrono::{Datelike, Days, NaiveDate, Weekday};
+use anyhow::{ensure, Result};
+use chrono::{Datelike, Days, NaiveDate, Offset, TimeDelta, TimeZone, Weekday};
+use chrono_tz::America::New_York;
 
 #[cfg(test)]
 pub(super) const EXAMPLE_DATE: NaiveDate = example_date(10, 1);
@@ -29,18 +31,18 @@ pub(super) fn date_file<'a>(
     relative: &str,
     contents: &'a str,
     today: NaiveDate,
-) -> Cow<'a, str> {
+) -> Result<Cow<'a, str>> {
     let counter_shift = || {
         // The example opens on the Thursday before the Monday fixture. Shift
         // by whole weeks and choose a Monday whose opening has begun today.
         let monday = on_or_after(today - Days::new(2), Weekday::Mon);
         monday - EXAMPLE_COUNTER
     };
-    let fold_shift = || next_new_york_fold(today) - EXAMPLE_FOLD;
-    match (template, relative) {
+    let fold_shift = || next_new_york_fold(today).map(|fold| fold - EXAMPLE_FOLD);
+    Ok(match (template, relative) {
         ("standalone-exact-time", "scheduling.yaml") => {
             let counter = counter_shift();
-            let fold = fold_shift();
+            let fold = fold_shift()?;
             shift_dates(contents, |date| {
                 date + if date == EXAMPLE_FOLD { fold } else { counter }
             })
@@ -51,7 +53,7 @@ pub(super) fn date_file<'a>(
         }
         ("standalone-exact-time", "records.yaml" | "fixtures/fold-day-rebooking.yaml")
         | ("resource-reservations", "records.yaml" | "fixtures/named-intervals.yaml") => {
-            let shift = fold_shift();
+            let shift = fold_shift()?;
             shift_dates(contents, |date| date + shift)
         }
         (
@@ -68,7 +70,7 @@ pub(super) fn date_file<'a>(
             shift_dates(contents, |date| date + shift)
         }
         ("resource-reservations", "scheduling.yaml") => {
-            let year = next_new_york_fold(today).year();
+            let year = next_new_york_fold(today)?.year();
             // Cover the fixture's November fold and the live dates leading up
             // to it, including when the fold will land in the next year.
             shift_dates(contents, |date| {
@@ -81,25 +83,40 @@ pub(super) fn date_file<'a>(
             })
         }
         _ => Cow::Borrowed(contents),
-    }
+    })
 }
 
 fn on_or_after(date: NaiveDate, weekday: Weekday) -> NaiveDate {
     date + Days::new(u64::from(weekday.days_since(date.weekday())))
 }
 
-fn next_new_york_fold(today: NaiveDate) -> NaiveDate {
+fn next_new_york_fold(today: NaiveDate) -> Result<NaiveDate> {
     // America/New_York returns to standard time on the first Sunday in November.
     let fold = |year| {
         let november = NaiveDate::from_ymd_opt(year, 11, 1).expect("valid November date");
         on_or_after(november, Weekday::Sun)
     };
     let this_year = fold(today.year());
-    if this_year > today {
+    let fold = if this_year > today {
         this_year
     } else {
         fold(today.year() + 1)
-    }
+    };
+    // Both fixtures keep their original UTC clock times. Verify the offset
+    // change at precisely 06:00 UTC with the same timezone data as replay.
+    let transition = fold.and_hms_opt(6, 0, 0).expect("valid UTC time");
+    let offset_seconds = |instant| {
+        New_York
+            .offset_from_utc_datetime(&instant)
+            .fix()
+            .local_minus_utc()
+    };
+    ensure!(
+        offset_seconds(transition - TimeDelta::seconds(1)) == -4 * 3600
+            && offset_seconds(transition) == -5 * 3600,
+        "America/New_York fold on {fold} does not match the starter's 06:00 UTC transition in the installed timezone data"
+    );
+    Ok(fold)
 }
 
 /// Move ISO date prefixes in the built-in YAML, including the dates in UTC

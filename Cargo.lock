@@ -8560,6 +8560,7 @@ version = "0.50.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "chrono-tz",
  "clap",
  "registry-cli-api",
  "registry-cli-report",

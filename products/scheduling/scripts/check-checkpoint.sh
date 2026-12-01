@@ -42,7 +42,50 @@ cleanup() {
 trap cleanup EXIT HUP INT TERM
 
 for template in standalone-exact-time standalone-arrival-window resource-reservations; do
+  init_before=$(date -u +%Y-%m-%d)
   "$schedulingctl_bin" init "$work/$template" --template "$template" >/dev/null
+  init_after=$(date -u +%Y-%m-%d)
+  # Accept either UTC day if init crosses midnight. Replay uses fixture
+  # clocks and the later snapshot comparison deliberately ignores dates.
+  python3 - "$work/$template" "$init_before" "$init_after" <<'PY'
+import sys
+from datetime import date, timedelta
+from pathlib import Path
+
+import yaml
+
+project = Path(sys.argv[1])
+first_day, last_day = sorted(date.fromisoformat(day) for day in sys.argv[2:])
+records = yaml.safe_load((project / "records.yaml").read_text(encoding="utf-8"))
+
+def require(condition, detail):
+    if not condition:
+        sys.exit(f"{project.name}: {detail} for UTC init dates {first_day} to {last_day}")
+
+if project.name == "standalone-arrival-window":
+    starts = {window["start"].date() for window in records["windows"]}
+    require(len(starts) == 1, "arrival windows must share one date")
+    start = starts.pop()
+    earliest = first_day + timedelta(days=7)
+    latest = last_day + timedelta(days=13)
+    require(start.weekday() == 5 and earliest <= start <= latest,
+            "arrival windows are outside the starter date range")
+else:
+    openings = yaml.safe_load((project / "scheduling.yaml").read_text(encoding="utf-8"))["openings"]
+    if project.name == "standalone-exact-time":
+        opening = openings["bangkok-counter-hours"]
+        future_day = openings["new-york-hall-hours"]["effectiveFrom"]
+        label = "New York fold opening"
+    else:
+        opening = openings["hall-hours"]
+        maintenance = next(item for item in records["exceptions"] if item["id"] == "maintenance-day")
+        future_day = maintenance["date"]
+        label = "New York maintenance closure"
+    first_covered = max(first_day, date.fromisoformat(opening["effectiveFrom"]))
+    last_covered = min(last_day, date.fromisoformat(opening["effectiveUntil"]))
+    require(first_covered <= last_covered, "regular opening does not cover initialization")
+    require(date.fromisoformat(future_day) > first_covered, f"{label} is stale")
+PY
   "$schedulingctl_bin" check "$work/$template" >/dev/null
   "$schedulingctl_bin" test "$work/$template" >/dev/null
   "$schedulingctl_bin" explain "$work/$template" >/dev/null

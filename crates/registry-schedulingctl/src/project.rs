@@ -62,7 +62,7 @@ fn init_on(project: &Path, template: &str, today: NaiveDate) -> Result<Value> {
     fs::create_dir(staging.path().join(FIXTURES_DIRECTORY))?;
     let mut created = Vec::new();
     for (relative, contents) in &files {
-        let contents = templates::date_file(template, relative, contents, today);
+        let contents = templates::date_file(template, relative, contents, today)?;
         fs::write(staging.path().join(relative), contents.as_bytes())?;
         created.push((*relative).to_owned());
     }
@@ -936,6 +936,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn init_does_not_publish_a_starter_for_a_fold_missing_from_the_timezone_data() {
+        let root = tempfile::tempdir().unwrap();
+        let before_fold = "2026-10-31".parse().unwrap();
+        // In 2006 the fold had already happened in October. This also tests
+        // the refusal without depending on where the installed data ends.
+        let before_regular_sunday = "2006-10-31".parse().unwrap();
+        for template in ["standalone-exact-time", "resource-reservations"] {
+            let supported = root.path().join("supported").join(template);
+            init_on(&supported, template, before_fold).unwrap();
+
+            let refused = root.path().join("refused").join(template);
+            let error = init_on(&refused, template, before_regular_sunday).unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("America/New_York fold on 2006-11-05"));
+            assert!(!refused.exists());
+        }
+
+        let arrival = root.path().join("standalone-arrival-window");
+        init_on(&arrival, "standalone-arrival-window", before_regular_sunday).unwrap();
+        assert!(arrival.is_dir());
     }
 
     /// A tempdir holding one freshly initialized template project, plus the
