@@ -128,11 +128,11 @@ fn the_ask_limit_refusal_is_registered_in_the_ask_operation_only() {
     ))
     .unwrap();
     assert!(
-        schema["paths"]["/v1/review-tasks/{task_id}/asks"]["post"]["responses"]["409"]
+        schema["paths"]["/v1/review-tasks/{taskId}/asks"]["post"]["responses"]["409"]
             .to_string()
             .contains("ProblemReviewAskLimitReached")
     );
-    let answer = &schema["paths"]["/v1/review-requests/{request_id}/asks/{ask_id}/answer"]["post"];
+    let answer = &schema["paths"]["/v1/review-requests/{requestId}/asks/{askId}/answer"]["post"];
     assert!(answer.is_object());
     assert!(!answer.to_string().contains("ProblemReviewAskLimitReached"));
 }
