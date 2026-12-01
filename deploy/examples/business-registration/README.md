@@ -3,8 +3,10 @@
 Run the business-registration preview's compiled function and static page with
 Registry Session, Envoy, ThunderID, BReg and PostgreSQL. The application opens
 at `https://127.0.0.1:8443/apply/`. Use a disposable project and synthetic
-registrars. The example uses production posture and verified TLS with loopback
-host bindings.
+registrars. The example uses production posture and loopback host bindings.
+Product, Session and database connections use verified TLS. Two issuer hops on
+internal Docker networks are plain HTTP, as described in
+[Plain HTTP issuer hops](#plain-http-issuer-hops).
 
 The browser receives an opaque Session cookie. Envoy checks it and supplies
 the registrar's access token on the private function and registry routes.
@@ -12,19 +14,55 @@ The function uses that token for the existing BReg Action. BReg applies its
 own access profile, issuer, scope and row rules. The Node host has read-only
 bundle files and no database or issuer credentials.
 
+## Plain HTTP issuer hops
+
+The edge terminates issuer TLS at `127.0.0.1:9443`. Behind it, two hops carry
+issuer traffic as plain HTTP:
+
+- The edge sends issuer requests to `identity-gateway:8080` on the
+  `issuer-front` network.
+- The identity gateway sends them to ThunderID on port 8090 on the
+  `identity-backend` network. ThunderID also listens on the
+  `identity-database` network, which it shares with PostgreSQL.
+
+These hops carry registrar passwords from the sign-in form, the Session client
+secret, authorization codes, and access, ID and refresh tokens. The reference
+accepts them because each network is internal, has only those members, and
+every container drops all capabilities. The generated front gateway addresses
+ThunderID by its service name, `thunderid:8090`, so the gateway cannot share
+ThunderID's network namespace without putting plain ThunderID on the edge's
+network. Treat any process that can join these networks as able to read issuer
+traffic. A deployment across hosts needs TLS on both hops.
+
+Other reach is wider than the function needs:
+
+- The function host shares BReg's network namespace, so it can reach
+  `postgres:5432`. `pg_hba.conf` admits any role over TLS, including the
+  `postgres` superuser, from any address on the database network.
+- The `ingress` network is not internal, so the Session and gateway namespace
+  has outbound internet access.
+- The Node host accepts any well-formed bearer token on its private function
+  route. Any host process running as `REFERENCE_UID` can connect to the relay
+  sockets directly. BReg still verifies every token, so such a caller gains no
+  registry authority.
+
 ## Prepare the deployment inputs
 
-Use Docker Compose v2 on Linux amd64. Set `RECIPE` to the absolute path of this
-directory and prepare a fresh private directory for `REFERENCE_CONFIG`. Stage
-`breg`, `bregctl` and `registry-session` in `REFERENCE_ARTIFACTS`. Verify the
-matching BReg release binaries against their manifest. Use a matching native
-Session binary verified against the local candidate's artifact receipt until
-Session is available in a numbered release.
+Use Linux amd64 with Docker Engine, the Compose v2 plugin, `openssl`, `curl`,
+`jq` and root access through `sudo` for the ownership step. The host test also
+needs Node.js 24 with npm, and the two-person browser check needs Playwright.
+Set `RECIPE` to the absolute path of this directory and prepare a fresh private
+directory for `REFERENCE_CONFIG`.
+
+Use Registry Stack v0.51.0 or later. From v0.51.0, numbered releases ship
+`registry-session` as a standalone asset beside the `rstack` installer. Stage
+`breg`, `bregctl` and `registry-session` from the same release in
+`REFERENCE_ARTIFACTS`, and verify each against the release manifest.
 
 Set these inputs in your shell and in a Compose environment file. Use absolute
 paths. Set `REFERENCE_UID` and `REFERENCE_GID` if the nonroot owner of these
-inputs differs from 1000. Both Envoy relays use this same UID. Each Compose
-project needs its own input, audit, checked-config and socket directories.
+inputs differs from 1000. Both Envoy relays use this same UID. Run one instance
+per host: the host ports 8443 and 9443 are fixed.
 
 | Variable | Value |
 | --- | --- |
@@ -33,13 +71,32 @@ project needs its own input, audit, checked-config and socket directories.
 | `BUSINESS_BUNDLE` | Build output of the business-registration preview |
 | `BUSINESS_BUNDLE_SHA256` | Runtime file digest of the reviewed preview build |
 
-Generate the preview bundle with the matching preview builder. The recipe uses
-its `manifest.json`, `functions/register-business.mjs`, and the three files in
+Build the preview bundle by starting the preview with `rstack dev`. Set
+`PREVIEW` to the `products/platform/examples/service-previews/business-registration`
+directory of the release source and `BUSINESS_BUNDLE` to a new empty directory.
+The run writes its compiled preview into an `application-preview` directory
+under its state directory. Copy the files before you stop the run.
+
+```bash
+RSTACK_DEV_STATE_DIR=$(mktemp -d)
+export RSTACK_DEV_STATE_DIR
+(cd "$PREVIEW" && rstack dev start . --ttl 30m) | tee "$RSTACK_DEV_STATE_DIR/run.txt"
+run=$(awk '$1 == "Run" {print $2}' "$RSTACK_DEV_STATE_DIR/run.txt")
+built=$(find "$RSTACK_DEV_STATE_DIR" -type d -path "*$run*" -name application-preview)
+static=$(jq -r .staticOutput "$built/manifest.json")
+install -d "$BUSINESS_BUNDLE/functions" "$BUSINESS_BUNDLE/$static"
+install -m 0644 "$built/manifest.json" "$BUSINESS_BUNDLE/"
+install -m 0644 "$built/functions/register-business.mjs" "$BUSINESS_BUNDLE/functions/"
+install -m 0644 "$built/$static/"{index.html,app.js,service.css} "$BUSINESS_BUNDLE/$static/"
+rstack dev stop "$run"
+```
+
+The recipe uses the bundle's `manifest.json`, `functions/register-business.mjs`, and the three files in
 the manifest's `staticOutput` directory, `index.html`, `app.js` and
 `service.css`. The page loads its assets by relative URL, so the same page
 runs at `/` under `rstack dev` and at `/apply/` here. The digest covers each of
-these five files and its relative path. Derive it once from the reviewed build, then
-include that value in the instance's input file.
+these five files and its relative path. Derive it once from the reviewed build,
+then include that value in the instance's input file.
 
 ```bash
 bundle_host=$(docker build --quiet "$RECIPE")
@@ -72,10 +129,33 @@ package receipt.
 | `gateway/envoy.json` | Reviewed complete Envoy configuration from the matching Session CLI |
 | `gateway-checked/`, `relay/`, `breg/audit/`, `session/audit/` | Empty private directories owned by the instance UID |
 
+Make the three TLS pairs from one disposable CA. Keep the CA key in a private
+directory outside `REFERENCE_CONFIG`, set as `REFERENCE_CA`.
+
+```bash
+umask 077
+mkdir -p "$REFERENCE_CA" "$REFERENCE_CONFIG"/{app-tls,issuer-tls,postgres,trust}
+ca="$REFERENCE_CA/reference-ca"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 \
+  -subj "/CN=Business registration reference CA" \
+  -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign \
+  -keyout "$ca.key" -out "$ca.pem"
+issue() { # issue DIRECTORY NAME SUBJECT_ALT_NAME
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$2" \
+    -keyout "$1/$2.key" -out "$REFERENCE_CA/$2.csr"
+  openssl x509 -req -in "$REFERENCE_CA/$2.csr" -CA "$ca.pem" -CAkey "$ca.key" -days 30 \
+    -extfile <(printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\n' "$3") \
+    -out "$1/$2.crt"
+}
+issue "$REFERENCE_CONFIG/app-tls" app IP:127.0.0.1
+issue "$REFERENCE_CONFIG/issuer-tls" issuer DNS:identity.reference.test
+issue "$REFERENCE_CONFIG/postgres" server DNS:postgres
+install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/https-ca.pem"
+install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/postgres-ca.pem"
+```
+
 The Session client secret equals `REGISTRAR_CLIENT_SECRET`. Both ThunderID
 `DB_CONFIG_PASSWORD` files carry the value in `postgres/thunderid-password`.
-The PostgreSQL files must be readable by the image's UID 999 and the
-ThunderID secrets by UID 10001. Give private keys and secret files mode 0600.
 Use distinct random values for admin, both registrar passwords, database and
 audit credentials.
 BReg URLs target `postgres:5432`; runtime and migration use different roles and
@@ -84,12 +164,29 @@ passwords and point at the same registry database. BReg's CA file carries
 `identity.reference.test` to `127.0.0.1` and trust the HTTPS CA.
 
 Generate the issuer inputs with the matching `rstack identity generate thunderid`
-command and [identity-deployment.yaml](identity-deployment.yaml). Use the
-preview's BReg project and a host-side copy of the BReg runtime file whose
-package and secret-provider roots exist and are readable. The private resource
-files carry references to the secret names above. Stage the generated
-`resources/`, `front-gateway/` and `identity-receipt.json` at the paths in the
-table. Merge the generated ThunderID store settings into the serving deployment
+command, [identity-deployment.yaml](identity-deployment.yaml) and the registrar
+role in [service.yaml](service.yaml). Use the preview's BReg project and a
+host-side copy of the BReg runtime file whose package and secret-provider roots
+point at the staged admin inputs. Check the runtime as a production runtime and
+pin the expected issuer. The private resource files carry references to the
+secret names above.
+
+```bash
+identity_work=$(mktemp -d)
+sed -e "s|/run/breg/secrets|$REFERENCE_CONFIG/breg/admin/secrets|" \
+  -e "s|/run/breg/package|$REFERENCE_CONFIG/breg/admin/package|" \
+  "$REFERENCE_CONFIG/breg/admin/runtime.yaml" >"$identity_work/breg-runtime.yaml"
+rstack identity generate thunderid --deployment "$RECIPE/identity-deployment.yaml" \
+  --breg-project "$PREVIEW/project" --breg-runtime-config "$identity_work/breg-runtime.yaml" \
+  --breg-production --expected-issuer https://identity.reference.test:9443 \
+  --output "$identity_work/generated"
+install -d -m 0700 "$REFERENCE_CONFIG/thunderid/resources" "$REFERENCE_CONFIG/thunderid/front-gateway"
+install -m 0600 "$identity_work/generated/resources/resources.yaml" "$REFERENCE_CONFIG/thunderid/resources/"
+install -m 0600 "$identity_work/generated/front-gateway/envoy.yaml" "$REFERENCE_CONFIG/thunderid/front-gateway/"
+install -m 0600 "$identity_work/generated/identity-receipt.json" "$REFERENCE_CONFIG/thunderid/"
+```
+
+Merge the generated ThunderID store settings into the serving deployment
 file, retaining the supplied `server`, `jwt`, `crypto` and `database` blocks.
 The generated issuer, application registration, subject claims and registrar
 scope must agree with the BReg and Session files.
@@ -127,10 +224,26 @@ separate gateway namespace. The two Envoy relays connect these namespaces over
 three private owner-only Unix sockets. The host app port passes TLS through to
 the Session-checked gateway.
 
+### Set ownership and modes
+
+Each container reads its inputs under its own UID. Compose mounts each path
+directly, so the modes of the parent directories do not matter to the
+containers.
+
+| Paths under `REFERENCE_CONFIG` | Owner | Mode | Read by |
+| --- | --- | --- | --- |
+| `postgres/` and everything in it | 999:999, needs root | directories 0700, files 0600 | PostgreSQL, which refuses a key that its user does not own |
+| `thunderid/bootstrap.yaml`, `thunderid/deployment.yaml`, `thunderid/resources/`, `thunderid/secrets/`, `thunderid/bootstrap-secrets/` | 10001:10001, needs root | directories 0700, files 0600 | ThunderID setup and the serving issuer |
+| `trust/` | `REFERENCE_UID` | directory 0755, files 0644 | Every service, including ThunderID through `PGSSLROOTCERT` |
+| Everything else | `REFERENCE_UID`:`REFERENCE_GID` | directories 0700, keys and secrets 0600 | Envoy, Session, BReg, the gateway check and the Node host |
+
+Apply the root-owned rows after the schema files are staged, in the next
+section.
+
 ## Start with empty state
 
 Set `REFERENCE_ENV` to the absolute path of the Compose environment file.
-Choose a unique project name. Extract the database scripts before starting
+Extract the database scripts before starting
 PostgreSQL. The initialization script creates only ThunderID's four databases
 and applies the matching schemas as the ThunderID role.
 
@@ -143,6 +256,12 @@ for schema in config:configdb entity:entitydb runtime_transient:runtime_transien
   "${compose[@]}" run -T --rm --no-deps --entrypoint cat thunderid-setup \
     "dbscripts/${schema#*:}/postgres.sql" > "$REFERENCE_CONFIG/postgres/schema/${schema%%:*}.sql"
 done
+
+sudo chown -R 999:999 "$REFERENCE_CONFIG/postgres"
+sudo chmod -R u=rwX,go= "$REFERENCE_CONFIG/postgres"
+thunderid_inputs=("$REFERENCE_CONFIG"/thunderid/{bootstrap.yaml,deployment.yaml,resources,secrets,bootstrap-secrets})
+sudo chown -R 10001:10001 "${thunderid_inputs[@]}"
+sudo chmod -R u=rwX,go= "${thunderid_inputs[@]}"
 
 "${compose[@]}" up --detach --wait postgres
 "${compose[@]}" run -T --rm thunderid-setup
@@ -166,6 +285,9 @@ The setup containers are for fresh state. PostgreSQL data and ThunderID signing
 and encryption material live in project-owned volumes. `docker compose stop`
 preserves those volumes. Session state is in memory and a Session restart
 requires signing in again.
+
+After setup, remove the bootstrap administrator password, or move it offline:
+`sudo rm "$REFERENCE_CONFIG/thunderid/bootstrap-secrets/ADMIN_PASSWORD"`.
 
 ## Check the routes
 
@@ -195,6 +317,24 @@ registrar through a top-level form and verifies that the old session cookie
 is refused, the protected page asks for sign-in again, and the second registrar
 can still read its Record. It checks application requests for browser-sent
 Authorization headers throughout.
+
+## Remove the instance
+
+Stop the containers and remove the project's volumes, networks and the
+locally built application image. Then remove the bundle digest image.
+
+```bash
+"${compose[@]}" --profile setup down --volumes --remove-orphans --rmi local
+docker image rm "$bundle_host"
+```
+
+The containers write into the private bind directories: audit JSONL files
+under `breg/audit/` and `session/audit/`, relay sockets under `relay/`, the
+checked `gateway-checked/envoy.json`, and the staged `postgres/schema/` files.
+Keep the audit files if you need them, then delete `REFERENCE_CONFIG` with root,
+because some files belong to UIDs 999 and 10001. Also delete `REFERENCE_CA`,
+`BUSINESS_BUNDLE`, the identity work directory and the preview run's
+`RSTACK_DEV_STATE_DIR`.
 
 Release-candidate smoke wiring, published Session and Coordinator images,
 and the `rstack dev` route-parity gate are v0.52 work.
