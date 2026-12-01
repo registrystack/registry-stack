@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { connect } from 'node:net'
-import { readdir, readFile, stat, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { delimiter, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 
 const execute = promisify(execFile)
@@ -38,6 +38,61 @@ async function assertClosed(origin) {
     socket.once('error', reject)
     socket.setTimeout(2_000, () => { socket.destroy(); reject(new Error('Listener close check timed out.')) })
   }), { code: 'ECONNREFUSED' })
+}
+
+async function refusedStart(start, stop, env, expected) {
+  let stdout
+  try {
+    ({ stdout } = await execute(start[0], start.slice(1), { env, timeout: 240_000 }))
+  } catch (error) {
+    assert.equal(typeof error.code, 'number', 'Preview start did not exit with a refusal.')
+    stdout = error.stdout
+  }
+  const report = JSON.parse(stdout)
+  if (report.status === 'ready') await stop(report.run_id)
+  assert.equal(report.status, 'refused')
+  assert.equal(report.run_id, undefined, 'Startup returned a run that still needs recovery.')
+  for (const key of ['application', 'preview', 'products', 'database']) assert.equal(report[key], undefined)
+  assert.ok(!JSON.stringify(report).includes('http://127.0.0.1:'), 'Refusal disclosed a loopback URL.')
+  assert.match(report.error.message, expected)
+  return report.error.message
+}
+
+export async function editBeforeCapture({ project, state, env, start, stop, docker }) {
+  // The launcher checks the Docker image after inspecting native authority.
+  // Change the authored input here, before the real worker copies it.
+  const path = join(project, 'project', 'registry.yaml')
+  const original = await readFile(path, 'utf8')
+  const edited = original + '\n# Edit after authority preflight.\n'
+  const bin = join(state, 'test-bin')
+  const trace = join(state, 'docker-commands')
+  await mkdir(bin)
+  await writeFile(join(bin, 'docker'), `#!${process.execPath}
+const { appendFileSync, writeFileSync } = require('node:fs')
+const { spawnSync } = require('node:child_process')
+const args = process.argv.slice(2)
+appendFileSync(${JSON.stringify(trace)}, args.slice(0, 2).join(' ') + '\\n')
+if (args[0] === 'image' && args[1] === 'inspect') {
+  writeFileSync(${JSON.stringify(path)}, ${JSON.stringify(edited)})
+}
+const result = spawnSync('docker', args, {
+  env: { ...process.env, PATH: ${JSON.stringify(env.PATH)} }, stdio: 'inherit',
+})
+if (result.error) throw result.error
+process.exitCode = result.status ?? 1
+`, { mode: 0o700 })
+  await refusedStart(start, stop, { ...env, PATH: bin + delimiter + env.PATH },
+    /BReg source changed after preview authority was checked/i)
+  assert.equal(await readFile(path, 'utf8'), edited)
+  const commands = (await readFile(trace, 'utf8')).trim().split('\n')
+  assert.ok(commands.includes('image inspect'), 'The launcher edit did not run.')
+  assert.ok(commands.every(name => name === 'version --format' || name === 'image inspect'),
+    'Startup attempted Docker provisioning after a native source edit.')
+  assert.ok(!(await readdir(state)).some(name => /^[a-f0-9]{32}$/u.test(name)),
+    'The refused startup retained its run directory.')
+  assert.equal((await docker('volume', 'ls', '-q', '--filter',
+    'label=org.registrystack.rstack.state-root=' + state)).trim(), '')
+  return { name: 'changed-native-source-refusal', readyUrl: false, newDatabaseState: false }
 }
 
 export async function failedStart({
@@ -77,23 +132,10 @@ throw new Error('Synthetic preview initialization refusal.')
     await writeFile(entry, source + '\nconst syntheticBuildRefusal: string = 1\n')
   }
 
-  let stdout
-  try {
-    ({ stdout } = await execute(start[0], start.slice(1), { env, timeout: 240_000 }))
-  } catch (error) {
-    assert.equal(typeof error.code, 'number', 'Preview start did not exit with a refusal.')
-    stdout = error.stdout
-  }
-  const report = JSON.parse(stdout)
-  if (report.status === 'ready') await stop(report.run_id)
-  assert.equal(report.status, 'refused')
-  assert.equal(report.run_id, undefined, 'Startup returned a run that still needs recovery.')
-  for (const key of ['application', 'preview', 'products', 'database']) assert.equal(report[key], undefined)
-  assert.ok(!JSON.stringify(report).includes('http://127.0.0.1:'), 'Refusal disclosed a loopback URL.')
-  assert.match(report.error.message, afterBreg
+  const message = await refusedStart(start, stop, env, afterBreg
     ? /application exited before readiness/
     : /application-preview-build refused/)
-  assert.match(report.error.message, /owner-only run log|logs were kept|logs kept/i)
+  assert.match(message, /owner-only run log|logs were kept|logs kept/i)
 
   const [runId, ...otherFailures] = await readdir(join(state, 'failed'))
   assert.match(runId, /^[A-Za-z0-9-]+$/u)
