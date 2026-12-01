@@ -968,8 +968,8 @@ and verify a fresh synthetic assertion before cutover. The current rehearsal
 starts at the later floor named below.
 
 Before 1.0, the forward path covers the immediate predecessor and follows the
-documented state boundary for each product. For v0.48.0, Evidence retains the
-old authority and audit for the matching release. Messaging upgrades in place.
+documented state boundary for each product. From v0.49.0, Evidence and
+Messaging upgrade in place.
 An operator on an older release upgrades one release at a time.
 A patch release does not move the floor of its minor line, so its rehearsal
 may still start from the release before that line. The workflow does not do
@@ -982,9 +982,9 @@ Messaging from the PR and runs `release/scripts/rehearse-upgrade.py`. The script
 downloads the previous published release's binaries for eligible products,
 authenticates `SHA256SUMS` with its protected-main Sigstore identity, and checks
 each asset against it as `release/VERIFY.md` describes. Evidence uses
-v0.48.0 to activate authority and write a signed assertion and audit. It checks
-that the predecessor's authority state and the active and numeric sealed files
-of both audit streams stay byte-identical and readable after the transition. Messaging continues the same
+the predecessor to activate authority and write a signed assertion and audit.
+The current binary reads the same authority history and appends a verified
+disclosure while retaining the existing audit. Messaging continues the same
 ledger and both audit streams, with a disposable loopback PostgreSQL container.
 It fails when captured views differ, retained tables lose rows, or either audit
 stream is short. Require the full run to succeed before merging the release PR.
@@ -997,7 +997,7 @@ gh workflow run release-upgrade-rehearsal.yml \
 ```
 
 `FORWARD_PATH_FLOOR` in `release/scripts/rehearse-upgrade.py` names the
-earliest predecessor covered by this rehearsal, `v0.48.0`. The script refuses
+earliest predecessor covered by this rehearsal, `v0.49.0`. The script refuses
 to start from any earlier release.
 `v0.43.0` continued the forward state path from `v0.42.0`; `v0.44.0` retained
 Evidence and Messaging state while starting the product baselines described
@@ -1009,10 +1009,10 @@ re-authored as the Messaging changelog describes. `v0.47.0` reads Messaging's
 rehearsal rewrites a `v0.46.0` project in that form, rebuilds its package, and
 applies the rebuilt package over the previous activation, as the Messaging
 changelog describes. `v0.48.0` retained both products' state without a
-migration. Current Messaging continues its v0.48.0 state. Current Evidence
-keeps v0.48.0 authority and audit readable with v0.48.0 and starts fresh
-authority and audit for the migrated authoring. Bring older state through each
-intervening release first.
+migration. In the move to `v0.49.0`, Messaging continued its state. Evidence
+kept `v0.48.0` authority and audit readable with the matching release and
+started fresh authority and audit for the migrated authoring. Bring older
+state through each intervening release first.
 The retained path started at `v0.42.0` because no product reads `v0.41.0` state:
 BReg and Casework start on a fresh database, Evidence starts at its normalized
 `v0.42.0` baseline, and Messaging and Scheduling each install a fresh schema
@@ -1083,22 +1083,23 @@ naming it with `--product messaging` from such a release is refused. Messaging
 publishes Linux amd64 binaries only, so a macOS rehearsal that downloads the
 previous release omits it the same way.
 
-For Evidence, the rehearsal copies the predecessor's authored project and
-target, migrates lookup and OIDC issuer declarations, and packages with the
-current `evidencectl`. The new runtime points to a separate installed bundle,
-authority root, and audit path. It must acknowledge initial production
-activation at sequence 1 and report the same activation in authority history.
-The rehearsal then runs the runtime dependency check, waits for readiness,
-verifies a new ES256 signed assertion against the known key and fresh request
-nonce, and reads the activation pair in `evidence.activation.jsonl` and the
-disclosure operation pair in `evidence.jsonl`, including any numeric sealed
-segments. It matches the activation to authority history and the disclosure
-record's Evidence ID and signing key ID to the verified assertion. It verifies
-the same public signing key on both sides. Once current Evidence has stopped,
-it checks the predecessor's retained files and both JSON Lines streams again
-and reads authority history with v0.48.0. The report counts files per stream
-for each deployment. A later Evidence predecessor
-requires a separately defined witness for its state boundary.
+For Evidence, the rehearsal runs the current binary against the predecessor's
+installed bundle and runtime file, with its original authority root and audit
+paths. It runs the runtime dependency check, waits for readiness, and verifies
+a new ES256 signed assertion against the same key and a fresh request nonce.
+It reads the original activation at sequence 1 in authority history and matches
+it to the activation pair in `evidence.activation.jsonl`. It also matches the
+appended disclosure in `evidence.jsonl` to the verified assertion's Evidence ID
+and signing key ID. The predecessor's authority and activation audit remain
+byte-identical and the original disclosure remains in the service audit. The
+report counts files per audit stream.
+
+The historical Evidence transition from `v0.48.0` to `v0.49.0` used a separate
+production deployment. It migrated lookup and OIDC issuer declarations in a
+copy of the authored project and target, then verified the initial activation
+and a fresh signed assertion. The original authority state and the active and
+numeric sealed files of both audit streams stayed byte-identical and readable
+with `v0.48.0`.
 
 Messaging continues both audit streams and checks the number of entries before
 and after the upgrade. Each stream must start nonempty and finish with at least
