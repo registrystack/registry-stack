@@ -186,6 +186,59 @@ walk_product scheduling
                 self.assertIn(diagnostic, result.stdout + result.stderr)
                 self.assertEqual("cell ended" in result.stdout, code == 0)
 
+    def test_book_and_confirm_use_the_same_named_grant(self):
+        driver = r"""
+source "$1/lib.sh"
+scratch=$2 mode=$3
+appointment=''
+printf '%s\n' '{"offering":"application-review"}' >"$scratch/hold-request.json"
+journey_harness_failure() { printf '%s\n' "$1" >&2; exit 3; }
+journey_http() {
+    [[ "$1 $2 $3 $4 $5" == 'hook --expect-status 201 --bearer approved_booking' ]]
+    local request_file capture
+    while [[ $# -gt 2 ]]; do
+        case "$1" in
+        --data-file) request_file=$2; shift 2 ;;
+        --capture) capture=$3; shift 3 ;;
+        *) shift ;;
+        esac
+    done
+    [[ "$1" == POST ]]
+    case "$2" in
+    http://127.0.0.1:49192/v1/holds)
+        [[ "$request_file" == "$scratch/hold-request.json" ]]
+        printf '%s\n' 'hold requested'
+        if [[ "$mode" == refuse ]]; then
+            JOURNEY_HTTP_STATUS=403 JOURNEY_HTTP_PROBLEM_CODE=operation.not-authorized
+            return 1
+        fi
+        printf -v "$capture" '%s' held-id
+        ;;
+    http://127.0.0.1:49192/v1/appointments)
+        jq -e '. == {hold:"held-id",admission:null}' "$request_file" >/dev/null
+        printf '%s\n' 'appointment confirmed'
+        printf -v "$capture" '%s' confirmed-id
+        ;;
+    *) return 1 ;;
+    esac
+}
+journey_scheduling_appointment http://127.0.0.1:49192 "$scratch" "$scratch/hold-request.json" approved_booking appointment
+printf '%s\n' "$appointment"
+"""
+        for mode, code, steps in (
+            ("approve", 0, ["hold requested", "appointment confirmed", "confirmed-id"]),
+            ("refuse", 3, ["hold requested"]),
+        ):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                result = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", driver, "scheduling-booking", str(TABLES), directory, mode],
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), steps)
+                if mode == "refuse":
+                    self.assertIn("HTTP 403, operation.not-authorized", result.stderr)
+
 
 class PassRule(unittest.TestCase):
     @classmethod
@@ -940,7 +993,7 @@ class LocalHookWalk(unittest.TestCase):
         functions = []
         for name in (
             "walk_product", "recipe", "hook_received", "breg_hook_matches",
-            "managed_hook_url", "check_managed_hook", "signed_hook_received", "signed_hook_matches",
+            "managed_hook_url", "check_managed_hook",
             "documents_ready_hook", "documents_ready_matches",
         ):
             match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.M | re.S)
@@ -1159,6 +1212,7 @@ journey_finish
     def test_scheduling_reports_unexercised_and_keeps_walking(self):
         result, outcomes, trace = self.walk("scheduling", "no")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("needs a verified task grant and its assertion issuer binding", result.stdout)
         self.assertEqual([row for row in outcomes if row[0] == "hook"], [("hook", "unexercised")])
         self.assertIn("scheduling hook: unexercised", result.stderr)
         self.assertEqual(outcomes[-3:], [("keep", "pass"), ("attach", "pass"), ("stop", "pass")])
@@ -1327,6 +1381,57 @@ class HookReceiverAndAdapterSource(unittest.TestCase):
             cw_rt = json.loads(cw_rt_path.read_text(encoding="utf-8"))
             self.assertEqual(cw_rt["listener"]["bind"], "0.0.0.0:18100")
             self.assertEqual(cw_rt["listener"]["networkExposure"], "container-private")
+
+    def test_managed_scheduling_fixture_names_one_grant_and_live_status_client(self):
+        script = TABLES / "projects" / "composed_fixtures.py"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            key = root / "status-input"
+            key.write_bytes(b"fixture status key\n")
+            key.chmod(0o600)
+            issuer = "http://127.0.0.1:18080"
+            jwks = issuer + "/oauth2/jwks"
+            project = root / "managed"
+            project.mkdir()
+            example = project / "runtime.example.yaml"
+            example.write_text("kind: SchedulingRuntimeConfig\ndestinations: {}\n", encoding="utf-8")
+            command = ["python3", str(script), "scheduling-managed-plan", str(project),
+                       "--issuer", issuer, "--jwks", jwks, "--casework-port", "18100",
+                       "--agent-subject", "fixture-agent", "--status-key", str(key)]
+            rejected = command.copy()
+            rejected[rejected.index(jwks)] = "http://127.0.0.1:18009/oauth2/jwks"
+            result = subprocess.run(rejected, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("same-origin JWKS", result.stderr)
+            key.chmod(0o640)
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("owner-only fixture status key", result.stderr)
+            self.assertFalse((project / "fixture").exists())
+            self.assertFalse((project / "dev.yaml").exists())
+            key.chmod(0o600)
+            subprocess.run(command, check=True, capture_output=True)
+            plan = json.loads((project / "dev.yaml").read_text(encoding="utf-8"))
+            self.assertEqual(plan["externalJwksUri"], jwks)
+            self.assertEqual(plan["products"], [{"product": "scheduling", "project": ".",
+                                                 "audience": "urn:example:journey:scheduling"}])
+            self.assertEqual(plan["people"], {"task-agent": {
+                "subject": "fixture-agent", "client": "task-agent",
+                "grants": {"scheduling": {"profile": "reader", "scopes": ["scheduling:read"]}},
+            }})
+            self.assertEqual(plan["externalScheduling"], {"taskGrant": {
+                "sourceIssuer": "https://casework.journey.example", "assertionClient": "task-agent",
+                "statusUrl": "http://127.0.0.1:18100", "tokenEndpoint": issuer + "/oauth2/token",
+                "statusClient": "scheduling-status", "statusKeyRef": "secret:file/scheduling-status.jwk",
+                "statusResource": "urn:example:journey:casework",
+            }})
+            self.assertEqual(json.loads((project / plan["journeyFile"]).read_text())["journeys"], [])
+            copied = project / "fixture/scheduling-status.jwk"
+            self.assertEqual(copied.read_bytes(), key.read_bytes())
+            self.assertEqual(copied.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(copied.parent.stat().st_mode & 0o777, 0o700)
+            destinations = yaml.safe_load(example.read_text())["destinations"]
+            self.assertEqual(set(destinations["hooks"]), {"appointment-events"})
 
 
 class TokenAudienceAndWrongAgentChecks(unittest.TestCase):

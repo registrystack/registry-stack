@@ -637,6 +637,12 @@ walk_product() {
 		documents_ready_hook "$work" "$url" token documents_receipt
 		journey_pass hook
 		;;
+	scheduling)
+		# The named reader has catalogue access. Booking needs an exchanged task
+		# grant and a trusted assertion issuer binding on the managed runtime.
+		printf '%s\n' 'Scheduling appointment observer needs a verified task grant and its assertion issuer binding.'
+		journey_unexercised hook
+		;;
 	*) journey_unexercised hook ;;
 	esac
 
@@ -792,27 +798,6 @@ breg_hook_matches() {
 
 hook_received() {
 	curl --silent --fail --max-time 3 "$1" | breg_hook_matches "$2"
-}
-
-# The managed sink authenticates the delivery. Correlate its captured envelope
-# and signing headers to the operation, without accepting forwarded credentials.
-signed_hook_matches() {
-	local expected=$1
-	shift
-	jq -e --argjson expected "$expected" 'any(.[];
-		. as $capture | (.body | fromjson?) as $event |
-		$event.type == $expected.type and $event.data == $expected.data and
-		($expected.source == null or $event.source == $expected.source) and
-		($event.id | type == "string" and length > 0) and
-		any($capture.headers[]; .name == "webhook-id" and .value == $event.id) and
-		any($capture.headers[]; .name == "webhook-timestamp" and (.value | test("^[0-9]+$"))) and
-		any($capture.headers[]; .name == "webhook-signature" and (.value | startswith("v1,"))) and
-		all($capture.headers[]; .name != "authorization" and .name != "cookie" and
-			.name != "registry-source-authorization" and .name != "proxy-authorization"))' "$@" >/dev/null
-}
-
-signed_hook_received() {
-	curl --silent --fail --max-time 3 "$1" | signed_hook_matches "$2"
 }
 
 managed_hook_url() {
