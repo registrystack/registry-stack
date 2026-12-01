@@ -7,8 +7,10 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { previewClientArchive, stagePreviewClient } from './prepare-service-preview-locks.mjs'
+
 const execute = promisify(execFile)
-const examples = fileURLToPath(new URL('../examples/service-previews/', import.meta.url))
+const sourceExamples = fileURLToPath(new URL('../examples/service-previews/', import.meta.url))
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu
 
 async function command(program, args, env = process.env) {
@@ -209,6 +211,16 @@ async function main() {
   assert.ok(inputs.length === 3 && inputs.every(isAbsolute),
     'Usage: node test-service-previews.mjs /absolute/rstack /absolute/playwright/index.mjs /absolute/client.tgz')
   const [rstack, browserModule, clientTarball] = inputs
+  const examples = process.env.RSTACK_PREVIEW_EXAMPLES_DIR ?? sourceExamples
+  const roots = [process.env.RSTACK_PREVIEW_INSTALL_ROOT, process.env.RSTACK_PREVIEW_BIN_DIR]
+  const managed = roots.some(value => value !== undefined)
+  assert.ok(!managed || roots.every(value => value && isAbsolute(value)),
+    'Set RSTACK_PREVIEW_INSTALL_ROOT and RSTACK_PREVIEW_BIN_DIR together to absolute paths.')
+  assert.ok(isAbsolute(examples), 'RSTACK_PREVIEW_EXAMPLES_DIR must be absolute.')
+  assert.ok(!managed || process.env.RSTACK_PREVIEW_EXAMPLES_DIR,
+    'Managed candidate smoke requires RSTACK_PREVIEW_EXAMPLES_DIR with delivered locks.')
+  const globalFlags = managed ? ['--install-root', roots[0], '--bin-dir', roots[1]] : []
+  const archive = await previewClientArchive(clientTarball)
   assert.ok((await stat(clientTarball)).isFile(), 'Supply a matching @registrystack/client tarball.')
   const { chromium } = await import(pathToFileURL(browserModule).href)
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM })
@@ -218,7 +230,11 @@ async function main() {
   const env = { ...process.env, RSTACK_DEV_STATE_DIR: state }
   delete env.RSTACK_DEV_DATABASE_URL
   delete env.RSTACK_DEV_DATABASE_CA
-  const dev = async (...args) => JSON.parse(await command(rstack, ['dev', ...args, '--format', 'json'], env))
+  if (managed) {
+    delete env.RSTACK_BREG_BIN
+    delete env.RSTACK_BREGCTL_BIN
+  }
+  const dev = async (...args) => JSON.parse(await command(rstack, [...globalFlags, 'dev', ...args, '--format', 'json'], env))
   async function runProject(project, functionName, journey) {
     const before = await treeDigest(project)
     // Keep recovery state if startup times out and the driver never sees a run ID.
@@ -269,9 +285,10 @@ async function main() {
     await cp(join(examples, 'medical-renewal'), medicalProject, { recursive: true })
     await cp(join(examples, 'business-registration'), businessProject, { recursive: true })
     for (const project of [medicalProject, businessProject]) {
-      const npmOptions = ['--prefix', project, '--ignore-scripts', '--no-audit', '--no-fund']
-      await command('npm', ['install', ...npmOptions, '--package-lock-only', '--save-exact', clientTarball])
-      await command('npm', ['ci', ...npmOptions])
+      await stagePreviewClient(project, archive, { pin: !process.env.RSTACK_PREVIEW_EXAMPLES_DIR })
+      const before = await treeDigest(project)
+      await command('npm', ['ci', '--prefix', project, '--ignore-scripts', '--no-audit', '--no-fund'])
+      assert.equal(await treeDigest(project), before, 'npm ci modified the delivered example.')
     }
     const medical = await runProject(medicalProject, 'renew', renewal)
     const registered = await runProject(businessProject, 'register-business', business)
