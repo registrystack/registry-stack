@@ -35,7 +35,7 @@ Product names are always in English, including on future translated pages.
   <dt id="action">Action</dt>
   <dd>A BReg typed operation with one bounded <a href="#action-plan">Action Plan</a> and a fixed execution mode. An `immediate` Action commits its effects atomically and returns an <a href="#action-receipt">ActionReceipt</a>; a `proposal` Action starts a durable <a href="#proposal">Proposal</a>.</dd>
 
-  <dt id="action-plan"><a id="planner"></a>Action Plan</dt>
+  <dt id="action-plan"><a id="planner"></a><a id="function"></a>Action Plan</dt>
   <dd>The effects an <a href="#action">Action</a> makes, authored under `plan`. A `type: fixed` plan lists the effects in order. A `type: scripted` plan selects an `actionPlan` declared under `actionPlans`. It computes effects within the Action's declared `writes`. BReg authorizes and commits those effects.</dd>
 
   <dt id="action-receipt">ActionReceipt</dt>
@@ -115,9 +115,6 @@ Product names are always in English, including on future translated pages.
 
   <dt id="evidence-project">Evidence project</dt>
   <dd>An `evidence.yaml` file and the scripts it names, kept in version control, declaring <a href="#assertion-definition">assertion definitions</a>, sources, <a href="#lookup">lookups</a>, and <a href="#derivation">Derivations</a>. `evidencectl` checks, tests, and packages it with a target into a <a href="#deployment-candidate">deployment candidate</a>.</dd>
-
-  <dt id="function">Function (former product term)</dt>
-  <dd>Earlier guides used Function for a BReg <a href="#action-plan">Action Plan</a>, an Evidence <a href="#derivation">Derivation</a>, or a Coordinator <a href="#transform">Transform</a>. For application code, see <a href="#service-function">Service function</a>.</dd>
 
   <dt id="grant-ceiling">grant ceiling</dt>
   <dd>The widest authority a Registry Evidence <a href="#assertion-definition">assertion definition</a> lets any grant give for it: the authorities, actor kinds, value origins, and audiences a grant may name. A <a href="#target">target</a> authority's grant may only narrow it; Registry Evidence refuses to activate one that widens it.</dd>
