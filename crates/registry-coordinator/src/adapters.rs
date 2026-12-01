@@ -474,9 +474,10 @@ fn distinct_function_keys(
     secrets: &registry_platform_config::SecretResolver,
 ) -> Result<()> {
     use sha2::Digest as _;
+    // Key files may hold binary material with NUL bytes, so compare bytes.
     let identity = |reference: &registry_platform_config::SecretReference| -> Result<String> {
         let secret = secrets
-            .resolve_reference(reference)
+            .resolve_binary_reference(reference)
             .map_err(|_| config_error())?;
         let bytes = secret.expose_secret();
         let jwk = std::str::from_utf8(bytes)
