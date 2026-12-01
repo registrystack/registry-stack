@@ -23,13 +23,24 @@
 #     [--out DIR] [--expected FILE [--strict]] [--keep]
 #   Use --product breg --attachments compose for the sibling receiver and
 #   unpublished private PostgreSQL attachment proof.
+#   Use --product casework --planted-error casework-missing-scope for the
+#   disposable scope diagnostic probe after T1.
 
 set -euo pipefail
 
 # shellcheck disable=SC1091 # lib.sh is checked on its own
 source "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 
-journey_init rstack-dev --value-option attachments -- "$@"
+journey_init rstack-dev --value-option attachments --value-option planted-error -- "$@"
+journey_option_value planted-error RSTACK_PLANTED_ERROR
+case "$RSTACK_PLANTED_ERROR" in
+'') ;;
+casework-missing-scope)
+	[[ "${JOURNEY_PRODUCTS[*]}" == casework && "$JOURNEY_KEEP" == 0 ]] ||
+		journey_usage_error "--planted-error casework-missing-scope requires --product casework and no --keep"
+	;;
+*) journey_usage_error "--planted-error $RSTACK_PLANTED_ERROR: choose casework-missing-scope" ;;
+esac
 journey_option_value attachments RSTACK_ATTACHMENTS
 RSTACK_ATTACHMENTS=${RSTACK_ATTACHMENTS:-loopback}
 case "$RSTACK_ATTACHMENTS" in
@@ -498,6 +509,43 @@ issue_token() {
 	journey_secret_register "token-$variable" "$variable"
 }
 
+# Scope fixtures share an inert scope so both signed tokens remain access
+# tokens. Their only authorization difference is the required staff scope.
+prepare_casework_scope_probe() {
+	perl -0pi -e '
+		my $entry = qr/^  staff:\n((?:^ {4}[^\n]*\n)+)/m;
+		!/^  staff-missing-scope:/m && /$entry/ or die "expected a generated staff plan entry\n";
+		my $staff = $1;
+		my $control = $staff;
+		my $required = "        - casework:staff\n";
+		my $shared = "        - casework:diagnostic-control\n";
+		$control =~ s/^\Q$required\E/$shared/m or die "generated staff scope is missing\n";
+		$staff =~ s/^\Q$required\E/$required$shared/m or die "generated staff scope is missing\n";
+		s/$entry/  staff:\n$staff  staff-missing-scope:\n$control/;
+	' "$1"
+}
+
+record_casework_scope_probe() {
+	# shellcheck disable=SC2034 # issue_token and --bearer use control by name.
+	local run=$1 url=$2 path=$3 work=$4 control='' trace
+	issue_token call "$run" staff-missing-scope control ||
+		journey_harness_failure "cannot issue the Casework missing-scope control"
+	journey_http call --expect-status 403 --bearer control GET "$url$path" ||
+		journey_harness_failure "Casework did not refuse the missing-scope control with HTTP 403"
+	journey_count errors-that-say-what-to-change 0
+	trace=$(jq -er 'select(.code == "profile.not-authorized" and .failedCheck == "scope")
+		| .traceId | strings | select(test("^[0-9a-f]{32}$"))' "$JOURNEY_STEP_STDOUT") || return 0
+	# shellcheck disable=SC2016 # jq binds $trace.
+	if journey_poll 5 -- jq -Rse --arg trace "$trace" '
+		first(split("\n")[] | fromjson? | .fields |
+			select(.trace_id == $trace and .failed_check == "scope"
+				and .scope_claim == "scope" and .required_scope == "casework:staff") |
+			{trace_id, failed_check, scope_claim, required_scope})' \
+		"$STATE_DIR/$run/logs/casework-runtime.log" >"$work/casework-scope-diagnostic.json"; then
+		journey_count errors-that-say-what-to-change
+	fi
+}
+
 # unexpected_answer STEP: the call answered with a status this journey has no
 # code for. It is a harness failure so that a new kind of refusal is looked at
 # and named, never recorded under a code the product did not print.
@@ -564,6 +612,10 @@ walk_product() {
 		# Released starters can still name the old loopback issuer.
 		if grep -Fxq '    issuer: http://127.0.0.1:8093' "$project/casework.yaml"; then
 			perl -pi -e 's@^    issuer: http://127[.]0[.]0[.]1:8093$@    issuer: https://identity.casework.example.test@' "$project/casework.yaml"
+		fi
+		if [[ "${RSTACK_PLANTED_ERROR:-}" == casework-missing-scope ]]; then
+			prepare_casework_scope_probe "$project/dev.yaml" ||
+				journey_harness_failure "cannot prepare the Casework missing-scope control"
 		fi
 		;;
 	adapter) start_adapter_source "$project" "$work" ;;
@@ -642,11 +694,14 @@ walk_product() {
 		jq -e --arg id "$message_id" '.links.self == ("/v1/messages/" + $id)' "$JOURNEY_STEP_STDOUT" >/dev/null ||
 			journey_harness_failure "the starter message receipt did not identify its retained message"
 	fi
-	journey_pass call
 	if [[ "$product" == messaging || ("$CALL_METHOD" == GET && -n "$PERSON") ]]; then
 		journey_reached t1
 		first_read=1
 	fi
+	if [[ "$product" == casework && "${RSTACK_PLANTED_ERROR:-}" == casework-missing-scope ]]; then
+		record_casework_scope_probe "$run" "$url" "$CALL_PATH" "$work"
+	fi
+	journey_pass call
 
 	# The BReg and Documents writes also test retention after restart.
 	case "$product" in

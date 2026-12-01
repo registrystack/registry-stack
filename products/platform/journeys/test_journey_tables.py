@@ -1115,6 +1115,65 @@ class ProviderSelectionAndPromoteGuard(unittest.TestCase):
 
 
 class CaseworkProducerFixture(unittest.TestCase):
+    def test_planted_scope_counts_only_the_correlated_actionable_diagnostic(self):
+        source = (TABLES / "rstack-dev.sh").read_text(encoding="utf-8")
+        probe = re.search(r"^record_casework_scope_probe\(\) \{\n.*?^\}\n", source, re.M | re.S)
+        self.assertIsNotNone(probe)
+        driver = r"""
+STATE_DIR=$1
+JOURNEY_STEP_STDOUT=$1/response.json
+issue_token() { :; }
+journey_http() { [[ "$*" == "call --expect-status 403 --bearer control GET http://localhost/read" ]]; }
+journey_harness_failure() { printf '%s\n' "$1" >&2; exit 3; }
+journey_poll() { shift 2; "$@"; }
+journey_count() { printf '%s\n' "${2:-1}"; }
+record_casework_scope_probe sample http://localhost /read "$1"
+"""
+        trace = "01a2333e0412314aaf6d6dbbe6fd98c0"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "response.json").write_text(json.dumps({
+                "code": "profile.not-authorized", "failedCheck": "scope", "traceId": trace,
+            }), encoding="utf-8")
+            logs = root / "sample/logs"
+            logs.mkdir(parents=True)
+            for label, overrides, count in (("matching", {}, "0\n1"), ("other trace", {"trace_id": "other"}, "0"),
+                                            ("missing remedy", {"required_scope": ""}, "0")):
+                with self.subTest(label=label):
+                    (logs / "casework-runtime.log").write_text(json.dumps({"fields": {
+                        "trace_id": trace, "failed_check": "scope", "scope_claim": "scope",
+                        "required_scope": "casework:staff", **overrides,
+                    }}), encoding="utf-8")
+                    result = subprocess.check_output(
+                        ["bash", "-eu", "-c", probe.group(0) + driver, "casework-scope-count", directory],
+                        text=True, timeout=5,
+                    )
+                    self.assertEqual(result.strip(), count)
+
+    def test_planted_scope_fixture_preserves_staff_authority_and_only_omits_required_scope(self):
+        source = (TABLES / "rstack-dev.sh").read_text(encoding="utf-8")
+        prepare = re.search(r"^prepare_casework_scope_probe\(\) \{\n.*?^\}\n", source, re.M | re.S)
+        self.assertIsNotNone(prepare)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "dev.yaml"
+            original = {"client": "staff", "subject": "staff", "grants": {"casework": {
+                "claims": {"registry_actor_kind": "human"}, "profile": "staff", "scopes": ["casework:staff"],
+            }}}
+            path.write_text(yaml.safe_dump({"people": {"staff": original, "supervisor": {"client": "supervisor"}},
+                                           "products": [{"product": "casework"}]}), encoding="utf-8")
+            subprocess.run(
+                ["bash", "-eu", "-c", prepare.group(0) + '\nprepare_casework_scope_probe "$1"',
+                 "casework-scope-probe", str(path)], check=True, timeout=5,
+            )
+            people = yaml.safe_load(path.read_text(encoding="utf-8"))["people"]
+            staff, control = people["staff"], people["staff-missing-scope"]
+            scopes = staff["grants"]["casework"].pop("scopes")
+            control_scopes = control["grants"]["casework"].pop("scopes")
+            self.assertEqual(staff, control)
+            self.assertEqual(set(scopes) - set(control_scopes), {"casework:staff"})
+            self.assertTrue(control_scopes and set(control_scopes) < set(scopes))
+            self.assertEqual(people["supervisor"], {"client": "supervisor"})
+
     def test_managed_starter_only_rewrites_the_released_issuer(self):
         source = (TABLES / "rstack-dev.sh").read_text(encoding="utf-8")
         start = source[source.index("# start: one command"):source.index("start_run start")]
