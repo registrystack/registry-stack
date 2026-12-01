@@ -1232,7 +1232,9 @@ fn casework_reference_project(
         root.join("registry.yaml"),
         include_str!(
             "../../../products/platform/conformance/projects/breg-project-dev/registry/registry.yaml"
-        ),
+        )
+        // The context-provider binding requests the operator's product scope.
+        .replace("requiredScopes: unrestricted", "requiredScopes: [registry:read]"),
     )
     .unwrap();
     service(
