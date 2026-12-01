@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use registry_platform_yaml::{Diagnostic, Expect, Reader, Report, Severity, Source};
 
 use crate::check::{read_and_check, FileCheck};
-use crate::identity_deployment::{self as deployment_file, IdentityDeployment};
+use crate::identity_deployment as deployment_file;
 use crate::identity_facts as facts_file;
 use crate::identity_generate::{self as generate, key_file_refusal, read_bounded};
 use crate::ToolingError;
@@ -50,7 +50,78 @@ fn check_bytes(file: &str, bytes: &[u8], path: &Path, facts: &[PathBuf]) -> Repo
     let mut report = document.warnings();
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let public_jwks = generate::read_public_jwks(base, &deployment);
+    let service_path = base.join("service.yaml");
+    let service_label = service_path.display().to_string();
+    let service_bytes = match read_bounded(&service_path) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            report.push(unreadable(&service_label));
+            return report;
+        }
+    };
+    let service = generate::Source {
+        label: &service_label,
+        bytes: &service_bytes,
+    };
     if facts.is_empty() {
+        let roles = match registry_platform_config::service_roles::decode_service_roles(
+            service.label,
+            service.bytes,
+        ) {
+            Ok(roles) => roles,
+            Err(refused) => {
+                report.extend(refused);
+                return report;
+            }
+        };
+        for (group, principals) in [
+            (
+                "clients",
+                deployment
+                    .clients
+                    .iter()
+                    .map(|principal| &principal.roles)
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                "browserApps",
+                deployment
+                    .browser_apps
+                    .iter()
+                    .map(|principal| &principal.roles)
+                    .collect(),
+            ),
+            (
+                "sessionApps",
+                deployment
+                    .session_apps
+                    .iter()
+                    .map(|principal| &principal.roles)
+                    .collect(),
+            ),
+            (
+                "users",
+                deployment
+                    .users
+                    .iter()
+                    .map(|principal| &principal.roles)
+                    .collect(),
+            ),
+        ] {
+            for (index, ids) in principals.into_iter().enumerate() {
+                if let Err(error) =
+                    registry_platform_config::service_roles::assign_roles(&roles, ids)
+                {
+                    report.push(document.diagnostic_at_value(
+                        Severity::Error,
+                        "identity.deployment.invalid-role-assignment",
+                        &format!("/{group}/{index}/roles"),
+                        &error.to_string(),
+                        "Assign compatible roles declared in service.yaml.",
+                    ));
+                }
+            }
+        }
         for (index, client) in deployment.clients.iter().enumerate() {
             let key_bytes = public_jwks.get(&client.public_jwks_file);
             if let Some((code, message, action)) = key_file_refusal(key_bytes.map(Vec::as_slice)) {
@@ -65,15 +136,15 @@ fn check_bytes(file: &str, bytes: &[u8], path: &Path, facts: &[PathBuf]) -> Repo
         }
         return report;
     }
-    check_against_facts(file, bytes, facts, &deployment, &public_jwks, report)
+    check_against_facts(file, bytes, service, facts, &public_jwks, report)
 }
 
 /// Run the generation in memory over the deployment and the facts files.
 fn check_against_facts(
     file: &str,
     bytes: &[u8],
+    service: generate::Source<'_>,
     facts: &[PathBuf],
-    _deployment: &IdentityDeployment,
     public_jwks: &std::collections::BTreeMap<String, Vec<u8>>,
     mut report: Report,
 ) -> Report {
@@ -99,6 +170,7 @@ fn check_against_facts(
         .collect();
     let inputs = generate::Inputs {
         deployment: generate::Source { label: file, bytes },
+        service,
         facts: &sources,
         public_jwks,
     };
@@ -218,6 +290,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let text = std::fs::read_to_string(example("identity-deployment.yaml")).unwrap();
         std::fs::write(dir.path().join("deployment.yaml"), edit(text)).unwrap();
+        std::fs::copy(example("service.yaml"), dir.path().join("service.yaml")).unwrap();
         std::fs::create_dir(dir.path().join("keys")).unwrap();
         std::fs::copy(
             example("keys/case-portal.jwks.json"),

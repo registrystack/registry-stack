@@ -4,6 +4,7 @@ journeys:
   - id: register-facility
     steps:
       - id: create-operator
+        actor: operator-editor
         recordType: operator
         accessProfile: operator-editor
         claims:
@@ -17,6 +18,7 @@ journeys:
         expect: {outcome: success, status: 201}
         capture: operator
       - id: register
+        actor: registrar
         action: register-facility
         accessProfile: facility-registrar
         claims:
@@ -38,6 +40,7 @@ journeys:
         expect: {outcome: success, status: 200}
         captureResults: {facility: facility, assignment: assignment}
       - id: read-facility
+        actor: reader
         recordType: facility
         accessProfile: facility-reader
         claims:
@@ -48,6 +51,7 @@ journeys:
         request: {type: get, recordCapture: facility}
         expect: {outcome: success, status: 200, fields: {facilityCode: FAC-001, status: active}}
       - id: read-assignment
+        actor: reader
         recordType: facility-assignment
         accessProfile: facility-reader
         claims:
@@ -58,6 +62,7 @@ journeys:
         request: {type: get, recordCapture: assignment}
         expect: {outcome: success, status: 200, fields: {jurisdiction: zone-a}}
       - id: conceal-foreign-facility
+        actor: foreign-reader
         recordType: facility
         accessProfile: facility-reader
         claims:
@@ -68,6 +73,7 @@ journeys:
         request: {type: get, recordCapture: facility}
         expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
       - id: start-deactivation
+        actor: author
         action: deactivate-facility
         accessProfile: facility-correction-author
         claims:
@@ -79,6 +85,7 @@ journeys:
         expect: {outcome: success, status: 201, fields: {state: draft}}
         capture: deactivation-draft
       - id: conceal-other-author-proposal
+        actor: other-author
         action: deactivate-facility
         accessProfile: facility-correction-author
         claims:
@@ -89,6 +96,7 @@ journeys:
         request: {type: proposal, transition: get, proposalCapture: deactivation-draft}
         expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
       - id: edit-deactivation
+        actor: author
         action: deactivate-facility
         accessProfile: facility-correction-author
         claims:
@@ -100,6 +108,7 @@ journeys:
         expect: {outcome: success, status: 200, fields: {state: draft}}
         capture: deactivation-edited
       - id: stale-deactivation-submit
+        actor: author
         action: deactivate-facility
         accessProfile: facility-correction-author
         claims:
@@ -110,6 +119,7 @@ journeys:
         request: {type: proposal, transition: submit, proposalCapture: deactivation-edited, etagCapture: deactivation-draft}
         expect: {outcome: refusal, status: 412, problemCode: precondition.failed}
       - id: submit-deactivation
+        actor: author
         action: deactivate-facility
         accessProfile: facility-correction-author
         claims:
@@ -121,6 +131,7 @@ journeys:
         expect: {outcome: success, status: 200, fields: {state: submitted}}
         capture: deactivation-submitted
       - id: recover-deactivation-submit
+        actor: author
         action: deactivate-facility
         accessProfile: facility-correction-author
         claims:
@@ -131,6 +142,7 @@ journeys:
         request: {type: proposal, transition: submit, proposalCapture: deactivation-edited, idempotencyKey: submit-deactivation}
         expect: {outcome: success, status: 200, fields: {state: submitted}}
       - id: inspect-deactivation-for-apply
+        actor: applier
         action: deactivate-facility
         accessProfile: facility-correction-applier
         claims:
@@ -142,6 +154,7 @@ journeys:
         expect: {outcome: success, status: 200, fields: {state: submitted}}
         capture: deactivation-for-apply
       - id: apply-deactivation
+        actor: applier
         action: deactivate-facility
         accessProfile: facility-correction-applier
         claims:
@@ -153,6 +166,7 @@ journeys:
         expect: {outcome: success, status: 200, fields: {state: applied}}
         capture: deactivation-applied
       - id: recover-deactivation-apply
+        actor: applier
         action: deactivate-facility
         accessProfile: facility-correction-applier
         claims:
@@ -163,6 +177,7 @@ journeys:
         request: {type: proposal, transition: apply, proposalCapture: deactivation-for-apply, submissionCapture: deactivation-submitted, idempotencyKey: apply-deactivation}
         expect: {outcome: success, status: 200, fields: {state: applied}}
       - id: read-inactive-facility
+        actor: reader
         recordType: facility
         accessProfile: facility-reader
         claims:
@@ -173,6 +188,7 @@ journeys:
         request: {type: get, recordCapture: facility}
         expect: {outcome: success, status: 200, fields: {status: inactive}}
       - id: start-cancelled-deactivation
+        actor: author
         action: deactivate-facility
         accessProfile: facility-correction-author
         claims:
@@ -184,6 +200,7 @@ journeys:
         expect: {outcome: success, status: 201}
         capture: cancelled-draft
       - id: cancel-deactivation
+        actor: author
         action: deactivate-facility
         accessProfile: facility-correction-author
         claims:

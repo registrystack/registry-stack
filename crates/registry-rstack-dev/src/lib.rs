@@ -12,9 +12,10 @@
 
 mod bindings;
 mod breg_run;
-pub use breg_run::BregRun;
+pub use breg_run::{breg_test_actor_token, BregRun};
 mod browser;
 mod database;
+mod dev_facts;
 mod docker;
 mod explain;
 mod external_breg;
@@ -25,6 +26,7 @@ pub(crate) mod plan;
 mod preview;
 mod products;
 mod recovery;
+mod roles;
 #[cfg(feature = "schema")]
 pub mod schema;
 mod sinks;
@@ -171,6 +173,8 @@ enum Entry {
 
 #[derive(Deserialize, Serialize)]
 struct RunInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    authored_digests: Option<plan::AuthoredDigests>,
     run_id: String,
     project: PathBuf,
     #[serde(default)]
@@ -1121,6 +1125,7 @@ fn start(
     let root = base.join(&run_id);
     private_directory(&root)?;
     let input = RunInput {
+        authored_digests: Some(loaded.authored_digests),
         run_id,
         project,
         application_root,
@@ -1156,6 +1161,16 @@ fn prepare_issuer_input(
         )
     })?;
     let loaded = plan::load(&project)?;
+    capture_issuer_input(project, ttl_seconds, signals, resolve_tool, loaded)
+}
+
+fn capture_issuer_input(
+    project: PathBuf,
+    ttl_seconds: u64,
+    signals: &AtomicBool,
+    resolve_tool: impl Fn(Product) -> Result<PathBuf>,
+    loaded: plan::LoadedPlan,
+) -> Result<RunInput> {
     let plan = loaded.plan;
     ensure!(
         plan.jwks_uri().is_none(),
@@ -1165,6 +1180,7 @@ fn prepare_issuer_input(
     let inspection = products::inspect_with(&project, &plan, signals, resolve_tool)?;
     let run_id = Uuid::new_v4().simple().to_string();
     Ok(RunInput {
+        authored_digests: Some(loaded.authored_digests),
         run_id,
         project,
         application_root: None,
@@ -2818,6 +2834,10 @@ pub fn is_development_companion(document: &registry_platform_yaml::Node) -> bool
         (text("apiVersion"), text("kind")),
         (Some(plan::API_VERSION), Some(plan::KIND))
             | (Some(plan::JOURNEYS_API_VERSION), Some(plan::JOURNEYS_KIND))
+            | (
+                Some(registry_platform_config::service_roles::API_VERSION),
+                Some(registry_platform_config::service_roles::KIND),
+            )
     )
 }
 
@@ -3044,11 +3064,7 @@ mod tests {
     #[test]
     fn paired_product_only_reservation_report_and_release_need_no_application() {
         fn source_plan() -> plan::Plan {
-            let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../products/breg/acceptance/reviewed-evidence-journey")
-                .canonicalize()
-                .unwrap();
-            let mut value = serde_json::to_value(plan::load(&root).unwrap().plan).unwrap();
+            let mut value = serde_json::to_value(plan::paired_test_plan()).unwrap();
             value["issuer"] = json!("run");
             value["bindings"]["bregReviewAuthority"]["runIssuerBinding"] = json!({"producer":{"expectedIssuer":"https://issuer.example.test","expectedProfile":"requester","expectedSubject":"producer"}});
             serde_json::from_value(value).unwrap()
@@ -4244,13 +4260,27 @@ EOF
         fs::set_permissions(&fake_caseworkctl, fs::Permissions::from_mode(0o755)).unwrap();
 
         let terminate = AtomicBool::new(false);
-        let input =
-            prepare_issuer_input(&project, Some("5m"), &terminate, |product| match product {
+        let loaded = plan::LoadedPlan {
+            plan: plan::legacy_test_plan(&fs::read(project.join("dev.yaml")).unwrap()),
+            scenarios: Vec::new(),
+            scenario_digest: String::new(),
+            authored_digests: plan::AuthoredDigests {
+                dev: String::new(),
+                service: None,
+            },
+        };
+        let input = capture_issuer_input(
+            project,
+            300,
+            &terminate,
+            |product| match product {
                 Product::Breg => Ok(fake_bregctl.clone()),
                 Product::Casework => Ok(fake_caseworkctl.clone()),
                 other => anyhow::bail!("unexpected tool request for {}", other.name()),
-            })
-            .unwrap();
+            },
+            loaded,
+        )
+        .unwrap();
         let issuer_dir = scratch.path().join("issuer");
         private_directory(&issuer_dir).unwrap();
         let issuer = Issuer::create(&issuer_dir).unwrap();
@@ -4322,6 +4352,7 @@ EOF
         }))
         .unwrap();
         let input = RunInput {
+            authored_digests: None,
             run_id: RUN_ID.to_owned(),
             project: root.clone(),
             application_root: None,

@@ -196,7 +196,7 @@ fn project_dev_with_studio_identifiers() -> Value {
         .remove("applicant")
         .expect("the licensing example has an applicant");
     plan["people"]["date_of_birth"] = applicant;
-    plan["people"]["date_of_birth"]["grants"]["breg"]["profile"] = json!("date_of_birth");
+    plan["people"]["date_of_birth"]["roles"] = json!(["date_of_birth"]);
     plan["schemaTestPeople"] = json!({
         "review_flow": {"read.v1": "date_of_birth"}
     });
@@ -401,4 +401,14 @@ fn the_preview_examples_satisfy_the_composed_dev_and_service_schemas() {
             "a preview needs a composed service"
         );
     }
+}
+
+#[test]
+fn the_service_schema_accepts_role_only_identity_services() {
+    let documents = documents().unwrap();
+    let service = compile(&documents["service.v1alpha1.schema.json"]);
+    let mut identity = example("products/platform/examples/identity/service.yaml");
+    assert!(service.is_valid(&identity), "{identity}");
+    identity.as_object_mut().unwrap().remove("roles");
+    assert!(!service.is_valid(&identity), "{identity}");
 }

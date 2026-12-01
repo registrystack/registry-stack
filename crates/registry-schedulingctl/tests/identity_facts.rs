@@ -30,6 +30,7 @@ const TEST_PUBLIC_JWKS: &[u8] = br#"{
 fn generate_deployment_with_facts(
     facts_sources: &[(&str, &[u8])],
     deployment_yaml: &str,
+    service_yaml: &[u8],
     client_ids: &[&str],
 ) -> Generated {
     let public_jwks: BTreeMap<String, Vec<u8>> = client_ids
@@ -50,6 +51,10 @@ fn generate_deployment_with_facts(
             label: "deployment.yaml",
             bytes: deployment_yaml.as_bytes(),
         },
+        service: Source {
+            label: "service.yaml",
+            bytes: service_yaml,
+        },
         facts: &facts,
         public_jwks: &public_jwks,
     })
@@ -59,11 +64,13 @@ fn generate_deployment_with_facts(
 fn generate_deployment(
     facts_bytes: &[u8],
     deployment_yaml: &str,
+    service_yaml: &[u8],
     client_ids: &[&str],
 ) -> Generated {
     generate_deployment_with_facts(
         &[("scheduling-facts.yaml", facts_bytes)],
         deployment_yaml,
+        service_yaml,
         client_ids,
     )
 }
@@ -325,18 +332,27 @@ organizationUnit:
 clients:
   - id: partner-agent
     publicJwksFile: keys/partner-agent.jwks.json
-    grants:
-      - product: scheduling
-        accessProfiles: [reads]
+    roles: [agent-reader]
   - id: partner-worker
     publicJwksFile: keys/partner-worker.jwks.json
-    grants:
-      - product: scheduling
-        accessProfiles: [reads]
+    roles: [service-reader]
 ";
     let generated = generate_deployment(
         &partner_bytes,
         deployment,
+        b"\
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  agent-reader:
+    actorKind: agent
+    accessProfiles:
+      scheduling: [reads]
+  service-reader:
+    actorKind: service
+    accessProfiles:
+      scheduling: [reads]
+",
         &["partner-agent", "partner-worker"],
     );
     let agent_files: Vec<&str> = generated
@@ -442,9 +458,7 @@ organizationUnit:
 clients:
   - id: sync-worker
     publicJwksFile: keys/sync-worker.jwks.json
-    grants:
-      - product: scheduling
-        accessProfiles: [reads]
+    roles: [service-reader]
 browserApps:
   - id: portal-app
     clientSecretRef: secret:env/PORTAL_APP_CLIENT_SECRET
@@ -452,17 +466,13 @@ browserApps:
     redirectUris: [https://portal.example.test/auth/callback]
     product: scheduling
     tokenAttributes: [registry_actor_kind]
-    grants:
-      - product: scheduling
-        accessProfiles: [reads]
+    roles: [human-reader]
 users:
   - id: desk-user
     username: desk-user
     email: desk.user@agency.example.test
     passwordRef: secret:env/DESK_USER_PASSWORD
-    grants:
-      - product: scheduling
-        accessProfiles: [reads]
+    roles: [human-reader]
 ";
     let generated = generate_deployment_with_facts(
         &[
@@ -470,6 +480,19 @@ users:
             ("companion-facts.yaml", companion_facts),
         ],
         deployment,
+        b"\
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  service-reader:
+    actorKind: service
+    accessProfiles:
+      scheduling: [reads]
+  human-reader:
+    actorKind: human
+    accessProfiles:
+      scheduling: [reads]
+",
         &["sync-worker"],
     );
     assert_eq!(generated.summary.users, 1);
@@ -556,11 +579,22 @@ organizationUnit:
 clients:
   - id: agent-a
     publicJwksFile: keys/agent-a.jwks.json
-    grants:
-      - product: scheduling
-        accessProfiles: [reads]
+    roles: [agent-reader]
 ";
-    let generated = generate_deployment(&bytes, deployment, &["agent-a"]);
+    let generated = generate_deployment(
+        &bytes,
+        deployment,
+        b"\
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  agent-reader:
+    actorKind: agent
+    accessProfiles:
+      scheduling: [reads]
+",
+        &["agent-a"],
+    );
     let agent_file = generated
         .files
         .iter()

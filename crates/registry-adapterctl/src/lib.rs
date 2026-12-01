@@ -274,6 +274,10 @@ fn init(directory: &std::path::Path) -> Result<(), String> {
                 ),
             ),
             (
+                "service.yaml",
+                include_bytes!("../../../products/adapter/examples/dev-starter/service.yaml"),
+            ),
+            (
                 "dev.yaml",
                 include_bytes!("../../../products/adapter/examples/dev-starter/dev.yaml"),
             ),

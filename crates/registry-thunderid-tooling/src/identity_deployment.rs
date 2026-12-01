@@ -2,7 +2,7 @@
 //! hosted issuer's configuration that no product knows.
 //!
 //! The operator writes the organization unit, each client's public key file
-//! and grants, the browser and session applications, the users, and the environment
+//! and role references, the browser and session applications, the users, and the environment
 //! variable that holds each secret. Everything a product knows (issuer,
 //! audience, admitted clients, claims, access profiles, assertion
 //! authorities) comes from the products' identity facts instead, and the
@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use registry_platform_yaml::{
     ApiVersion, Decoded, Diagnostic, Document, EnvelopeRule, Expect, FormatSpec, LocalId, Reader,
-    SecretProvider, SecretReference, Severity,
+    RemovedKey, SecretProvider, SecretReference, Severity,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,8 +31,11 @@ pub const KIND: &str = "PlatformIdentityDeployment";
 
 /// The most clients, browser applications or users one file states.
 pub const MAXIMUM_PRINCIPALS: usize = 256;
-/// The most grants one principal holds.
-pub const MAXIMUM_GRANTS: usize = 16;
+/// The most roles one principal holds.
+pub const MAXIMUM_ROLES: usize = 16;
+
+const ROLE_REPLACEMENT: &str =
+    "Assign role IDs with `roles` and define those roles in `service.yaml`.";
 
 pub const FORMAT: FormatSpec<'static> = FormatSpec {
     kind: KIND,
@@ -40,7 +43,24 @@ pub const FORMAT: FormatSpec<'static> = FormatSpec {
         api_versions: &[ApiVersion::current(API_VERSION)],
         retired_api_versions: &[],
     },
-    removed_keys: &[],
+    removed_keys: &[
+        RemovedKey {
+            pointer: "/clients/*/grants",
+            replacement: ROLE_REPLACEMENT,
+        },
+        RemovedKey {
+            pointer: "/browserApps/*/grants",
+            replacement: ROLE_REPLACEMENT,
+        },
+        RemovedKey {
+            pointer: "/sessionApps/*/grants",
+            replacement: ROLE_REPLACEMENT,
+        },
+        RemovedKey {
+            pointer: "/users/*/grants",
+            replacement: ROLE_REPLACEMENT,
+        },
+    ],
 };
 
 /// The organization unit every generated resource belongs to. The handle
@@ -78,18 +98,6 @@ impl ChildUnit {
     pub fn name_or_handle(&self) -> &str {
         self.name.as_deref().unwrap_or(&self.handle)
     }
-}
-
-/// Access profiles of one product, granted to one principal.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Grant {
-    /// The `product` of a facts document.
-    pub product: String,
-    /// Ids of that product's access profiles.
-    #[serde(deserialize_with = "set")]
-    pub access_profiles: Vec<String>,
 }
 
 /// A static claim value.
@@ -133,7 +141,10 @@ pub struct Client {
     /// client may be granted an exchange profile; omitted counts as `host`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side: Option<Side>,
-    pub grants: Vec<Grant>,
+    /// Job IDs defined under `roles` in the sibling `service.yaml`.
+    #[serde(deserialize_with = "set")]
+    #[cfg_attr(feature = "schema", schemars(with = "Vec<LocalId>"))]
+    pub roles: Vec<String>,
     /// Static claims the issuer puts in the client's tokens; each name and
     /// type must be one a product declares.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -157,7 +168,10 @@ pub struct BrowserApp {
     /// Claims the application's tokens carry from the signed-in user.
     #[serde(deserialize_with = "set")]
     pub token_attributes: Vec<String>,
-    pub grants: Vec<Grant>,
+    /// Job IDs defined under `roles` in the sibling `service.yaml`.
+    #[serde(deserialize_with = "set")]
+    #[cfg_attr(feature = "schema", schemars(with = "Vec<LocalId>"))]
+    pub roles: Vec<String>,
     /// Extension user types (ids of `userTypes`) to list beside `RegistryPerson`
     /// in the generated application's `allowedUserTypes`. Sign-in is independent
     /// of this list.
@@ -204,7 +218,10 @@ pub struct SessionApp {
     /// Claims the application's tokens carry from the signed-in user.
     #[serde(deserialize_with = "set")]
     pub token_attributes: Vec<String>,
-    pub grants: Vec<Grant>,
+    /// Job IDs defined under `roles` in the sibling `service.yaml`.
+    #[serde(deserialize_with = "set")]
+    #[cfg_attr(feature = "schema", schemars(with = "Vec<LocalId>"))]
+    pub roles: Vec<String>,
     /// Extension user types (ids of `userTypes`) to list beside `RegistryPerson`
     /// in the generated application's `allowedUserTypes`. Sign-in is independent
     /// of this list.
@@ -241,7 +258,10 @@ pub struct User {
     pub user_type: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub claims: BTreeMap<String, String>,
-    pub grants: Vec<Grant>,
+    /// Job IDs defined under `roles` in the sibling `service.yaml`.
+    #[serde(deserialize_with = "set")]
+    #[cfg_attr(feature = "schema", schemars(with = "Vec<LocalId>"))]
+    pub roles: Vec<String>,
 }
 
 /// An extension user type: an additional ThunderID user schema.
@@ -591,37 +611,27 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
     };
 
     let mut client_ids = BTreeSet::new();
-    let check_grants = |pointer: &str,
-                        grants: &[Grant],
-                        found: &mut dyn FnMut(&str, &str, &str, &str)| {
-        if grants.is_empty() || grants.len() > MAXIMUM_GRANTS {
-            found(
-                &format!("{pointer}/grants"),
-                "identity.deployment.no-grants",
-                "a principal holds no grant, or more than 16",
-                "Grant 1 to 16 products' access profiles; an unlisted principal has no access.",
-            );
-        }
-        for (index, grant) in grants.iter().enumerate() {
-            if LocalId::new(grant.product.clone()).is_err()
-                || grant.access_profiles.is_empty()
-                || grant.access_profiles.len() > crate::identity_facts::MAXIMUM_PROFILES
-                || grant.access_profiles.iter().collect::<BTreeSet<_>>().len()
-                    != grant.access_profiles.len()
-                || grant
-                    .access_profiles
-                    .iter()
-                    .any(|profile| LocalId::new(profile.clone()).is_err())
-            {
+    let check_roles =
+        |pointer: &str, roles: &[String], found: &mut dyn FnMut(&str, &str, &str, &str)| {
+            if roles.is_empty() || roles.len() > MAXIMUM_ROLES {
                 found(
-                    &format!("{pointer}/grants/{index}"),
-                    "identity.deployment.invalid-grant",
-                    "a grant names no product, or its profiles are empty, repeated, or not local identifiers",
-                    "Name one product and list its access profiles once each.",
+                    &format!("{pointer}/roles"),
+                    "identity.deployment.no-roles",
+                    "a principal must hold between 1 and 16 roles",
+                    "Assign roles defined in service.yaml.",
                 );
             }
-        }
-    };
+            for (index, role) in roles.iter().enumerate() {
+                if LocalId::new(role.clone()).is_err() {
+                    found(
+                        &format!("{pointer}/roles/{index}"),
+                        "identity.deployment.invalid-role",
+                        "the role is not a local identifier",
+                        "List each role defined in service.yaml once.",
+                    );
+                }
+            }
+        };
     for (index, client) in deployment.clients.iter().enumerate() {
         let pointer = format!("/clients/{index}");
         if LocalId::new(client.id.clone()).is_err()
@@ -643,7 +653,7 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
                 "Write a path relative to this file, with `/` separators and no `..`.",
             );
         }
-        check_grants(&pointer, &client.grants, &mut error);
+        check_roles(&pointer, &client.roles, &mut error);
         if let Some(kind) = client.claims.get(ACTOR_KIND_CLAIM) {
             if !matches!(kind, ClaimValue::One(kind) if ActorKind::parse(kind).is_some()) {
                 unknown_actor_kind(&pointer, &mut error);
@@ -681,7 +691,7 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
             &mut secret_names,
             &mut error,
         );
-        check_grants(&pointer, &app.grants, &mut error);
+        check_roles(&pointer, &app.roles, &mut error);
     }
     for (index, app) in deployment.session_apps.iter().enumerate() {
         let pointer = format!("/sessionApps/{index}");
@@ -714,7 +724,7 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
                 "List 1 to 8 distinct products by their `product` name.",
             );
         }
-        check_grants(&pointer, &app.grants, &mut error);
+        check_roles(&pointer, &app.roles, &mut error);
     }
     let mut usernames = BTreeSet::new();
     let mut emails = BTreeSet::new();
@@ -811,7 +821,7 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
         {
             unknown_unit(&format!("{pointer}/claims/{UNIT_CLAIM}"), &mut error);
         }
-        check_grants(&pointer, &user.grants, &mut error);
+        check_roles(&pointer, &user.roles, &mut error);
     }
     let mut type_ids = BTreeSet::new();
     let mut type_names = BTreeSet::from(["RegistryPerson"]);

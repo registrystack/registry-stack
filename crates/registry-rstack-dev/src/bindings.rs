@@ -1455,6 +1455,7 @@ mod tests {
 
     fn grant(profile: &str, scope: &str) -> Grant {
         Grant {
+            additional_profiles: Vec::new(),
             profile: profile.to_owned(),
             scopes: vec![scope.to_owned()],
             claims: Map::new(),
@@ -1527,6 +1528,7 @@ mod tests {
 
     fn input(plan: Plan) -> RunInput {
         RunInput {
+            authored_digests: None,
             run_id: "0123456789abcdef0123456789abcdef".to_owned(),
             project: PathBuf::from("/tmp/project"),
             application_root: None,
@@ -2096,6 +2098,7 @@ mod tests {
                 grants: BTreeMap::from([(
                     Product::Breg,
                     Grant {
+                        additional_profiles: Vec::new(),
                         profile: "citizen".to_owned(),
                         scopes: vec!["records:get".to_owned()],
                         claims: Map::new(),
@@ -2471,6 +2474,7 @@ mod tests {
                 grants: BTreeMap::from([(
                     Product::Casework,
                     Grant {
+                        additional_profiles: Vec::new(),
                         profile: "staff".to_owned(),
                         scopes: vec!["casework:staff".to_owned()],
                         claims: Map::from_iter([
@@ -2490,6 +2494,7 @@ mod tests {
                 grants: BTreeMap::from([(
                     Product::Casework,
                     Grant {
+                        additional_profiles: Vec::new(),
                         profile: "staff".to_owned(),
                         scopes: vec!["casework:staff".to_owned()],
                         claims: Map::new(),

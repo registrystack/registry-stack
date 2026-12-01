@@ -8,6 +8,5 @@ people:
   reader:
     subject: starter-reader
     client: starter-client
-    grants:
-      scheduling: {profile: reader, scopes: ["scheduling:read"], claims: {registry_actor_kind: service}}
+    roles: [reader]
 journeyFile: dev-journeys.yaml

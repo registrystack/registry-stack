@@ -44,6 +44,8 @@ Path(registration).write_text(json.dumps({
 project = Path(project)
 plan = project / "dev.yaml"
 text = plan.read_text()
+# Issuer-backed runs receive this token from the external fixture.
+text = text.replace("    tokenFixtures:\n      messaging: {omitClaims: [registry_actor_kind]}\n", "")
 plan.write_text(text.replace("issuer: https://identity.starter.example.test",
                              f"issuer: {issuer}\nexternalJwksUri: {issuer}/oauth2/jwks"))
 journeys = project / "dev-journeys.yaml"

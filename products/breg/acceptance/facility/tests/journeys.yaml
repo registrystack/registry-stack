@@ -4,6 +4,7 @@ journeys:
   - id: bounded-facility-and-batch-validation
     steps:
       - id: create-north-district-facility
+        actor: facility-operator
         recordType: facility
         accessProfile: facility-operator
         claims:
@@ -27,6 +28,7 @@ journeys:
             administrative-boundary: north-district
         capture: north-facility
       - id: get-north-district-facility
+        actor: facility-operator
         recordType: facility
         accessProfile: facility-operator
         claims:
@@ -45,6 +47,7 @@ journeys:
             facility-code: FACILITY-SYNTH-001
             administrative-boundary: north-district
       - id: rename-north-district-facility
+        actor: facility-operator
         recordType: facility
         accessProfile: facility-operator
         claims:
@@ -69,6 +72,7 @@ journeys:
             administrative-boundary: north-district
         capture: updated-north-facility
       - id: list-north-district-facilities
+        actor: facility-operator
         recordType: facility
         accessProfile: facility-operator
         claims:
@@ -84,6 +88,7 @@ journeys:
           status: 200
           count: 1
       - id: south-district-claim-cannot-see-north-record
+        actor: facility-south-operator
         recordType: facility
         accessProfile: facility-operator
         claims:
@@ -100,6 +105,7 @@ journeys:
           status: 404
           problemCode: resource.not-found
       - id: batch-refuses-out-of-bounds-installation
+        actor: facility-operator
         recordType: installation
         accessProfile: facility-operator
         claims:

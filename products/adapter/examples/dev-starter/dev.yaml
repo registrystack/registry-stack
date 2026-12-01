@@ -8,6 +8,7 @@ people:
   reader:
     subject: starter-reader
     client: starter-client
-    grants:
-      adapter: {profile: records-writer, scopes: ["records.write"]}
+    roles: [records-writer]
+    tokenFixtures:
+      adapter: {omitClaims: [registry_actor_kind]}
 journeyFile: dev-journeys.yaml

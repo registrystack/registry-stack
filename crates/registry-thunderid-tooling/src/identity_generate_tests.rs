@@ -19,7 +19,7 @@ struct Case {
 
 fn case() -> Case {
     Case {
-        deployment: fixture("deployment.yaml"),
+        deployment: fixture("legacy-test-template.txt"),
         facts: vec![
             ("breg".into(), fixture("facts-breg.yaml")),
             ("evidence".into(), fixture("facts-evidence.yaml")),
@@ -46,10 +46,15 @@ impl Case {
                 bytes: text.as_bytes(),
             })
             .collect();
+        let (deployment, service) = role_documents(&self.deployment, &facts);
         generate(&Inputs {
             deployment: Source {
                 label: "deployment.yaml",
-                bytes: self.deployment.as_bytes(),
+                bytes: &deployment,
+            },
+            service: Source {
+                label: "service.yaml",
+                bytes: &service,
             },
             facts: &facts,
             public_jwks: &self.jwks,
@@ -73,6 +78,118 @@ impl Case {
                 .unwrap_or_else(|| panic!("unexpected error: {error}")),
         }
     }
+}
+
+// Existing generator tests edit separate principal profiles and claims. Render
+// their synthetic inputs as two current authored documents before running them.
+fn role_documents(template: &str, facts: &[Source<'_>]) -> (Vec<u8>, Vec<u8>) {
+    let mut deployment = parse(template);
+    let mut roles = BTreeMap::new();
+    let facts: BTreeMap<_, _> = facts
+        .iter()
+        .filter_map(|source| {
+            let facts = facts_file::read(source.label, source.bytes).ok()?;
+            Some((facts.product.clone(), facts.access_profiles))
+        })
+        .collect();
+    for group in ["clients", "browserApps", "sessionApps", "users"] {
+        let Some(principals) = deployment.get_mut(group).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for (index, principal) in principals.iter_mut().enumerate() {
+            let principal = principal.as_object_mut().expect("principal fixture");
+            let Some(grants) = principal.remove("grants") else {
+                continue;
+            };
+            let mut profiles: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+            for grant in grants.as_array().expect("profile fixture") {
+                let product = grant["product"].as_str().expect("fixture product");
+                profiles.entry(product.to_owned()).or_default().extend(
+                    grant["accessProfiles"]
+                        .as_array()
+                        .expect("fixture profiles")
+                        .iter()
+                        .map(|profile| profile.as_str().expect("fixture profile").to_owned()),
+                );
+            }
+            let claims = principal.get("claims").and_then(Value::as_object);
+            let stated_kind = claims
+                .and_then(|claims| claims.get(ACTOR_KIND))
+                .and_then(Value::as_str)
+                .and_then(ActorKind::parse);
+            let actor_kind = if group == "clients" {
+                let names: BTreeSet<_> = profiles
+                    .iter()
+                    .flat_map(|(product, ids)| {
+                        facts
+                            .get(product)
+                            .into_iter()
+                            .flatten()
+                            .filter(|profile| ids.contains(&profile.id))
+                            .flat_map(|profile| {
+                                profile.actor_kind.map(ActorKind::as_str).into_iter().chain(
+                                    profile
+                                        .selected_by
+                                        .get(ACTOR_KIND)
+                                        .filter(|_| profile.exchange.is_none())
+                                        .into_iter()
+                                        .flatten()
+                                        .map(String::as_str),
+                                )
+                            })
+                    })
+                    .collect();
+                stated_kind.unwrap_or_else(|| {
+                    if names == BTreeSet::from(["agent"]) {
+                        ActorKind::Agent
+                    } else {
+                        ActorKind::Service
+                    }
+                })
+            } else {
+                ActorKind::Human
+            };
+            let claims: Vec<_> = claims
+                .into_iter()
+                .flat_map(|claims| claims.keys())
+                .filter(|claim| {
+                    !matches!(
+                        claim.as_str(),
+                        ACTOR_KIND | PURPOSE | UNIT_CLAIM | "registry_scopes"
+                    )
+                })
+                .cloned()
+                .collect();
+            // Match the role for historical fixture cases that supplied the
+            // expected kind. Leave conflicting or invalid input for refusals.
+            if stated_kind == Some(actor_kind)
+                && ((actor_kind == ActorKind::Human) != (group == "clients"))
+            {
+                if let Some(holder_claims) =
+                    principal.get_mut("claims").and_then(Value::as_object_mut)
+                {
+                    holder_claims.remove(ACTOR_KIND);
+                }
+            }
+            let role = format!("{}-{}", group.to_ascii_lowercase(), index + 1);
+            roles.insert(
+                role.clone(),
+                json!({"actorKind": actor_kind, "claims": claims, "accessProfiles": profiles}),
+            );
+            principal.insert("roles".to_owned(), json!([role]));
+        }
+    }
+    // JSON's flow form is YAML. Formatting puts one key on each line so a
+    // failed positioned assertion still identifies the surrounding member.
+    (
+        serde_json::to_vec_pretty(&deployment).unwrap(),
+        serde_json::to_vec_pretty(&json!({
+            "apiVersion": registry_platform_config::service_roles::API_VERSION,
+            "kind": registry_platform_config::service_roles::KIND,
+            "roles": roles,
+        }))
+        .unwrap(),
+    )
 }
 
 fn text(generated: &Generated, path: &str) -> String {
@@ -538,7 +655,10 @@ fn claims_that_select_an_ungranted_profile_are_refused() {
     );
     assert_eq!(
         case.refusal(),
-        ["identity.deployment.claims-select-ungranted-profile"]
+        [
+            "identity.deployment.claim-outside-role-products",
+            "identity.deployment.claims-select-ungranted-profile"
+        ]
     );
 }
 
@@ -763,6 +883,7 @@ fn the_receipt_records_inputs_subs_the_pin_and_required_environment() {
     );
     let digest = receipt["inputs"]["deployment"]["digest"].as_str().unwrap();
     assert!(digest.starts_with("sha256:") && digest.len() == 71);
+    assert!(receipt["inputs"]["service"]["digest"].is_string());
     assert!(receipt["inputs"]["facts"]["breg"]["digest"].is_string());
     assert!(receipt["inputs"]["publicJwks"]["case-portal"]["digest"].is_string());
     let agent = agent_for(&generated, "field-agent");
@@ -1076,6 +1197,10 @@ fn a_scope_claim_may_carry_only_scopes_the_grants_give() {
     scope_claim_case("[records:get, records:search]")
         .run()
         .expect("generates");
+    assert_eq!(
+        scope_claim_case("[records:get]").refusal(),
+        ["identity.deployment.scope-claim-incomplete-role-union"]
+    );
     // A scope no granted profile gives, which selects no other profile.
     let excess = scope_claim_case("[records:get, records:delete]");
     assert_eq!(
@@ -1131,7 +1256,7 @@ fn a_machine_client_is_never_derived_human() {
         "identity.deployment.machine-requires-human"
     );
     assert!(diagnostics[0].path.starts_with("/clients/0"));
-    assert!(diagnostics[0].path.ends_with("case-read"));
+    assert!(diagnostics[0].path.ends_with("/roles"));
 }
 
 #[test]
@@ -2765,4 +2890,52 @@ fn no_generated_resource_lets_a_person_register_or_edit_their_own_record() {
     for output in [generated, case().run().unwrap(), session_case().run().unwrap()] {
         assert!(output.files.contains_key(crate::front_gateway::FILE));
     }
+}
+
+#[test]
+fn static_authority_claims_cannot_pool_permissions_from_distinct_products() {
+    let mut case = scope_claim_case("[records:get, records:search, second:read]");
+    case.facts.push((
+        "second".into(),
+        "\
+apiVersion: id.registrystack.org/formats/platform/identity-facts/v1
+kind: PlatformIdentityFacts
+product: second
+issuer: https://id.registry.example
+audience: urn:second:example
+allowedClients: [case-portal]
+claims:
+  registry_actor_kind: string
+  registry_scopes: string-array
+  registry_purpose: string
+accessProfiles:
+  - id: read-second
+    scopes: [second:read]
+    purposes: [audit]
+    selectedBy:
+      registry_scopes: [second:read]
+"
+        .into(),
+    ));
+    case.deployment = case.deployment.replacen(
+        "        accessProfiles: [case-read]\n    claims:",
+        "        accessProfiles: [case-read]\n      - product: second\n        accessProfiles: [read-second]\n    claims:",
+        1,
+    );
+    let diagnostics = case.refusal();
+    assert!(diagnostics
+        .iter()
+        .any(|code| code == "identity.deployment.incompatible-product-purposes"));
+    assert!(diagnostics
+        .iter()
+        .any(|code| code == "identity.deployment.scope-claim-exceeds-grants"));
+    case.deployment = case.deployment.replacen(
+        "      registry_scopes:",
+        "      registry_purpose: eligibility\n      registry_scopes:",
+        1,
+    );
+    assert!(case
+        .refusal()
+        .iter()
+        .any(|code| code == "identity.deployment.purpose-not-granted"));
 }

@@ -445,6 +445,10 @@ struct StepSource {
     #[serde(deserialize_with = "members::local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     id: String,
+    /// Named person in the development plan used to issue this step's bearer.
+    #[serde(default, deserialize_with = "members::optional_local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<LocalId>"))]
+    actor: Option<String>,
     #[serde(default)]
     action: Option<String>,
     #[serde(default, rename = "recordType")]
@@ -1080,6 +1084,20 @@ impl ValidatedFixtureJourneys {
     pub fn file_sha256(&self) -> &str {
         &self.file_sha256
     }
+
+    /// Journey, step, profile and authored actor for each validated request.
+    pub fn actor_steps(&self) -> impl Iterator<Item = (&str, &str, &str, Option<&str>)> {
+        self.journeys.iter().flat_map(|journey| {
+            journey.steps.iter().map(|step| {
+                (
+                    journey.id.as_str(),
+                    step.id.as_str(),
+                    step.access_profile.as_str(),
+                    step.actor.as_deref(),
+                )
+            })
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -1091,6 +1109,7 @@ struct ValidatedJourney {
 #[derive(Clone)]
 struct ValidatedStep {
     id: String,
+    actor: Option<String>,
     entity: Option<String>,
     action_id: Option<String>,
     access_profile: String,
@@ -1237,6 +1256,8 @@ pub struct JourneyStepProfile {
     pub journey_id: String,
     pub step_id: String,
     pub access_profile: String,
+    /// The step's authored development person, when present.
+    pub actor: Option<String>,
     /// The step's `claims.scopes`, or `None` when it writes no `scopes`.
     pub scopes: Option<Vec<String>>,
     /// The step's `claims.purpose`.
@@ -1273,6 +1294,7 @@ pub fn journey_step_profiles(bytes: &[u8]) -> Result<Vec<JourneyStepProfile>, Fi
                 journey_id: journey.id.clone(),
                 step_id: step.id,
                 access_profile: step.access_profile,
+                actor: step.actor,
                 scopes: declares_scopes.then(|| step.claims.scopes.into_vec()),
                 purpose: step.claims.purpose,
             });
@@ -1593,6 +1615,7 @@ pub fn validate_fixture_journeys(
                 )?;
                 Ok(ValidatedStep {
                     id: step.id,
+                    actor: step.actor,
                     entity: entity_id,
                     action_id,
                     access_profile: step.access_profile,
@@ -7218,6 +7241,26 @@ journeys:
             Err(FixtureError::StepFailed { error, .. })
                 if *error == FixtureError::LogicalReferenceRefused
         ));
+    }
+
+    #[test]
+    fn a_validated_journey_retains_its_exact_named_actor() {
+        let fixture = package_fixture(DIGEST_A);
+        let source = std::str::from_utf8(JOURNEY_SOURCE).unwrap().replace(
+            "id: create-widget",
+            "id: create-widget\n        actor: permit-clerk",
+        );
+        let suite = validate_fixture_journeys(source.as_bytes(), fixture.package.registry())
+            .expect("the actor is a valid local identifier");
+        let (_, step, _, actor) = suite.actor_steps().next().unwrap();
+        assert_eq!(step, "create-widget");
+        assert_eq!(actor, Some("permit-clerk"));
+        assert_eq!(
+            journey_step_profiles(source.as_bytes()).unwrap()[0]
+                .actor
+                .as_deref(),
+            Some("permit-clerk")
+        );
     }
 
     #[test]

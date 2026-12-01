@@ -26,8 +26,7 @@ people:
   holder:
     subject: synthetic-holder
     client: renewal-web
-    grants:
-      breg: {profile: licence-holder, scopes: [licences:read]}
+    roles: [holder]
 "#;
 
 struct Fixture {
@@ -180,7 +179,7 @@ fn emits_native_dev_plan_and_generator_arguments_from_one_register_reference() {
             "people": {"holder": {
                 "subject": "synthetic-holder",
                 "client": "renewal-web",
-                "grants": {"breg": {"profile": "licence-holder", "scopes": ["licences:read"]}},
+                "roles": ["holder"],
             }},
         })
     );
@@ -580,5 +579,35 @@ ui:",
         fixture.run("service.yaml", &[]),
         "rstack.service.product-id",
         "/products/evidence/projects/medical-licences/path",
+    );
+}
+
+#[test]
+fn plans_role_only_identity_services_with_the_shared_role_decoder() {
+    let fixture = Fixture::new();
+    let role_only = r#"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  holder:
+    actorKind: human
+    claims: [holder_ref]
+    accessProfiles: {breg: [licence-holder]}
+"#;
+    let service = fixture.root.join("service.yaml");
+    fs::write(&service, role_only).unwrap();
+    let plan = fixture.plan("service.yaml", &[]);
+    assert_eq!(plan["products"], json!([]), "{plan}");
+    assert_eq!(plan["roles"]["holder"]["actorKind"], "human", "{plan}");
+    assert!(plan.get("clientArguments").is_none(), "{plan}");
+
+    fs::write(
+        service,
+        role_only.replace("holder_ref", "registry_actor_kind"),
+    )
+    .unwrap();
+    assert_refusal(
+        fixture.run("service.yaml", &[]),
+        "rstack.service.invalid-roles",
+        "/roles/holder/claims",
     );
 }

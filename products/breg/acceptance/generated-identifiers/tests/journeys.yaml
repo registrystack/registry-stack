@@ -4,6 +4,7 @@ journeys:
   - id: generated-application-numbers
     steps:
       - id: create-zone-a-first
+        actor: clerk-a
         recordType: application
         accessProfile: application-clerk
         claims:
@@ -20,6 +21,7 @@ journeys:
           fields: {jurisdiction: zone-a, applicant: First applicant, number: APP-0001}
         capture: first-application
       - id: create-zone-a-second
+        actor: clerk-a
         recordType: application
         accessProfile: application-clerk
         claims:
@@ -35,6 +37,7 @@ journeys:
           status: 201
           fields: {jurisdiction: zone-a, applicant: Second applicant, number: APP-0002}
       - id: create-zone-b
+        actor: clerk-b
         recordType: application
         accessProfile: application-clerk
         claims:
@@ -50,6 +53,7 @@ journeys:
           status: 201
           fields: {jurisdiction: zone-b, applicant: Third applicant, number: APP-0001}
       - id: read-zone-a-first
+        actor: clerk-a
         recordType: application
         accessProfile: application-clerk
         claims:
@@ -63,6 +67,7 @@ journeys:
           status: 200
           fields: {jurisdiction: zone-a, applicant: First applicant, number: APP-0001}
       - id: start-proposal
+        actor: clerk-a
         action: register-application
         accessProfile: application-clerk
         claims:
@@ -77,6 +82,7 @@ journeys:
         expect: {outcome: success, status: 201, fields: {state: draft}}
         capture: proposal-draft
       - id: submit-proposal
+        actor: clerk-a
         action: register-application
         accessProfile: application-clerk
         claims:

@@ -5,9 +5,9 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use registry_platform_config::contains_environment_expression;
 use registry_platform_httputil::{valid_resource_uri, valid_scope_token};
 use registry_platform_yaml::{
-    escape_pointer_segment, ApiVersion, BoundedU32, Decoded, Document, EnvelopeRule, Expect,
-    FormatSpec, Identified, LocalId, Reader, Refusal, RemovedKey, Report, ScalarHook, ScalarSite,
-    Severity, UniqueIdList, UniqueList,
+    escape_pointer_segment, ApiVersion, BoundedU32, Document, EnvelopeRule, Expect, FormatSpec,
+    Identified, LocalId, Reader, Refusal, RemovedKey, Report, ScalarHook, ScalarSite, Severity,
+    UniqueIdList, UniqueList,
 };
 #[cfg(feature = "schema")]
 use registry_platform_yaml::{ExternalId, Url as PlatformUrl};
@@ -73,12 +73,16 @@ pub(crate) const FORMAT: FormatSpec<'static> = FormatSpec {
     },
     removed_keys: &[
         RemovedKey {
+            pointer: "/people/*/grants",
+            replacement: "Assign roles under people.<id>.roles and declare those roles in service.yaml.",
+        },
+        RemovedKey {
             pointer: "/journey",
             replacement: "Move the inline journey steps into a journeys file (for example dev-journeys.yaml, under `journeys`) and set `journeyFile` to its project-relative path.",
         },
         RemovedKey {
             pointer: "/people/*/caseworkContext",
-            replacement: "Remove `caseworkContext` and declare separate `breg` and `casework` grants with each product's own scopes. `rstack dev` issues one-audience tokens for each product and sends the BReg token in `Registry-Source-Authorization` when calling Casework.",
+            replacement: "Remove `caseworkContext` and assign roles with separate BReg and Casework profiles in `service.yaml`. `rstack dev` issues one-audience tokens for each product and sends the BReg token in `Registry-Source-Authorization` when calling Casework.",
         },
     ],
 };
@@ -101,7 +105,7 @@ pub(crate) fn schema() -> schemars::Schema {
         "description".to_owned(),
         "Token audiences keyed by the product IDs declared in service.yaml.".into(),
     );
-    let mut schema = generator.into_root_schema_for::<Plan>();
+    let mut schema = generator.into_root_schema_for::<Plan<super::roles::AuthoredPerson>>();
     // The composed reader projects audiences into products before decoding Plan.
     schema
         .get_mut("properties")
@@ -213,7 +217,7 @@ fn schema_test_people_schema(generator: &mut schemars::SchemaGenerator) -> schem
 }
 
 #[cfg(feature = "schema")]
-fn display_name_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+pub(super) fn display_name_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
         "allOf": [generator.subschema_for::<registry_platform_yaml::DisplayText>()],
         "type": "string",
@@ -223,7 +227,7 @@ fn display_name_schema(generator: &mut schemars::SchemaGenerator) -> schemars::S
 }
 
 #[cfg(feature = "schema")]
-fn claims_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+pub(super) fn claims_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
         "type": "object",
         "propertyNames": generator.subschema_for::<ExternalId>(),
@@ -233,7 +237,7 @@ fn claims_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema 
 }
 
 #[cfg(feature = "schema")]
-fn scopes_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+pub(super) fn scopes_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
         "type": "array",
         "items": generator.subschema_for::<ExternalId>(),
@@ -290,6 +294,10 @@ pub(super) enum Product {
 }
 
 impl Product {
+    pub(super) fn from_name(name: &str) -> Option<Self> {
+        serde_json::from_value(Value::String(name.to_owned())).ok()
+    }
+
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Breg => "breg",
@@ -336,7 +344,11 @@ const MAXIMUM_PEOPLE: usize = 256;
 #[derive(Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct Plan {
+#[cfg_attr(
+    feature = "schema",
+    schemars(bound = "Person: schemars::JsonSchema", rename = "Plan")
+)]
+pub(super) struct Plan<Person = TestPerson> {
     /// The issuer name written into every test token. Set `run` for `preview`, `application`, or a paired BReg and Casework `runIssuerBinding`. Evidence also supports the run issuer. Use a configured issuer for the other plans.
     #[cfg_attr(feature = "schema", schemars(schema_with = "issuer_schema"))]
     pub issuer: String,
@@ -354,12 +366,12 @@ pub(super) struct Plan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(schema_with = "person_audience_schema"))]
     pub person_audience: Option<String>,
-    /// The test people, keyed by a lowercase local identifier. Define up to 256, and give at least one grant to every started product that verifies tokens.
+    /// The test people, keyed by a lowercase local identifier. Define up to 256 and assign roles for each started product that verifies tokens.
     #[cfg_attr(
         feature = "schema",
-        schemars(schema_with = "keyed_schema::<LocalId, TestPerson>")
+        schemars(schema_with = "keyed_schema::<LocalId, Person>")
     )]
-    pub people: BTreeMap<String, TestPerson>,
+    pub people: BTreeMap<String, Person>,
     /// Project-relative path to the authored Stack journeys file. Required: a development run exists to run journeys.
     pub journey_file: PathBuf,
     /// Run-local connections between BReg and Casework. Leave empty when the products do not call each other. A `runIssuerBinding` replaces the producer's fixed issuer with the run's own, so it requires `issuer: run`.
@@ -464,6 +476,10 @@ pub(super) struct Grant {
     /// Local identifier of the product access profile or a local label for a product without profiles. Coordinator grants use one profile per OAuth client.
     #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
     pub profile: String,
+    /// Other profiles resolved for this product in a role-authored run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_profiles: Vec<String>,
+
     /// Distinct scopes written into the token, at most 32, each an OAuth scope-token of 1 to 256 bytes: printable ASCII without spaces, double quotes or backslashes.
     #[serde(deserialize_with = "deserialize_scopes")]
     #[cfg_attr(feature = "schema", schemars(schema_with = "scopes_schema"))]
@@ -472,6 +488,12 @@ pub(super) struct Grant {
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(schema_with = "claims_schema"))]
     pub claims: Map<String, Value>,
+}
+
+impl Grant {
+    pub fn holds(&self, profile: &str) -> bool {
+        self.profile == profile || self.additional_profiles.iter().any(|id| id == profile)
+    }
 }
 
 #[derive(Deserialize)]
@@ -986,40 +1008,78 @@ pub(super) fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-struct AuthoredPlan {
-    value: Plan,
+#[derive(Clone, Deserialize, Serialize)]
+pub(super) struct AuthoredDigests {
+    pub dev: String,
+    pub service: Option<String>,
+}
+
+struct AuthoredPlan<Person = TestPerson> {
+    value: Plan<Person>,
     document: Document,
     sources: Option<DevelopmentSources>,
 }
 
-fn read_plan(root: &Path) -> Result<AuthoredPlan> {
+fn read_plan(root: &Path) -> Result<(AuthoredPlan, AuthoredDigests)> {
+    let (authored, dev) = decode_authored_plan(root)?;
+    authored
+        .value
+        .validate_structure(root)
+        .map_err(|refusal| refusal_report(&authored, &refusal))?;
+    super::products::preflight_schema_file(root, &authored.value)
+        .map_err(|refusal| refusal_report(&authored, &refusal))?;
+    let AuthoredPlan {
+        value,
+        document,
+        sources,
+    } = authored;
+    let (value, service) = super::roles::resolve(root, &document, value).map_err(|error| {
+        match error.downcast::<SemanticRefusal>() {
+            Ok(refusal) => source_refusal_report(&document, sources.as_ref(), &refusal).into(),
+            Err(error) => error,
+        }
+    })?;
+    Ok((
+        AuthoredPlan {
+            value,
+            document,
+            sources,
+        },
+        AuthoredDigests { dev, service },
+    ))
+}
+
+fn decode_authored_plan(
+    root: &Path,
+) -> Result<(AuthoredPlan<super::roles::AuthoredPerson>, String)> {
     let file = root.join("dev.yaml");
     let bytes = read(
         &file,
         registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64 + 1,
     )
     .context("cannot read dev.yaml")?;
+    let digest = registry_platform_config::sha256_uri(&bytes);
     let name = file.display().to_string();
-    let composed = Reader::new(&name)
-        .scan(&bytes)
-        .is_ok_and(|root| root.is_some_and(|root| root.pointer("/audiences").is_some()));
-    let mut literal = LiteralText {
-        remedy: WRITE_THE_VALUE,
-    };
-    let reader = Reader::new(&name).with_hook(&mut literal);
-    if !composed {
-        let Decoded { value, document } = reader.decode(&bytes, &Expect::one(&FORMAT))?;
-        return Ok(AuthoredPlan {
-            value,
-            document,
-            sources: None,
-        });
+    let document = Reader::new(&name)
+        .with_hook(&mut LiteralText {
+            remedy: WRITE_THE_VALUE,
+        })
+        .read(&bytes, &Expect::one(&FORMAT))?;
+    if document.span_of("/audiences").is_none() {
+        let value = document.decode()?;
+        return Ok((
+            AuthoredPlan {
+                value,
+                document,
+                sources: None,
+            },
+            digest,
+        ));
     }
-    let document = reader.read(&bytes, &Expect::one(&FORMAT))?;
     let projection = registry_rstack_service::development_plan(root, &document)?;
     let bytes = serde_json::to_vec(&projection.native)?;
     let decoded = Reader::new(&name)
-        .decode::<Plan>(&bytes, &Expect::one(&FORMAT))
+        .decode::<Plan<super::roles::AuthoredPerson>>(&bytes, &Expect::one(&FORMAT))
         .map_err(|mut report| {
             for diagnostic in report.diagnostics_mut() {
                 let (source, path) = projection.sources.locate(&document, &diagnostic.path);
@@ -1036,19 +1096,28 @@ fn read_plan(root: &Path) -> Result<AuthoredPlan> {
             }
             report
         })?;
-    Ok(AuthoredPlan {
-        value: decoded.value,
-        document,
-        sources: Some(projection.sources),
-    })
+    Ok((
+        AuthoredPlan {
+            value: decoded.value,
+            document,
+            sources: Some(projection.sources),
+        },
+        digest,
+    ))
 }
 
-fn refusal_report(decoded: &AuthoredPlan, refusal: &SemanticRefusal) -> Report {
-    let (source, path) = decoded
-        .sources
-        .as_ref()
-        .map(|sources| sources.locate(&decoded.document, &refusal.field))
-        .unwrap_or((&decoded.document, &refusal.field));
+fn refusal_report<Person>(decoded: &AuthoredPlan<Person>, refusal: &SemanticRefusal) -> Report {
+    source_refusal_report(&decoded.document, decoded.sources.as_ref(), refusal)
+}
+
+fn source_refusal_report(
+    document: &Document,
+    sources: Option<&DevelopmentSources>,
+    refusal: &SemanticRefusal,
+) -> Report {
+    let (source, path) = sources
+        .map(|sources| sources.locate(document, &refusal.field))
+        .unwrap_or((document, &refusal.field));
     let diagnostic = source.diagnostic_at_value(
         Severity::Error,
         "rstack.dev.invalid-plan",
@@ -1056,7 +1125,7 @@ fn refusal_report(decoded: &AuthoredPlan, refusal: &SemanticRefusal) -> Report {
         &refusal.reason,
         &refusal.remedy,
     );
-    decoded.document.report_with([diagnostic])
+    document.report_with([diagnostic])
 }
 
 fn validate_plan(root: &Path, decoded: &AuthoredPlan) -> Result<()> {
@@ -1102,14 +1171,15 @@ pub(super) struct LoadedPlan {
     pub plan: Plan,
     pub scenarios: Vec<Journey>,
     pub scenario_digest: String,
+    pub authored_digests: AuthoredDigests,
     pub preview: Option<super::preview::BuildPlan>,
 }
 
 pub(crate) fn check(root: &Path) -> Result<Report> {
-    let decoded = read_plan(root)?;
+    let (decoded, authored_digests) = read_plan(root)?;
     validate_plan(root, &decoded)?;
     read_journeys(root, &decoded.value)?;
-    preview_plan(root, &decoded)?;
+    preview_plan(root, &decoded, &authored_digests)?;
     if let Err(refusal) = super::products::schema_people(root, &decoded.value, false) {
         return Err(refusal_report(&decoded, &refusal).into());
     }
@@ -1129,25 +1199,40 @@ pub(crate) fn check(root: &Path) -> Result<Report> {
 }
 
 pub(super) fn load(root: &Path) -> Result<LoadedPlan> {
-    let decoded = read_plan(root)?;
+    let (decoded, authored_digests) = read_plan(root)?;
     validate_plan(root, &decoded)?;
     let (scenarios, scenario_digest) = read_journeys(root, &decoded.value)?;
-    let preview = preview_plan(root, &decoded)?;
+    let preview = preview_plan(root, &decoded, &authored_digests)?;
     Ok(LoadedPlan {
         preview,
         plan: decoded.value,
         scenarios,
         scenario_digest,
+        authored_digests,
     })
 }
 
-fn preview_plan(root: &Path, decoded: &AuthoredPlan) -> Result<Option<super::preview::BuildPlan>> {
+fn preview_plan(
+    root: &Path,
+    decoded: &AuthoredPlan,
+    digests: &AuthoredDigests,
+) -> Result<Option<super::preview::BuildPlan>> {
     let Some(preview) = &decoded.value.preview else {
         return Ok(None);
     };
     let build = preview.build_plan(root, &decoded.value, decoded.sources.is_some());
     match build {
-        Ok(build) => Ok(Some(build)),
+        Ok(build) => {
+            anyhow::ensure!(
+                digests
+                    .service
+                    .as_deref()
+                    .and_then(|digest| digest.strip_prefix("sha256:"))
+                    == Some(build.declaration_digest.as_str()),
+                "The service declaration changed while resolving preview roles. Start again."
+            );
+            Ok(Some(build))
+        }
         Err(error) => match error.downcast::<SemanticRefusal>() {
             Ok(refusal) => Err(refusal_report(decoded, &refusal).into()),
             Err(error) => Err(error),
@@ -1155,7 +1240,7 @@ fn preview_plan(root: &Path, decoded: &AuthoredPlan) -> Result<Option<super::pre
     }
 }
 
-impl Plan {
+impl<Person> Plan<Person> {
     pub(super) fn paired_run_binding(&self) -> bool {
         self.bindings.binds_run_issuer()
             && self.products.iter().any(|p| p.product == Product::Breg)
@@ -1185,7 +1270,7 @@ impl Plan {
         self.external_jwks_uri.as_deref()
     }
 
-    fn validate(&self, root: &Path) -> SemanticResult<()> {
+    fn validate_structure(&self, root: &Path) -> SemanticResult<BTreeSet<Product>> {
         let path = &self.journey_file;
         require(
             !path.as_os_str().is_empty()
@@ -1389,6 +1474,16 @@ impl Plan {
                 "The product project must be a relative path inside the development project directory.",
                 "Set project to `.` or a relative path made only of normal path components.",
             )?;
+            let declared = root.join(&entry.project);
+            if let Ok(resolved) = declared.canonicalize() {
+                require(
+                    root.canonicalize()
+                        .is_ok_and(|base| resolved.starts_with(base)),
+                    &format!("{field}/project"),
+                    "The product project resolves outside the development project.",
+                    "Point the product at a directory inside the development project.",
+                )?;
+            }
             let manifest = entry.product.manifest();
             require_file_inside(
                 root,
@@ -1417,6 +1512,13 @@ impl Plan {
             "The plan must define test people for products that verify tokens.",
             "Add a test person with a grant for each product that verifies tokens.",
         )?;
+        Ok(products)
+    }
+}
+
+impl Plan {
+    fn validate(&self, root: &Path) -> SemanticResult<()> {
+        let products = self.validate_structure(root)?;
         let mut coordinator_profiles = BTreeMap::new();
         let mut coordinator_clients = BTreeMap::new();
         for (name, person) in &self.people {
@@ -1606,20 +1708,22 @@ impl Journey {
                 "The request path must be a relative product API path starting with /v1/.",
                 "Set path to a bounded /v1/ path without whitespace, control characters, backslashes, or fragments.",
             )?;
-            if step.product == Product::Breg {
-                let person = step.person.as_ref().expect("validated BReg step");
-                let grant_profile = &plan.people[person].grants[&Product::Breg].profile;
-                if let Some(named) = path_access_profile(&step.path) {
+            if matches!(step.product, Product::Breg | Product::Casework) {
+                let person = step.person.as_ref().expect("validated authenticated step");
+                let grant = &plan.people[person].grants[&step.product];
+                let named = path_access_profile(&step.path);
+                require(
+                    grant.additional_profiles.is_empty() || named.is_some(),
+                    &format!("{field}/path"),
+                    "A person with several access profiles needs an explicit accessProfile for the step.",
+                    "Name one of the person's role profiles in the request path.",
+                )?;
+                if let Some(named) = named {
                     require(
-                        named == *grant_profile || named.contains("{{"),
+                        grant.holds(&named) || named.contains("{{"),
                         &format!("{field}/path"),
-                        format!(
-                            "Step `{}` names the BReg access profile `{named}`, but its test person `{}` has a grant for `{grant_profile}`.",
-                            step.id, person
-                        ),
-                        format!(
-                            "Remove `accessProfile={named}` from the path (the journey takes the profile from the test person's grant), or run the step as a test person whose BReg grant selects `{named}`."
-                        ),
+                        format!("Step `{}` selects `{named}`, which is outside the roles of person `{person}`.", step.id),
+                        "Select an accessProfile belonging to the test person's product roles.",
                     )?;
                 }
             }
@@ -1931,12 +2035,21 @@ pub(super) fn path_access_profile(path: &str) -> Option<String> {
 /// project reached through a symlinked parent is accepted while a link leading
 /// outside it is refused. A path that does not exist or is not a regular file is
 /// refused as not found, apart from one that resolves outside the project.
-fn require_file_inside(
+pub(super) fn require_file_inside(
     root: &Path,
     relative: &Path,
     field: &str,
     subject: &str,
 ) -> SemanticResult<()> {
+    resolve_file_inside(root, relative, field, subject).map(drop)
+}
+
+pub(super) fn resolve_file_inside(
+    root: &Path,
+    relative: &Path,
+    field: &str,
+    subject: &str,
+) -> SemanticResult<PathBuf> {
     let resolved = root
         .canonicalize()
         .ok()
@@ -1947,7 +2060,7 @@ fn require_file_inside(
             &format!("The {subject} resolves outside the development project."),
             "Point the path at a file inside the development project, and remove any symlink that leads outside it.",
         ),
-        Some((file, _)) if file.is_file() => Ok(()),
+        Some((file, _)) if file.is_file() => Ok(file),
         _ => refuse(
             field,
             &format!("The {subject} was not found or is not a regular file."),
@@ -1999,9 +2112,76 @@ pub(super) fn expand_json(
 }
 
 #[cfg(test)]
+pub(super) fn legacy_test_plan(bytes: &[u8]) -> Plan {
+    let mut format = FORMAT;
+    format.removed_keys = &[];
+    Reader::new("legacy captured plan")
+        .decode::<Plan>(bytes, &Expect::one(&format))
+        .unwrap()
+        .value
+}
+
+#[cfg(test)]
+pub(super) fn paired_test_plan() -> Plan {
+    legacy_test_plan(include_bytes!("../tests/fixtures/legacy-paired-run.txt"))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn read_snapshot_fixture_plan(root: &Path) -> Result<registry_platform_yaml::Decoded<Plan>> {
+        let path = root.join("dev.yaml");
+        let bytes = fs::read(&path)?;
+        let mut format = FORMAT;
+        format.removed_keys = &FORMAT.removed_keys[1..];
+        Ok(Reader::new(path.display().to_string())
+            .with_hook(&mut LiteralText {
+                remedy: WRITE_THE_VALUE,
+            })
+            .decode::<Plan>(&bytes, &Expect::one(&format))?)
+    }
+
+    #[test]
+    fn authored_grants_name_roles_and_service_yaml_before_other_inputs_are_read() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("dev.yaml"),
+            format!(
+                "apiVersion: {API_VERSION}\nkind: {KIND}\npeople: {{reader: {{grants: {{}}}}}}\n"
+            ),
+        )
+        .unwrap();
+        let error = decode_authored_plan(root.path()).err().unwrap();
+        let report = error.downcast_ref::<Report>().unwrap();
+        let diagnostic = report
+            .diagnostics()
+            .iter()
+            .find(|item| item.code == "config.removed-key")
+            .unwrap();
+        assert_eq!(diagnostic.path, "/people/reader/grants");
+        assert!(diagnostic.suggested_action.contains("roles"));
+        assert!(diagnostic.suggested_action.contains("service.yaml"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_a_service_link_outside_the_project_before_loading_facts() {
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        std::os::unix::fs::symlink(outside.path(), project.path().join("service.yaml")).unwrap();
+        fs::write(project.path().join("registry.yaml"), "fixture").unwrap();
+        fs::write(project.path().join("dev-journeys.yaml"), "fixture").unwrap();
+        fs::write(project.path().join("dev.yaml"), format!(
+            "apiVersion: {API_VERSION}\nkind: {KIND}\nissuer: https://issuer.example.test\nproducts: [{{product: breg, project: ., audience: urn:test:breg}}]\njourneyFile: dev-journeys.yaml\npeople: {{reader: {{subject: reader, client: reader, roles: [reader]}}}}\n"
+        )).unwrap();
+        let error = load(project.path()).err().unwrap().to_string();
+        assert!(
+            error.contains("resolves outside the development project"),
+            "{error}"
+        );
+    }
 
     fn plan(step: Value) -> (tempfile::TempDir, Plan) {
         let root = tempfile::tempdir().unwrap();
@@ -2176,7 +2356,7 @@ mod tests {
             root.path().join("dev.yaml"),
             format!("{base}journeyFile: dev-journeys.yaml\n"),
         )?;
-        let decoded = read_plan(root.path())?;
+        let decoded = read_snapshot_fixture_plan(root.path())?;
         validate_plan(root.path(), &decoded)?;
         let mut journeys = read_journeys(root.path(), &decoded.value)?.0;
         Ok(journeys.remove(0).steps.remove(0).expect)
@@ -2208,7 +2388,10 @@ scenarioFile: tests/scenarios.yaml
 ",
         )
         .unwrap();
-        let error = read_plan(root.path()).err().unwrap().to_string();
+        let error = read_snapshot_fixture_plan(root.path())
+            .err()
+            .unwrap()
+            .to_string();
         assert!(error.contains("config.unknown-key"), "{error}");
         assert!(error.contains("scenarioFile"), "{error}");
     }
@@ -2255,7 +2438,8 @@ journeys: []
                 authored.replace(member, old),
             )
             .unwrap();
-            let error = load(root.path()).err().unwrap().to_string();
+            let plan = read_snapshot_fixture_plan(root.path()).unwrap().value;
+            let error = read_journeys(root.path(), &plan).err().unwrap().to_string();
             assert!(error.contains(code), "{old}: {error}");
         }
     }
@@ -2483,7 +2667,7 @@ journeys: []
             "products": [{"product": "breg", "project": ".", "audience": "registry"}],
             "people": {"operator": {
                 "subject": "operator", "client": "operator-client",
-                "grants": {"breg": {"profile": "operator", "scopes": []}}
+                "roles": ["operator"]
             }},
             "journeyFile": "dev-journeys.yaml"
         });
@@ -3116,7 +3300,7 @@ journeys: []
         let error = validate_all(&canonical(&root), &plan)
             .unwrap_err()
             .to_string();
-        for part in ["`read`", "`applicant`", "`operator`", "grant"] {
+        for part in ["`read`", "`applicant`", "`operator`", "roles"] {
             assert!(error.contains(part), "{part}: {error}");
         }
     }
@@ -3132,7 +3316,10 @@ journeys: []
             ),
         )
         .unwrap();
-        let error = read_plan(root.path()).err().unwrap().to_string();
+        let error = read_snapshot_fixture_plan(root.path())
+            .err()
+            .unwrap()
+            .to_string();
         assert!(error.contains("journey"), "{error}");
         assert!(error.contains("journeyFile"), "{error}");
     }
@@ -3160,7 +3347,7 @@ journeys: []
             plan("{profile: local-service, scopes: [\"evidence:request\"]}"),
         )
         .unwrap();
-        let decoded = read_plan(root.path()).unwrap();
+        let decoded = read_snapshot_fixture_plan(root.path()).unwrap();
         validate_plan(root.path(), &decoded).unwrap();
         assert_eq!(decoded.value.products[0].product, Product::Evidence);
         assert!(decoded.value.people["caller"]
@@ -3172,7 +3359,10 @@ journeys: []
             plan("{scopes: [\"evidence:request\"]}"),
         )
         .unwrap();
-        let error = read_plan(root.path()).err().unwrap().to_string();
+        let error = read_snapshot_fixture_plan(root.path())
+            .err()
+            .unwrap()
+            .to_string();
         assert!(error.contains("profile"), "{error}");
     }
 
@@ -3205,7 +3395,7 @@ journeys: []
             ),
         )
         .unwrap();
-        let decoded = read_plan(root.path()).unwrap();
+        let decoded = read_snapshot_fixture_plan(root.path()).unwrap();
         validate_plan(root.path(), &decoded).unwrap();
         assert_eq!(decoded.value.products[0].product, Product::Messaging);
         assert_eq!(Product::Messaging.name(), "messaging");
@@ -3220,7 +3410,7 @@ journeys: []
             plan("run", "{profile: operations, scopes: []}"),
         )
         .unwrap();
-        let decoded = read_plan(root.path()).unwrap();
+        let decoded = read_snapshot_fixture_plan(root.path()).unwrap();
         let refusal = validate_plan(root.path(), &decoded).err().unwrap();
         assert!(format!("{refusal:#}").contains("/issuer"), "{refusal:#}");
 
@@ -3229,7 +3419,10 @@ journeys: []
             plan("https://issuer.example.invalid", "{scopes: []}"),
         )
         .unwrap();
-        let error = read_plan(root.path()).err().unwrap().to_string();
+        let error = read_snapshot_fixture_plan(root.path())
+            .err()
+            .unwrap()
+            .to_string();
         assert!(error.contains("profile"), "{error}");
     }
     #[test]
@@ -3263,8 +3456,8 @@ journeys: []
             };
             let file = root.path().join("dev.yaml");
             fs::write(&file, plan(people).to_string()).unwrap();
-            let decoded =
-                read_plan(root.path()).unwrap_or_else(|error| panic!("{name}: {error:#}"));
+            let decoded = read_snapshot_fixture_plan(root.path())
+                .unwrap_or_else(|error| panic!("{name}: {error:#}"));
             validate_plan(root.path(), &decoded)
                 .unwrap_or_else(|error| panic!("{name}: {error:#}"));
             assert_eq!(decoded.value.products[0].product.name(), name);
@@ -3282,7 +3475,7 @@ journeys: []
                         "product": "messaging", "project": ".", "audience": "messaging"
                     }));
                 fs::write(&file, missing_grant.to_string()).unwrap();
-                let decoded = read_plan(root.path()).unwrap();
+                let decoded = read_snapshot_fixture_plan(root.path()).unwrap();
                 let error = validate_plan(root.path(), &decoded).unwrap_err();
                 assert!(format!("{error:#}").contains(&format!(
                     "The plan must define at least one grant for {name}."
@@ -3313,17 +3506,21 @@ journeys: []
         ] {
             let pointer = format!("/people/second/grants/coordinator/{field}");
             fs::write(root.path().join("dev.yaml"), plan.to_string()).unwrap();
-            let decoded = read_plan(root.path()).unwrap();
+            let decoded = read_snapshot_fixture_plan(root.path()).unwrap();
             let error = validate_plan(root.path(), &decoded).unwrap_err();
             assert!(format!("{error:#}").contains(&pointer), "{error:#}");
             *plan.pointer_mut(&pointer).unwrap() = fix;
         }
         fs::write(root.path().join("dev.yaml"), plan.to_string()).unwrap();
-        validate_plan(root.path(), &read_plan(root.path()).unwrap()).unwrap();
+        validate_plan(
+            root.path(),
+            &read_snapshot_fixture_plan(root.path()).unwrap(),
+        )
+        .unwrap();
 
         plan["people"]["second"]["client"] = json!("Second.Client/v1");
         fs::write(root.path().join("dev.yaml"), plan.to_string()).unwrap();
-        let decoded = read_plan(root.path()).unwrap();
+        let decoded = read_snapshot_fixture_plan(root.path()).unwrap();
         let error = validate_plan(root.path(), &decoded).unwrap_err();
         assert!(
             format!("{error:#}").contains("/people/second/grants/coordinator/profile"),
@@ -3332,7 +3529,11 @@ journeys: []
 
         plan["people"]["second"]["grants"]["coordinator"]["profile"] = json!("second-console");
         fs::write(root.path().join("dev.yaml"), plan.to_string()).unwrap();
-        validate_plan(root.path(), &read_plan(root.path()).unwrap()).unwrap();
+        validate_plan(
+            root.path(),
+            &read_snapshot_fixture_plan(root.path()).unwrap(),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -3356,7 +3557,7 @@ journeys: []
             let mut invalid = valid.clone();
             invalid.pointer_mut(pointer).unwrap()[field] = json!("unexpected");
             fs::write(root.path().join("dev.yaml"), invalid.to_string()).unwrap();
-            let error = read_plan(root.path())
+            let error = read_snapshot_fixture_plan(root.path())
                 .err()
                 .expect("unknown member refused");
             assert!(
@@ -3410,7 +3611,7 @@ journeys: []
             "journeyFile": "dev-journeys.yaml",
         });
         fs::write(root.path().join("dev.yaml"), plan.to_string()).unwrap();
-        let error = read_plan(root.path())
+        let error = read_snapshot_fixture_plan(root.path())
             .err()
             .expect("caseworkContext must be refused as a removed key");
         let text = format!("{error:#}");

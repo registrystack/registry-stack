@@ -5,6 +5,7 @@ journeys:
   - id: medical-licence-renewal
     steps:
       - id: officer-issues-medical-licence
+        actor: officer
         action: issue
         accessProfile: licence-officer
         claims:
@@ -27,6 +28,7 @@ journeys:
         expect: {outcome: success, status: 200}
         captureResults: {licence: medical-licence}
       - id: holder-reads-medical-licence
+        actor: holder
         recordType: licence
         accessProfile: licence-holder
         claims:
@@ -47,6 +49,7 @@ journeys:
             expiresOn: '2027-06-30'
             renewableUntil: '2030-06-30'
       - id: holder-reads-renewal-condition
+        actor: holder
         action: renew
         accessProfile: licence-holder
         claims:
@@ -61,6 +64,7 @@ journeys:
         expect: {outcome: success, status: 200}
         capture: medical-licence-condition
       - id: holder-renews-medical-licence
+        actor: holder
         action: renew
         accessProfile: licence-holder
         claims:
@@ -79,6 +83,7 @@ journeys:
             licenceId: {conditionCapture: medical-licence-condition}
         expect: {outcome: success, status: 200}
       - id: holder-reads-renewed-medical-licence
+        actor: holder
         recordType: licence
         accessProfile: licence-holder
         claims:

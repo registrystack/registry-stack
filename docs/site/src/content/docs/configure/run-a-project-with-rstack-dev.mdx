@@ -54,6 +54,8 @@ Start again after changing a page or function to build from the updated source.
 Use `rstack service check FILE` to check the inventory and
 `rstack service plan FILE --format json` to inspect resolved paths.
 Use `rstack dev check PROJECT` to check the development plan and native product inputs.
+Identity deployments can use a service file that declares only roles. A browser
+preview requires the BReg project inventory as well.
 The build runs when you explicitly start a preview. Use a trusted workstation or an
 isolated runner, trusted project code, and synthetic data.
 The gateway authorizes browser-origin requests for one synthetic actor and supplies
@@ -67,6 +69,7 @@ returns 401 to an anonymous function request.
 
 {/* Evidence: crates/registry-rstack/src/cli.rs;
     crates/registry-rstack-dev/src/preview.rs;
+    crates/registry-platform-config/src/service_roles.rs, roles_from_document();
     crates/registry-rstack-dev/src/products.rs;
     clients/typescript/preview/build.mjs;
     clients/typescript/preview/gateway.mjs;
@@ -168,7 +171,7 @@ journey. Copy it from your checkout and work in the copy:
 cp -R path/to/registry-stack/products/breg/examples/minimal ./directory
 ```
 
-`rstack dev` reads `dev.yaml` and the journey file it names. Product files stay byte-for-byte
+`rstack dev` reads `dev.yaml`, the roles in `service.yaml` and the named journey file. Product files stay byte-for-byte
 unchanged, and generated settings, keys and packages live in the run's owner-only scratch
 directory. Check the plan, then start a shorter run with an explicit time limit:
 
@@ -177,7 +180,7 @@ rstack dev check ./directory
 rstack dev start ./directory --ttl 30m
 ```
 
-`check` validates the plan and resolves its fixtures, grants and references with the installed
+`check` validates the plan and resolves its fixtures, roles and references with the installed
 authoring tools. It works with the database offline and needs no Docker. Success is
 `Development plan is valid` and exit status 0. Add `--deny-warnings` to refuse any warning. With the
 global `--format json` option, `check` writes a `BRegCtlReport` with `command` set to `dev-check`.
@@ -329,7 +332,7 @@ Run 2f17770cb47d4502ad0b809a529f4309 ready
 ```
 
 The journey has already created an application in BReg and had a reviewer approve it in Casework.
-A test person's header file covers each product the person has a grant for, so ask for the token of
+A test person's header file covers each product in the person’s roles, so ask for the token of
 the person you want and pass the header line that names the product you call:
 
 ```sh test-skip="needs a running development run"
@@ -381,10 +384,9 @@ To adapt a plan to your own project, change these parts and leave the structure 
   allowed to. Casework keeps its own audience, Messaging takes no person token, and Evidence cannot
   join yet, so `check` and `start` refuse each of them as a member. Declaring `personAudience` alone
   changes nothing at run time. Every other audience must stay distinct.
-- `people` declares synthetic test people, each with a subject and one grant per product. A grant
-  selects an access profile of that product's project, its scopes, and extra claims. A BReg grant
-  must name a profile the BReg project declares. When several people could fill a BReg schema-test
-  step, `schemaTestPeople` names the one that does.
+- `people` declares synthetic test people with subjects and role IDs. Define the roles in
+  the sibling `service.yaml`. Set `actor` on each step in BReg's `tests/journeys.yaml`
+  to choose a person by ID.
 - `journeyFile` names the project-relative file (for example `dev-journeys.yaml`) whose
   journeys run after the products start. Move any inline `journey` steps into this file.
   Follow the [journey step rules](#journey-steps). Keep `..` and backslashes out of the file path.
@@ -392,8 +394,8 @@ To adapt a plan to your own project, change these parts and leave the structure 
   When the BReg project is the development project root (`project: .`), keep the journey file out
   of `tests/`, as the minimal example does with `dev-journeys.yaml`: `bregctl check` reads every
   YAML file directly under `tests/` as a BReg test. A journey takes its BReg access profile from
-  the test person's grant, so do not repeat it as `accessProfile` in a step path. A path that names
-  a different profile than the grant's is refused at check time.
+  the test person's role, so do not repeat it as `accessProfile` in a step path. A path that names
+  a different profile from the one selected by the role is refused at check time.
 
 [Write the development plan](#write-the-development-plan) describes every key, capture type, and limit.
 
@@ -617,23 +619,32 @@ Stop the server when you finish with `pg_ctl -D "$DEV/data" stop`.
 
 The plan file starts with the schema modeline that editors read, as the licensing example's `dev.yaml` does.
 A versioned plan schema, `products/platform/generated/dev/dev.v1alpha1.schema.json`, validates it: `apiVersion` is `id.registrystack.org/formats/rstack/dev/v1alpha1` and `kind` is `RStackDev`.
-List the project's issuer, product directories, and audiences in any order (the run starts BReg before Casework), and the test people with synthetic subjects and exact product grants.
-A grant selects the access profile, scopes, and additional claims.
-Each selected profile gets the test person's subject in its principal claim.
+List the issuer, product directories, audiences and synthetic people in `dev.yaml`.
+Each person lists role IDs under `roles`. Define those IDs in the sibling `service.yaml`.
+A role has an `actorKind`, permitted claim names under `claims`, and `accessProfiles` grouped by product.
+Supply person-specific claim values in the person's product-keyed `claims` mapping.
+The run derives scopes and purposes from the product facts for the selected profiles.
+Each selected profile receives the test person's subject in its principal claim.
 The products enforce their ordinary permissions.
 Every product keeps its own audience. `personAudience` records the audience that products a person calls from a page will share. Only BReg can take it, by setting its `audience` to the same value.
-If several people match a step in the BReg project's `tests/journeys.yaml`, select its alias under `schemaTestPeople.<journey-id>.<step-id>`.
+Set `actor` on each step in the BReg project's `tests/journeys.yaml` to choose the test person by ID.
+When each step names its actor and the run uses its own issuer, the rehearsal obtains each bearer in memory.
 The run obtains the normal schema-test receipt before packaging.
 
-Every BReg grant must name an access profile the BReg project declares, including a profile that carries only proposal permissions and so belongs to no entity.
-`rstack dev check` refuses a grant that does not, and so does `start`, before it provisions anything.
-The error names the plan pointer, for example `/people/NAME/grants/breg/profile`.
-A Casework grant must name an access profile of the Casework project, reported at `/people/NAME/grants/casework/profile`.
-The run does not compare scopes with the profile: a profile's required scopes are a per-entity rule, and a mismatch appears as a failed journey step.
+A role may refer to a profile that grants only proposal permissions.
+Both `rstack dev check` and `rstack dev start` refuse assignments to profiles with no product facts.
+When migrating an existing plan, move profile references to `service.yaml` and replace each
+person's `grants` with their role IDs. Remove the per-person scopes and actor kind.
+
+For synthetic refusal fixtures, a person can narrow the derived scopes or omit a claim using
+`tokenFixtures` under the product key. The facility statistics acceptance test also uses this
+field to carry a purpose for audit and cursor context. The purpose must not qualify the bearer
+for a profile that its derived scopes could otherwise reach. Keep production and external issuer
+tokens under the issuer's own policy.
 
 {/* Evidence: crates/registry-rstack-dev/src/plan.rs schemaTestPeople, person_audience;
+    crates/registry-rstack-dev/src/roles.rs resolve;
     products/platform/generated/dev/dev.v1alpha1.schema.json RStackDev. */}
-{/* TODO[evidence]: the plan pointers `/people/NAME/grants/breg/profile` and `/people/NAME/grants/casework/profile` were not located literally. */}
 
 ### Native review handoff
 
@@ -643,16 +654,16 @@ For a native review handoff, `bindings.bregReviewAuthority` identifies the Casew
 `check` also writes each binding's product configuration exactly as `start` does.
 `caseworkctl check --runtime-config` on the Casework configuration refuses what Casework would refuse at startup, and `check` reports the refusal, with the rule it broke, at the plan field that produced the value.
 BReg checks its review-authority configuration when the run starts it.
-`check` refuses a BReg grant profile that is not the `service-status` profile the Casework context provider's policy names.
+`check` refuses a BReg role whose profile differs from the `service-status` profile the Casework context provider's policy names.
 
 A binding requests tokens for the other product's audience as an OAuth resource, so that audience must be an absolute URI, such as `urn:example:review`.
-It requests the scopes of its identity's grant for that product.
+It requests the scopes derived from its identity's role for that product.
 Those scopes must be OAuth scope-tokens (no quotes or backslashes) that fit in 4096 bytes when joined by spaces.
-`check` reports a violation at the audience or the grant's `scopes`.
+`check` reports a violation at the audience or the identity's role assignment.
 The run pairs the provider on a private copy before packaging.
 
-A reviewer who reads current-source work through Casework declares separate `breg` and `casework` grants with each product's own scopes.
-`rstack dev` writes `humanSourceAuthentication.audience` on the Casework context provider binding from the BReg product's audience and signs one single-audience token per granted product.
+A reviewer who reads current-source work through Casework holds roles that select profiles for both `breg` and `casework`.
+`rstack dev` writes `humanSourceAuthentication.audience` on the Casework context provider binding from the BReg product's audience and signs one single-audience token per selected product.
 Authored journey steps that call Casework with `Registry-Source-Profile` automatically send the person's BReg token in `Registry-Source-Authorization`, and `rstack dev token RUN --as PERSON` writes a companion `casework-source` header file containing `Registry-Source-Authorization` and `Registry-Source-Profile` alongside the `breg` and `casework` header files.
 The retired `caseworkContext` key on a person is refused with migration guidance.
 The native review example at `products/breg/acceptance/reviewed-evidence-journey/dev.yaml` shows this layout.
@@ -748,7 +759,7 @@ A journey that succeeded against kept state, including a read-only journey, runs
 
 BReg's `tests/journeys.yaml` holds native schema tests. The runner exercises those tests before the registry starts.
 
-A journey step takes its BReg access profile from the grant of the test person it runs as.
+A journey step takes its BReg access profile from the role of the test person it runs as.
 A step path that names `accessProfile` itself is accepted only when it names that same profile, and the check refuses any other value with the step, both profiles and the fix.
 
 {/* Evidence: crates/registry-rstack-dev/src/plan.rs JOURNEYS_API_VERSION, JOURNEYS_KIND, journeyFile;
@@ -881,7 +892,7 @@ Opt-in requires an existing exact issuer pin and replaces it with this run's iss
 `run-test-people` acknowledges issuer-level initiator trust under the admitted producer; it is not a subject allowlist.
 Existing initiator profiles, exclusion, and requester-read rules still apply.
 
-`check` reads the Casework project's `casework.yaml` and refuses, at the `dev.yaml` pointer, a binding that does not match the trusted producer it names: issuer, profile, subject, the profile's required scopes against the identity's Casework grant and, when the binding has an initiator, `trustedInitiatorIssuer`.
+`check` reads the Casework project's `casework.yaml` and refuses, at the `dev.yaml` pointer, a binding that does not match the trusted producer it names: issuer, profile, subject, the profile's required scopes against the identity's Casework role and, when the binding has an initiator, `trustedInitiatorIssuer`.
 It allocates no issuer and provisions no database.
 `start` runs the same check again, copies the project to a private `casework-bound` directory, and writes the allocated loopback issuer into the selected producer's `issuer` (and its `trustedInitiatorIssuer` when the binding names an initiator) in the copy.
 It then runs `caseworkctl check` on the copy, followed by normal provider pairing, new packaging, apply, and doctor.

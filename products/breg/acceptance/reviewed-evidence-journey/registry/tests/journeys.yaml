@@ -8,6 +8,7 @@ journeys:
 - id: source-lookup-boundary
   steps:
   - id: operator-creates-record
+    actor: operator
     recordType: record
     accessProfile: operator
     claims:
@@ -30,6 +31,7 @@ journeys:
         status: active
     capture: record
   - id: source-looks-up-by-code
+    actor: source
     recordType: record
     accessProfile: evidence-source
     claims:
@@ -49,6 +51,7 @@ journeys:
         code: SYNTHETIC-JOURNEY
         status: active
   - id: source-looks-up-by-registration-number
+    actor: source
     recordType: record
     accessProfile: evidence-source
     claims:
@@ -68,6 +71,7 @@ journeys:
         registration-number: SYNTHETIC-JOURNEY-REG
         status: active
   - id: source-unresolved-is-not-a-negative-status
+    actor: source
     recordType: record
     accessProfile: evidence-source
     claims:

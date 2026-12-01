@@ -11,116 +11,66 @@ people:
   operator-editor:
     subject: synthetic-operator-editor
     client: operator-editor
-    grants:
-      breg:
-        profile: operator-editor
-        scopes: ["registry:operator:write"]
-        claims:
-          registry_actor_kind: service
-          registry_purpose: facility-administration
-          jurisdiction: zone-a
+    roles: [operator-editor]
+    claims:
+      breg: {jurisdiction: zone-a}
+    purposes: {breg: facility-administration}
   registrar:
     subject: synthetic-registrar
     client: registrar
-    grants:
-      breg:
-        profile: facility-registrar
-        scopes: ["registry:facility:register"]
-        claims:
-          registry_actor_kind: service
-          registry_purpose: facility-administration
-          jurisdiction: zone-a
+    roles: [facility-registrar]
+    claims:
+      breg: {jurisdiction: zone-a}
+    purposes: {breg: facility-administration}
   reader:
     subject: synthetic-reader
     client: reader
-    grants:
-      breg:
-        profile: facility-reader
-        scopes: ["registry:facility:read"]
-        claims:
-          registry_actor_kind: service
-          registry_purpose: facility-administration
-          jurisdiction: zone-a
+    roles: [facility-reader]
+    claims:
+      breg: {jurisdiction: zone-a}
+    purposes: {breg: facility-administration}
   foreign-reader:
     subject: synthetic-foreign-reader
     client: foreign-reader
-    grants:
-      breg:
-        profile: facility-reader
-        scopes: ["registry:facility:read"]
-        claims:
-          registry_actor_kind: service
-          registry_purpose: facility-administration
-          jurisdiction: zone-b
+    roles: [facility-reader]
+    claims:
+      breg: {jurisdiction: zone-b}
+    purposes: {breg: facility-administration}
   author:
     subject: synthetic-author
     client: author
-    grants:
-      breg:
-        profile: facility-correction-author
-        scopes: ["registry:facility:correction:submit"]
-        claims:
-          registry_actor_kind: human
-          registry_purpose: facility-administration
-          jurisdiction: zone-a
+    roles: [facility-correction-author]
+    claims:
+      breg: {jurisdiction: zone-a}
+    purposes: {breg: facility-administration}
   applier:
     subject: synthetic-applier
     client: applier
-    grants:
-      breg:
-        profile: facility-correction-applier
-        scopes: ["registry:facility:correction:apply"]
-        claims:
-          registry_actor_kind: human
-          registry_purpose: facility-administration
-          jurisdiction: zone-a
+    roles: [facility-correction-applier]
+    claims:
+      breg: {jurisdiction: zone-a}
+    purposes: {breg: facility-administration}
   reviewer:
     subject: synthetic-reviewer
     client: reviewer
-    grants:
-      breg:
-        profile: proposal-reviewer
-        scopes: ["registry:proposal:review"]
-        claims:
-          registry_actor_kind: human
-          registry_purpose: facility-review
-          jurisdiction: zone-a
+    roles: [proposal-reviewer]
+    claims:
+      breg: {jurisdiction: zone-a}
+    purposes: {breg: facility-review}
   directory-editor:
     subject: synthetic-directory-editor
     client: directory-editor
-    grants:
-      breg:
-        profile: directory-editor
-        scopes: ["registry:directory:write"]
-        claims:
-          registry_actor_kind: service
-          registry_purpose: directory-administration
-          jurisdiction: zone-a
+    roles: [directory-editor]
+    claims:
+      breg: {jurisdiction: zone-a}
+    purposes: {breg: directory-administration}
   other-author:
     subject: synthetic-other-author
     client: other-author
-    grants:
-      breg:
-        profile: facility-correction-author
-        scopes: ["registry:facility:correction:submit"]
-        claims:
-          registry_actor_kind: human
-          registry_purpose: facility-administration
-          jurisdiction: zone-a
+    roles: [facility-correction-author]
+    claims:
+      breg: {jurisdiction: zone-a}
+    purposes: {breg: facility-administration}
 # Two people share the facility-reader profile and two share the correction
 # author profile, so each of those schema-test steps names its person.
-schemaTestPeople:
-  register-facility:
-    read-facility: reader
-    read-assignment: reader
-    conceal-foreign-facility: foreign-reader
-    read-inactive-facility: reader
-    start-deactivation: author
-    conceal-other-author-proposal: other-author
-    edit-deactivation: author
-    stale-deactivation-submit: author
-    submit-deactivation: author
-    recover-deactivation-submit: author
-    start-cancelled-deactivation: author
-    cancel-deactivation: author
 journeyFile: dev-journeys.yaml

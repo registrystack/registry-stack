@@ -192,7 +192,22 @@ fn execute_step(
     let person = step.person.as_ref().map(|alias| &input.plan.people[alias]);
     if matches!(step.product, Product::Breg | Product::Casework) {
         if let Some(person) = person {
-            select_access_profile(&mut url, &person.grants[&step.product].profile)?;
+            let grant = &person.grants[&step.product];
+            let profile = url
+                .query_pairs()
+                .find(|(key, _)| key == "accessProfile")
+                .map(|(_, profile)| profile.into_owned());
+            let profile = match profile {
+                Some(profile) if grant.holds(&profile) => profile,
+                Some(_) => {
+                    anyhow::bail!("The journey names an access profile outside the person's roles.")
+                }
+                None if grant.additional_profiles.is_empty() => grant.profile.clone(),
+                None => {
+                    anyhow::bail!("The journey must select one of the person's access profiles.")
+                }
+            };
+            select_access_profile(&mut url, &profile)?;
         }
     }
 
@@ -828,6 +843,7 @@ mod tests {
         }]}))
         .unwrap();
         RunInput {
+            authored_digests: None,
             run_id: "0123456789abcdef0123456789abcdef".to_owned(),
             project: PathBuf::from("/tmp/project"),
             application_root: None,
@@ -1406,6 +1422,7 @@ mod tests {
         input.plan.people.get_mut("reader").unwrap().grants.insert(
             Product::Casework,
             plan::Grant {
+                additional_profiles: Vec::new(),
                 profile: "staff".to_owned(),
                 scopes: vec!["casework:staff".to_owned()],
                 claims: serde_json::Map::new(),

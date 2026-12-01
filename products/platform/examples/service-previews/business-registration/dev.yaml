@@ -7,17 +7,9 @@ people:
   registrar:
     subject: 00000000-0000-4000-8000-000000000201
     client: business-registrar
-    grants:
-      breg:
-        profile: business-registrar
-        scopes: ["registry:business:register"]
-        claims:
-          registry_actor_kind: human
-          registry_office: central
-schemaTestPeople:
-  business-registration:
-    registrar-registers-business: registrar
-    registrar-reads-business: registrar
+    roles: [registrar]
+    claims:
+      breg: {registry_office: central}
 journeyFile: dev-journeys.yaml
 preview:
   actor: registrar

@@ -9,48 +9,29 @@ people:
   facility-operator:
     subject: synthetic-facility-operator
     client: facility-operator
-    grants:
-      breg:
-        profile: facility-operator
-        scopes: []
-        claims:
-          administrative_boundaries: [north-district]
-          registry_actor_kind: human
-          registry_purpose: facility-registry
+    roles: [facility-operator]
+    claims:
+      breg: {administrative_boundaries: [north-district]}
+    purposes: {breg: facility-registry}
   facility-south-operator:
     subject: synthetic-facility-operator
     client: facility-operator
-    grants:
-      breg:
-        profile: facility-operator
-        scopes: []
-        claims:
-          administrative_boundaries: [south-district]
-          registry_actor_kind: human
-          registry_purpose: facility-registry
+    roles: [facility-operator]
+    claims:
+      breg: {administrative_boundaries: [south-district]}
+    purposes: {breg: facility-registry}
   statistics-publisher:
     subject: synthetic-statistics-publisher
     client: statistics-publisher
-    grants:
-      breg:
-        profile: statistics-publisher
-        scopes: ["registry:facility:statistics:publish"]
-        claims: {registry_actor_kind: human, registry_purpose: facility-registry}
+    roles: [statistics-publisher]
+    tokenFixtures:
+      # Preserve the synthetic audit and cursor context for this fixture.
+      breg: {purpose: facility-registry}
   statistics-reader:
     subject: synthetic-statistics-reader
     client: statistics-reader
-    grants:
-      breg:
-        profile: statistics-reader
-        scopes: ["registry:facility:statistics:read"]
-        claims: {registry_actor_kind: human, registry_purpose: facility-registry}
-# Both operators match the facility-operator profile, so each schema-test step names its person.
-schemaTestPeople:
-  bounded-facility-and-batch-validation:
-    create-north-district-facility: facility-operator
-    get-north-district-facility: facility-operator
-    rename-north-district-facility: facility-operator
-    list-north-district-facilities: facility-operator
-    south-district-claim-cannot-see-north-record: facility-south-operator
-    batch-refuses-out-of-bounds-installation: facility-operator
+    roles: [statistics-reader]
+    tokenFixtures:
+      # Preserve the synthetic audit and cursor context for this fixture.
+      breg: {purpose: facility-registry}
 journeyFile: dev-journeys.yaml

@@ -11,60 +11,36 @@ people:
   reference-loader:
     subject: synthetic-reference-loader
     client: reference-loader
-    grants:
-      breg:
-        profile: reference-loader
-        scopes: ["registry:authority:load"]
-        claims:
-          registry_actor_kind: service
-          registry_purpose: permit-administration
+    roles: [reference-loader]
+    purposes: {breg: permit-administration}
   transfer-clerk:
     subject: synthetic-transfer-clerk
     client: transfer-clerk
-    grants:
-      breg:
-        profile: transfer-clerk
-        scopes: ["registry:permit:transfer"]
-        claims:
-          registry_actor_kind: service
-          registry_purpose: permit-administration
-          allowed_jurisdictions: [north-district, south-district]
+    roles: [transfer-clerk]
+    claims:
+      breg: {allowed_jurisdictions: [north-district, south-district]}
+    purposes: {breg: permit-administration}
   north-only-transfer-clerk:
     subject: synthetic-transfer-clerk
     client: north-only-transfer-clerk
-    grants:
-      breg:
-        profile: transfer-clerk
-        scopes: ["registry:permit:transfer"]
-        claims:
-          registry_actor_kind: service
-          registry_purpose: permit-administration
-          allowed_jurisdictions: [north-district]
+    roles: [transfer-clerk]
+    claims:
+      breg: {allowed_jurisdictions: [north-district]}
+    purposes: {breg: permit-administration}
   south-only-transfer-clerk:
     subject: synthetic-transfer-clerk
     client: south-only-transfer-clerk
-    grants:
-      breg:
-        profile: transfer-clerk
-        scopes: ["registry:permit:transfer"]
-        claims:
-          registry_actor_kind: service
-          registry_purpose: permit-administration
-          allowed_jurisdictions: [south-district]
+    roles: [transfer-clerk]
+    claims:
+      breg: {allowed_jurisdictions: [south-district]}
+    purposes: {breg: permit-administration}
   transfer-clerk-without-claim:
     subject: synthetic-transfer-clerk
     client: transfer-clerk-without-claim
-    grants:
-      breg:
-        profile: transfer-clerk
-        scopes: ["registry:permit:transfer"]
-        claims:
-          registry_actor_kind: service
-          registry_purpose: permit-administration
-schemaTestPeople:
-  every-reference-needs-authority:
-    register-transfer-with-both-authorities-allowed: transfer-clerk
-    refuse-one-reference-outside-claim: north-only-transfer-clerk
-    refuse-source-reference-outside-claim: south-only-transfer-clerk
-    refuse-missing-array-claim: transfer-clerk-without-claim
+    roles: [transfer-clerk]
+    claims:
+      breg: {allowed_jurisdictions: [north-district]}
+    purposes: {breg: permit-administration}
+    tokenFixtures:
+      breg: {omitClaims: [allowed_jurisdictions]}
 journeyFile: dev-journeys.yaml

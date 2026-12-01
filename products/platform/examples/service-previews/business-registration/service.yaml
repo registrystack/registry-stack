@@ -7,3 +7,8 @@ products:
       businesses: {path: project}
 ui: {project: web, output: dist}
 functions: [register-business]
+roles:
+  registrar:
+    actorKind: human
+    claims: [registry_office]
+    accessProfiles: {breg: [business-registrar]}

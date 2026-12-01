@@ -29,7 +29,11 @@ impl Workspace {
         let workspace = Self { root };
         fs::create_dir(workspace.tmp()).unwrap();
         fs::create_dir_all(workspace.path("deployment/keys")).unwrap();
-        for file in ["identity-deployment.yaml", "keys/case-portal.jwks.json"] {
+        for file in [
+            "identity-deployment.yaml",
+            "service.yaml",
+            "keys/case-portal.jwks.json",
+        ] {
             fs::copy(
                 examples().join(file),
                 workspace.path("deployment").join(file),
@@ -734,11 +738,7 @@ browserApps:
   redirectUris: [https://staff.registry.example/auth/callback]
   product: breg
   tokenAttributes: [registry_actor_kind]
-  grants:
-  - product: breg
-    accessProfiles: [case-read]
-  - product: documents
-    accessProfiles: [staff]
+  roles: [staff]
 ";
 
 const PERSON_BREG_FACTS: &str = "\
@@ -791,6 +791,20 @@ fn a_person_audience_deployment_generates_through_the_documents_tool() {
 
     let deployment = workspace.deployment();
     fs::write(&deployment, PERSON_DEPLOYMENT).unwrap();
+    fs::write(
+        deployment.with_file_name("service.yaml"),
+        b"\
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  staff:
+    actorKind: human
+    accessProfiles:
+      breg: [case-read]
+      documents: [staff]
+",
+    )
+    .unwrap();
 
     let output = workspace.path("out");
     let runtime = workspace.path("breg-runtime.yaml");
@@ -1244,10 +1258,22 @@ fn real_writers_generate_one_setup_from_distinct_issuer_entry_ids() {
             "clients:\n",
             "  - id: evidence\n",
             "    publicJwksFile: keys/case-portal.jwks.json\n",
-            "    grants:\n",
-            "      - product: oid4vp-evidence\n",
-            "        accessProfiles: [evidence]\n",
+            "    roles: [evidence-reader]\n",
         ),
+    )
+    .unwrap();
+
+    fs::write(
+        workspace.deployment().with_file_name("service.yaml"),
+        b"\
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  evidence-reader:
+    actorKind: service
+    accessProfiles:
+      oid4vp-evidence: [evidence]
+",
     )
     .unwrap();
 

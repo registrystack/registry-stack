@@ -35,6 +35,7 @@ pub(crate) fn render(plan: &Plan, selection: &Selection) -> BTreeMap<String, Vec
         ("README.md".to_owned(), readme(plan).into_bytes()),
         ("registry.yaml".to_owned(), registry(plan).into_bytes()),
         ("dev.yaml".to_owned(), development_plan(plan).into_bytes()),
+        ("service.yaml".to_owned(), service_roles(plan).into_bytes()),
         (
             "dev-journeys.yaml".to_owned(),
             development_journeys(plan).into_bytes(),
@@ -69,34 +70,39 @@ fn development_plan(plan: &Plan) -> String {
     yaml.entry(2, "audience", &format!("urn:example:{}", plan.registry_id));
     yaml.line(0, "people:");
     let callers = [
-        Some((
-            OPERATOR_PROFILE,
-            operator_principal(plan),
-            operate_scope(plan),
-            "registry-operations",
-        )),
-        (!reader_entities(plan).is_empty()).then(|| {
-            (
-                READER_PROFILE,
-                reader_principal(plan),
-                read_scope(plan),
-                "registry-reporting",
-            )
-        }),
+        Some((OPERATOR_PROFILE, operator_principal(plan))),
+        (!reader_entities(plan).is_empty()).then(|| (READER_PROFILE, reader_principal(plan))),
     ];
-    for (profile, subject, scope, purpose) in callers.into_iter().flatten() {
+    for (profile, subject) in callers.into_iter().flatten() {
         yaml.line(1, &format!("{profile}:"));
         yaml.entry(2, "subject", &subject);
         yaml.entry(2, "client", profile);
-        yaml.line(2, "grants:");
-        yaml.line(3, "breg:");
-        yaml.entry(4, "profile", profile);
-        yaml.line(4, &format!("scopes: [{}]", scalar(&scope)));
-        yaml.line(4, "claims:");
-        yaml.entry(5, "registry_purpose", purpose);
-        yaml.line(5, "registry_actor_kind: service");
+        yaml.line(2, &format!("roles: [{profile}]"));
     }
     yaml.line(0, "journeyFile: dev-journeys.yaml");
+    yaml.finish()
+}
+
+fn service_roles(plan: &Plan) -> String {
+    let mut yaml = Yaml::default();
+    yaml.line(0, "# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json");
+    yaml.entry(
+        0,
+        "apiVersion",
+        registry_platform_config::service_roles::API_VERSION,
+    );
+    yaml.entry(0, "kind", registry_platform_config::service_roles::KIND);
+    yaml.line(0, "roles:");
+    let profiles = [
+        Some(OPERATOR_PROFILE),
+        (!reader_entities(plan).is_empty()).then_some(READER_PROFILE),
+    ];
+    for profile in profiles.into_iter().flatten() {
+        yaml.line(1, &format!("{profile}:"));
+        yaml.line(2, "actorKind: service");
+        yaml.line(2, "accessProfiles:");
+        yaml.line(3, &format!("breg: [{profile}]"));
+    }
     yaml.finish()
 }
 
@@ -1327,7 +1333,7 @@ fn readme(plan: &Plan) -> String {
     );
     let _ = writeln!(
         out,
-        "| `dev.yaml` | Local callers, grants and the journey file for `rstack dev`. |"
+        "| `dev.yaml` | Local callers and the journey file for `rstack dev`. |\n| `service.yaml` | Roles and their Registry access profiles. |"
     );
     let _ = writeln!(
         out,
@@ -1672,6 +1678,7 @@ mod tests {
                 SELECTION_PATH,
                 "registry.yaml",
                 "runtime.example.yaml",
+                "service.yaml",
                 FIXTURE_JOURNEYS_PATH,
             ]
         );
@@ -2054,6 +2061,7 @@ mod tests {
         let files = render(&plan, &selection);
         for (path, schema) in [
             ("dev.yaml", "rstack/dev/dev.v1alpha1"),
+            ("service.yaml", "rstack/service/service.v1alpha1"),
             ("tests/journeys.yaml", "breg/journeys/journeys.v1"),
         ] {
             let text = String::from_utf8(files[path].clone()).expect("UTF-8");
@@ -2073,13 +2081,16 @@ mod tests {
         assert_eq!(people.len(), 2);
         let operator = &people[OPERATOR_PROFILE];
         assert_eq!(operator["subject"], "household-registry-operator");
-        assert_eq!(operator["grants"]["breg"]["profile"], OPERATOR_PROFILE);
+        assert_eq!(operator["roles"][0], OPERATOR_PROFILE);
+        assert!(operator.get("grants").is_none());
+        assert_eq!(people[READER_PROFILE]["roles"][0], READER_PROFILE);
+        let service = yaml(&files, "service.yaml");
         assert_eq!(
-            operator["grants"]["breg"]["scopes"][0],
-            "registry:household-registry:operate"
+            service["roles"][OPERATOR_PROFILE]["accessProfiles"]["breg"][0],
+            OPERATOR_PROFILE
         );
         assert_eq!(
-            people[READER_PROFILE]["grants"]["breg"]["profile"],
+            service["roles"][READER_PROFILE]["accessProfiles"]["breg"][0],
             READER_PROFILE
         );
         let journeys = yaml(&files, FIXTURE_JOURNEYS_PATH);

@@ -113,26 +113,36 @@ takes effect after you restart the run.
 
 ## Add a person for each profile
 
-Add one person per application to `dev.yaml`. Each token carries its profile's tag:
+Add the two application roles at the end of `service.yaml`, under `roles`:
+
+```yaml title="service.yaml" test-append
+  age-checker-service:
+    actorKind: service
+    claims: [evidence_audience]
+    accessProfiles: {evidence: [age-checker-service]}
+  region-router-service:
+    actorKind: service
+    claims: [evidence_audience]
+    accessProfiles: {evidence: [region-router-service]}
+```
+
+Add one synthetic person per application to `dev.yaml`. The issuer derives each person's
+requester tag from the selected profile:
 
 ```diff lang="yaml" title="dev.yaml" test-edit
-         claims: {evidence_audience: "urn:example:audience:standalone-app"}
+       evidence: {evidence_audience: 'urn:example:audience:standalone-app'}
 +  age-checker:
 +    subject: "urn:registrystack:evidence:local:client:age-checker"
 +    client: age-checker
-+    grants:
-+      evidence:
-+        profile: age-checker-service
-+        scopes: ["evidence:request"]
-+        claims: {evidence_audience: "urn:example:audience:standalone-app"}
++    roles: [age-checker-service]
++    claims:
++      evidence: {evidence_audience: "urn:example:audience:standalone-app"}
 +  region-router:
 +    subject: "urn:registrystack:evidence:local:client:region-router"
 +    client: region-router
-+    grants:
-+      evidence:
-+        profile: region-router-service
-+        scopes: ["evidence:request"]
-+        claims: {evidence_audience: "urn:example:audience:standalone-app"}
++    roles: [region-router-service]
++    claims:
++      evidence: {evidence_audience: "urn:example:audience:standalone-app"}
  journeyFile: dev-journeys.yaml
 ```
 

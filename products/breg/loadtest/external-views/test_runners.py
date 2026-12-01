@@ -46,7 +46,7 @@ class CandidateFixtureTests(unittest.TestCase):
             source = work / "studio"
             (source / "tests").mkdir(parents=True)
             (source / "dev").mkdir()
-            files = {"registry.yaml": b"registry", "dev.yaml": b"plan", "dev-journeys.yaml": b"scenarios",
+            files = {"registry.yaml": b"registry", "service.yaml": b"roles", "dev.yaml": b"plan", "dev-journeys.yaml": b"scenarios",
                      "tests/journeys.yaml": b"journeys"}
             for name, data in files.items():
                 (source / name).write_bytes(data)

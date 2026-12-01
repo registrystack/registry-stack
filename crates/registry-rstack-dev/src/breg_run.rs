@@ -12,6 +12,70 @@ use super::{
     MAXIMUM_RUN_REPORT_BYTES,
 };
 
+/// Issue a bounded token for an explicitly named BReg journey actor.
+pub fn breg_test_actor_token(
+    run_id: &str,
+    runtime_config: &Path,
+    project: &Path,
+    actor: &str,
+    profile: &str,
+) -> Result<Zeroizing<String>> {
+    let root = run_dir(run_id)?;
+    ensure_private(&root, false)?;
+    let rehearsal = root.join("breg-test-runtime.yaml");
+    if runtime_config == rehearsal && super::supervisor_running(&root)? {
+        let input = read_run_input(&root)?;
+        ensure!(
+            input.run_id == run_id && !input.issuer_only,
+            "The rehearsal run does not match."
+        );
+        let project_entry = input
+            .plan
+            .products
+            .iter()
+            .find(|entry| entry.product == Product::Breg)
+            .context("This development run does not contain BReg.")?;
+        ensure!(
+            input.project.join(&project_entry.project).canonicalize()? == project.canonicalize()?,
+            "This run serves a different BReg project."
+        );
+        ensure!(
+            super::read_private(&rehearsal)?.is_some(),
+            "The run does not have a private BReg rehearsal configuration."
+        );
+        let person = test_actor(&input, actor, profile)?;
+        return Issuer::load(&root)?.startup_token(&input, person, Product::Breg);
+    }
+    let run = BregRun::open(run_id, project)?;
+    let expires_at = super::issuer::token_expiry(run.expires_at, super::clock()?);
+    let person = test_actor(&run.input, actor, profile)?;
+    Issuer::load(&run.root)?.token(&run.input, person, Product::Breg, expires_at)
+}
+
+fn test_actor<'a>(
+    input: &'a RunInput,
+    actor: &str,
+    profile: &str,
+) -> Result<&'a super::plan::TestPerson> {
+    ensure!(
+        input.plan.jwks_uri().is_none(),
+        "This run uses an external issuer. Test actor issuance requires the runner's issuer."
+    );
+    let person = input
+        .plan
+        .people
+        .get(actor)
+        .context("The journey actor is missing from the development plan.")?;
+    ensure!(
+        person
+            .grants
+            .get(&Product::Breg)
+            .is_some_and(|authority| authority.holds(profile)),
+        "The journey actor does not hold the BReg profile named by the step."
+    );
+    Ok(person)
+}
+
 /// A ready, owner-only run bound to one BReg project directory.
 pub struct BregRun {
     root: PathBuf,
@@ -83,13 +147,15 @@ impl BregRun {
 
     /// Acquire a bounded bearer for an explicit client/profile declaration in this run.
     pub fn example_token(&self, client: &str, profile: &str) -> Result<Zeroizing<String>> {
-        ensure!(self.input.plan.jwks_uri().is_none(),
-            "This run uses an external issuer. Example token issuance requires the runner's issuer.");
+        ensure!(
+            self.input.plan.jwks_uri().is_none(),
+            "This run uses an external issuer. Example token issuance requires the runner's issuer."
+        );
         let has_profile = |person: &super::plan::TestPerson| {
             person
                 .grants
                 .get(&Product::Breg)
-                .is_some_and(|grant| grant.profile == profile)
+                .is_some_and(|grant| grant.holds(profile))
         };
         let person = if let Some(person) = self.input.plan.people.get(client) {
             ensure!(
@@ -129,19 +195,18 @@ impl BregRun {
         self.input.plan.jwks_uri().is_none()
     }
 
-    /// Compare new authoring with the plan captured before starting the run.
-    pub fn plan_matches(&self, authored: &Value) -> Result<bool> {
-        let mut body = authored.clone();
-        let object = body
-            .as_object_mut()
-            .context("The development plan must be a mapping.")?;
-        object.remove("apiVersion");
-        object.remove("kind");
-        if object.get("issuer").is_some_and(|value| value == "run") {
-            object.insert("issuer".to_owned(), Value::String(self.issuer.clone()));
-        }
-        let plan: super::plan::Plan = serde_json::from_value(body)?;
-        Ok(serde_json::to_value(plan)? == serde_json::to_value(&self.input.plan)?)
+    /// Check the exact authored sources captured when this development run started.
+    pub fn plan_matches(&self, authored: &[u8], service: &[u8]) -> Result<bool> {
+        let digests = self
+            .input
+            .authored_digests
+            .as_ref()
+            .context("Start a role-authored development run before preparing a source.")?;
+        Ok(
+            digests.dev == registry_platform_config::sha256_uri(authored)
+                && digests.service.as_deref()
+                    == Some(&registry_platform_config::sha256_uri(service)),
+        )
     }
 }
 
@@ -245,6 +310,16 @@ mod tests {
         captured["plan"]["people"] = json!({"alice": person.clone(), "bob": person});
         crate::write_private(&path, &serde_json::to_vec(&captured).unwrap()).unwrap();
         let run = open(root.path(), root.path(), "ready").unwrap();
+        assert!(test_actor(&run.input, "fixture-client", "author")
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("missing"));
+        assert!(test_actor(&run.input, "alice", "other")
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("does not hold"));
         let error = run.example_token("fixture-client", "author").unwrap_err();
         assert!(error
             .to_string()

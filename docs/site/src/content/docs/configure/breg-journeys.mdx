@@ -110,11 +110,20 @@ Ran the handler. Returned 1 effect.
 `--expect <file>` asserts exact effects or a refusal. This proves the plan, not authority,
 guards, or a transaction.
 
-## Run with real credentials
+## Run a schema test
 
-This needs a separate schema-test database and runtime file with migration and runtime roles. Bind
-each protected step to a real short-lived credential whose claims match the step; synthetic claims
-authenticate nothing. Keep credentials outside the project.
+Use a separate schema-test database and runtime file with migration and runtime roles.
+For a development run with a local issuer, set each step's `actor` to a person ID
+from `dev.yaml`. The person's roles must admit the step's `accessProfile`.
+Pass the run ID to issue each person's bearer in memory.
+
+```sh test-skip="needs a local development run and a PostgreSQL schema-test database"
+bregctl test facility --posture development --runtime-config /path/to/runtime-test.yaml \
+  --dev-run RUN_ID --output /path/to/test-receipt.json
+```
+
+For production tests or an external issuer, bind each protected step to a short-lived bearer
+credential from the configured issuer. Keep the credentials outside the project.
 
 ```sh test-skip="needs a PostgreSQL schema-test database and real credentials"
 bregctl test facility --runtime-config /path/to/runtime-test.yaml \

@@ -11,24 +11,15 @@ people:
   administrator:
     subject: administrator
     client: standalone-workbench
-    grants:
-      casework:
-        profile: administrator
-        scopes: ["casework:admin"]
-        claims: {registry_actor_kind: human}
+    roles: [administrator]
   staff:
     subject: staff
     client: standalone-workbench
-    grants:
-      casework:
-        profile: staff
-        scopes: ["casework:staff"]
-        claims: {registry_actor_kind: human}
+    roles: [staff]
   requester:
     subject: requester
     client: standalone-requester
-    grants:
-      casework:
-        profile: requester
-        scopes: ["casework:request"]
+    roles: [requester]
+    tokenFixtures:
+      casework: {omitClaims: [registry_actor_kind]}
 journeyFile: dev-journeys.yaml

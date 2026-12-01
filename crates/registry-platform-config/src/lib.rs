@@ -24,6 +24,7 @@ mod posture_load_tests;
 #[cfg(feature = "schema")]
 pub mod schema;
 mod secrets;
+pub mod service_roles;
 
 use sha2::{Digest, Sha256};
 

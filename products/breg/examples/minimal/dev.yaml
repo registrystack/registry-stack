@@ -11,34 +11,16 @@ people:
   editor:
     subject: synthetic-directory-editor
     client: directory-editor
-    grants:
-      breg:
-        profile: directory-editor
-        scopes: ["registry:directory:write"]
-        claims:
-          registry_actor_kind: human
-          registry_purpose: directory-administration
-          jurisdiction: zone-a
+    roles: [directory-editor]
+    claims:
+      breg: {jurisdiction: zone-a}
+    purposes: {breg: directory-administration}
   foreign-editor:
     subject: synthetic-foreign-editor
     client: directory-editor
-    grants:
-      breg:
-        profile: directory-editor
-        scopes: ["registry:directory:write"]
-        claims:
-          registry_actor_kind: human
-          registry_purpose: directory-administration
-          jurisdiction: zone-b
+    roles: [directory-editor]
+    claims:
+      breg: {jurisdiction: zone-b}
+    purposes: {breg: directory-administration}
 # Both people match the editor profile, so each schema-test step names its person.
-schemaTestPeople:
-  directory-contact:
-    create-contact: editor
-    read-contact: editor
-    conceal-contact-outside-jurisdiction: foreign-editor
-    obtain-email-condition: editor
-    update-contact-email: editor
-    read-updated-contact: editor
-    start-registration: editor
-    submit-registration: editor
 journeyFile: dev-journeys.yaml

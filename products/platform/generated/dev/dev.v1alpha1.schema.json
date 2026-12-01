@@ -73,6 +73,165 @@
       ],
       "type": "object"
     },
+    "AuthoredPerson": {
+      "additionalProperties": false,
+      "properties": {
+        "claims": {
+          "additionalProperties": false,
+          "default": {},
+          "description": "Values of claim names declared by the person's roles, grouped by product.",
+          "properties": {
+            "adapter": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "breg": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "casework": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "coordinator": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "discovery": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "documents": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "evidence": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "messaging": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "render": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "scheduling": {
+              "additionalProperties": true,
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "client": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "displayName": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/DisplayText"
+            }
+          ],
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "purposes": {
+          "additionalProperties": false,
+          "default": {},
+          "description": "Choose a purpose from the purposes the selected product profiles supply.",
+          "properties": {
+            "adapter": {
+              "type": "string"
+            },
+            "breg": {
+              "type": "string"
+            },
+            "casework": {
+              "type": "string"
+            },
+            "coordinator": {
+              "type": "string"
+            },
+            "discovery": {
+              "type": "string"
+            },
+            "documents": {
+              "type": "string"
+            },
+            "evidence": {
+              "type": "string"
+            },
+            "messaging": {
+              "type": "string"
+            },
+            "render": {
+              "type": "string"
+            },
+            "scheduling": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "roles": {
+          "description": "Job identifiers declared in the roles section of service.yaml.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "subject": {
+          "$ref": "#/$defs/ExternalId"
+        },
+        "tokenFixtures": {
+          "additionalProperties": false,
+          "description": "Synthetic-only variations that keep refusal and observability fixtures reproducible.",
+          "properties": {
+            "adapter": {
+              "$ref": "#/$defs/TokenFixture"
+            },
+            "breg": {
+              "$ref": "#/$defs/TokenFixture"
+            },
+            "casework": {
+              "$ref": "#/$defs/TokenFixture"
+            },
+            "coordinator": {
+              "$ref": "#/$defs/TokenFixture"
+            },
+            "discovery": {
+              "$ref": "#/$defs/TokenFixture"
+            },
+            "documents": {
+              "$ref": "#/$defs/TokenFixture"
+            },
+            "evidence": {
+              "$ref": "#/$defs/TokenFixture"
+            },
+            "messaging": {
+              "$ref": "#/$defs/TokenFixture"
+            },
+            "render": {
+              "$ref": "#/$defs/TokenFixture"
+            },
+            "scheduling": {
+              "$ref": "#/$defs/TokenFixture"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "subject",
+        "client",
+        "roles"
+      ],
+      "type": "object"
+    },
     "Bindings": {
       "additionalProperties": false,
       "description": "Run-local connections between BReg and Casework. Configuring either one requires both products.",
@@ -190,73 +349,6 @@
       "minLength": 1,
       "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
       "type": "string"
-    },
-    "Grant": {
-      "additionalProperties": false,
-      "description": "The authority a test person holds in one product.",
-      "properties": {
-        "claims": {
-          "additionalProperties": true,
-          "default": {},
-          "description": "Additional token claims, keyed by claim name. Names must not be reserved token claims such as `iss`, `aud`, `sub`, `scope` or any `registry_grant_` claim.",
-          "propertyNames": {
-            "$ref": "#/$defs/ExternalId"
-          },
-          "type": "object",
-          "x-registry-passthrough": "Claim values are written into the development token as given."
-        },
-        "profile": {
-          "$ref": "#/$defs/LocalId",
-          "description": "Local identifier of the product access profile or a local label for a product without profiles. Coordinator grants use one profile per OAuth client."
-        },
-        "scopes": {
-          "description": "Distinct scopes written into the token, at most 32, each an OAuth scope-token of 1 to 256 bytes: printable ASCII without spaces, double quotes or backslashes.",
-          "items": {
-            "$ref": "#/$defs/ExternalId"
-          },
-          "maxItems": 32,
-          "type": "array",
-          "uniqueItems": true
-        }
-      },
-      "required": [
-        "profile",
-        "scopes"
-      ],
-      "type": "object"
-    },
-    "GrantsDocument": {
-      "additionalProperties": false,
-      "properties": {
-        "adapter": {
-          "$ref": "#/$defs/Grant"
-        },
-        "breg": {
-          "$ref": "#/$defs/Grant"
-        },
-        "casework": {
-          "$ref": "#/$defs/Grant"
-        },
-        "coordinator": {
-          "$ref": "#/$defs/Grant"
-        },
-        "documents": {
-          "$ref": "#/$defs/Grant"
-        },
-        "evidence": {
-          "$ref": "#/$defs/Grant"
-        },
-        "messaging": {
-          "$ref": "#/$defs/Grant"
-        },
-        "render": {
-          "$ref": "#/$defs/Grant"
-        },
-        "scheduling": {
-          "$ref": "#/$defs/Grant"
-        }
-      },
-      "type": "object"
     },
     "Hook": {
       "additionalProperties": false,
@@ -529,39 +621,29 @@
       ],
       "type": "object"
     },
-    "TestPerson": {
+    "TokenFixture": {
       "additionalProperties": false,
-      "description": "A named test identity that signs in to the started products.",
       "properties": {
-        "client": {
-          "$ref": "#/$defs/ExternalId",
-          "description": "Client identifier of this person's tokens: 1 to 256 characters without whitespace or control characters."
-        },
-        "displayName": {
-          "allOf": [
-            {
-              "$ref": "#/$defs/DisplayText"
-            }
-          ],
-          "description": "Name shown in the synthetic browser sign-in picker; it grants no authority.",
-          "maxLength": 128,
-          "minLength": 1,
+        "evidenceRequesterTag": {
           "type": "string"
         },
-        "grants": {
-          "$ref": "#/$defs/GrantsDocument",
-          "description": "The authority this person holds in each product, keyed by its product identifier. An Evidence grant's profile is the requester tag the token carries. Give at least one grant, only for products listed in `products`."
+        "omitClaims": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
-        "subject": {
-          "$ref": "#/$defs/ExternalId",
-          "description": "Subject claim of this person's tokens: 1 to 256 characters without whitespace or control characters."
+        "purpose": {
+          "type": "string"
+        },
+        "scopes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
-      "required": [
-        "subject",
-        "client",
-        "grants"
-      ],
       "type": "object"
     },
     "Url": {
@@ -668,9 +750,9 @@
     },
     "people": {
       "additionalProperties": {
-        "$ref": "#/$defs/TestPerson"
+        "$ref": "#/$defs/AuthoredPerson"
       },
-      "description": "The test people, keyed by a lowercase local identifier. Define up to 256, and give at least one grant to every started product that verifies tokens.",
+      "description": "The test people, keyed by a lowercase local identifier. Define up to 256 and assign roles for each started product that verifies tokens.",
       "propertyNames": {
         "$ref": "#/$defs/LocalId"
       },

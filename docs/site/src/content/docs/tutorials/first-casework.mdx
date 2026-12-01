@@ -124,7 +124,7 @@ its test tokens under an HTTPS issuer name of your choosing:
 +    subject: requester
 ```
 
-Replace the generated plan with the following plan. It lists the product, test people and their grants. It names a journey file, which
+Replace the generated plan with the following plan. It lists the product, test people and the roles they hold. It names a journey file, which
 runs when the run starts:
 
 ```yaml title="dev.yaml" test-file
@@ -137,26 +137,15 @@ people:
   administrator:
     subject: administrator
     client: standalone-workbench
-    grants:
-      casework:
-        profile: administrator
-        scopes: ["casework:admin"]
-        claims: {registry_actor_kind: human}
+    roles: [administrator]
   staff:
     subject: staff
     client: standalone-workbench
-    grants:
-      casework:
-        profile: staff
-        scopes: ["casework:staff"]
-        claims: {registry_actor_kind: human}
+    roles: [staff]
   requester:
     subject: requester
     client: standalone-requester
-    grants:
-      casework:
-        profile: requester
-        scopes: ["casework:request"]
+    roles: [requester]
 journeyFile: dev-journeys.yaml
 ```
 
