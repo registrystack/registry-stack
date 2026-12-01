@@ -7,6 +7,8 @@
 
 use std::{borrow::Cow, collections::BTreeMap};
 
+use registry_platform_yaml::{Digest, LocalId, Url};
+use schemars::generate::SchemaSettings;
 use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
 use serde_json::{json, Value};
 
@@ -14,12 +16,18 @@ use crate::config::{
     Authority, ClaimName, ClusterName, FilterName, HostName, ModuleAudience, ResourceUri,
     RewritePrefix, RuntimeConfig, ScopeToken, RUNTIME_API_VERSION, RUNTIME_KIND,
 };
+use crate::gateway::{ROUTE_INVENTORY_API_VERSION, ROUTE_INVENTORY_KIND};
 
 /// The `$id` of the runtime schema.
 pub const RUNTIME_SCHEMA_ID: &str =
     "https://id.registrystack.org/schemas/platform/session-runtime/session-runtime.v1alpha1.schema.json";
 /// The file name of the committed runtime schema.
 pub const RUNTIME_SCHEMA_FILE: &str = "session-runtime.schema.json";
+/// The `$id` of the checked browser route inventory schema.
+pub const ROUTE_INVENTORY_SCHEMA_ID: &str =
+    "https://id.registrystack.org/schemas/platform/session-route-inventory/session-route-inventory.v1alpha1.schema.json";
+/// The file name of the committed checked route inventory schema.
+pub const ROUTE_INVENTORY_SCHEMA_FILE: &str = "session-route-inventory.v1alpha1.schema.json";
 
 /// Every generated schema, by file name, as the bytes to commit.
 pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::Error> {
@@ -43,7 +51,62 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
     ]);
     let mut rendered = serde_json::to_string_pretty(&runtime)?;
     rendered.push('\n');
-    Ok([(RUNTIME_SCHEMA_FILE, rendered)].into())
+    let mut inventory = serde_json::to_string_pretty(&route_inventory_schema())?;
+    inventory.push('\n');
+    Ok([
+        (RUNTIME_SCHEMA_FILE, rendered),
+        (ROUTE_INVENTORY_SCHEMA_FILE, inventory),
+    ]
+    .into())
+}
+
+fn route_inventory_schema() -> Value {
+    let mut generator = SchemaSettings::draft2020_12().into_generator();
+    let id = generator.subschema_for::<LocalId>();
+    let digest = generator.subschema_for::<Digest>();
+    let mut origin = json!(generator.subschema_for::<Url>());
+    origin["pattern"] = json!("^https://127(?:\\.[0-9]{1,3}){3}(?::[0-9]{1,5})?$");
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": ROUTE_INVENTORY_SCHEMA_ID,
+        "$defs": generator.take_definitions(true),
+        "title": "Checked Registry Session route inventory",
+        "description": "One Base Registry Engine browser route and its page bindings from an exact, verified Envoy JSON file.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["apiVersion", "kind", "publicOrigin", "gatewayDigest", "modules", "pages"],
+        "properties": {
+            "apiVersion": {"type": "string", "const": ROUTE_INVENTORY_API_VERSION},
+            "kind": {"type": "string", "const": ROUTE_INVENTORY_KIND},
+            "publicOrigin": origin,
+            "gatewayDigest": digest,
+            "modules": {
+                "type": "array", "minItems": 1, "maxItems": 1,
+                "items": {
+                    "type": "object", "additionalProperties": false,
+                    "required": ["id", "product", "prefix", "prefixRewrite", "signIns"],
+                    "properties": {
+                        "id": id,
+                        "product": {"type": "string", "const": "breg"},
+                        "prefix": {"type": "string", "maxLength": 256, "pattern": "^/(?:(?!\\.\\.?/)[A-Za-z0-9._:-]+/)+$"},
+                        "prefixRewrite": {"type": "string", "const": "/"},
+                        "signIns": {"type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true, "items": id}
+                    }
+                }
+            },
+            "pages": {
+                "type": "array", "maxItems": 64, "uniqueItems": true,
+                "items": {
+                    "type": "object", "additionalProperties": false,
+                    "required": ["prefix", "signIn"],
+                    "properties": {
+                        "prefix": {"type": "string", "maxLength": 256, "pattern": "^/(?:(?!\\.\\.?(?:/|$))[A-Za-z0-9._:~-]+(?:/|$))+$"},
+                        "signIn": id
+                    }
+                }
+            }
+        }
+    })
 }
 
 /// File audit requires an absolute path. Stdout accepts no file-only setting.

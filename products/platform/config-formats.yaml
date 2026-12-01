@@ -276,6 +276,38 @@ formats:
         whenOmitted: closed
     restrictingMembers: []
 
+  - id: platform/session-route-inventory
+    product: platform
+    title: Checked Registry Session browser route inventory
+    files: []
+    syntax: json
+    audience: generated
+    stability: experimental
+    current:
+      apiVersion: id.registrystack.org/formats/platform/session-route-inventory/v1alpha1
+      kind: PlatformSessionRouteInventory
+      checkedBy:
+        file: crates/registry-session/src/gateway/verify.rs
+        symbol: ROUTE_INVENTORY_API_VERSION
+    target:
+      apiVersion: id.registrystack.org/formats/platform/session-route-inventory/v1alpha1
+      kind: PlatformSessionRouteInventory
+    schema:
+      path: products/platform/generated/session-runtime/session-route-inventory.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/platform/session-route-inventory/session-route-inventory.v1alpha1.schema.json
+      origin: generated
+      generator: cargo run -p registry-session --features schema --example session-runtime-schema -- --output products/platform/generated/session-runtime
+      driftCheck: crates/registry-session/src/schema.rs
+    reader: none
+    emittedBy:
+      file: crates/registry-session/src/gateway/verify.rs
+      symbol: write_verified_route_inventory
+    check: none
+    example: products/platform/examples/session/checked-routes.json
+    conformance: none
+    securityMembers: []
+    restrictingMembers: []
+
   # breg
   - id: breg/project
     product: breg
