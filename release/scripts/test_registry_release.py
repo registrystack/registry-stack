@@ -4117,6 +4117,15 @@ class RegistryReleaseTest(TestCase):
                     [], module.artifact_inventory_errors("0.42.0", incomplete)
                 )
 
+        before_session = released("0.50.0")
+        at_session = released("0.51.0")
+        session = "registry-session"
+        with mock.patch.object(module.release_roster, "SESSION_FIRST_RELEASE", (0, 51, 0)):
+            self.assertEqual([], module.artifact_inventory_errors("0.50.0", before_session))
+            self.assertTrue(module.artifact_inventory_errors("0.50.0", before_session | {session: "0.50.0"}))
+            self.assertTrue(module.artifact_inventory_errors("0.51.0", at_session))
+            self.assertEqual([], module.artifact_inventory_errors("0.51.0", at_session | {session: "0.51.0"}))
+
         # Holding the image does not hold the independently released binaries.
         with mock.patch.object(
             module.release_roster, "COORDINATOR_FIRST_RELEASE", None

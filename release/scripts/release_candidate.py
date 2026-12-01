@@ -374,7 +374,7 @@ def _version_uses_release_docs(version: tuple[int, int, int]) -> bool:
     return version >= DOCS_RELEASE_RESUMPTION_VERSION
 
 
-def _release_payload_inventory(version: str) -> dict[str, str]:
+def _release_payload_inventory(version: str, *, nightly: bool = False) -> dict[str, str]:
     tag = f"v{version}"
     version_tuple = tuple(int(part) for part in version.split("."))
     inventory = {
@@ -538,7 +538,7 @@ def _release_payload_inventory(version: str) -> dict[str, str]:
         inventory[f"registry-language-server-{tag}-macos-arm64"] = "binary"
     if version_tuple >= THIRD_PARTY_NOTICES_MINIMUM_VERSION:
         inventory["THIRD_PARTY_NOTICES"] = "notice"
-    for _, binary in release_roster.additional_platform_builds(version_tuple):
+    for _, binary in release_roster.additional_platform_builds(version_tuple, nightly=nightly):
         for platform in ("linux-amd64", "linux-arm64", "macos-arm64"):
             inventory[f"{binary}-{tag}-{platform}"] = "binary"
     for installer in release_roster.additional_installers(version_tuple):

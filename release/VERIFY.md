@@ -284,8 +284,10 @@ Registry Adapter binaries join in `v0.46.0`, as set by
 `ADAPTER_IMAGE_FIRST_RELEASE` is unset.
 The Registry Document Store is held out of every release while
 `DOCUMENTS_FIRST_RELEASE` is `None`, and no release roster names it.
-The session service is held out while `SESSION_FIRST_RELEASE` is `None`.
-No release script builds, stages or publishes `registry-session` yet.
+`SESSION_FIRST_RELEASE` controls the `registry-session` binary for numbered
+Linux amd64, Linux arm64 and macOS arm64 payloads. It remains unset pending
+native release qualification. Session has no image or installer in this
+roster, and the frozen nightly profiles keep their existing inventory.
 `BREG_SERVICES_FIRST_RELEASE`, `MESSAGING_FIRST_RELEASE`,
 `RENDER_FIRST_RELEASE`, `EVIDENCE_OID4VCI_IMAGE_FIRST_RELEASE`, and
 the three Coordinator release constants in `release/scripts/release_roster.py`

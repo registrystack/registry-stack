@@ -131,6 +131,15 @@ class ReleaseRosterTest(TestCase):
             self.assertNotIn(binary, release_roster.additional_platform_builds((0, 50, 0)))
             self.assertTrue(release_roster.session_in_release((0, 51, 0)))
             self.assertIn(binary, release_roster.additional_platform_builds((0, 51, 0)))
+            self.assertNotIn(binary, release_roster.additional_platform_builds((0, 51, 0), nightly=True))
+            for arguments, expected in (
+                (["session-in-release", "0.50.0"], "false\n"),
+                (["session-in-release", "0.51.0"], "true\n"),
+            ):
+                stdout = io.StringIO()
+                with redirect_stdout(stdout):
+                    self.assertEqual(0, release_roster.main(arguments))
+                self.assertEqual(expected, stdout.getvalue())
 
     def test_coordinator_binary_release_does_not_release_its_image(self):
         self.assertFalse(release_roster.coordinator_binaries_in_release((0, 43, 99)))
