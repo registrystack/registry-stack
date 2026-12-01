@@ -889,21 +889,32 @@ A later `start` creates a fresh application run. Product data on managed Postgre
     crates/registry-rstack-dev/src/lib.rs application-root;
     crates/registry-rstack-dev/src/products.rs PreparedApplication. */}
 
-### Choose a function or a flow
+### Choose a service function or a Coordinator flow
 
-Use a server-side function for work that finishes within one request. Use a Coordinator flow when
-work waits for a person or a date, or when each step needs review. When a step needs code the
-flow cannot express, the existing
-[`external.command/v1` operation](../coordinator/#call-an-external-provider) can call an external
-provider. The operator binds the destination and credential in the Coordinator runtime file.
+Use a service function for work that finishes within one request. A service function is
+server-side code that your application calls. In business registration, it can check the
+submitted details and call the BReg Action that creates the Record. In medical licence renewal,
+it can prepare a new expiry and call the BReg renewal Action with the condition the holder
+reviewed. In each case, the write completes within the request.
 
-A function owns no product authority. The product authorises every call the function makes.
-When the whole procedure lives in function code, you lose the Coordinator diagram and its
-record of each step.
+Use a Coordinator flow when work waits for a person or a date, or when reviewers need to
+inspect the steps of a procedure. For example, a flow can request an officer's review, wait
+for the decision, and then call the product that carries out the next step. Call a service
+function for an individual step the flow cannot express. To call your code through the
+current [external provider operation](../coordinator/#call-an-external-provider), implement
+the external command contract and have your operator configure the provider.
 
-{/* Evidence: crates/registry-coordinator/src/operations.rs, operation_catalog;
-    products/coordinator/AGENTS.md, Registry Coordinator product;
-    docs/site/src/content/docs/configure/coordinator.mdx. */}
+A service function holds no authority of its own. Send Record changes through the owning
+product under the caller's authority. BReg checks that authority before it carries out the
+Action. You can draw a Coordinator flow from its declared steps and inspect the record of
+each run's steps. If you write the whole procedure as function code, you give up that drawing
+and per-step record.
+
+{/* Evidence: crates/registry-coordinator/src/definition.rs, Step::WaitUntil, Step::WaitFor;
+    crates/registry-coordinator/src/cli.rs, render_explain;
+    crates/registry-coordinator/src/store.rs, RunInspection;
+    crates/registry-coordinator/src/operations.rs, external.command/v1;
+    crates/registry-breg/src/api/actions.rs, authorize_action_mode. */}
 
 ### Browser issuer
 
