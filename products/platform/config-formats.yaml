@@ -892,6 +892,12 @@ formats:
         whenOmitted: refused
       - pointer: /bindings/bregReviewAuthority/runIssuerBinding/initiator
         whenOmitted: closed
+      - pointer: /bindings/coordinatorReviewProducer
+        whenOmitted: closed
+      - pointer: /bindings/coordinatorReviewProducer/runIssuerBinding
+        whenOmitted: refused
+      - pointer: /bindings/coordinatorReviewProducer/completionDestination
+        whenOmitted: refused
       - pointer: /preview
         whenOmitted: closed
       - pointer: /preview/actor

@@ -73,6 +73,9 @@ reserves the function listener's loopback port before products start and writes 
 owner-only host key for the run, which the Coordinator presents as its bearer. The function
 listener then hands the function a fixed placeholder bearer instead of the key, so the key
 never leaves the listener and no product accepts what the function receives.
+Only the generated server binding hides the caller's headers from the handler. A function
+that does not export that binding can read the raw request, which runs at the same trust
+level as the function listener itself.
 The same function stays callable from the page through the gateway, with the page actor's
 authority, so write a Coordinator-bound function for both callers.
 One run key admits the gateway and the Coordinator to every preview function, not only the
@@ -1022,6 +1025,53 @@ The worker holds the reservation until cleanup.
     crates/registry-rstack-dev/src/plan.rs runIssuerBinding;
     crates/registry-rstack-dev/src/lib.rs casework-bound;
     crates/registry-rstack/tests/dev_run.rs casework_run_issuer_mismatch_names_the_dev_yaml_pointer. */}
+
+### Bind the Coordinator as a Casework review producer
+
+A development plan with the Coordinator and Casework may bind one Coordinator
+`casework-review-producer` connection to one existing Casework trusted producer.
+Use `issuer: run`. A plan with such a connection and no binding is refused.
+
+```yaml
+bindings:
+  coordinatorReviewProducer:
+    connection: review
+    producer: coordinator
+    identity: coordinator-producer
+    completionDestination: coordinator-wake
+    runIssuerBinding:
+      producer:
+        expectedIssuer: https://issuer.example.test
+        expectedProfile: coordinator-producer
+        expectedSubject: coordinator-producer
+```
+
+`check` refuses, at the `dev.yaml` pointer, a binding that does not match exactly:
+
+- the Coordinator `runtime.yaml` must name `connection` with type `casework-review-producer`,
+  the same `producer`, the identity's Casework grant profile, and a `completion`;
+- `casework.yaml` must trust `producer` with exactly the expected issuer, profile and subject,
+  and the identity's subject, profile and scopes must match;
+- the producer's `completion` must name `completionDestination` and the connection's
+  `recipientBinding`.
+
+An `initiator` guard is refused. The binding creates no producer, person, profile, client,
+scope or grant.
+`start` writes the run issuer into that one producer in a private copy of the Casework
+project, as the BReg binding does. It gives the Coordinator connection the Casework origin,
+the identity's Casework profile and a machine client on the run-local token endpoint, so its
+token carries the identity's subject and Casework audience. It binds Casework's completion
+destination to the Coordinator's review completion route. Both sides use one owner-only key
+of random bytes written for the run, so Casework wakes the waiting run.
+A live Coordinator run binds the connection's address, and the Casework origin changes with
+each start. Let a waiting Coordinator run finish, or start with `--clean`, before you start again.
+
+{/* Evidence: crates/registry-rstack-dev/src/bindings.rs coordinatorReviewProducer,
+    the_coordinator_review_producer_renders_both_sides_with_one_run_key,
+    the_coordinator_obtains_a_producer_token_from_the_run_token_server;
+    crates/registry-rstack-dev/src/products.rs checked_coordinator_review_producer,
+    a_coordinator_review_producer_refuses_each_mismatch_at_its_pointer,
+    a_coordinator_casework_producer_without_its_binding_is_refused. */}
 
 ### Explicit browser roles with separate human source credentials
 

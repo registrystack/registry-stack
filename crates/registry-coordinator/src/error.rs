@@ -175,6 +175,23 @@ impl CoordinatorError {
         self.suggested_action = Some(action.into().into_boxed_str());
         self
     }
+    /// Name a second location that takes part in this refusal. The refusal
+    /// is then reported as one diagnostic that lists it as related.
+    #[must_use]
+    pub(crate) fn related(mut self, file: &str, pointer: &str, message: impl Into<String>) -> Self {
+        let mut diagnostics = self.report().diagnostics().to_vec();
+        if let Some(diagnostic) = diagnostics.first_mut() {
+            diagnostic.related.push(registry_platform_yaml::Related {
+                file: file.to_owned(),
+                line: None,
+                column: None,
+                path: pointer.to_owned(),
+                message: message.into(),
+            });
+        }
+        self.diagnostics = diagnostics.into();
+        self
+    }
     fn render(&self) -> String {
         if !self.diagnostics.is_empty() {
             return Report::new(self.diagnostics.to_vec()).render_human();

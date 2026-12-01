@@ -1357,9 +1357,12 @@ fn preview_plan(
 
 impl<Person> Plan<Person> {
     pub(super) fn paired_run_binding(&self) -> bool {
+        let has = |product| self.products.iter().any(|p| p.product == product);
         self.bindings.binds_run_issuer()
-            && self.products.iter().any(|p| p.product == Product::Breg)
-            && self.products.iter().any(|p| p.product == Product::Casework)
+            && has(Product::Casework)
+            && (has(Product::Breg)
+                || (self.bindings.coordinator_review_producer.is_some()
+                    && has(Product::Coordinator)))
     }
 
     pub(super) fn runs_evidence(&self) -> bool {

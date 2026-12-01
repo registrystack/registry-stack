@@ -274,7 +274,7 @@
     },
     "Bindings": {
       "additionalProperties": false,
-      "description": "Run-local connections between BReg and Casework. Configuring either one requires both products.",
+      "description": "Run-local connections between products. The BReg and Casework bindings require both products; the Coordinator review producer requires Coordinator and Casework.",
       "properties": {
         "bregReviewAuthority": {
           "$ref": "#/$defs/BregReviewAuthority",
@@ -283,6 +283,10 @@
         "caseworkContextProvider": {
           "$ref": "#/$defs/CaseworkContextProvider",
           "description": "Connects Casework to BReg as a context provider. Casework authenticates to BReg as a machine identity."
+        },
+        "coordinatorReviewProducer": {
+          "$ref": "#/$defs/CoordinatorReviewProducer",
+          "description": "Connects the Coordinator to Casework as one trusted review producer. The Coordinator authenticates to Casework as a machine identity, and Casework wakes its waiting run through a completion hook. Development runs only."
         }
       },
       "type": "object"
@@ -336,6 +340,40 @@
         "id",
         "identity",
         "action"
+      ],
+      "type": "object"
+    },
+    "CoordinatorReviewProducer": {
+      "additionalProperties": false,
+      "description": "The Coordinator's Casework review producer connection that the run binds\nto Casework. Casework trusts exactly the producer the connection names, for\nthe run issuer, only when its pinned issuer, profile and subject match the\nguards; nothing here widens what Casework trusts.",
+      "properties": {
+        "completionDestination": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The completion `destinationId` the producer names in `casework.yaml`. The run binds it to the Coordinator's completion endpoint with a per-run key."
+        },
+        "connection": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The Coordinator `runtime.yaml` connection of type `casework-review-producer`. Its `producer` names the Casework trusted producer."
+        },
+        "identity": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Name of the test person, in `people`, whose Casework grant the Coordinator uses to authenticate. Its profile and subject are the producer's."
+        },
+        "producer": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The Casework trusted producer in `casework.yaml`. It must be the producer the connection names."
+        },
+        "runIssuerBinding": {
+          "$ref": "#/$defs/RunIssuerBinding",
+          "description": "The exact source guards for binding this producer to the synthetic run issuer. An initiator guard is refused."
+        }
+      },
+      "required": [
+        "connection",
+        "producer",
+        "identity",
+        "completionDestination",
+        "runIssuerBinding"
       ],
       "type": "object"
     },

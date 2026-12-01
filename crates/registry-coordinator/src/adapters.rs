@@ -513,7 +513,7 @@ fn distinct_function_keys(
         if let Some((other, _)) = others.iter().find(|(_, value)| value == key) {
             return Err(CoordinatorError::new(
                 "coordinator.runtime-config.refused",
-                format!("connections {function} and {other} resolve to the same key; a service function host must hold a key nothing else in this runtime uses"),
+                format!("connection {function} and {other} resolve to the same key; a service function host must hold a key nothing else in this runtime uses"),
             )
             .at("runtime.yaml", format!("/connections/{function}"))
             .suggest(format!("Give connections.{function} its own key, distinct from {other}.")));
