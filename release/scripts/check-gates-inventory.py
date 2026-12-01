@@ -35,6 +35,7 @@ RSTACK_DEV_BUILD_PACKAGES = runpy.run_path(
     str(ROOT / "products/platform/scripts/check_dev_runner_reach.py")
 )["DEV_RUNNER_HOSTS"] | {"registry-evidence"}
 
+# Manifest profile validation is checked by RustGateInventoryTest in test_ci_changes.py.
 REQUIRED_GATES: tuple[tuple[str, str], ...] = (
     ("Native delegated staff authority journey", "- name: Native delegated staff MCP authority journey"),
     ("Native delegated staff proof executes", "cargo test --locked -p registry-mcp --test native_casework"),
@@ -109,10 +110,6 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         "run: python3 -m unittest release/scripts/test_check_advisory_baselines.py",
     ),
     ("Cargo metadata", "cargo metadata --locked --no-deps --format-version 1"),
-    (
-        "Manifest profile validation",
-        "run: cargo run --locked -p registry-manifest-cli -- validate-profiles profiles",
-    ),
     ("Format", "run: cargo fmt --check"),
     (
         "Affected package clippy",
