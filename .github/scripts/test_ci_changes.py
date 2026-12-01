@@ -4275,6 +4275,38 @@ on:
                     self.assertIs(selected["docs"], expected)
                     self.assertTrue(selected["rust"])
 
+    def test_new_explicit_production_declaration_routes_to_docs(self) -> None:
+        lookup = Path("docs/site/src/data/posture-diagnostics.json")
+        source = "crates/registry-breg/src/compiler/explicit_example.rs"
+        self.assertNotIn(source, json.loads(lookup.read_text(encoding="utf-8"))["sources"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / lookup).parent.mkdir(parents=True)
+            (root / lookup).write_bytes(lookup.read_bytes())
+            file = root / source
+            file.parent.mkdir(parents=True)
+            file.write_text(
+                "static NEW_SETTING: ExplicitProductionSetting = example();\n",
+                encoding="utf-8",
+            )
+            with patch("ci_changes.REPO_ROOT", root):
+                selected = classify(self.workspace, (source,), pull_request=True)
+            self.assertTrue(selected["docs"])
+            self.assertTrue(selected["rust"])
+
+            # A product's own struct of the same name is not a declaration.
+            file.write_text(
+                "struct ExplicitProductionSetting { code: String }\n"
+                "fn found() -> ExplicitProductionSetting {\n"
+                "    ExplicitProductionSetting { code: String::new() }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            with patch("ci_changes.REPO_ROOT", root):
+                selected = classify(self.workspace, (source,), pull_request=True)
+            self.assertFalse(selected["docs"])
+            self.assertTrue(selected["rust"])
+
     def test_every_published_openapi_description_runs_docs(self) -> None:
         """Whatever description the site fetches, a change to it rebuilds the docs."""
         fetcher = Path("docs/site/scripts/fetch-openapi.mjs").read_text(
