@@ -3,6 +3,16 @@
   "baseUrl": "https://id.registrystack.org",
   "problemSources": [
     {
+      "owner": "adapter",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "uriPrefix": "https://id.registrystack.org/problems/registry-adapter/",
+      "sourcePath": "crates/registry-payment-protocol/src/lib.rs",
+      "exporterPath": "crates/registry-payment-protocol/examples/problem-catalog.rs",
+      "cargoPackage": "registry-payment-protocol",
+      "cargoExample": "problem-catalog"
+    },
+    {
       "owner": "platform",
       "status": "active",
       "compatibilityLine": "v1alpha1",
@@ -271,12 +281,6 @@
       "glob": "release/*.schema.json",
       "classification": "retired-product",
       "reason": "RegistryReleaseLockV1 identifiers belong to retired registryctl release tooling."
-    },
-    {
-      "path": "crates/registry-adapter-core/src/naming.rs",
-      "uri": "https://id.registrystack.org/problems/registry-adapter/",
-      "classification": "planned-resolution",
-      "reason": "The Adapter problem type base is reserved, not yet published: ProblemCode::ALL carries no titles or descriptions and its type URIs keep dotted codes, while the facade answers with profile-authored problems and emits no type URI under this base. The change that gives the inventory catalog metadata adds its problemSources entry and deletes this exclusion."
     },
     {
       "glob": "crates/registry-render/src/problem.rs",

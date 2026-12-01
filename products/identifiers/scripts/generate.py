@@ -18,6 +18,7 @@ BASE_URL = "https://id.registrystack.org"
 PROBLEM_CODE_SEGMENT = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 # The published OID4VP contract uses unqualified codes in its own namespace.
 OID4VP_PROBLEM_URI_PREFIX = f"{BASE_URL}/problems/registry-evidence-oid4vp/"
+ADAPTER_PROBLEM_URI_PREFIX = f"{BASE_URL}/problems/registry-adapter/"
 # Discovery's published type URIs predate its qualified problem codes.
 # Pin these pairs while other products retain the usual URI derivation.
 DISCOVERY_PROBLEM_URI_SUFFIXES = {
@@ -457,6 +458,8 @@ def problem_entries(
         suffix = "/".join(segments)
         if uri_prefix == f"{BASE_URL}/problems/registry-discovery/":
             suffix = DISCOVERY_PROBLEM_URI_SUFFIXES.get(code)
+        elif uri_prefix == ADAPTER_PROBLEM_URI_PREFIX:
+            suffix = code
         if suffix is None or entry["uri"] != uri_prefix + suffix:
             raise CatalogError(
                 f"{source_config['owner']} problem URI and code disagree: {entry}"

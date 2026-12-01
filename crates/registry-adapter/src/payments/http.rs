@@ -102,7 +102,7 @@ pub fn contract(config: &PaymentsConfig) -> serde_json::Value {
             "DisbursementStatus":schemars::schema_for!(DisbursementStatus),
             "RecordProviderConfirmation":schemars::schema_for!(RecordProviderConfirmation),
             "ProviderConfirmation":schemars::schema_for!(ProviderConfirmation),
-            "PaymentProblem":schemars::schema_for!(PaymentProblem)
+            "PaymentProblem":registry_payment_protocol::payment_problem_schema()
         }
     })
 }
@@ -1670,7 +1670,10 @@ mod tests {
                 assert_eq!(body["title"], expected_code, "{body}");
                 assert_eq!(
                     body["type"],
-                    format!("urn:registry:problem:{expected_code}"),
+                    format!(
+                        "{}{expected_code}",
+                        registry_adapter_core::ADAPTER_PROBLEM_TYPE_BASE
+                    ),
                     "{body}"
                 );
                 let after = recorder.counter().get(&[check.as_str()]).unwrap_or(0);

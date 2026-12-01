@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- BREAKING: Payment problems emit canonical Adapter HTTPS type URIs. Upgrade
+  strict payment clients before or together with the payment host. Updated
+  clients still read the matching enumerated legacy Payment URNs.
+
 ## 0.49.0 - 2026-12-01
 
 - BREAKING: The Rust payment protocol and client accept the optional `failedCheck` problem member while rejecting other unknown members. Migration: set `failed_check: None` in existing `PaymentProblem` struct literals that carry no failed check.

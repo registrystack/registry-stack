@@ -52,6 +52,215 @@
       }
     },
     {
+      "uri": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.authentication-required",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "adapter",
+      "title": "adapter.payment.authentication-required",
+      "description": "The payment caller credential is missing or refused.",
+      "source": {
+        "path": "crates/registry-payment-protocol/src/lib.rs",
+        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+      },
+      "problem": {
+        "code": "adapter.payment.authentication-required",
+        "httpStatuses": [
+          401
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.conflict",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "adapter",
+      "title": "adapter.payment.conflict",
+      "description": "The requested operation conflicts with the current payment binding or state.",
+      "source": {
+        "path": "crates/registry-payment-protocol/src/lib.rs",
+        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+      },
+      "problem": {
+        "code": "adapter.payment.conflict",
+        "httpStatuses": [
+          409
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.forbidden",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "adapter",
+      "title": "adapter.payment.forbidden",
+      "description": "The verified caller is not admitted for this payment operation.",
+      "source": {
+        "path": "crates/registry-payment-protocol/src/lib.rs",
+        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+      },
+      "problem": {
+        "code": "adapter.payment.forbidden",
+        "httpStatuses": [
+          403
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.invalid-request",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "adapter",
+      "title": "adapter.payment.invalid-request",
+      "description": "The request does not meet the payment operation's input contract.",
+      "source": {
+        "path": "crates/registry-payment-protocol/src/lib.rs",
+        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+      },
+      "problem": {
+        "code": "adapter.payment.invalid-request",
+        "httpStatuses": [
+          422
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.not-found",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "adapter",
+      "title": "adapter.payment.not-found",
+      "description": "The payment resource is absent or not visible to the caller.",
+      "source": {
+        "path": "crates/registry-payment-protocol/src/lib.rs",
+        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+      },
+      "problem": {
+        "code": "adapter.payment.not-found",
+        "httpStatuses": [
+          404
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.outcome-unknown",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "adapter",
+      "title": "adapter.payment.outcome-unknown",
+      "description": "The outcome of the original payment attempt could not be established.",
+      "source": {
+        "path": "crates/registry-payment-protocol/src/lib.rs",
+        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+      },
+      "problem": {
+        "code": "adapter.payment.outcome-unknown",
+        "httpStatuses": [
+          503
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.provider-protocol",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "adapter",
+      "title": "adapter.payment.provider-protocol",
+      "description": "The provider's response did not meet the payment protocol contract.",
+      "source": {
+        "path": "crates/registry-payment-protocol/src/lib.rs",
+        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+      },
+      "problem": {
+        "code": "adapter.payment.provider-protocol",
+        "httpStatuses": [
+          502
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.receipt-expired",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "adapter",
+      "title": "adapter.payment.receipt-expired",
+      "description": "The original acceptance receipt is past its recovery window.",
+      "source": {
+        "path": "crates/registry-payment-protocol/src/lib.rs",
+        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+      },
+      "problem": {
+        "code": "adapter.payment.receipt-expired",
+        "httpStatuses": [
+          410
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.receipt-unresolved",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "adapter",
+      "title": "adapter.payment.receipt-unresolved",
+      "description": "The original request has no confirmed acceptance receipt.",
+      "source": {
+        "path": "crates/registry-payment-protocol/src/lib.rs",
+        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+      },
+      "problem": {
+        "code": "adapter.payment.receipt-unresolved",
+        "httpStatuses": [
+          404
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.recovery-held",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "adapter",
+      "title": "adapter.payment.recovery-held",
+      "description": "The original payment attempt requires reconciliation before it can proceed.",
+      "source": {
+        "path": "crates/registry-payment-protocol/src/lib.rs",
+        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+      },
+      "problem": {
+        "code": "adapter.payment.recovery-held",
+        "httpStatuses": [
+          409
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.unavailable",
+      "kind": "problem",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "owner": "adapter",
+      "title": "adapter.payment.unavailable",
+      "description": "The payment operation was unavailable.",
+      "source": {
+        "path": "crates/registry-payment-protocol/src/lib.rs",
+        "sha256": "9dcf7cb3e37133cb8fb071ef3e4806d5c4f490c67495aa5533c17b5431882c24"
+      },
+      "problem": {
+        "code": "adapter.payment.unavailable",
+        "httpStatuses": [
+          503
+        ]
+      }
+    },
+    {
       "uri": "https://id.registrystack.org/problems/registry-breg/access-profile/ambiguous",
       "kind": "problem",
       "status": "active",

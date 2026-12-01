@@ -146,6 +146,31 @@ fn token() -> BearerToken {
 }
 
 #[tokio::test]
+async fn invalid_idempotency_key_names_the_header_and_sends_nothing() {
+    let (client, fixture) = serve_problem(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        PaymentProblemCode::InvalidRequest,
+    )
+    .await;
+    let request = RequestCollection {
+        bill_id: Uuid::new_v4(),
+        bill_version: 3,
+    };
+    let error = client
+        .request_collection(&token(), "sensitive key", &request)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        PaymentClientError::InvalidRequest {
+            reason: "Idempotency-Key must contain 1 to 128 visible ASCII characters"
+        }
+    ));
+    assert!(!error.to_string().contains("sensitive key"));
+    assert!(fixture.observations.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn g2p_submission_sends_once_when_the_provider_outcome_is_unknown() {
     let (client, fixture) = serve_problem(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -610,6 +635,80 @@ async fn inconsistent_problem_document_is_a_protocol_failure() {
         }
     ));
     assert!(error.is_outcome_unknown());
+}
+
+#[tokio::test]
+async fn every_problem_accepts_its_canonical_type_and_only_its_exact_legacy_type() {
+    let request = RequestCollection {
+        bill_id: Uuid::new_v4(),
+        bill_version: 3,
+    };
+    for &code in PaymentProblemCode::ALL {
+        let status = StatusCode::from_u16(code.status()).unwrap();
+        let mut candidate = code_problem(code);
+        for accepted in [
+            candidate["type"].as_str().unwrap().to_owned(),
+            format!("urn:registry:problem:{}", code.as_str()),
+        ] {
+            candidate["type"] = json!(accepted);
+            let (client, _) =
+                serve_fixture(status, "application/problem+json", candidate.to_string()).await;
+            let error = client
+                .request_collection(&token(), KEY, &request)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, PaymentClientError::Problem { code: actual, status: actual_status, .. }
+                if actual == code && actual_status == status.as_u16()),
+                "{code:?} {error}"
+            );
+        }
+    }
+
+    let code = PaymentProblemCode::OutcomeUnknown;
+    let mut legacy = code_problem(code);
+    legacy["type"] = json!("urn:registry:problem:adapter.payment.outcome-unknown");
+    for (field, wrong) in [
+        (
+            "type",
+            json!("urn:registry:problem:adapter.payment.unknown-type"),
+        ),
+        (
+            "type",
+            json!("urn:registry:problem:adapter.payment.outcome-unknown#legacy"),
+        ),
+        (
+            "type",
+            json!("urn:registry:problem:adapter.payment.unavailable"),
+        ),
+        ("type", json!(PaymentProblemCode::Unavailable.type_uri())),
+        ("title", json!(PaymentProblemCode::Unavailable.as_str())),
+        ("status", json!(500)),
+        ("code", json!(PaymentProblemCode::Unavailable)),
+    ] {
+        let mut body = legacy.clone();
+        body[field] = wrong;
+        let (client, _) = serve_fixture(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "application/problem+json",
+            body.to_string(),
+        )
+        .await;
+        let error = client
+            .request_collection(&token(), KEY, &request)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                PaymentClientError::Protocol {
+                    failure: PaymentProtocolFailure::Problem,
+                    ..
+                }
+            ),
+            "{field} {error}"
+        );
+    }
 }
 
 #[test]

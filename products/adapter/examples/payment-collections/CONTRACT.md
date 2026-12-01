@@ -38,6 +38,14 @@ to Coordinator. JSON Schema checks structural bounds. Runtime checks also
 enforce currency scale, portable integer limits, exact correlation and evidence
 consistency.
 
+Payment problem types use the Adapter HTTPS namespace followed by the exact
+dotted code. For example, a payment authorization refusal sends type
+`https://id.registrystack.org/problems/registry-adapter/adapter.payment.forbidden`
+with status 403 and code and title `adapter.payment.forbidden`. In v0.51 the
+host emits HTTPS types. The updated client accepts earlier Payment URNs for the
+same enumerated status, title and code. Upgrade strict payment clients before
+or together with the host.
+
 ## Relationship to payments-capability-v1
 
 The earlier [composition capability contract](https://github.com/registrystack/registry-service-composition/blob/main/docs/capabilities/payments.md)
