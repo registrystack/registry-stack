@@ -62,6 +62,21 @@ pub fn shared_blocks_document() -> Result<String, serde_json::Error> {
     Ok(rendered)
 }
 
+/// Remove the Compose mount policy from a runtime schema whose product keeps
+/// the strict secret file rule and refuses `secretProviders.file.mountPolicy`,
+/// so the published contract does not offer a member the reader refuses.
+pub fn without_compose_mount_policy(schema: &mut Value) {
+    if let Some(properties) = schema
+        .pointer_mut("/$defs/FileSecretProviderConfig/properties")
+        .and_then(Value::as_object_mut)
+    {
+        properties.remove("mountPolicy");
+    }
+    if let Some(definitions) = schema.pointer_mut("/$defs").and_then(Value::as_object_mut) {
+        definitions.remove("SecretMountPolicy");
+    }
+}
+
 /// Root `allOf` members stating that a static JWKS document at
 /// `authentication.oidc.issuers.<id>.jwksSource.documentRef` names a secret
 /// provider by its prefix, so a configuration where any issuer entry carries
