@@ -5,6 +5,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -41,6 +42,24 @@ class AssembleClientPackagesTest(unittest.TestCase):
 
     def candidate_plan(self, *args, **kwargs):
         return self.module.plan(*args, include_render=True, **kwargs)
+
+    def test_source_candidate_selects_the_versions_its_component_builds_produce(self) -> None:
+        version = self.module.facade_version(ROOT)
+        steps = self.candidate_plan(
+            ROOT, version, "linux-x64-gnu", "python", "maturin",
+            Path("/work"), Path("/out"), zig_python="/maturin/python",
+            python_profile="ci", include_casework=True, include_messaging=True,
+            include_scheduling=True, include_coordinator=True,
+        )
+        assembly = steps[-1].argv
+        wheel_tag = self.module.PLATFORMS["linux-x64-gnu"]["wheel_tag"]
+        for product in self.module.PRODUCTS:
+            with self.subTest(product=product):
+                manifest = ROOT / "crates" / f"registry-{product}-client-py" / "pyproject.toml"
+                project = tomllib.loads(manifest.read_text(encoding="utf-8"))["project"]
+                wheel_name = f"{project['name'].replace('-', '_')}-{project['version']}-{wheel_tag}.whl"
+                selected = Path(assembly[assembly.index(f"--{product}-wheel") + 1])
+                self.assertEqual(selected.name, wheel_name)
 
     def test_default_roster_omits_held_render_for_every_artifact_family(self) -> None:
         for artifacts in ("node", "python", "all"):
