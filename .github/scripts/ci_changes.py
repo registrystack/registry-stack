@@ -1309,6 +1309,27 @@ def repo_docs_sources(root: Path = REPO_ROOT) -> frozenset[str]:
     )
 
 
+def has_development_setting(path: str) -> bool:
+    # Match the posture generator's Rust source scope and text prefilter.
+    source = Path(path)
+    parts = source.parts
+    if (
+        len(parts) < 4
+        or parts[0] != "crates"
+        or parts[2] != "src"
+        or source.suffix != ".rs"
+        or "tests" in parts[3:-1]
+        or source.name.endswith("_tests.rs")
+    ):
+        return False
+    source = REPO_ROOT / source
+    return (
+        not source.is_symlink()
+        and source.is_file()
+        and "DevelopmentSetting" in source.read_text(encoding="utf-8")
+    )
+
+
 CONFIG_FORMATS = "products/platform/config-formats.yaml"
 CONFIG_FORMAT_PATH = re.compile(
     r"^\s*(?:-\s+)?(?:path|file|example|driftCheck|differentialTest):\s*(\S+)\s*$",
@@ -1651,6 +1672,7 @@ def classify(
         )
         or path in repo_docs
         or path in posture_sources
+        or has_development_setting(path)
         or path
         in {
             # An operator document outside the site that the docs release-pin
