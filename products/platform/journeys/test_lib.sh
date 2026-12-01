@@ -806,6 +806,9 @@ driver_replay() {
 				esac
 				break
 			fi
+			if [[ "$step" == refusals && -n "${REPLAY_PRODUCTION_REFUSALS:-}" ]]; then
+				journey_count production-refusals "$REPLAY_PRODUCTION_REFUSALS"
+			fi
 			journey_pass "$step"
 		done <<<"$steps"
 		if [[ "$kind" == pass && ${REPLAY_COUNTERS:-0} != 0 ]]; then
@@ -2036,6 +2039,19 @@ case_real_tables() {
 	check "the ThunderID table names at least one product" test "$(value replayed)" -gt 0
 	check_equal "every product has a cell" "$(value replayed)" "$(json '.cells | length' "$out/summary.json")"
 	check_equal "every cell equals its row" 0 "$(json '[.cells[] | select(.verdict != "ok")] | length' "$out/summary.json")"
+
+	begin_case production-refusal-count
+	local count
+	for count in 0 2; do
+		drive 0 TEST_JOURNEY=promote SCENARIO=replay REPLAY_PRODUCTION_REFUSALS="$count" JOURNEY_TABLES_DIR= -- \
+			--product render --product breg --expected "$lib_dir/expected-failures.yaml" --strict
+		check_equal "the blocked cell explicitly records an unmeasured comparison" true \
+			"$(json '.cells[] | select(.product == "breg") | has("productionRefusals") and .productionRefusals == null' "$out/summary.json")"
+		check_equal "the completed comparison records its measured count" "$count" \
+			"$(json '.cells[] | select(.product == "render") | .productionRefusals' "$out/summary.json")"
+		check_equal "the production refusals are also included in the aggregate" "$count" \
+			"$(json '.cells[] | select(.product == "render") | .total.refusalsMet' "$out/summary.json")"
+	done
 
 	begin_case real-table-missing-first-hour-measurements
 	drive 0 TEST_JOURNEY=rstack-dev SCENARIO=replay JOURNEY_TABLES_DIR= -- --expected "$lib_dir/expected-failures.yaml" --strict

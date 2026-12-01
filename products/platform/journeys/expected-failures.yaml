@@ -60,14 +60,6 @@ expectedFailures:
     observedOn: "journey run 20261128141250-8151"
     reason: "prepare, issuer, and database.provision pass (bregctl provision accepts loopback-plaintext on the reader's plain PostgreSQL server). database.connect runs bregctl test to produce the receipt bregctl package requires, and bregctl test refuses because the package.root directory in runtime.yaml does not exist yet before bregctl package creates it."
   - journey: own-provider
-    product: adapter
-    step: database.provision
-    code: product.config.refused
-    removedBy: rstack-dev-products
-    basis: observed
-    observedOn: "PR #2798, journey run 20261128120405-7e2e"
-    reason: "prepare and issuer pass (adapterctl check of the facade-recovery example with the breg-records profile). adapterctl provision (added in PR #2798) resolves database.migrationUrlRef from the runtime file's secret provider; runtime.example.yaml references secret:env/ADAPTER_DB_MIGRATION while own-provider writes secret files and leaves that environment variable unset, so provision refuses with config.refused."
-  - journey: own-provider
     product: evidence
     step: issuer
     code: product.evidence.posture.local-assurance
@@ -86,14 +78,6 @@ expectedFailures:
     reason: "The development journey did not finish for this product, so there are no files to promote."
   - journey: promote
     product: evidence
-    step: input
-    code: journey.promote.no-input
-    removedBy: rstack-dev-products
-    basis: observed
-    observedOn: "origin/main cd83550e, journey run 20261127023442-18b4 against own-provider run 20261127021546-ddef"
-    reason: "The development journey did not finish for this product, so there are no files to promote."
-  - journey: promote
-    product: adapter
     step: input
     code: journey.promote.no-input
     removedBy: rstack-dev-products
@@ -245,6 +229,14 @@ unreached:
 #     observedOn: "origin/main cd83550e, promote run 20261127025000-816f on own-provider run 20261127024425-265d (assisted: sql, certificate, token-type, mapper)"
 #     reason: "The assisted Scheduling cell reached T1. Started with no development declaration, schedulingctl check (which has no --production flag) lists no refusal and the server starts and answers /readyz, so zero refusals are listed. No shared posture exists on main, so nothing can refuse. The count becomes meaningful once the posture change lands."
 passes:
+  - journey: own-provider
+    product: adapter
+    basis: observed
+    observedOn: "v0.49.0 binaries, own-provider run 20261201143319-b2e1"
+  - journey: promote
+    product: adapter
+    basis: observed
+    observedOn: "v0.49.0 binaries, promote run 20261201143356-36b6"
   - journey: promote
     product: render
     basis: observed

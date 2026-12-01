@@ -885,12 +885,12 @@ recipe() {
 		CALL_PATH=/v1/workflows/coordinator
 		;;
 	adapter)
+		TOOL=adapterctl CLIENT=registry-adapter-example-client
+		CALL_METHOD=POST CALL_PATH=/v1/records/person
 		if [[ "$ISSUER_KIND" == thunderid ]]; then
-			TOOL=adapterctl CLIENT=registry-adapter-example-client AUDIENCE=urn:example:adapter SCOPE=records:write
-			CALL_METHOD=POST CALL_PATH=/v1/records/person
+			AUDIENCE=urn:example:adapter SCOPE=records:write
 		else
-			TOOL=adapterctl CLIENT=registry-adapter-example-client AUDIENCE=registry-adapter-example SCOPE=records.write
-			CALL_PATH=/v1/records/person
+			AUDIENCE=registry-adapter-example SCOPE=records.write
 		fi
 		;;
 	evidence)
@@ -1121,12 +1121,17 @@ step_prepare() {
 			copy_file "$PROJECT/runtime.example.yaml" "$RUNTIME_FILE"
 		[[ $CELL_OVER -eq 0 ]] || return 0
 		edit "$RUNTIME_FILE" "  bind: 127.0.0.1:8080" "  bind: 127.0.0.1:$PORT" listener-bind
+		free_port ADAPTER_SOURCE_PORT
+		edit "$RUNTIME_FILE" "    baseUrl: https://reference.example.invalid" "    baseUrl: http://127.0.0.1:$ADAPTER_SOURCE_PORT"
 		if [[ "$ISSUER_KIND" == thunderid ]]; then
-			free_port ADAPTER_SOURCE_PORT
 			edit "$PROJECT/project.yaml" "    scopes: [records.write]" "    scopes: [records:write]" scopes
-			edit "$RUNTIME_FILE" "    baseUrl: https://reference.example.invalid" "    baseUrl: http://127.0.0.1:$ADAPTER_SOURCE_PORT"
 			edit "$RUNTIME_FILE" "      audience: registry-adapter-example" "      audience: $AUDIENCE" audience
 		fi
+		harness_edit "$RUNTIME_FILE" $'\nendpoints:\n' $'\nsecretProviders:\n  file:\n    root: '"$SECRETS"$'\nendpoints:\n'
+		harness_edit "$RUNTIME_FILE" secret:env/REFERENCE_USERNAME secret:file/reference-username
+		harness_edit "$RUNTIME_FILE" secret:env/REFERENCE_PASSWORD secret:file/reference-password
+		harness_edit "$RUNTIME_FILE" secret:env/ADAPTER_DB_RUNTIME secret:file/runtime-database-url
+		harness_edit "$RUNTIME_FILE" secret:env/ADAPTER_DB_MIGRATION secret:file/migration-database-url
 		;;
 	evidence)
 		PRODUCT_KEY_DIRS+=("$PROJECT/.generated/secrets")
@@ -1396,10 +1401,6 @@ write_product_secrets() {
 		fi
 		journey_secret_new "$name" "$bytes"
 	done < <(secret_references "$RUNTIME_FILE")
-	if [[ "$ISSUER_KIND" == thunderid && "$product" == adapter ]]; then
-		journey_secret_new adapter-reference-username 16
-		journey_secret_new adapter-reference-password 24
-	fi
 }
 
 # breg_schema_test_credentials: acquire real client tokens for BReg's schema
@@ -1529,21 +1530,6 @@ step_database() {
 		journey_pass database.connect
 		return 0
 	fi
-	if [[ "$ISSUER_KIND" == thunderid && "$product" == adapter ]]; then
-		local mig_url run_url ref_user ref_pass
-		mig_url=$(<"$MIGRATION_URL_FILE")
-		run_url=$(<"$RUNTIME_URL_FILE")
-		read_secret adapter-reference-username ref_user
-		read_secret adapter-reference-password ref_pass
-		ADAPTER_DB_MIGRATION="$mig_url" ADAPTER_DB_RUNTIME="$run_url" \
-			REFERENCE_USERNAME="$ref_user" REFERENCE_PASSWORD="$ref_pass" \
-			database_step database.provision "$TOOL provision --runtime-config $RUNTIME_FILE --admin-url-file $ADMIN_URL_FILE" -- \
-			"$TOOL_BIN" provision --runtime-config "$RUNTIME_FILE" --admin-url-file "$ADMIN_URL_FILE"
-		[[ $CELL_OVER -eq 0 ]] || return 0
-		# Adapter applies its journal and idempotency schema at startup; it has no apply command.
-		journey_pass database.connect
-		return 0
-	fi
 	database_step database.provision "$TOOL provision --runtime-config $RUNTIME_FILE --admin-url-file $ADMIN_URL_FILE" -- \
 		"$TOOL_BIN" provision --runtime-config "$RUNTIME_FILE" --admin-url-file "$ADMIN_URL_FILE"
 	[[ $CELL_OVER -eq 0 ]] || return 0
@@ -1610,7 +1596,8 @@ step_database() {
 			"$TOOL_BIN" --format json apply --initial --runtime-config "$RUNTIME_FILE" --package "$build/package"
 		;;
 	adapter)
-		journey_harness_failure "no database.connect recipe is written for adapter: it has no apply command, and its runtime reads the database URLs from secret:env references; extend step_database in own-provider.sh"
+		# Adapter applies its journal and idempotency schema at startup.
+		journey_unexercised database.connect
 		;;
 	esac
 }
@@ -1623,14 +1610,10 @@ serve_command() {
 	casework | messaging | scheduling | documents) SERVE_COMMAND=("$SERVER_BIN" --runtime-config "$RUNTIME_FILE" serve) ;;
 	render) SERVE_COMMAND=("$SERVER_BIN" serve --runtime-config "$RUNTIME_FILE") ;;
 	adapter)
-		if [[ "$ISSUER_KIND" == thunderid ]]; then
-			SERVE_COMMAND=("$SERVER_BIN" serve --runtime-config "$RUNTIME_FILE"
-				--project "$PROJECT"
-				--profile "$JOURNEY_ROOT/products/adapter/profiles/breg-records/profile.yaml"
-				--pack "$PROJECT/pack.yaml")
-		else
-			journey_harness_failure "no start recipe is written for $product; add one to serve_command in own-provider.sh"
-		fi
+		SERVE_COMMAND=("$SERVER_BIN" serve --runtime-config "$RUNTIME_FILE"
+			--project "$PROJECT"
+			--profile "$JOURNEY_ROOT/products/adapter/profiles/breg-records/profile.yaml"
+			--pack "$PROJECT/pack.yaml")
 		;;
 	evidence)
 		if [[ "$ISSUER_KIND" == thunderid ]]; then
@@ -1703,24 +1686,15 @@ step_start() {
 	local product=$1 status=0 ready_url
 	serve_command "$product"
 	port_is_free "$PORT" || journey_harness_failure "port $PORT is in use; the journey cannot start $product on it"
-	if [[ "$ISSUER_KIND" == thunderid && "$product" == adapter ]]; then
-		local mig_url run_url ref_user ref_pass
-		mig_url=$(<"$MIGRATION_URL_FILE")
-		run_url=$(<"$RUNTIME_URL_FILE")
-		read_secret adapter-reference-username ref_user
-		read_secret adapter-reference-password ref_pass
+	if [[ "$product" == adapter ]]; then
 		journey_start start adapter-source -- python3 "$PROJECTS_DIR/adapter-source.py" \
 			"$ADAPTER_SOURCE_PORT" "$SECRETS/adapter-reference-username" "$SECRETS/adapter-reference-password" ||
 			journey_harness_failure "the Adapter loopback source failed to start"
 		journey_ready start adapter-source --timeout 30 -- \
 			curl --silent --show-error --fail --output /dev/null "http://127.0.0.1:$ADAPTER_SOURCE_PORT/ready" ||
 			journey_harness_failure "the Adapter loopback source did not answer /ready"
-		ADAPTER_DB_MIGRATION="$mig_url" ADAPTER_DB_RUNTIME="$run_url" \
-			REFERENCE_USERNAME="$ref_user" REFERENCE_PASSWORD="$ref_pass" \
-			journey_start start server --settle 3 -- "${SERVE_COMMAND[@]}" || status=$?
-	else
-		journey_start start server --settle 3 -- "${SERVE_COMMAND[@]}" || status=$?
 	fi
+	journey_start start server --settle 3 -- "${SERVE_COMMAND[@]}" || status=$?
 	SERVER_LOG_OUT=$JOURNEY_STEP_STDOUT
 	SERVER_LOG_ERR=$JOURNEY_STEP_STDERR
 	if [[ $status -ne 0 ]]; then
@@ -1868,11 +1842,9 @@ call_request() {
 		options+=(--header 'Content-Type: application/json' --data-file "$WORK/request.json")
 		;;
 	adapter)
-		if [[ "$ISSUER_KIND" == thunderid ]]; then
-			options+=(--header 'Content-Type: application/json'
-				--header 'Idempotency-Key: journey-adapter-first-call'
-				--data-file "$WORK/adapter-call-body.json")
-		fi
+		options+=(--header 'Content-Type: application/json'
+			--header 'Idempotency-Key: journey-adapter-first-call'
+			--data-file "$WORK/adapter-call-body.json")
 		;;
 	esac
 	local status=0
@@ -1881,8 +1853,13 @@ call_request() {
 	if [[ "$CELL" == scheduling && "$CALL_METHOD" == GET && "$CALL_PATH" == /v1/locations && "$JOURNEY_HTTP_STATUS" == 200 ]]; then
 		scheduling_catalogue_ok=1
 	fi
-	if [[ "$ISSUER_KIND" == thunderid && "$CELL" == adapter && "$JOURNEY_HTTP_STATUS" != 201 ]]; then
-		journey_harness_failure "Adapter POST /v1/records/person returned HTTP $JOURNEY_HTTP_STATUS instead of 201"
+	if [[ "$CELL" == adapter ]]; then
+		[[ "$JOURNEY_HTTP_STATUS" == 201 ]] ||
+			journey_harness_failure "Adapter POST /v1/records/person returned HTTP $JOURNEY_HTTP_STATUS instead of 201"
+		jq -e '.data == {name: "Example Person"} and .meta.recordTypeId == "person"' "$JOURNEY_STEP_STDOUT" >/dev/null ||
+			journey_harness_failure "Adapter did not return the source fixture's person record"
+		cp -- "$JOURNEY_STEP_STDOUT" "$WORK/call.response" ||
+			journey_harness_failure "cannot preserve the Adapter response for promotion"
 	fi
 	journey_request_contract "$CALL_METHOD" "$CALL_PATH" "${options[@]+"${options[@]}"}" >"$WORK/call.contract"
 	journey_claim_names ACCESS_TOKEN >"$WORK/call.claims"
@@ -1968,10 +1945,8 @@ step_call() {
 			journey_harness_failure "cannot build the Render request body; see $JOURNEY_STEP_STDERR"
 		;;
 	adapter)
-		if [[ "$ISSUER_KIND" == thunderid ]]; then
-			journey_write_file "$WORK/adapter-call-body.json" < <(printf '%s\n' \
-				'{"data":{"recordId":"person-1","domainData":{"name":"Example Person"}}}')
-		fi
+		journey_write_file "$WORK/adapter-call-body.json" < <(printf '%s\n' \
+			'{"data":{"recordId":"person-1","domainData":{"name":"Example Person"}}}')
 		;;
 	esac
 	call_request || status=$?
@@ -1982,7 +1957,8 @@ step_call() {
 		fi
 		check_wrong_kind
 		journey_pass call
-		journey_reached t1
+		# Adapter's authenticated create is a write. It supplies no T1 read measurement.
+		[[ "$CELL" == adapter ]] || journey_reached t1
 		return 0
 	fi
 	[[ "$JOURNEY_HTTP_STATUS" != 000 ]] ||
@@ -2021,7 +1997,7 @@ step_call() {
 		status=0
 		call_request || status=$?
 		if [[ $status -eq 0 ]]; then
-			journey_reached t1
+			[[ "$CELL" == adapter ]] || journey_reached t1
 			return 0
 		fi
 		# The refusal of this call is logged after the response is written, and
@@ -2759,12 +2735,13 @@ step_hook() {
 		documents_hook
 		journey_pass hook
 		;;
+	adapter) journey_unexercised hook ;;
 	*) journey_pass hook ;;
 	esac
 }
 
 step_stop() {
-	if [[ "$ISSUER_KIND" == thunderid && "$CELL" == adapter ]] && journey_process_running adapter-source; then
+	if [[ "$CELL" == adapter ]] && journey_process_running adapter-source; then
 		journey_stop stop adapter-source || journey_harness_failure "the Adapter loopback source ignored SIGTERM"
 	fi
 	if journey_stop stop server; then

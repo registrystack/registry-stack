@@ -44,7 +44,7 @@ identity provider.
 | `rstack-dev.sh` | The `rstack dev` journey, with a recipe per product for the steps from `start` on. |
 | `own-provider.sh` | The own-provider journey: a stock Keycloak (`--issuer keycloak`) or pinned ThunderID (`--issuer thunderid`) plus a stock PostgreSQL started on loopback, then each product from its starter to authenticated calls and hooks. |
 | `lib-assists.sh` | The assists, sourced only when `--assist` names one: `sql` (provisioning statements through psql), `certificate` (a private CA and a TLS server certificate for the pg container), `token-type` (Keycloak's at+jwt header setting) and `mapper` (a hardcoded actor-kind claim mapper). The only journey file allowed to call psql, openssl or docker exec. Each use counts as a pass-rule violation. |
-| `promote.sh` | The promote journey: `promote.sh --from RUN_DIR --bin-dir DIR`, paired with a kept Keycloak `own-provider.sh` run directory (`run.json` journey `own-provider` and `own-provider.json` issuer `keycloak`). Mismatched provider run directories (such as `--issuer thunderid`) are refused explicitly. It tries the files in place with no development declaration, compares startup and check diagnostics, and applies each remedy. Casework, Messaging, Scheduling, Documents, Coordinator, and Render inputs that start successfully and pass the production check with zero diagnostics continue to a fresh production process and repeat the authenticated call. A product whose development cell did not finish stops at `input`. |
+| `promote.sh` | The promote journey: `promote.sh --from RUN_DIR --bin-dir DIR`, paired with a kept Keycloak `own-provider.sh` run directory (`run.json` journey `own-provider` and `own-provider.json` issuer `keycloak`). Mismatched provider run directories (such as `--issuer thunderid`) are refused explicitly. It tries the files in place with no development declaration, compares startup and check diagnostics, and applies each remedy. Adapter, Casework, Messaging, Scheduling, Documents, Coordinator, and Render inputs that start successfully and pass the production check with zero diagnostics continue to a fresh production process and repeat the authenticated call. A product whose development cell did not finish stops at `input`. |
 | `keycloak/realm.json` | The realm the Keycloak own-provider journey imports: per product, one caller client with a service account and one API client for the product's audience. Documents also has a service-account client that exercises the human staff profile's refusal. The realm holds no protocol mappers. |
 | `projects/` | The runtime files and pure-data fixture helpers the own-provider journey uses (Render, Coordinator, loopback hook and source receivers, and the composed BReg + Casework + Scheduling fixture writer). |
 
@@ -108,6 +108,21 @@ and grant exchange, commit a hold and an appointment, and verify a signed
 appointment hook correlated to that appointment. A skipped hook cannot
 satisfy the ThunderID cell.
 
+## Adapter promotion
+
+The Adapter facade uses loopback PostgreSQL and a disposable Basic Auth source.
+The harness keeps file-backed references in the development run for promotion.
+`adapterctl provision` creates the database and roles. The runtime applies its
+schema at startup, and `/ready` checks it. The standalone `database.connect`
+step and the hook step are marked `unexercised`. The authenticated
+`POST /v1/records/person` proves a write and leaves the first authenticated
+read measurement empty.
+
+The development run stops the source after saving the HTTP 201 response. The
+production run presents the same request and idempotency key with the source
+stopped. It checks HTTP 201 and matches the response body against the saved
+development response.
+
 ## Reading the ratchet table
 
 A cell fails at its first failing step with one code. The code has one of these
@@ -147,7 +162,10 @@ zero is compared against the minimum.
 
 Threshold outcomes are report-only in CI. The functional ratchet controls
 journey acceptance, and comparison code errors fail the harness. Promote
-uses its functional ratchet.
+uses its functional ratchet. Its `productionRefusals` field counts distinct
+codes matched by the initial production startup and check. It is `null` until
+the comparison was measured, and `0` when the comparison found no refusals.
+The existing `total.refusalsMet` counts refusals across the cell.
 
 In `rstack-dev`, the run log and `cells.tsv` mark the hook step `unexercised`
 when the journey has no hook delivery to check. The cell still runs its later

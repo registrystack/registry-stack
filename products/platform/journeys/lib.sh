@@ -1552,6 +1552,7 @@ journey_cell_begin() {
 	_jc_idp=0
 	_jc_certs=0
 	_jc_refusals=0
+	_jc_production_refusals=null
 	_jc_named=null
 	_jc_assist_count=0
 	_jc_seconds=0.000
@@ -2353,7 +2354,9 @@ journey_blocker() {
 
 # journey_count COUNTER [N]: add N (default 1) to a counted quantity the
 # library cannot see: identity-provider-changes, certificates,
-# documentation-words, refusals or errors-that-say-what-to-change.
+# documentation-words, refusals or errors-that-say-what-to-change. The
+# production-refusals counter records the initial comparison once and adds
+# its measured count to the total refusals.
 journey_count() {
 	local counter=${1:-} amount=${2:-1}
 	journey__require_cell
@@ -2363,6 +2366,12 @@ journey_count() {
 	certificates) _jc_certs=$((_jc_certs + amount)) ;;
 	documentation-words) _jc_doc_words=$((_jc_doc_words + amount)) ;;
 	refusals) _jc_refusals=$((_jc_refusals + amount)) ;;
+	production-refusals)
+		[[ "$JOURNEY_NAME" == promote && "$_jc_production_refusals" == null ]] ||
+			journey__script_error "production refusals are recorded once per promote cell"
+		_jc_production_refusals=$amount
+		_jc_refusals=$((_jc_refusals + amount))
+		;;
 	errors-that-say-what-to-change)
 		[[ "$_jc_named" != null ]] || _jc_named=0
 		_jc_named=$((_jc_named + amount))
@@ -2439,6 +2448,7 @@ journey_cell_end() {
 		--arg product "$_jc_product" --arg outcome "$outcome" \
 		--arg step "${_jc_fail_step:-$_jc_unreached}" --arg code "$_jc_fail_code" --arg reason "$_jc_reason" \
 		--argjson blockers "$_jc_blockers_json" --argjson t1 "$_jc_t1_json" --argjson t2 "$_jc_t2_json" \
+		--arg journey "$JOURNEY_NAME" --argjson productionRefusals "$_jc_production_refusals" \
 		--argjson total "$total" \
 		'def opt: if . == "" then null else . end;
 		 {
@@ -2455,7 +2465,8 @@ journey_cell_end() {
 		     "machine-time-to-t1": (if $t1 == null then null else ($t1.machineSeconds / 60) end),
 		     "errors-that-say-what-to-change": $total.errorsThatSayWhatToChange
 		   }
-		 }' >"$JOURNEY_OUT/$_jc_product/cell.json" || journey_harness_failure "cannot write the cell of $_jc_product"
+		 } + (if $journey == "promote" then {$productionRefusals} else {} end)' \
+		>"$JOURNEY_OUT/$_jc_product/cell.json" || journey_harness_failure "cannot write the cell of $_jc_product"
 	if journey__first_hour_column "$JOURNEY_NAME" >/dev/null; then
 		public="$JOURNEY_OUT/public-cell-receipts/$_jc_product"
 		receipt="$(journey__first_hour_receipt "$JOURNEY_NAME" "$JOURNEY_OUT/$_jc_product/cell.json")" ||
