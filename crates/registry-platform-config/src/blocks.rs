@@ -384,6 +384,16 @@ pub fn describe_secret_failure(field: &str, _reference: &str, error: &SecretErro
             check.code(),
             check.suggested_action()
         ),
+        SecretError::UnsafePublicDocument(check) => format!(
+            "{} ({}). {}",
+            check.public_message(),
+            check.code(),
+            check.public_suggested_action()
+        ),
+        SecretError::PrivateKeyInPublicDocument => format!(
+            "the public document holds a PEM private key block. {}",
+            error.suggested_action()
+        ),
         SecretError::Read => "the secret could not be read".to_owned(),
         SecretError::InvalidValue => format!(
             "the secret value must be non-empty text of at most {MAX_SECRET_BYTES} bytes \

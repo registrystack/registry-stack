@@ -545,6 +545,10 @@ pub enum RuntimeConfigError {
     Secret,
     #[error("runtime configuration secret file refused: {} ({})", .0.message(), .0.code())]
     SecretFile(SecretFileCheck),
+    #[error("runtime configuration public document refused: {} ({})", .0.public_message(), .0.code())]
+    PublicDocumentFile(SecretFileCheck),
+    #[error("runtime configuration public document holds a PEM private key block")]
+    PublicDocumentPrivateKey,
 }
 
 /// The config path of the exposure key a wildcard metrics refusal names.
@@ -597,7 +601,10 @@ impl RuntimeConfigError {
             Self::InvalidBounds => "breg.runtime.invalid-bounds",
             Self::PoolBudgetExceeded => "breg.runtime.pool-budget-exceeded",
             Self::InvalidWasmExecution => "breg.runtime.invalid-wasm-execution",
-            Self::Secret | Self::SecretFile(_) => "breg.runtime.secret",
+            Self::Secret
+            | Self::SecretFile(_)
+            | Self::PublicDocumentFile(_)
+            | Self::PublicDocumentPrivateKey => "breg.runtime.secret",
         }
     }
 
@@ -606,7 +613,11 @@ impl RuntimeConfigError {
     fn path(&self) -> &str {
         match self {
             Self::Reader(refusal) => &refusal.deciding_diagnostic().path,
-            Self::InvalidBinding | Self::Secret | Self::SecretFile(_) => "",
+            Self::InvalidBinding
+            | Self::Secret
+            | Self::SecretFile(_)
+            | Self::PublicDocumentFile(_)
+            | Self::PublicDocumentPrivateKey => "",
             Self::InvalidExternalSource { path, .. }
             | Self::InvalidDeliveryKey { path, .. }
             | Self::DuplicateCompletionRecipient { path, .. } => path,
@@ -746,6 +757,10 @@ impl RuntimeConfigError {
                 "Make every secret reference resolve through the declared secret providers."
             }
             Self::SecretFile(check) => check.suggested_action(),
+            Self::PublicDocumentFile(check) => check.public_suggested_action(),
+            Self::PublicDocumentPrivateKey => {
+                SecretError::PrivateKeyInPublicDocument.suggested_action()
+            }
         }
     }
 
@@ -818,6 +833,8 @@ impl From<SecretError> for RuntimeConfigError {
     fn from(error: SecretError) -> Self {
         match error {
             SecretError::UnsafeFile(check) => Self::SecretFile(check),
+            SecretError::UnsafePublicDocument(check) => Self::PublicDocumentFile(check),
+            SecretError::PrivateKeyInPublicDocument => Self::PublicDocumentPrivateKey,
             _ => Self::Secret,
         }
     }

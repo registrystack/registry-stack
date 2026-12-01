@@ -436,6 +436,8 @@ fn resolve_member(
             }
             SecretError::Unavailable => "the secret file is missing",
             SecretError::UnsafeFile(check) => check.suggested_action(),
+            SecretError::UnsafePublicDocument(check) => check.public_suggested_action(),
+            SecretError::PrivateKeyInPublicDocument => error.suggested_action(),
             SecretError::Read => "the secret file could not be read",
             SecretError::InvalidValue => "the secret is empty or contains a NUL byte",
             SecretError::ProviderDisabled => {

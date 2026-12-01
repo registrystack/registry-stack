@@ -344,18 +344,80 @@ mod filesystem {
         let resolver = resolver(root.path());
         assert_eq!(
             load_public(&resolver, "group-writable.json"),
-            Err(SecretError::UnsafeFile(GroupAccess))
+            Err(SecretError::UnsafePublicDocument(GroupAccess))
         );
         assert_eq!(
             load_public(&resolver, "world-writable.json"),
-            Err(SecretError::UnsafeFile(WorldWritable))
+            Err(SecretError::UnsafePublicDocument(WorldWritable))
         );
-        assert_eq!(
-            load_public(&resolver, "escape"),
-            load(&resolver, "escape"),
-            "an absolute link is refused as it is for a secret"
-        );
-        assert!(load_public(&resolver, "escape").is_err());
+        // An absolute link is refused by the check that refuses it for a
+        // secret, worded for a public document.
+        match (load_public(&resolver, "escape"), load(&resolver, "escape")) {
+            (
+                Err(SecretError::UnsafePublicDocument(public)),
+                Err(SecretError::UnsafeFile(secret)),
+            ) => assert_eq!(public, secret),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_public_document_refusal_gives_public_document_advice() {
+        let root = tempfile::tempdir().expect("root");
+        write(root.path(), "group-writable.json", 0o664);
+        let error = load_public(&resolver(root.path()), "group-writable.json").unwrap_err();
+        let SecretError::UnsafePublicDocument(check) = error else {
+            panic!("{error:?}");
+        };
+        for text in [
+            check.public_message(),
+            check.public_suggested_action(),
+            error.suggested_action(),
+        ] {
+            assert!(!text.contains("secret file"), "{text}");
+            assert!(!text.contains("0400 or 0600"), "{text}");
+        }
+        let described = crate::describe_secret_failure("jwksSource.documentRef", "", &error);
+        assert!(described.contains("public document"), "{described}");
+        assert!(!described.contains("0400 or 0600"), "{described}");
+    }
+
+    #[test]
+    fn a_public_document_holding_a_private_key_is_refused() {
+        let root = tempfile::tempdir().expect("root");
+        for (name, block) in [
+            ("pkcs8.pem", "PRIVATE KEY"),
+            ("rsa.pem", "RSA PRIVATE KEY"),
+            ("ec.pem", "EC PRIVATE KEY"),
+            ("encrypted.pem", "ENCRYPTED PRIVATE KEY"),
+        ] {
+            let path = root.path().join(name);
+            fs::write(
+                &path,
+                format!(
+                    "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n\
+                     -----BEGIN {block}-----\nMIIE\n-----END {block}-----\n"
+                ),
+            )
+            .expect("write");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("mode");
+        }
+        let resolver = resolver(root.path());
+        for name in ["pkcs8.pem", "rsa.pem", "ec.pem", "encrypted.pem"] {
+            assert_eq!(
+                load_public(&resolver, name),
+                Err(SecretError::PrivateKeyInPublicDocument),
+                "{name}"
+            );
+        }
+        let bundle = root.path().join("ca.pem");
+        fs::write(
+            &bundle,
+            "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+        )
+        .expect("write");
+        fs::set_permissions(&bundle, fs::Permissions::from_mode(0o644)).expect("mode");
+        assert!(load_public(&resolver, "ca.pem").is_ok());
     }
 
     #[test]
