@@ -103,6 +103,22 @@ file, and renders the result.
 {/* Evidence: crates/registry-thunderid-tooling/src/identity_generate.rs, generate(), and key_file_refusal();
     crates/registry-casework/src/config.rs authentication.oidc.humanIdentity and representedHuman. */}
 
+## Check a saved BReg identity-facts report
+
+If you saved the JSON report from a completed `bregctl --format json generate identity-facts`
+run, check its structure offline with the same Registry Stack version.
+
+```bash
+rstack dev check --owner-report ./identity-facts-report.json \
+  --owner-report-format breg-identity-facts-report
+```
+
+The check validates the report envelope, counts and artifact metadata. The identity generator
+reads the `PlatformIdentityFacts` YAML file separately and checks its contents.
+
+{/* Evidence: crates/registry-rstack-dev/src/owner_report.rs, check_file;
+    crates/registry-bregctl/src/lib.rs, generate_identity_facts. */}
+
 ## Prerequisites
 
 - A same-version binary for each product you select. If a binary is missing, the command names

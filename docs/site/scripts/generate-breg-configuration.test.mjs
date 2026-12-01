@@ -64,7 +64,7 @@ test('BReg covers every committed tool schema, in the order an adopter meets the
     ...await committed('products/platform/generated/dev'),
   ].sort(), TOOL_CONTRACTS.map((entry) => entry.file).sort());
   assert.deepEqual(TOOL_CONTRACTS.map((entry) => entry.id), ['rstack-dev', 'rstack-service', 'rstack-journeys', 'example-scenarios',
-    'journeys', 'schema-test-credentials', 'migration-descriptor', 'backup-binding', 'model-selection']);
+    'journeys', 'schema-test-credentials', 'migration-descriptor', 'backup-binding', 'model-selection', 'ctl-report']);
 });
 
 test('BReg tool and service references read the committed schemas they name', async () => {
@@ -91,6 +91,11 @@ test('BReg tool and service references read the committed schemas they name', as
   assert.deepEqual(projectDev.get('kind').values, ['RStackDev']);
   assert.ok(projectDev.has('products[].product'));
   assert.ok(fields('tools', 'rstack-journeys').has('journeys[].steps[].expect.status'));
+
+  const savedReport = fields('tools', 'ctl-report');
+  assert.deepEqual(savedReport.get('kind').values, ['BRegCtlReport']);
+  assert.deepEqual(savedReport.get('command').values, ['generate']);
+  assert.deepEqual(savedReport.get('status').values, ['complete']);
 
   const descriptor = fields('tools', 'migration-descriptor');
   assert.deepEqual(descriptor.get('steps[].type').values,

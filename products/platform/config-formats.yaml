@@ -1404,6 +1404,7 @@ formats:
     files: []
     syntax: json
     audience: generated
+    passiveReport: true
     stability: unpromised
     current:
       apiVersion: id.registrystack.org/formats/breg/ctl-report/v1alpha1
@@ -1420,11 +1421,15 @@ formats:
       origin: generated
       generator: cargo run -p registry-bregctl --features schema --example tool-schema -- --output products/breg/generated/tools
       driftCheck: products/breg/scripts/check-tool-schemas.sh
-    reader: none
+    reader:
+      crate: registry-rstack-dev
+      file: crates/registry-rstack-dev/src/owner_report.rs
+      function: check_file
+      type: untyped
     emittedBy:
       file: crates/registry-bregctl/src/lib.rs
       symbol: write_ctl_report
-    check: none
+    check: rstack dev check --owner-report {file} --owner-report-format breg-identity-facts-report
     example: products/breg/examples/formats/identity-facts-report.json
     conformance: none
     securityMembers: []

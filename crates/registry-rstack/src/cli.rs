@@ -262,7 +262,7 @@ struct ClientGenerate {
 enum DevCommand {
     /// Validate a development plan or the structure of a saved owner report without starting services.
     #[command(
-        after_help = "Examples:\n  rstack dev check ./my-registry-project\n  rstack dev check --owner-report ./report.json --owner-report-format casework-report"
+        after_help = "Examples:\n  rstack dev check ./my-registry-project\n  rstack dev check --owner-report ./report.json --owner-report-format casework-report\n  rstack dev check --owner-report ./identity-facts-report.json --owner-report-format breg-identity-facts-report"
     )]
     Check {
         /// Project directory containing dev.yaml and, when it declares audiences, service.yaml.
@@ -277,7 +277,7 @@ enum DevCommand {
         )]
         owner_report: Option<PathBuf>,
         /// Exact saved document format.
-        #[arg(long, requires = "owner_report", conflicts_with = "project", value_parser = ["casework-report"])]
+        #[arg(long, requires = "owner_report", conflicts_with = "project", value_parser = ["casework-report", "breg-identity-facts-report"])]
         owner_report_format: Option<String>,
         /// Refuse an unaccepted warning.
         /// Development posture listings do not count.
@@ -2607,6 +2607,14 @@ mod tests {
             "./report.json",
             "--owner-report-format",
             "casework-report",
+            "--deny-warnings",
+        ])
+        .is_ok());
+        assert!(parse(&[
+            "--owner-report",
+            "./report.json",
+            "--owner-report-format",
+            "breg-identity-facts-report",
             "--deny-warnings",
         ])
         .is_ok());

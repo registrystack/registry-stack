@@ -23,6 +23,8 @@ use std::{
 };
 
 const CASEWORK: &str = include_str!("../../../products/casework/contracts/cli/report.schema.json");
+const BREG_IDENTITY_FACTS: &str =
+    include_str!("../../../products/breg/generated/tools/ctl-report.v1alpha1.schema.json");
 const CASEWORK_FORMAT: FormatSpec<'static> = FormatSpec {
     kind: "CaseworkReport",
     envelope: EnvelopeRule::ApiVersionKind {
@@ -33,10 +35,30 @@ const CASEWORK_FORMAT: FormatSpec<'static> = FormatSpec {
     },
     removed_keys: &[],
 };
+const BREG_REPORT_FORMAT: FormatSpec<'static> = FormatSpec {
+    kind: "BRegCtlReport",
+    envelope: EnvelopeRule::ApiVersionKind {
+        api_versions: &[ApiVersion::current(
+            "id.registrystack.org/formats/breg/ctl-report/v1alpha1",
+        )],
+        retired_api_versions: &[],
+    },
+    removed_keys: &[],
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum Format {
     CaseworkReport,
+    BregIdentityFactsReport,
+}
+
+impl Format {
+    fn spec(self) -> &'static FormatSpec<'static> {
+        match self {
+            Self::CaseworkReport => &CASEWORK_FORMAT,
+            Self::BregIdentityFactsReport => &BREG_REPORT_FORMAT,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -59,7 +81,7 @@ impl Invalid {
         }
     }
 
-    fn into_report(self, file: &str) -> (Report, u8) {
+    fn into_report(self, file: &str, format: Format) -> (Report, u8) {
         let (exit, code, remedy) = if self.schema_unavailable {
             (
                 crate::OPERATIONAL_FAILURE_EXIT,
@@ -70,7 +92,7 @@ impl Invalid {
             (crate::DOMAIN_REFUSAL_EXIT, self.code, FORMAT_REMEDY)
         };
         let mut diagnostic = Diagnostic::error(code, self.path, self.message, remedy);
-        diagnostic.artifact = Some(CASEWORK_FORMAT.kind.to_owned());
+        diagnostic.artifact = Some(format.spec().kind.to_owned());
         diagnostic.source = Some(Source {
             file: file.to_owned(),
             line: self.position.map(|(line, _)| line),
@@ -110,23 +132,20 @@ fn parse_position(bytes: &[u8], line: usize, byte_column: usize) -> Option<(usiz
 fn check_bytes(file: &str, bytes: &[u8], format: Format) -> (Report, u8) {
     let report = match parse(bytes) {
         Ok(report) => report,
-        Err(error) => return error.into_report(file),
-    };
-    let expected = match format {
-        Format::CaseworkReport => &CASEWORK_FORMAT,
+        Err(error) => return error.into_report(file, format),
     };
     // The JSON parser enforces the declared syntax. The shared reader checks
     // the envelope and retains positions for every schema diagnostic.
-    let document = match Reader::new(file).read(bytes, &Expect::one(expected)) {
+    let document = match Reader::new(file).read(bytes, &Expect::one(format.spec())) {
         Ok(document) => document,
         Err(mut report) => {
-            redact_structure(&mut report);
+            redact_structure(&mut report, format);
             return (report, crate::DOMAIN_REFUSAL_EXIT);
         }
     };
     let issues = match validate(&report, format, Some(&document)) {
         Ok(issues) => issues,
-        Err(error) => return error.into_report(file),
+        Err(error) => return error.into_report(file, format),
     };
     let mut report = document.report_with(issues.into_iter().map(|issue| {
         let mut diagnostic = document.diagnostic_at_value(
@@ -150,7 +169,13 @@ fn check_bytes(file: &str, bytes: &[u8], format: Format) -> (Report, u8) {
 const FORMAT_REMEDY: &str =
     "Select the matching owner report format and capture a fresh report as JSON.";
 
-fn redact_structure(report: &mut Report) {
+fn redact_structure(report: &mut Report, format: Format) {
+    let message = match format {
+        Format::CaseworkReport => "Expected a valid CaseworkReport v1alpha2 envelope and document",
+        Format::BregIdentityFactsReport => {
+            "Expected a valid BRegCtlReport v1alpha1 envelope and document"
+        }
+    };
     for diagnostic in report.diagnostics_mut() {
         if diagnostic.code == "config.too-many-problems" {
             continue;
@@ -158,8 +183,7 @@ fn redact_structure(report: &mut Report) {
         if !matches!(diagnostic.path.as_str(), "/kind" | "/apiVersion") {
             diagnostic.path.clear();
         }
-        diagnostic.message =
-            "Expected a valid CaseworkReport v1alpha2 envelope and document".to_owned();
+        diagnostic.message = message.to_owned();
         diagnostic.suggested_action = FORMAT_REMEDY.to_owned();
         diagnostic.related.clear();
     }
@@ -183,6 +207,14 @@ fn validate(
 ) -> Result<Vec<Invalid>, Invalid> {
     match format {
         Format::CaseworkReport => validate_casework(report, document),
+        Format::BregIdentityFactsReport => {
+            static SCHEMA: OnceLock<Option<Schema>> = OnceLock::new();
+            let schema = SCHEMA
+                .get_or_init(|| compile(serde_json::from_str(BREG_IDENTITY_FACTS).ok()?))
+                .as_ref()
+                .ok_or_else(schema_unavailable)?;
+            Ok(schema.issues(report, "", document))
+        }
     }
 }
 
@@ -279,7 +311,7 @@ impl Schema {
         let mut issues = Vec::new();
         let mut seen = BTreeSet::new();
         for error in errors {
-            let path = self.diagnostic_path(prefix, &error.instance_path);
+            let (path, instance_schema) = self.diagnostic_path(prefix, &error.instance_path);
             let raw_parent = error.instance_path.to_string();
             if let ValidationErrorKind::AdditionalProperties { unexpected } = &error.kind {
                 for key in unexpected {
@@ -311,7 +343,9 @@ impl Schema {
                 ValidationErrorKind::Minimum { .. }
                 | ValidationErrorKind::Maximum { .. }
                 | ValidationErrorKind::Custom { .. } => {
-                    if let Some((minimum, maximum)) = self.error_integer_bounds(&error) {
+                    if let Some((minimum, maximum)) =
+                        self.error_integer_bounds(&error, instance_schema)
+                    {
                         issue.code = if integer(&error.instance).is_some() {
                             "config.out-of-range"
                         } else {
@@ -345,28 +379,43 @@ impl Schema {
         issues
     }
 
-    fn error_integer_bounds(&self, error: &ValidationError<'_>) -> Option<(i128, i128)> {
+    fn error_integer_bounds(
+        &self,
+        error: &ValidationError<'_>,
+        instance_schema: Option<&Value>,
+    ) -> Option<(i128, i128)> {
         let schema_path = error.schema_path.to_string();
-        let (parent, _) = schema_path.rsplit_once('/')?;
-        let schema = self.document.pointer(parent)?.as_object()?;
-        schema
-            .contains_key(EXACT_INTEGER)
-            .then(|| exact_integer_bounds(schema))
+        // A validator can report the path through a reference rather than the
+        // definition that holds the bounds. Use the instance schema when the
+        // path resolves entirely through declared properties and array items.
+        let reported = schema_path
+            .rsplit_once('/')
+            .and_then(|(parent, _)| self.document.pointer(parent));
+        [reported, instance_schema]
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object)
+            .find(|schema| schema.contains_key(EXACT_INTEGER))
+            .map(exact_integer_bounds)
     }
 
-    fn diagnostic_path(&self, prefix: &str, instance_path: &JSONPointer) -> String {
+    fn diagnostic_path(
+        &self,
+        prefix: &str,
+        instance_path: &JSONPointer,
+    ) -> (String, Option<&Value>) {
         let mut path = prefix.to_owned();
         let mut schema = &self.document;
         for part in instance_path {
             let Some(resolved) = self.resolve_path_schema(schema) else {
-                break;
+                return (path, None);
             };
             // Only literal properties and array items establish a safe path.
             // Dynamic map members and ambiguous schema positions end the path.
             match part {
                 PathChunk::Property(name) => {
                     let Some(child) = resolved["properties"].get(name.as_ref()) else {
-                        break;
+                        return (path, None);
                     };
                     schema = child;
                     path.push('/');
@@ -377,16 +426,16 @@ impl Schema {
                         .get(*index)
                         .or_else(|| resolved.get("items"))
                     else {
-                        break;
+                        return (path, None);
                     };
                     schema = child;
                     path.push('/');
                     path.push_str(&index.to_string());
                 }
-                PathChunk::Keyword(_) => break,
+                PathChunk::Keyword(_) => return (path, None),
             }
         }
-        path
+        (path, self.resolve_path_schema(schema))
     }
 
     fn resolve_path_schema<'a>(&'a self, mut schema: &'a Value) -> Option<&'a Value> {
