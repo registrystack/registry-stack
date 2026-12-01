@@ -266,7 +266,7 @@ const page = createRegistryClient({ baseUrl: 'https://registry.example' })
 // @ts-expect-error Adapter members are server-only
 void page.tracker
 const server = createRegistryServerClient({ baseUrl: 'https://registry.example', token: () => 'fixture' })
-void server.tracker.call('records-get.person', { path: { record_id: 'p1' } })
+void server.tracker.call('records-get.person', { path: { recordId: 'p1' } })
 `)
   checkServiceTypes(dir, 'app/check.ts')
   // Verify runtime server-only isolation and route prefix dispatch.
@@ -290,7 +290,7 @@ void server.tracker.call('records-get.person', { path: { record_id: 'p1' } })
     },
   })
   assert.equal('tracker' in server, true)
-  const answer = await server.tracker.call('records-get.person', { path: { record_id: 'p1' } })
+  const answer = await server.tracker.call('records-get.person', { path: { recordId: 'p1' } })
   assert.equal(seenUrl, 'https://registry.example/legacy/v1/records/person/p1')
   assert.equal(answer.data.data.recordId, 'p1')
 })

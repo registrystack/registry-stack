@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- BREAKING: Native `breg-records` v1 contracts publish `recordId` as the
+  record path argument. Replace `record_id` in generated client and MCP path
+  arguments. Refresh the Live Effective Contract and its pinned digest
+  together. Operation names and concrete HTTP URLs stay the same.
+
 - BREAKING: Payment problems emit canonical Adapter HTTPS type URIs. Upgrade
   strict payment clients before or together with the payment host. Updated
   clients still read the matching enumerated legacy Payment URNs.

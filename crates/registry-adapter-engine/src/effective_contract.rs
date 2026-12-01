@@ -394,7 +394,14 @@ fn effective_operation(
         binding_id: served.binding.clone(),
         profile_operation_id: served.operation.clone(),
         method: method_name(served.method),
-        path: target.map_or(concrete_path, |target| target.path.clone()),
+        path: target.map_or_else(
+            || {
+                loaded
+                    .profile
+                    .published_operation_path(profile, concrete_path)
+            },
+            |target| target.path.clone(),
+        ),
         support: "served",
         effect: operation_effect(profile.method, profile.read_only),
         success_status: profile.success_status.get(),
@@ -404,7 +411,7 @@ fn effective_operation(
             .map(|_| served.request_maximum_bytes),
         input: OperationInput {
             path: target.map_or_else(
-                || path_schema(profile, served),
+                || path_schema(&loaded.profile, profile, served),
                 |target| target.path_parameters.clone(),
             ),
             query: query_schema(served),
@@ -514,17 +521,19 @@ fn closed_object(properties: Map<String, Value>, mut required: Vec<String>) -> V
 }
 
 fn path_schema(
-    profile: &registry_adapter_core::ProfileOperation,
+    profile: &registry_adapter_core::AdapterProfile,
+    operation: &registry_adapter_core::ProfileOperation,
     served: &ServedOperation,
 ) -> Value {
     let mut properties = Map::new();
     let mut required = Vec::new();
-    for parameter in &profile.path_parameters {
+    for parameter in &operation.path_parameters {
         if parameter.as_str() == served.record_type_parameter {
             continue;
         }
-        properties.insert(parameter.as_str().to_owned(), path_segment_schema());
-        required.push(parameter.as_str().to_owned());
+        let name = profile.published_path_parameter(operation, parameter.as_str());
+        properties.insert(name.to_owned(), path_segment_schema());
+        required.push(name.to_owned());
     }
     closed_object(properties, required)
 }

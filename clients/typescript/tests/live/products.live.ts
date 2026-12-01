@@ -485,7 +485,7 @@ export function registerServerLiveMatrix(
     assert.equal(contract.data.digest, manifest.adapter.contractDigest)
 
     const person = await reader.call('records-get.person', {
-      path: { record_id: manifest.adapter.personRecordId },
+      path: { recordId: manifest.adapter.personRecordId },
       headers: { 'x-registry-adapter-contract': contract.data.digest },
     })
     assert.equal(person.status, 200)
@@ -552,7 +552,7 @@ export function registerServerLiveMatrix(
     assert.ok(tools.some(tool => tool.name === manifest.metadata.mcpToolName))
 
     const result = await mcp.callTool(manifest.metadata.mcpToolName, {
-      path: { record_id: manifest.adapter.personRecordId },
+      path: { recordId: manifest.adapter.personRecordId },
     })
     assert.ok(result.structuredContent && typeof result.structuredContent === 'object')
     const structured = result.structuredContent as {
