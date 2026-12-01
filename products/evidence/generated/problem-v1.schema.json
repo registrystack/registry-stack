@@ -12,6 +12,7 @@
         "detail": {
           "const": "the Evidence request is invalid"
         },
+        "failedCheck": false,
         "status": {
           "const": 400
         },
@@ -31,6 +32,7 @@
         "detail": {
           "const": "requestNonce must be 32 random bytes encoded as unpadded base64url (43 characters), generated anew for each request"
         },
+        "failedCheck": false,
         "status": {
           "const": 400
         },
@@ -50,6 +52,7 @@
         "detail": {
           "const": "selector does not match an available request profile"
         },
+        "failedCheck": false,
         "status": {
           "const": 400
         },
@@ -68,6 +71,9 @@
         },
         "detail": {
           "const": "bearer access token validation failed"
+        },
+        "failedCheck": {
+          "type": "string"
         },
         "status": {
           "const": 401
@@ -88,6 +94,9 @@
         "detail": {
           "const": "task grant was issued in the development posture"
         },
+        "failedCheck": {
+          "type": "string"
+        },
         "status": {
           "const": 401
         },
@@ -106,6 +115,9 @@
         },
         "detail": {
           "const": "the Evidence request is not permitted"
+        },
+        "failedCheck": {
+          "type": "string"
         },
         "status": {
           "const": 403
@@ -126,6 +138,7 @@
         "detail": {
           "const": "the requested format is not supported"
         },
+        "failedCheck": false,
         "status": {
           "const": 406
         },
@@ -145,6 +158,7 @@
         "detail": {
           "const": "evidence could not be produced for this request"
         },
+        "failedCheck": false,
         "status": {
           "const": 422
         },
@@ -163,6 +177,9 @@
         },
         "detail": {
           "const": "the Evidence request rate is exhausted"
+        },
+        "failedCheck": {
+          "type": "string"
         },
         "status": {
           "const": 429
@@ -183,6 +200,7 @@
         "detail": {
           "const": "the authoritative source is unavailable"
         },
+        "failedCheck": false,
         "status": {
           "const": 503
         },
@@ -201,6 +219,9 @@
         },
         "detail": {
           "const": "the request could not be served"
+        },
+        "failedCheck": {
+          "const": "key-source-unavailable"
         },
         "status": {
           "const": 503
@@ -221,6 +242,7 @@
         "detail": {
           "const": "the requested resource was not found"
         },
+        "failedCheck": false,
         "status": {
           "const": 404
         },

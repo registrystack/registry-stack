@@ -431,6 +431,93 @@ fn golden_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(GOLDEN)
 }
 
+#[tokio::test]
+async fn the_evidence_router_serves_the_status_specific_problem_contract_in_both_postures() {
+    use crate::contracts::assert_served_problem;
+    use registry_platform_config::Posture;
+    let post = "/v1/evidence";
+    let definitions = "/v1/evidence-definitions";
+    for posture in [Posture::Production, Posture::Development] {
+        let visible = |check| (posture == Posture::Development).then_some(check);
+        let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
+        make_writable(&prepared.bundle_root);
+        mutate_acceptance_configuration(&prepared.bundle_root.join("evidence.yaml"), |config| {
+            config["rateLimits"]["requestsPerPrincipalPerMinute"] = json!(1);
+            config["rateLimits"]["burstPerPrincipal"] = json!(1);
+        });
+        refresh_package_envelope(&prepared.bundle_root);
+        make_read_only(&prepared.bundle_root);
+        let runtime = initialize_acceptance_with_posture(prepared, posture, false).await;
+        let app = build_app(Arc::clone(&runtime.runtime));
+        for (name, code) in [
+            ("no-authorization-header", ProblemCode::AuthenticationFailed),
+            ("client-not-admitted", ProblemCode::NotAuthorized),
+        ] {
+            let scenario = scenarios()
+                .into_iter()
+                .find(|case| case.name == name)
+                .unwrap();
+            let response = app.clone().oneshot(build_request(&scenario)).await.unwrap();
+            assert_eq!(response.status(), code.status());
+            let bytes = axum::body::to_bytes(response.into_body(), 16_384)
+                .await
+                .unwrap();
+            let body = serde_json::from_slice(&bytes).unwrap();
+            assert_served_problem(post, "post", &body, code, visible(scenario.check.as_str()));
+        }
+
+        Mock::given(method("POST"))
+            .and(path("/v1/facts"))
+            .respond_with(ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&runtime.server)
+            .await;
+        let http = TestServer::new(app);
+        let bearer = format!("Bearer {}", access_token(None));
+        let source = http
+            .post(post)
+            .add_header("authorization", &bearer)
+            .json(&adult_request())
+            .await;
+        source.assert_status(StatusCode::SERVICE_UNAVAILABLE);
+        assert_served_problem(
+            post,
+            "post",
+            &source.json(),
+            ProblemCode::DependencyUnavailable,
+            None,
+        );
+        let limited = http
+            .get(definitions)
+            .add_header("authorization", &bearer)
+            .await;
+        limited.assert_status(StatusCode::TOO_MANY_REQUESTS);
+        assert_served_problem(
+            definitions,
+            "get",
+            &limited.json(),
+            ProblemCode::RateLimited,
+            visible("rate-limit"),
+        );
+
+        let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
+        let runtime = initialize_acceptance_with_posture(prepared, posture, true).await;
+        let http = TestServer::new(build_app(Arc::clone(&runtime.runtime)));
+        let issuer = http
+            .get(definitions)
+            .add_header("authorization", &bearer)
+            .await;
+        issuer.assert_status(StatusCode::SERVICE_UNAVAILABLE);
+        assert_served_problem(
+            definitions,
+            "get",
+            &issuer.json(),
+            ProblemCode::ServiceUnavailable,
+            visible("key-source-unavailable"),
+        );
+    }
+}
+
 #[test]
 fn every_refusal_is_counted_logged_once_by_its_check_and_answered_as_before() {
     let scenarios = scenarios();

@@ -1383,6 +1383,7 @@
                 ],
                 "type": "string"
               },
+              "failedCheck": false,
               "status": {
                 "enum": [
                   400
@@ -1417,6 +1418,7 @@
                 ],
                 "type": "string"
               },
+              "failedCheck": false,
               "status": {
                 "enum": [
                   400
@@ -1451,6 +1453,7 @@
                 ],
                 "type": "string"
               },
+              "failedCheck": false,
               "status": {
                 "enum": [
                   400
@@ -1483,6 +1486,9 @@
                 "enum": [
                   "bearer access token validation failed"
                 ],
+                "type": "string"
+              },
+              "failedCheck": {
                 "type": "string"
               },
               "status": {
@@ -1519,6 +1525,9 @@
                 ],
                 "type": "string"
               },
+              "failedCheck": {
+                "type": "string"
+              },
               "status": {
                 "enum": [
                   401
@@ -1551,6 +1560,9 @@
                 "enum": [
                   "the Evidence request is not permitted"
                 ],
+                "type": "string"
+              },
+              "failedCheck": {
                 "type": "string"
               },
               "status": {
@@ -1587,6 +1599,7 @@
                 ],
                 "type": "string"
               },
+              "failedCheck": false,
               "status": {
                 "enum": [
                   406
@@ -1621,6 +1634,7 @@
                 ],
                 "type": "string"
               },
+              "failedCheck": false,
               "status": {
                 "enum": [
                   422
@@ -1653,6 +1667,9 @@
                 "enum": [
                   "the Evidence request rate is exhausted"
                 ],
+                "type": "string"
+              },
+              "failedCheck": {
                 "type": "string"
               },
               "status": {
@@ -1689,6 +1706,7 @@
                 ],
                 "type": "string"
               },
+              "failedCheck": false,
               "status": {
                 "enum": [
                   503
@@ -1720,6 +1738,12 @@
               "detail": {
                 "enum": [
                   "the request could not be served"
+                ],
+                "type": "string"
+              },
+              "failedCheck": {
+                "enum": [
+                  "key-source-unavailable"
                 ],
                 "type": "string"
               },
@@ -1757,6 +1781,7 @@
                 ],
                 "type": "string"
               },
+              "failedCheck": false,
               "status": {
                 "enum": [
                   404
