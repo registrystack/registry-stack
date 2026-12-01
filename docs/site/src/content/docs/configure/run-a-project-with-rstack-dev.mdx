@@ -516,7 +516,8 @@ Put the issuer's JWKS endpoint in `externalJwksUri` on the same numeric loopback
 
 Set `statusUrl` to the Casework loopback origin and `tokenEndpoint` to the external issuer's token
 endpoint. Set `statusClient` to its separate status reader, `statusKeyRef` to its owner-only key
-under `fixture/` and `statusResource` to the reader's Casework resource. Run `rstack dev check`
+under `fixture/` and `statusResource` to the reader's Casework resource. If the run also attaches a
+Base Registry Engine task grant, register a separate status client and key for each product. Run `rstack dev check`
 before `rstack dev start`. Scheduling checks the grant's current status with Casework before
 booking and refuses the operation if it cannot verify that status.
 

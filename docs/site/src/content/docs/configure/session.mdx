@@ -296,12 +296,15 @@ registry-session --runtime-config /etc/registry-session/runtime.yaml gateway env
   --checked-route breg
 ```
 
-The export checks the standalone Envoy JSON and records the selected BReg product route,
-its admitted sign-in kinds and the page bindings. Write the sign-in names literally and keep
-page paths to letters, digits and `/._:~-`.
-The `gatewayDigest` is SHA-256 over the exact Envoy JSON file bytes, including whitespace.
-Use the inventory with those bytes. Envoy and Session check live requests, and the product
-authorizes the operation.
+The export records every configured module and page with its sign-in bindings. It names the
+selected BReg module for browser client generation. Routes use the longest matching prefix
+at a path segment boundary. Write sign-in names literally and keep the route paths to
+letters, digits and `/._:~-`.
+
+The `gatewayDigest` covers the exact Envoy JSON file bytes, including whitespace. The
+`signInDigest` covers the module and page sign-in projection. Both use SHA-256. Re-export
+after a runtime change and deploy the checked assembly with its matching runtime file.
+Envoy and Session check live requests, and the product authorizes the operation.
 
 {/* Evidence: crates/registry-session/src/gateway/verify.rs, validate_checked_transport,
     verify_checked_transport, write_verified_route_inventory;

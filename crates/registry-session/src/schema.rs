@@ -13,8 +13,8 @@ use schemars::{json_schema, JsonSchema, Schema, SchemaGenerator};
 use serde_json::{json, Value};
 
 use crate::config::{
-    Authority, ClaimName, ClusterName, FilterName, HostName, ModuleAudience, ResourceUri,
-    RewritePrefix, RuntimeConfig, ScopeToken, RUNTIME_API_VERSION, RUNTIME_KIND,
+    Authority, ClaimName, ClusterName, FilterName, HostName, ModuleAudience, ModuleProduct,
+    ResourceUri, RewritePrefix, RuntimeConfig, ScopeToken, RUNTIME_API_VERSION, RUNTIME_KIND,
 };
 use crate::gateway::{ROUTE_INVENTORY_API_VERSION, ROUTE_INVENTORY_KIND};
 
@@ -64,6 +64,8 @@ fn route_inventory_schema() -> Value {
     let mut generator = SchemaSettings::draft2020_12().into_generator();
     let id = generator.subschema_for::<LocalId>();
     let digest = generator.subschema_for::<Digest>();
+    let product = generator.subschema_for::<ModuleProduct>();
+    let rewrite = generator.subschema_for::<RewritePrefix>();
     let mut origin = json!(generator.subschema_for::<Url>());
     origin["pattern"] = json!("^https://127(?:\\.[0-9]{1,3}){3}(?::[0-9]{1,5})?$");
     json!({
@@ -71,26 +73,28 @@ fn route_inventory_schema() -> Value {
         "$id": ROUTE_INVENTORY_SCHEMA_ID,
         "$defs": generator.take_definitions(true),
         "title": "Checked Registry Session route inventory",
-        "description": "One Base Registry Engine browser route and its page bindings from an exact, verified Envoy JSON file.",
+        "description": "Every configured module and page in a verified Envoy assembly, with one selected Base Registry Engine browser binding. Routes use the longest matching prefix at a path segment boundary.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["apiVersion", "kind", "publicOrigin", "gatewayDigest", "modules", "pages"],
+        "required": ["apiVersion", "kind", "publicOrigin", "gatewayDigest", "signInDigest", "selectedModule", "modules", "pages"],
         "properties": {
             "apiVersion": {"type": "string", "const": ROUTE_INVENTORY_API_VERSION},
             "kind": {"type": "string", "const": ROUTE_INVENTORY_KIND},
             "publicOrigin": origin,
             "gatewayDigest": digest,
+            "signInDigest": digest,
+            "selectedModule": id,
             "modules": {
-                "type": "array", "minItems": 1, "maxItems": 1,
+                "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true,
                 "items": {
                     "type": "object", "additionalProperties": false,
-                    "required": ["id", "product", "prefix", "prefixRewrite", "signIns"],
+                    "required": ["id", "prefix", "signIns"],
                     "properties": {
                         "id": id,
-                        "product": {"type": "string", "const": "breg"},
-                        "prefix": {"type": "string", "maxLength": 256, "pattern": "^/(?:(?!\\.\\.?/)[A-Za-z0-9._:-]+/)+$"},
-                        "prefixRewrite": {"type": "string", "const": "/"},
-                        "signIns": {"type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true, "items": id}
+                        "product": product,
+                        "prefix": {"type": "string", "maxLength": 256, "pattern": "^/(?:(?!\\.\\.?(?:/|$))[A-Za-z0-9._:~-]+(?:/|$))+$"},
+                        "prefixRewrite": rewrite,
+                        "signIns": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": id}
                     }
                 }
             },

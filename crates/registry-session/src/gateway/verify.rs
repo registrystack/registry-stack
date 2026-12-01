@@ -366,6 +366,7 @@ fn standalone_document(
                 "@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext",
                 "common_tls_context": {
                     "alpn_protocols": ["h2", "http/1.1"],
+                    "tls_params": {"tls_minimum_protocol_version": "TLSv1_2"},
                     "tls_certificates": [{
                         "certificate_chain": {"filename": certificate},
                         "private_key": {"filename": key},
@@ -525,6 +526,7 @@ fn verify_checked_transport<'a>(
     if document != &wanted {
         return Err(refusal());
     }
+    verify_document(&expected, document)?;
     Ok(tls)
 }
 
@@ -614,10 +616,9 @@ pub fn verify_assembled(
     Ok(loaded.posture)
 }
 
-/// Project the browser-facing routes only after verifying the same runtime and
-/// assembly as the gateway checks. Upstream addresses and credentials are
-/// absent. The operation catalogue and products still decide what a route can
-/// call and who can call it.
+/// Project the checked gateway routes without upstream addresses or credentials.
+/// The selected module supplies the browser client binding. The product still
+/// decides what a route can call and who can call it.
 pub fn write_verified_route_inventory(
     runtime_config: &Path,
     assembled: &Path,
@@ -625,9 +626,7 @@ pub fn write_verified_route_inventory(
     selection: &str,
     posture: DeclaredPosture,
 ) -> Result<PostureReport, GatewayError> {
-    let loaded = load_gateway_config(runtime_config, posture, true).map_err(|_| {
-        standalone_refusal("Supply a valid and literal Session runtime for checked route export.")
-    })?;
+    let loaded = load_gateway_config(runtime_config, posture, true)?;
     let config = &loaded.config;
     let assembly_bytes = read_assembly_bytes(assembled).map_err(|_| {
         standalone_refusal("Supply a readable, valid Envoy assembly for checked route export.")
@@ -674,14 +673,18 @@ pub fn write_verified_route_inventory(
             "Select a disjoint BReg module prefix that rewrites to the product root.",
         ));
     }
-    if config.pages.iter().any(|page| {
-        !page
-            .prefix
+    let route_prefixes = config
+        .modules
+        .iter()
+        .map(|module| &module.prefix)
+        .chain(config.pages.iter().map(|page| &page.prefix));
+    if route_prefixes.into_iter().any(|prefix| {
+        !prefix
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"/._:~-".contains(&byte))
     }) {
         return Err(standalone_refusal(
-            "Use checked page prefixes made of letters, digits, or /._:~-.",
+            "Use checked route prefixes made of letters, digits, or /._:~-.",
         ));
     }
     if config.pages.iter().any(|page| {
@@ -697,26 +700,50 @@ pub fn write_verified_route_inventory(
         .sign_ins
         .iter()
         .map(|entry| entry.id.as_str())
-        .filter(|id| module.admits(id))
         .collect::<BTreeSet<_>>();
-    if sign_ins.is_empty() || sign_ins.len() > 64 || config.pages.len() > 64 {
+    if !sign_ins.iter().any(|id| module.admits(id))
+        || sign_ins.len() > 64
+        || config.pages.len() > 64
+        || config.modules.len() > 64
+    {
         return Err(standalone_refusal(
-            "Checked routes require one to 64 admitted sign-in kinds and at most 64 pages.",
+            "Checked routes require an admitted sign-in and at most 64 sign-ins, modules and pages.",
         ));
     }
-    let modules = [
-        json!({"id": module.id.as_str(), "product": "breg", "prefix": module.prefix, "prefixRewrite": rewrite, "signIns": sign_ins}),
-    ];
+    let modules: Vec<_> = config
+        .modules
+        .iter()
+        .map(|module| {
+            let admitted: Vec<_> = sign_ins.iter().filter(|id| module.admits(id)).collect();
+            let mut route =
+                json!({"id": module.id.as_str(), "prefix": module.prefix, "signIns": admitted});
+            if let Some(product) = module.product {
+                route["product"] = json!(product.as_str());
+            }
+            if let Some(rewrite) = module
+                .upstream
+                .as_ref()
+                .and_then(|upstream| upstream.prefix_rewrite.as_ref())
+            {
+                route["prefixRewrite"] = json!(rewrite.as_str());
+            }
+            route
+        })
+        .collect();
     let pages: Vec<_> = config
         .pages
         .iter()
         .map(|page| json!({"prefix": page.prefix, "signIn": page.sign_in.as_str()}))
         .collect();
+    let projection = serde_json::to_vec(&json!({"modules": modules, "pages": pages}))
+        .map_err(|_| standalone_refusal("Could not serialize the sign-in projection."))?;
     let inventory = json!({
         "apiVersion": ROUTE_INVENTORY_API_VERSION,
         "kind": ROUTE_INVENTORY_KIND,
         "publicOrigin": config.public_origin.as_str().trim_end_matches('/'),
         "gatewayDigest": sha256_uri(&assembly_bytes),
+        "signInDigest": sha256_uri(&projection),
+        "selectedModule": selection,
         "modules": modules,
         "pages": pages,
     });
