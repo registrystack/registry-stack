@@ -1089,7 +1089,7 @@ mod files {
         let path = root.join("foreign owner's");
         std::fs::create_dir(&path).unwrap();
         for posture in [Posture::Production, Posture::Development] {
-            for (uid, target) in [(0, "root"), (u32::MAX, "4294967295")] {
+            for uid in [0, u32::MAX] {
                 let error = require_trusted_entry(&path, posture, uid, 1001, 0o755, false, false)
                     .expect_err("a foreign owner is refused");
                 let diagnostic = error.deciding_diagnostic();
@@ -1099,7 +1099,7 @@ mod files {
                     format!("`{}` is owned by another user", path.display())
                 );
                 assert!(diagnostic.suggested_action.contains(&format!(
-                    "chown {target} -- '{}/foreign owner'\\''s'",
+                    "chown {uid} -- '{}/foreign owner'\\''s'",
                     root.display()
                 )));
                 assert!(diagnostic.suggested_action.contains("sudo"));
