@@ -66,12 +66,15 @@ test('preview generation splits page and function bindings and keeps request cre
     '--outDir', compiled, join(generated, 'service.ts'), join(generated, 'server.ts'), join(generated, 'routes.ts')],
     { encoding: 'utf8' })
   assert.equal(types.status, 0, types.stdout + types.stderr)
-  const run = spawnSync(process.execPath, ['--input-type=module', '-', compiled], { encoding: 'utf8', input: `
+  const host = join(root, 'preview', 'host.mjs')
+  const run = spawnSync(process.execPath, ['--input-type=module', '-', compiled, host], { encoding: 'utf8', input: `
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 const generated = pathToFileURL(process.argv[2] + '/')
+const { startFunctionHost } = await import(pathToFileURL(process.argv[3]))
 globalThis.location = { origin: 'http://127.0.0.1:12345' }
 const calls = []
+const networkFetch = globalThis.fetch
 globalThis.fetch = async (url, init) => {
   calls.push([String(url), new Headers(init.headers)])
   return Response.json({ items: [], pageInfo: { nextCursor: null } })
@@ -89,6 +92,8 @@ const bothAdmitted = new Promise(resolve => { completeAdmission = resolve })
 const bind = defineFunction(async (request, licences) => {
   const profile = new URL(request.url).searchParams.get('profile')
   assert.ok(!request.headers.has('authorization'), 'function handlers receive no Authorization header')
+  assert.equal(request.headers.get('cookie'), null)
+  assert.equal(request.headers.get('proxy-authorization'), null)
   assert.equal(request.method, 'POST')
   assert.equal(request.headers.get('content-type'), 'application/json')
   assert.deepEqual(await request.json(), { profile })
@@ -101,7 +106,7 @@ const bind = defineFunction(async (request, licences) => {
 assert.throws(() => bind({ products: { licences: { baseUrl: 'http://127.0.0.1:54321' } } }), /Missing prepared BReg connection/)
 const handler = bind({ products: { 'licence-registry': { baseUrl: 'http://127.0.0.1:54321' } } })
 const request = (profile, credential, signal) => {
-  const headers = { 'content-type': 'application/json' }
+  const headers = { 'content-type': 'application/json', cookie: 'session=browser', 'proxy-authorization': 'Basic cHJveHk6cHJveHk=' }
   if (credential) headers.Authorization = 'Bearer ' + credential
   return new Request('http://127.0.0.1:6789/?profile=' + profile,
     { headers, method: 'POST', body: JSON.stringify({ profile }), signal })
@@ -127,6 +132,50 @@ assert.deepEqual(calls.slice(1).map(([url, headers]) => {
 }).sort(), [
   ['http://127.0.0.1:54321/v1/records/licences', 'licence-holder', 'Bearer synthetic-holder'],
   ['http://127.0.0.1:54321/v1/records/licences', 'licence-officer', 'Bearer synthetic-officer'],
+])
+
+// The same binding behind the real private function host, as a preview runs it.
+const hosted = []
+let hostedAdmission
+const bothHosted = new Promise(resolve => { hostedAdmission = resolve })
+const hostedHandler = defineFunction(async (request, licences) => {
+  const profile = new URL(request.url).searchParams.get('profile')
+  hosted.push([profile, request.method, request.headers.has('authorization'), request.headers.get('cookie'),
+    request.headers.get('proxy-authorization'), request.runtime, request.headers.get('content-type'),
+    request.headers.get('idempotency-key'), await request.json()])
+  if (hosted.length === 2) hostedAdmission()
+  await bothHosted
+  await licences.list('licence', profile === 'licence-holder' ? options : { accessProfile: 'licence-officer' })
+  return new Response(null, { status: 204 })
+})({ products: { 'licence-registry': { baseUrl: 'http://127.0.0.1:54322' } } })
+const functionKey = 'synthetic-function-key'
+const server = await startFunctionHost(new Map([['renew', hostedHandler]]), {
+  authorize: request => request.headers.get('x-registry-preview-function') === functionKey,
+})
+try {
+  const post = (profile, credential) => networkFetch(server.origin + '/functions/renew?profile=' + profile, {
+    method: 'POST', body: JSON.stringify({ profile }),
+    headers: {
+      authorization: 'Bearer ' + credential, 'x-registry-preview-function': functionKey,
+      'content-type': 'application/json', 'idempotency-key': 'key-' + profile,
+      cookie: 'session=browser', 'proxy-authorization': 'Basic cHJveHk6cHJveHk=',
+    },
+  })
+  const statuses = await Promise.all([post('licence-holder', 'hosted-holder'), post('licence-officer', 'hosted-officer')])
+  assert.deepEqual(statuses.map(response => response.status), [204, 204])
+} finally {
+  await server.close()
+}
+assert.deepEqual(hosted.sort(), [
+  ['licence-holder', 'POST', false, null, null, undefined, 'application/json', 'key-licence-holder', { profile: 'licence-holder' }],
+  ['licence-officer', 'POST', false, null, null, undefined, 'application/json', 'key-licence-officer', { profile: 'licence-officer' }],
+])
+assert.deepEqual(calls.slice(3).map(([url, headers]) => {
+  const target = new URL(url)
+  return [target.origin + target.pathname, target.searchParams.get('accessProfile'), headers.get('authorization')]
+}).sort(), [
+  ['http://127.0.0.1:54322/v1/records/licences', 'licence-holder', 'Bearer hosted-holder'],
+  ['http://127.0.0.1:54322/v1/records/licences', 'licence-officer', 'Bearer hosted-officer'],
 ])
 ` })
   assert.equal(run.status, 0, run.stderr)
