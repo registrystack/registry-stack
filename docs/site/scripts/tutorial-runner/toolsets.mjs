@@ -502,8 +502,8 @@ const casework = productToolset({
 // runtimes it actually calls. Its example-owned session helper owns teardown;
 // the ordinary product-session sweep remains as an idempotent fallback when a
 // reader interrupts startup before the helper records readiness.
-// The source gate uses the immutable v0.43.0 Messaging image. A release
-// rehearsal may supply its own exact image; this is not a publication check.
+// The source gate uses the published Messaging image pinned below. A release
+// rehearsal may supply its own exact image.
 const COORDINATOR_MESSAGING_IMAGE = 'ghcr.io/registrystack/messaging@sha256:4d3ee440bafbed6bc7d35652070801cb23648aae77d5dfca5f20979546cbe66b';
 
 export function coordinatorTutorialEnvironment(repoRoot, packages, image = process.env.COORDINATOR_TUTORIAL_MESSAGING_IMAGE ?? COORDINATOR_MESSAGING_IMAGE) {
