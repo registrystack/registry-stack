@@ -1295,7 +1295,7 @@ def spatial_project(root, name):
                 "claims": sorted(direct_claims),
                 "accessProfiles": {"breg": [profile]},
             }
-            people[profile] = {
+            people[step["actor"]] = {
                 "subject": claims["principal"],
                 "client": "spatial-smoke",
                 "roles": [profile],
@@ -1321,7 +1321,7 @@ def spatial_project(root, name):
                 {
                     "id": "create-site",
                     "product": "breg",
-                    "as": "service-site-admin",
+                    "as": "operator",
                     "method": "POST",
                     "path": "/v1/records/service-sites",
                     "headers": {"Idempotency-Key": "spatial-smoke"},
@@ -1331,7 +1331,7 @@ def spatial_project(root, name):
                 {
                     "id": "read-bbox",
                     "product": "breg",
-                    "as": "map-reader",
+                    "as": "public-map-reader",
                     "method": "GET",
                     "path": f"/v1/records/service-sites?bbox={bbox}",
                     "expect": {
@@ -1653,7 +1653,7 @@ def verify_spatial(root, bin_dir, pg, env, pg_env):
         assert report["scenarios"][0]["result"] == "passed"
         origin = report["products"]["breg"]
         collection = f"{origin}/v1/gis/collections/service-site.map-reader"
-        headers = credential(bin_dir, env, checkout, run, "map-reader")
+        headers = credential(bin_dir, env, checkout, run, "public-map-reader")
         with HTTP.open(Request(collection, headers=headers), timeout=5) as response:
             metadata = json.load(response)
         items = next(
