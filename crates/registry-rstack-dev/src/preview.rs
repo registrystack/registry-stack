@@ -7,6 +7,9 @@ use registry_platform_yaml::{LocalId, UniqueList};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
@@ -346,26 +349,83 @@ pub(super) fn capture_native_project(source: &Path, run: &Path) -> Result<PathBu
     Ok(captured)
 }
 
-fn copy_native_directory(source: &Path, destination: &Path) -> Result<()> {
-    use std::fs;
+const NATIVE_CHANGED: &str =
+    "BReg source changed after preview authority was checked. Start again with the current source.";
 
-    fs::create_dir(destination)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
+pub(super) type NativeDigest = [u8; 32];
+
+pub(super) fn native_source_digest(source: &Path) -> Result<NativeDigest> {
+    let mut digest = Sha256::new();
+    hash_native_directory(source, &mut digest)?;
+    Ok(digest.finalize().into())
+}
+
+pub(super) fn verify_native_source(source: &Path, expected: NativeDigest) -> Result<()> {
+    ensure!(
+        native_source_digest(source).context(NATIVE_CHANGED)? == expected,
+        "{NATIVE_CHANGED}"
+    );
+    Ok(())
+}
+
+fn native_entries(source: &Path) -> Result<Vec<fs::DirEntry>> {
+    let mut entries = fs::read_dir(source)?.collect::<std::io::Result<Vec<_>>>()?;
+    entries.retain(|entry| !matches!(entry.file_name().to_str(), Some(".git" | "node_modules")));
+    entries.sort_by_key(fs::DirEntry::file_name);
+    Ok(entries)
+}
+
+fn open_native_file(path: &Path) -> Result<fs::File> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
+        .open(path)?;
+    ensure!(
+        file.metadata()?.is_file(),
+        "The preview BReg source must contain only regular files and directories."
+    );
+    Ok(file)
+}
+
+fn hash_native_directory(source: &Path, digest: &mut Sha256) -> Result<()> {
+    for entry in native_entries(source)? {
         let name = entry.file_name();
-        if matches!(name.to_str(), Some(".git" | "node_modules")) {
-            continue;
+        let name = name.as_encoded_bytes();
+        let directory = entry.file_type()?.is_dir();
+        digest.update([if directory { b'D' } else { b'F' }]);
+        digest.update((name.len() as u64).to_be_bytes());
+        digest.update(name);
+        if directory {
+            hash_native_directory(&entry.path(), digest)?;
+        } else {
+            let mut file_digest = Sha256::new();
+            let mut file = open_native_file(&entry.path())?;
+            let mut buffer = [0; 16 * 1024];
+            loop {
+                let read = file.read(&mut buffer)?;
+                if read == 0 {
+                    break;
+                }
+                file_digest.update(&buffer[..read]);
+            }
+            digest.update(file_digest.finalize());
         }
-        let kind = entry.file_type()?;
-        let destination = destination.join(name);
-        if kind.is_dir() {
+    }
+    digest.update([b'E']);
+    Ok(())
+}
+
+fn copy_native_directory(source: &Path, destination: &Path) -> Result<()> {
+    fs::create_dir(destination)?;
+    for entry in native_entries(source)? {
+        let destination = destination.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
             copy_native_directory(&entry.path(), &destination)?;
         } else {
-            ensure!(
-                kind.is_file(),
-                "The preview BReg source must contain only regular files and directories."
-            );
-            fs::copy(entry.path(), destination)?;
+            std::io::copy(
+                &mut open_native_file(&entry.path())?,
+                &mut fs::File::create_new(destination)?,
+            )?;
         }
     }
     Ok(())
@@ -386,8 +446,14 @@ mod snapshot_tests {
         let relative = "modules/facility.yaml";
         fs::write(authored.join(relative), "checked revision").unwrap();
 
+        let checked = native_source_digest(&authored).unwrap();
         let captured = capture_native_project(&authored, &run).unwrap();
         fs::write(authored.join(relative), "edited revision").unwrap();
+        verify_native_source(&captured, checked).unwrap();
+        assert!(verify_native_source(&authored, checked)
+            .unwrap_err()
+            .to_string()
+            .contains(NATIVE_CHANGED));
         assert_eq!(
             fs::read_to_string(captured.join(relative)).unwrap(),
             "checked revision"

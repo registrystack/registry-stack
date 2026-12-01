@@ -1080,7 +1080,13 @@ fn start(
     };
     let schema_people = products::schema_people(&project, &plan, true)?;
     let signals = signals()?;
-    let inspection = products::inspect(&project, &plan, &signals)?;
+    let inspection = products::inspect(&project, &plan, &signals);
+    if let Some(preview) = &preview {
+        loaded
+            .authored_digests
+            .verify_preview_native(&preview.plan.product.project)?;
+    }
+    let inspection = inspection?;
     plan::validate_application_authority(&plan, &inspection)?;
     plan.order_products_for_start();
     let named = |variable| env::var_os(variable).is_some_and(|value| !value.is_empty());
@@ -4269,6 +4275,7 @@ EOF
             authored_digests: plan::AuthoredDigests {
                 dev: String::new(),
                 service: None,
+                preview_native: None,
             },
         };
         let input = capture_issuer_input(
