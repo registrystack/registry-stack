@@ -93,7 +93,7 @@ fn diagnostics(config: &StoreProvisionDocument, defers: impl Fn(&str) -> bool) -
     let mut block = |error: registry_platform_config::ConfigBlockError| {
         findings.push(Diagnostic::error(
             "evidence.store-provision.configuration",
-            &format!("/{}", error.field().replace('.', "/")),
+            format!("/{}", error.field().replace('.', "/")),
             error.to_string(),
             "Correct the named field in the provisioning file.",
         ));
