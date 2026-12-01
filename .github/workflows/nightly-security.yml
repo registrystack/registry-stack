@@ -23,6 +23,13 @@ jobs:
           persist-credentials: false
           submodules: false
 
+      - name: Remind of image advisory exception expiries
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 release/scripts/nightly_release.py advisory-expiry \
+            --today "$(date -u +%F)" >>"${GITHUB_STEP_SUMMARY}"
+
       - name: Release and adopter image Dockerfile checks
         run: |
           python3 - <<'PY'
