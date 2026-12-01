@@ -210,7 +210,7 @@ recipe() {
 	messaging)
 		PERSON=case-system
 		CALL_METHOD=POST
-		CALL_PATH=/v1/messages
+		CALL_PATH=/v1/messages/receipt
 		CALL_BODY='{"senderProfile":"reminders-sms","to":{"phone":"+15555550100"},"template":{"id":"appointment-reminder-sms","version":"1"},"locale":"en","data":{"name":"Ada Lovelace","day":"2026-10-01","office":"Central Registry Office"}}'
 		;;
 	breg)
@@ -400,9 +400,11 @@ write_keep() {
 		field='.requestId'
 		;;
 	messaging)
-		KEEP_PATH=/v1/messages/$message_id
-		KEEP_EXPECT=$message_id
-		return
+		path=/v1/messages
+		body=$CALL_BODY
+		field='.id'
+		options+=(--expect-status 202
+			--typed "curl -H @HEADER_FILE -H 'Idempotency-Key:journey-keep' --json '$body' $url$path")
 		;;
 	scheduling)
 		local config
@@ -433,20 +435,23 @@ write_keep() {
 	[[ "$product" != casework ]] || write_path="$path?accessProfile=requester"
 	journey_http "$step" "${options[@]}" --data-file "$work/keep-body.json" --capture "$field" saved_id "$method" "$url$write_path" || unexpected_answer "$step"
 	case "$product" in
-	breg | coordinator) KEEP_PATH=$path/$saved_id ;;
+	breg | coordinator | messaging) KEEP_PATH=$path/$saved_id ;;
 	casework) KEEP_PATH=$path/$saved_id ;;
 	adapter) KEEP_PATH=$path ;;
 	esac
 	KEEP_EXPECT=$saved_id
+	if [[ "$product" == messaging && "$saved_id" == "$message_id" ]]; then
+		journey_harness_failure "the retention send did not create a distinct message"
+	fi
 }
 
 # start_run STEP PROJECT: `rstack dev start` on PROJECT as part of STEP. Sets
 # RUN, BASE_URL and START_FILE (the report) on success. Returns the command's
 # status; the caller records the outcome.
 start_run() {
-	local step=$1 project=$2 status=0
-	journey_step "$step" --timeout 240 --concepts run-id-and-ttl,journey-file \
-		--typed "rstack dev start $project" -- rstack_dev start "$project" || status=$?
+	local step=$1 project=$2 status=0 project_arg=./${2##*/}
+	journey_step "$step" --cwd "${project%/*}" --timeout 240 --concepts run-id-and-ttl,journey-file \
+		--typed "rstack dev start $project_arg" -- rstack_dev start "$project_arg" || status=$?
 	START_FILE=$JOURNEY_STEP_STDOUT
 	if [[ $status -eq 0 ]]; then
 		RUN=$(jq -er '.run_id' "$START_FILE") || journey_harness_failure "the start report of $CELL names no run id; see $START_FILE"
@@ -503,8 +508,8 @@ walk_product() {
 	project=$work/project
 
 	# init: the product's own init.
-	init_command "$product" "$project"
-	journey_step init --concepts project -- "${INIT_COMMAND[@]}" || status=$?
+	init_command "$product" ./project
+	journey_step init --cwd "$work" --concepts project -- "${INIT_COMMAND[@]}" || status=$?
 	if [[ $status -ne 0 ]]; then
 		fail_with_product_code init "$JOURNEY_STEP_STDOUT" "$JOURNEY_STEP_STDERR"
 		journey_cell_end
@@ -600,19 +605,22 @@ walk_product() {
 	case "$product" in
 	coordinator) call_options+=(--capture '.workflowRevision' workflow_revision) ;;
 	casework) CALL_PATH+='?accessProfile=staff' ;;
+	messaging)
+		# Start already submitted the exact starter request. The receipt route
+		# uses its original request and key and does not submit another message.
+		printf '%s\n' "$CALL_BODY" >"$work/call-body.json"
+		call_options+=(--expect-status 200 --header 'Content-Type: application/json' --header 'Idempotency-Key: send-a-reminder-sms'
+			--data-file "$work/call-body.json" --capture '.id | strings | select(length > 0)' message_id --concepts idempotency-key
+			--typed "curl -H @HEADER_FILE -H 'Idempotency-Key:send-a-reminder-sms' --json '$CALL_BODY' $url$CALL_PATH")
+		;;
 	esac
-	if [[ -n "$CALL_BODY" ]]; then
-		printf '%s\n' "$CALL_BODY" | journey_write_file "$work/call-body.json"
-		call_options+=(--header 'Content-Type: application/json' --header 'Idempotency-Key: journey-first-call' --data-file "$work/call-body.json" --capture '.id' message_id)
-	fi
 	journey_http call "${call_options[@]}" "$CALL_METHOD" "$url$CALL_PATH" || status=$?
 	if [[ $status -ne 0 ]]; then
 		unexpected_answer call
 	fi
 	if [[ "$product" == messaging ]]; then
-		journey_http call --expect-status 200 --bearer token GET "$url/v1/messages/$message_id" || unexpected_answer call
-		jq -e --arg id "$message_id" '.id == $id' "$JOURNEY_STEP_STDOUT" >/dev/null ||
-			journey_harness_failure "the message read did not return the submitted message"
+		jq -e --arg id "$message_id" '.links.self == ("/v1/messages/" + $id)' "$JOURNEY_STEP_STDOUT" >/dev/null ||
+			journey_harness_failure "the starter message receipt did not identify its retained message"
 	fi
 	journey_pass call
 	if [[ "$product" == messaging || ("$CALL_METHOD" == GET && -n "$PERSON") ]]; then
@@ -702,6 +710,10 @@ walk_product() {
 		if [[ "$product" == documents ]]; then
 			documents_ready_matches "$documents_receipt" "$JOURNEY_STEP_STDOUT" ||
 				journey_harness_failure "the retained document no longer identifies the ready version"
+		fi
+		if [[ "$product" == messaging ]]; then
+			jq -e --arg id "$KEEP_EXPECT" '.id == $id' "$JOURNEY_STEP_STDOUT" >/dev/null ||
+				journey_harness_failure "the retained read did not return the distinct message sent before restart"
 		fi
 		if [[ "$method" == GET && $first_read -eq 0 ]]; then
 			journey_reached t1

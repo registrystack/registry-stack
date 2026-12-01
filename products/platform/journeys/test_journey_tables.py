@@ -1121,16 +1121,16 @@ journey_http() {
         JOURNEY_STEP_STDOUT=$scratch/response.json
         if [[ "$CELL" == messaging ]]; then
             case "${@: -2:1} ${!#}" in
-            'POST http://127.0.0.1:49192/v1/messages')
-                message_id=message-1
-                printf '%s\n' 'submit message' >>"$trace"
-                ;;
-            'GET http://127.0.0.1:49192/v1/messages/message-1')
-                printf '%s\n' 'read submitted message' >>"$trace"
+            'POST http://127.0.0.1:49192/v1/messages/receipt')
+                [[ " $* " == *' Idempotency-Key: send-a-reminder-sms '* ]]
+                [[ " $* " == *' --concepts idempotency-key '* ]]
+                message_id=starter-message
+                printf '%s\n' 'read starter message receipt' >>"$trace"
+                jq -c . "$work/call-body.json" >>"$trace"
                 ;;
             *) return 1 ;;
             esac
-            printf '%s\n' '{"id":"message-1"}' >"$JOURNEY_STEP_STDOUT"
+            printf '%s\n' '{"id":"starter-message","links":{"self":"/v1/messages/starter-message"}}' >"$JOURNEY_STEP_STDOUT"
         else
             printf '%s\n' '{}' >"$JOURNEY_STEP_STDOUT"
         fi
@@ -1146,7 +1146,11 @@ journey_http() {
         ;;
     keep)
         printf '%s\n' 'read retained record' >>"$trace"
-        printf '%s\n' '{"recordId":"retained-id"}' >"$JOURNEY_STEP_STDOUT"
+        if [[ "$CELL" == messaging ]]; then
+            printf '%s\n' '{"id":"retained-id"}' >"$JOURNEY_STEP_STDOUT"
+        else
+            printf '%s\n' '{"recordId":"retained-id"}' >"$JOURNEY_STEP_STDOUT"
+        fi
         ;;
     *) return 1 ;;
     esac
@@ -1197,11 +1201,16 @@ journey_finish
         self.assertIn(("plan", "pass"), outcomes)
         self.assertIn(("issuer", "pass"), outcomes)
 
-    def test_messaging_reads_the_submitted_message_before_restart(self):
+    def test_messaging_reads_the_starter_receipt_in_four_reader_commands(self):
         result, _, trace = self.walk("messaging", "first-hour")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(trace[:2], ["submit message", "read submitted message"])
-        self.assertEqual(trace[-1], "5")
+        self.assertEqual(trace[0], "read starter message receipt")
+        example = REPO / "products/messaging/examples/starter/dev-journeys.yaml"
+        starter = yaml.safe_load(example.read_text(encoding="utf-8"))
+        journey = next(journey for journey in starter["journeys"] if journey["id"] == "send-a-reminder-sms")
+        self.assertEqual(json.loads(trace[1]), journey["steps"][0]["body"])
+        self.assertEqual(trace[2], "write messaging")
+        self.assertEqual(trace[-1], "4")
 
     def test_evidence_first_read_uses_the_checked_start(self):
         result, outcomes, trace = self.walk("evidence", "first-hour")
