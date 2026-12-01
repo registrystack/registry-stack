@@ -5,6 +5,15 @@ use super::*;
 const CASEWORK: &str =
     include_str!("../../../products/casework/examples/formats/reports/check-report.json");
 
+fn decode(bytes: &[u8], format: Format) -> Result<(), Diagnostic> {
+    let (report, exit) = check_bytes("synthetic.json", bytes, format);
+    if exit == 0 {
+        Ok(())
+    } else {
+        Err(report.into_diagnostics().into_iter().next().unwrap())
+    }
+}
+
 #[test]
 fn casework_checks_resolved_branch_and_exact_numeric_tokens() {
     let report = |count: &str| {
@@ -136,6 +145,60 @@ fn hosted_file_check_reports_structure_and_redacts_parser_errors() {
 }
 
 #[test]
+fn saved_report_retains_positions_and_numeric_bounds_without_echoing_input() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let source = CASEWORK
+        .replace("\"filesChecked\": 1", "\"filesChecked\": -918204")
+        .replace(
+            "\"networkAccess\": false",
+            "\"networkAccess\": \"synthetic-private-value\"",
+        );
+    std::fs::write(file.path(), source).unwrap();
+    let (report, exit) = check_file(file.path(), Format::CaseworkReport);
+    assert_eq!(exit, 1);
+    assert_eq!(report.error_count(), 2);
+    let diagnostics = report.diagnostics();
+    assert_eq!(diagnostics[0].code, "config.out-of-range");
+    assert_eq!(diagnostics[0].path, "/filesChecked");
+    assert!(diagnostics[0].message.contains(&usize::MAX.to_string()));
+    let position = diagnostics[0].source.as_ref().unwrap();
+    assert_eq!((position.line, position.column), (Some(9), Some(19)));
+    assert_eq!(diagnostics[1].path, "/networkAccess");
+    assert_eq!(diagnostics[1].source.as_ref().unwrap().line, Some(10));
+    let output = report.render_human();
+    assert!(!output.contains("-918204"));
+    assert!(!output.contains("synthetic-private-value"));
+}
+
+#[test]
+fn saved_report_retains_unknown_key_locations_and_all_envelope_refusals() {
+    let source = CASEWORK.replace(
+        "\"version\": \"0.49.0-dev\"",
+        "\"version\": \"0.49.0-dev\",\n  \"private-canary-one\": true,\n  \"private-canary-two\": false",
+    );
+    let (report, exit) = check_bytes("synthetic.json", source.as_bytes(), Format::CaseworkReport);
+    assert_eq!(exit, 1);
+    assert_eq!(report.error_count(), 2);
+    for (diagnostic, line) in report.diagnostics().iter().zip([8, 9]) {
+        let position = diagnostic.source.as_ref().unwrap();
+        assert_eq!((position.line, position.column), (Some(line), Some(3)));
+        assert_eq!(diagnostic.code, "config.unknown-key");
+    }
+    assert!(!report.render_human().contains("private-canary"));
+
+    let source = CASEWORK.replace("CaseworkReport", "private-kind").replace(
+        "\"id.registrystack.org/formats/casework/report/v1alpha2\"",
+        "[\"private-version\"]",
+    );
+    let (report, exit) = check_bytes("synthetic.json", source.as_bytes(), Format::CaseworkReport);
+    assert_eq!(exit, 1);
+    assert_eq!(report.error_count(), 2);
+    assert_eq!(report.diagnostics()[0].path, "/apiVersion");
+    assert_eq!(report.diagnostics()[1].path, "/kind");
+    assert!(!report.render_human().contains("private-"));
+}
+
+#[test]
 fn near_limit_invalid_diagnostics_use_the_generic_fallback() {
     let mut report: Value = serde_json::from_str(CASEWORK).unwrap();
     let cell = json!("x".repeat(64));
@@ -154,7 +217,9 @@ fn near_limit_invalid_diagnostics_use_the_generic_fallback() {
 fn ordinary_diagnostics_retain_exact_field_locations() {
     let mut report: Value = serde_json::from_str(CASEWORK).unwrap();
     report["policyBindings"][0]["digest"] = json!(false);
-    let error = validate(&report, Format::CaseworkReport).unwrap_err();
+    let error = validate(&report, Format::CaseworkReport, None)
+        .unwrap()
+        .remove(0);
     assert_eq!(error.path, "/policyBindings/0/digest");
     assert_eq!(
         error.message,
@@ -175,7 +240,7 @@ fn dynamic_map_members_are_redacted_even_when_they_match_schema_names() {
     .unwrap();
     for key in ["stage", "synthetic-private-map-key"] {
         let value = json!({"condition": {"fields": {(key): false}}});
-        let error = schema.validate(&value, "").unwrap_err();
+        let error = schema.issues(&value, "", None).remove(0);
         assert_eq!(error.path, "/condition/fields");
         assert!(!format!("{error:?}").contains(key));
     }

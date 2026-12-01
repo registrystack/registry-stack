@@ -1222,6 +1222,12 @@ class QuantityTests(ConventionsTestCase):
         self.assertTrue(any("passiveReport requires" in error for error in report.errors))
         self.assertFinding(report, "CFG-QTY-4", R, at(REPORT_SCHEMA, "/properties/filesChecked"))
 
+    def test_cfg_qty_4_passive_report_requires_a_maintained_corpus_check(self) -> None:
+        self.passive_report()["check"] = "true {file}"
+        report = self.repo.run()
+        self.assertTrue(any("passiveReport requires" in error for error in report.errors))
+        self.assertFinding(report, "CFG-QTY-4", R, at(REPORT_SCHEMA, "/properties/filesChecked"))
+
     def test_cfg_qty_4_passive_report_still_requires_both_bounds(self) -> None:
         self.passive_report()
         fields = self.repo.report["properties"]["filesChecked"]

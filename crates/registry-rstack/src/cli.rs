@@ -269,10 +269,15 @@ enum DevCommand {
         #[arg(value_name = "PROJECT", required_unless_present = "owner_report")]
         project: Option<PathBuf>,
         /// Saved JSON report to check structurally.
-        #[arg(long, value_name = "FILE", conflicts_with_all = ["project", "deny_warnings"], requires = "owner_report_format")]
+        #[arg(
+            long,
+            value_name = "FILE",
+            conflicts_with = "project",
+            requires = "owner_report_format"
+        )]
         owner_report: Option<PathBuf>,
         /// Exact saved document format.
-        #[arg(long, requires = "owner_report", conflicts_with_all = ["project", "deny_warnings"], value_parser = ["casework-report"])]
+        #[arg(long, requires = "owner_report", conflicts_with = "project", value_parser = ["casework-report"])]
         owner_report_format: Option<String>,
         /// Refuse an unaccepted warning.
         /// Development posture listings do not count.
@@ -2162,10 +2167,15 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
             owner_report_format,
             deny_warnings,
         } => {
+            let mut options = deny_warnings
+                .then(|| OsString::from("--deny-warnings"))
+                .into_iter()
+                .collect::<Vec<_>>();
             if let (Some(file), Some(format)) = (owner_report, owner_report_format) {
+                options.push(option("owner-report-format", format.as_ref()));
                 (
                     "check",
-                    vec![option("owner-report-format", format.as_ref())],
+                    options,
                     file.as_os_str(),
                     None,
                     DevNeeds::any_host(),
@@ -2176,10 +2186,7 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
                     .expect("clap requires a project or owner report");
                 (
                     "check",
-                    deny_warnings
-                        .then(|| OsString::from("--deny-warnings"))
-                        .into_iter()
-                        .collect(),
+                    options,
                     project.as_os_str(),
                     None,
                     DevNeeds::check(project),
@@ -2597,7 +2604,8 @@ mod tests {
             "--owner-report",
             "./report.json",
             "--owner-report-format",
-            "casework-report"
+            "casework-report",
+            "--deny-warnings",
         ])
         .is_ok());
         for args in [
@@ -2613,13 +2621,6 @@ mod tests {
             ],
             &[
                 "./project",
-                "--owner-report",
-                "./report.json",
-                "--owner-report-format",
-                "casework-report",
-            ],
-            &[
-                "--deny-warnings",
                 "--owner-report",
                 "./report.json",
                 "--owner-report-format",

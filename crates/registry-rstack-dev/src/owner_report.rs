@@ -3,17 +3,18 @@
 //! Structural read-back of bounded saved JSON reports.
 
 use jsonschema::{
-    error::ErrorIterator,
+    error::{ErrorIterator, ValidationErrorKind},
     paths::{JSONPointer, JsonPointerNode, PathChunk},
     Draft, JSONSchema, Keyword, ValidationError,
 };
 use registry_platform_yaml::{
-    ApiVersion, Diagnostic, EnvelopeRule, Expect, FormatSpec, Reader, Report, Source,
-    MAXIMUM_DOCUMENT_BYTES,
+    escape_pointer_segment, ApiVersion, Diagnostic, Document, EnvelopeRule, Expect, FormatSpec,
+    Reader, Report, Severity, Source, MAXIMUM_DOCUMENT_BYTES,
 };
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
     fs::OpenOptions,
     io::{self, Read},
     os::unix::fs::OpenOptionsExt,
@@ -41,7 +42,8 @@ pub(crate) enum Format {
 #[derive(Debug)]
 pub(crate) struct Invalid {
     path: String,
-    message: &'static str,
+    code: &'static str,
+    message: Cow<'static, str>,
     position: Option<(usize, usize)>,
     schema_unavailable: bool,
 }
@@ -50,10 +52,35 @@ impl Invalid {
     fn at(path: impl Into<String>, message: &'static str) -> Self {
         Self {
             path: path.into(),
-            message,
+            code: "rstack.dev.owner-report-invalid",
+            message: Cow::Borrowed(message),
             position: None,
             schema_unavailable: false,
         }
+    }
+
+    fn into_report(self, file: &str) -> (Report, u8) {
+        let (exit, code, remedy) = if self.schema_unavailable {
+            (
+                crate::OPERATIONAL_FAILURE_EXIT,
+                "rstack.dev.owner-report-schema-unavailable",
+                "Use an rstack development host with a valid embedded owner report schema.",
+            )
+        } else {
+            (crate::DOMAIN_REFUSAL_EXIT, self.code, FORMAT_REMEDY)
+        };
+        let mut diagnostic = Diagnostic::error(code, self.path, self.message, remedy);
+        diagnostic.artifact = Some(CASEWORK_FORMAT.kind.to_owned());
+        diagnostic.source = Some(Source {
+            file: file.to_owned(),
+            line: self.position.map(|(line, _)| line),
+            column: self
+                .position
+                .and_then(|(_, column)| (column > 0).then_some(column)),
+        });
+        let mut report = Report::new(vec![diagnostic]);
+        report.set_files_checked(1);
+        (report, exit)
     }
 }
 
@@ -63,47 +90,99 @@ fn parse(bytes: &[u8]) -> Result<Value, Invalid> {
     }
     registry_platform_canonical_json::parse_json_preserving_integers(bytes).map_err(|error| {
         Invalid {
-            path: String::new(),
-            message: "Expected one valid JSON document with unique member names",
-            position: (error.line() > 0).then_some((error.line(), error.column())),
-            schema_unavailable: false,
+            position: parse_position(bytes, error.line(), error.column()),
+            ..Invalid::at(
+                "",
+                "Expected one valid JSON document with unique member names",
+            )
         }
     })
 }
 
-fn decode(bytes: &[u8], format: Format) -> Result<Value, Invalid> {
-    let report = parse(bytes)?;
+fn parse_position(bytes: &[u8], line: usize, byte_column: usize) -> Option<(usize, usize)> {
+    let line_bytes = bytes
+        .split(|byte| *byte == b'\n')
+        .nth(line.checked_sub(1)?)?;
+    let prefix = &line_bytes[..byte_column.saturating_sub(1).min(line_bytes.len())];
+    Some((line, String::from_utf8_lossy(prefix).chars().count() + 1))
+}
+
+fn check_bytes(file: &str, bytes: &[u8], format: Format) -> (Report, u8) {
+    let report = match parse(bytes) {
+        Ok(report) => report,
+        Err(error) => return error.into_report(file),
+    };
     let expected = match format {
         Format::CaseworkReport => &CASEWORK_FORMAT,
     };
     // The JSON parser enforces the declared syntax. The shared reader checks
-    // the envelope and document limits. Its diagnostics can name user input,
-    // so only positions and known envelope fields reach this command's report.
-    Reader::new("owner report")
-        .read(bytes, &Expect::one(expected))
-        .map_err(|report| {
-            let mut invalid = Invalid::at(
-                "",
-                "Expected a valid CaseworkReport v1alpha2 envelope and document",
-            );
-            if let Some(first) = report.diagnostics().first() {
-                if matches!(first.path.as_str(), "/kind" | "/apiVersion") {
-                    invalid.path.clone_from(&first.path);
-                }
-                invalid.position = first
-                    .source
-                    .as_ref()
-                    .and_then(|source| source.line.zip(source.column));
-            }
-            invalid
-        })?;
-    validate(&report, format)?;
-    Ok(report)
+    // the envelope and retains positions for every schema diagnostic.
+    let document = match Reader::new(file).read(bytes, &Expect::one(expected)) {
+        Ok(document) => document,
+        Err(mut report) => {
+            redact_structure(&mut report);
+            return (report, crate::DOMAIN_REFUSAL_EXIT);
+        }
+    };
+    let issues = match validate(&report, format, Some(&document)) {
+        Ok(issues) => issues,
+        Err(error) => return error.into_report(file),
+    };
+    let mut report = document.report_with(issues.into_iter().map(|issue| {
+        let mut diagnostic = document.diagnostic_at_value(
+            Severity::Error,
+            issue.code,
+            &issue.path,
+            &issue.message,
+            FORMAT_REMEDY,
+        );
+        if let (Some((line, column)), Some(source)) = (issue.position, &mut diagnostic.source) {
+            source.line = Some(line);
+            source.column = Some(column);
+        }
+        diagnostic
+    }));
+    redact_warnings(&mut report);
+    let exit = u8::from(report.has_errors());
+    (report, exit)
 }
 
-fn validate(report: &Value, format: Format) -> Result<(), Invalid> {
+const FORMAT_REMEDY: &str =
+    "Select the matching owner report format and capture a fresh report as JSON.";
+
+fn redact_structure(report: &mut Report) {
+    for diagnostic in report.diagnostics_mut() {
+        if diagnostic.code == "config.too-many-problems" {
+            continue;
+        }
+        if !matches!(diagnostic.path.as_str(), "/kind" | "/apiVersion") {
+            diagnostic.path.clear();
+        }
+        diagnostic.message =
+            "Expected a valid CaseworkReport v1alpha2 envelope and document".to_owned();
+        diagnostic.suggested_action = FORMAT_REMEDY.to_owned();
+        diagnostic.related.clear();
+    }
+}
+
+fn redact_warnings(report: &mut Report) {
+    for diagnostic in report.diagnostics_mut() {
+        if diagnostic.severity == Severity::Warning {
+            diagnostic.path.clear();
+            diagnostic.message = "Owner report uses a deprecated document form".to_owned();
+            diagnostic.suggested_action = FORMAT_REMEDY.to_owned();
+            diagnostic.related.clear();
+        }
+    }
+}
+
+fn validate(
+    report: &Value,
+    format: Format,
+    document: Option<&Document>,
+) -> Result<Vec<Invalid>, Invalid> {
     match format {
-        Format::CaseworkReport => validate_casework(report),
+        Format::CaseworkReport => validate_casework(report, document),
     }
 }
 
@@ -112,7 +191,7 @@ struct CaseworkSchemas {
     branches: BTreeMap<String, Schema>,
 }
 
-fn validate_casework(report: &Value) -> Result<(), Invalid> {
+fn validate_casework(report: &Value, document: Option<&Document>) -> Result<Vec<Invalid>, Invalid> {
     static SCHEMAS: OnceLock<Option<CaseworkSchemas>> = OnceLock::new();
     let schemas = SCHEMAS.get_or_init(|| {
         let mut schema: Value = serde_json::from_str(CASEWORK).ok()?;
@@ -146,17 +225,25 @@ fn validate_casework(report: &Value) -> Result<(), Invalid> {
     let schemas = schemas.as_ref().ok_or_else(schema_unavailable)?;
     let branch = report["command"]
         .as_str()
-        .and_then(|command| schemas.branches.get(command))
-        .ok_or_else(|| {
-            Invalid::at(
-                "/command",
-                "Expected a command from the Casework report contract",
-            )
-        })?;
+        .and_then(|command| schemas.branches.get(command));
+    let Some(branch) = branch else {
+        return Ok(vec![Invalid::at(
+            if report.get("command").is_some() {
+                "/command"
+            } else {
+                ""
+            },
+            "Expected a command from the Casework report contract",
+        )]);
+    };
     // Validate the selected branch first to retain its field-level diagnostics.
     // The family also imposes shared completion and refusal rules at the root.
-    branch.validate(report, "")?;
-    schemas.family.validate(report, "")
+    let issues = branch.issues(report, "", document);
+    if issues.is_empty() {
+        Ok(schemas.family.issues(report, "", document))
+    } else {
+        Ok(issues)
+    }
 }
 
 fn schema_unavailable() -> Invalid {
@@ -175,36 +262,96 @@ struct Schema {
 }
 
 impl Schema {
-    fn validate(&self, value: &Value, prefix: &str) -> Result<(), Invalid> {
+    fn issues(&self, value: &Value, prefix: &str, document: Option<&Document>) -> Vec<Invalid> {
         if self.validator.is_valid(value) {
-            return Ok(());
+            return Vec::new();
         }
         let fallback = || Invalid::at(prefix, "Owner report violates the selected schema");
-        // The detailed validator eagerly collects child errors for array items.
-        // Bound the tree and text it can inspect before requesting even one error.
+        // Detailed validation eagerly collects child errors for array items.
         let mut nodes = MAX_DIAGNOSTIC_NODES;
         let mut text_bytes = MAX_DIAGNOSTIC_TEXT_BYTES;
         if !fits_diagnostic_budget(value, &mut nodes, &mut text_bytes) {
-            return Err(fallback());
+            return vec![fallback()];
         }
-        let Some(error) = self
-            .validator
-            .validate(value)
-            .err()
-            .and_then(|mut errors| errors.next())
-        else {
-            return Err(fallback());
+        let Err(errors) = self.validator.validate(value) else {
+            return vec![fallback()];
         };
-        let message = match error.kind {
-            jsonschema::error::ValidationErrorKind::Custom { .. } => {
-                "Expected a native JSON integer within the field's bounds"
+        let mut issues = Vec::new();
+        let mut seen = BTreeSet::new();
+        for error in errors {
+            let path = self.diagnostic_path(prefix, &error.instance_path);
+            let raw_parent = error.instance_path.to_string();
+            if let ValidationErrorKind::AdditionalProperties { unexpected } = &error.kind {
+                for key in unexpected {
+                    // Use the unknown key to locate it, then report only the safe parent.
+                    let raw = format!("{raw_parent}/{}", escape_pointer_segment(key));
+                    let position = document
+                        .and_then(|doc| doc.key_span_of(&raw))
+                        .map(|span| (span.start.line, span.start.column));
+                    let issue = Invalid {
+                        code: "config.unknown-key",
+                        position,
+                        ..Invalid::at(
+                            path.clone(),
+                            "Owner report contains a member outside the selected schema",
+                        )
+                    };
+                    issues.push(issue);
+                }
+                continue;
             }
-            _ => "Owner report violates the selected schema at this location",
-        };
-        Err(Invalid::at(
-            self.diagnostic_path(prefix, &error.instance_path),
-            message,
-        ))
+            let mut issue = Invalid::at(
+                path,
+                "Owner report violates the selected schema at this location",
+            );
+            issue.position = document
+                .and_then(|doc| doc.span_of(&raw_parent))
+                .map(|span| (span.start.line, span.start.column));
+            match &error.kind {
+                ValidationErrorKind::Minimum { .. }
+                | ValidationErrorKind::Maximum { .. }
+                | ValidationErrorKind::Custom { .. } => {
+                    if let Some((minimum, maximum)) = self.error_integer_bounds(&error) {
+                        issue.code = if integer(&error.instance).is_some() {
+                            "config.out-of-range"
+                        } else {
+                            "config.wrong-type"
+                        };
+                        issue.message =
+                            format!("Expected a JSON integer from {minimum} to {maximum}").into();
+                    }
+                }
+                ValidationErrorKind::Required { property } => {
+                    issue.code = "config.missing-key";
+                    if let Some(key) = property.as_str() {
+                        issue.message = format!("Owner report requires the {key} member").into();
+                    }
+                    issue.position = document
+                        .and_then(|doc| doc.key_span_of(&raw_parent))
+                        .map(|span| (span.start.line, span.start.column))
+                        .or(issue.position);
+                }
+                _ => {}
+            }
+            if seen.insert((
+                issue.path.clone(),
+                issue.position,
+                issue.code,
+                issue.message.clone(),
+            )) {
+                issues.push(issue);
+            }
+        }
+        issues
+    }
+
+    fn error_integer_bounds(&self, error: &ValidationError<'_>) -> Option<(i128, i128)> {
+        let schema_path = error.schema_path.to_string();
+        let (parent, _) = schema_path.rsplit_once('/')?;
+        let schema = self.document.pointer(parent)?.as_object()?;
+        schema
+            .contains_key(EXACT_INTEGER)
+            .then(|| exact_integer_bounds(schema))
     }
 
     fn diagnostic_path(&self, prefix: &str, instance_path: &JSONPointer) -> String {
@@ -223,7 +370,7 @@ impl Schema {
                     };
                     schema = child;
                     path.push('/');
-                    path.push_str(&name.replace('~', "~0").replace('/', "~1"));
+                    path.push_str(&escape_pointer_segment(name));
                 }
                 PathChunk::Index(index) => {
                     let Some(child) = resolved["prefixItems"]
@@ -357,6 +504,20 @@ fn exact_integer<'a>(
     _: &'a Value,
     path: JSONPointer,
 ) -> Result<Box<dyn Keyword>, ValidationError<'a>> {
+    let (minimum, maximum) = exact_integer_bounds(parent);
+    let nullable = parent
+        .get("type")
+        .and_then(Value::as_array)
+        .is_some_and(|types| types.iter().any(|ty| ty == "null"));
+    Ok(Box::new(ExactInteger {
+        path,
+        minimum,
+        maximum,
+        nullable,
+    }))
+}
+
+fn exact_integer_bounds(parent: &serde_json::Map<String, Value>) -> (i128, i128) {
     let minimum = parent
         .get("minimum")
         .and_then(integer)
@@ -368,16 +529,7 @@ fn exact_integer<'a>(
     if parent.get("format").and_then(Value::as_str) == Some("uint") {
         maximum = maximum.min(usize::MAX as i128);
     }
-    let nullable = parent
-        .get("type")
-        .and_then(Value::as_array)
-        .is_some_and(|types| types.iter().any(|ty| ty == "null"));
-    Ok(Box::new(ExactInteger {
-        path,
-        minimum,
-        maximum,
-        nullable,
-    }))
+    (minimum, maximum)
 }
 
 impl Keyword for ExactInteger {
@@ -414,38 +566,27 @@ pub(crate) fn check_file(path: &Path, format: Format) -> (Report, u8) {
             .read_to_end(&mut bytes)?;
         Ok(bytes)
     });
-    let (invalid, exit, code, remedy) = match bytes {
-        Ok(bytes) => match decode(&bytes, format) {
-            Ok(_) => return (Report::new(Vec::new()), 0),
-            Err(error) if error.schema_unavailable => (
-                error,
+    let file = path.to_string_lossy();
+    match bytes {
+        Ok(bytes) => check_bytes(&file, &bytes, format),
+        Err(_) => {
+            let mut diagnostic = Diagnostic::error(
+                "rstack.dev.owner-report-unreadable",
+                "",
+                "Cannot read the owner report as a regular file",
+                "Pass a readable regular JSON file to --owner-report.",
+            );
+            diagnostic.source = Some(Source {
+                file: file.into_owned(),
+                line: None,
+                column: None,
+            });
+            (
+                Report::new(vec![diagnostic]),
                 crate::OPERATIONAL_FAILURE_EXIT,
-                "rstack.dev.owner-report-schema-unavailable",
-                "Use an rstack development host with a valid embedded owner report schema.",
-            ),
-            Err(error) => (
-                error,
-                crate::DOMAIN_REFUSAL_EXIT,
-                "rstack.dev.owner-report-invalid",
-                "Select the matching owner report format and capture a fresh report as JSON.",
-            ),
-        },
-        Err(_) => (
-            Invalid::at("", "Cannot read the owner report as a regular file"),
-            crate::OPERATIONAL_FAILURE_EXIT,
-            "rstack.dev.owner-report-unreadable",
-            "Pass a readable regular JSON file to --owner-report.",
-        ),
-    };
-    let mut diagnostic = Diagnostic::error(code, invalid.path, invalid.message, remedy);
-    diagnostic.source = Some(Source {
-        file: path.display().to_string(),
-        line: invalid.position.map(|(line, _)| line),
-        column: invalid
-            .position
-            .and_then(|(_, column)| (column > 0).then_some(column)),
-    });
-    (Report::new(vec![diagnostic]), exit)
+            )
+        }
+    }
 }
 
 #[cfg(test)]

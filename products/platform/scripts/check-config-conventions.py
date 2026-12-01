@@ -1587,14 +1587,19 @@ class Lint:
                     and isinstance(schema, dict)
                     and isinstance(entry["reader"], dict)
                     and isinstance(entry["check"], str)
-                    and "{file}" in entry["check"]
+                    and re.fullmatch(
+                        r"rstack dev check --owner-report \{file\} --owner-report-format [a-z][a-z0-9-]*",
+                        entry["check"],
+                    )
+                    and isinstance(document, dict)
                     and entry["securityMembers"] == entry["restrictingMembers"] == []
                 ):
                     self.passive_reports.add(fid)
                 else:
                     self.error(
                         f"{fid}: passiveReport requires true on a generated JSON writer report with a schema, "
-                        "a reader and file check, and no build, security, or restricting members"
+                        "a reader and offline rstack owner-report check, a saved example, "
+                        "and no build, security, or restricting members"
                     )
             self.check_conformance(fid, entry, document, schema)
             self.check_members(fid, entry, schema)

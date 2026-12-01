@@ -1735,7 +1735,7 @@ formats:
       file: crates/registry-caseworkctl/src/report.rs
       symbol: write
     check: rstack dev check --owner-report {file} --owner-report-format casework-report
-    example: products/casework/examples/formats/reports/check-report.json
+    example: products/casework/examples/formats/reports/identity-facts-report.json
     conformance: none
     securityMembers: []
     restrictingMembers: []

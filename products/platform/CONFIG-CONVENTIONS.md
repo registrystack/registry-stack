@@ -45,6 +45,9 @@ In scope:
   maintained tool reads belongs in the read-back category. A saved writer
   report may register `passiveReport: true` when a maintained offline check
   validates it on read-back and its integers only observe completed work.
+  Register the `rstack dev check --owner-report` command and a saved writer
+  example with bounded integers. The corpus runs its baseline and both sides
+  of the integer boundary sweep with `--deny-warnings`. These cells must pass.
   A **build artifact** is a read-back format that its own product's build
   writes and reads again and that no one edits (the compiled package model in
   BReg's `package.json`). It is registered with `audience: generated` and

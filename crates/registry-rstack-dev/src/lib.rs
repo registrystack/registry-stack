@@ -121,7 +121,7 @@ pub struct Args {
 enum Entry {
     Check {
         /// Refuse unaccepted warnings. Development posture listings do not count.
-        #[arg(long, conflicts_with = "owner_report_format")]
+        #[arg(long)]
         deny_warnings: bool,
         #[arg(long)]
         json: bool,
@@ -616,7 +616,13 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
             owner_report_format,
         } => {
             if let Some(format) = owner_report_format {
-                let (report, exit) = owner_report::check_file(&project, format);
+                let (report, mut exit) = owner_report::check_file(&project, format);
+                if exit == 0
+                    && deny_warnings
+                    && registry_platform_config::has_denied_warnings(report.diagnostics())
+                {
+                    exit = DOMAIN_REFUSAL_EXIT;
+                }
                 return ExitCode::from(write_check_report(
                     report, exit, json, stdout, stderr, true,
                 ));

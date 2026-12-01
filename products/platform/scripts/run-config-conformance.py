@@ -195,6 +195,8 @@ MARKER = "CONFORMANCE-MARKER-Q7ZK2W"
 VARIABLE = "REGISTRY_CONFORMANCE_VALUE"
 UNSET_VARIABLE = "REGISTRY_CONFORMANCE_UNSET"
 BASELINE = "baseline"
+INTEGER_BOUNDARY_SWEEP = "integer-boundary-sweep"
+PASSIVE_REPORT_CASES = frozenset((BASELINE, INTEGER_BOUNDARY_SWEEP))
 TIMEOUT_SECONDS = 120
 
 CODE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*(\.[a-z0-9]+(-[a-z0-9]+)*)+$")
@@ -376,6 +378,7 @@ class Format:
     harness: dict[str, Any]
     schema: str | None = None
     schema_id: str | None = None
+    passive_report: bool = False
 
     def with_harness(self, harness: dict[str, Any]) -> "Format":
         return dataclasses.replace(self, harness=dict(harness))
@@ -1319,7 +1322,7 @@ def resolve_expected(
 # Reports
 
 
-def parse_report(stdout: str) -> tuple[list[Any] | None, list[str]]:
+def parse_report(stdout: str, *, passive: bool = False) -> tuple[list[Any] | None, list[str]]:
     text = stdout.strip()
     if not text:
         return None, [NO_REPORT]
@@ -1329,6 +1332,8 @@ def parse_report(stdout: str) -> tuple[list[Any] | None, list[str]]:
         return None, [NOT_ONE_DOCUMENT]
     if not isinstance(value, dict):
         return None, [NOT_AN_OBJECT]
+    if passive and value.get("assessment") != "owner-report-structure":
+        return None, ["the JSON report has no owner-report-structure assessment"]
     diagnostics = value.get("diagnostics")
     if not isinstance(diagnostics, list):
         return None, [NO_DIAGNOSTICS]
@@ -1576,6 +1581,8 @@ def sanitize(text: str, work: str) -> str:
 
 def not_applicable(case: Case, fmt: Format) -> str | None:
     """Why a case does not apply to a format, or None when it does."""
+    if fmt.passive_report and case.id not in PASSIVE_REPORT_CASES:
+        return "a passive JSON report runs the baseline and integer boundary sweep"
     audiences = case.applies_to.get("audiences")
     if audiences and fmt.audience not in audiences:
         return f"the case applies to {' and '.join(audiences)} files"
@@ -1596,7 +1603,7 @@ def partition_formats(formats: list[Format]) -> tuple[list[Format], dict[str, st
             skipped[fmt.id] = "no check command"
         elif not fmt.example:
             skipped[fmt.id] = "no example"
-        elif fmt.syntax != "yaml":
+        elif fmt.syntax != "yaml" and not (fmt.syntax == "json" and fmt.passive_report):
             skipped[fmt.id] = f"syntax {fmt.syntax}; the corpus mutates YAML text"
         else:
             reached.append(fmt)
@@ -1803,6 +1810,7 @@ def load_registry(path: Path) -> list[Format]:
                 harness={},
                 schema=str(root / schema["path"]) if isinstance(schema.get("path"), str) else None,
                 schema_id=schema["id"] if isinstance(schema.get("id"), str) else None,
+                passive_report=entry.get("passiveReport") is True,
             )
         )
     return formats
@@ -2067,7 +2075,7 @@ def check_variant(
     problems += marker_problems(stdout, stderr)
     posture_warnings = 0
     if case.expect.get("report", True):
-        diagnostics, report = parse_report(stdout.decode("utf-8", "replace"))
+        diagnostics, report = parse_report(stdout.decode("utf-8", "replace"), passive=fmt.passive_report)
         problems += report
         if diagnostics is not None:
             compared = diagnostics
@@ -2267,7 +2275,16 @@ def plan(root: Path, formats: list[Format], cases: list[Case], harness: dict[str
     swept: dict[str, dict[str, Case]] = {case.id: {} for case in cases}
     for fmt in reached:
         text = prepare_example((root / str(fmt.example)).read_text(encoding="utf-8"), fmt, {})
+        if fmt.passive_report:
+            try:
+                json.loads(text)
+            except ValueError:
+                raise HarnessError(f"{fmt.id}: the passive report example is not JSON") from None
         for case in cases:
+            if fmt.passive_report and case.id in PASSIVE_REPORT_CASES:
+                case = dataclasses.replace(
+                    case, args=[*case.args, "--deny-warnings"], human=case.id == INTEGER_BOUNDARY_SWEEP,
+                )
             why = not_applicable(case, fmt)
             variants = []
             if why is None and case.run is None:
@@ -2276,6 +2293,8 @@ def plan(root: Path, formats: list[Format], cases: list[Case], harness: dict[str
                 except NotApplicable as error:
                     why = str(error)
             if why is not None:
+                if fmt.passive_report and case.id in PASSIVE_REPORT_CASES:
+                    raise HarnessError(f"{fmt.id}: passive report must exercise {case.id}: {why}")
                 inapplicable[(fmt.id, case.id)] = why
             elif case.operation == SWEEP:
                 for variant in variants:
@@ -2311,6 +2330,9 @@ def validate_ids(
     """
     format_ids = {fmt.id for fmt in formats}
     case_ids = {case.id for case in cases}
+    passive = {fmt.id for fmt in formats if fmt.passive_report}
+    if passive and not PASSIVE_REPORT_CASES <= case_ids:
+        raise HarnessError("the corpus needs the baseline and integer boundary sweep for passive reports")
     for format_id in harness:
         if only_formats is not None and format_id not in only_formats:
             continue
@@ -2321,6 +2343,8 @@ def validate_ids(
             continue
         if format_id not in format_ids:
             raise HarnessError(f"expected-failures.yaml names format {format_id}, which the registry does not")
+        if format_id in passive:
+            raise HarnessError(f"passive report {format_id} cannot have an expected-failure waiver")
         if not names_case(case_id, cases):
             raise HarnessError(f"expected-failures.yaml names case {case_id}, which the corpus does not")
     for format_id in expected.unreached:
@@ -2328,6 +2352,8 @@ def validate_ids(
             continue
         if format_id not in format_ids:
             raise HarnessError(f"expected-failures.yaml names format {format_id}, which the registry does not")
+        if format_id in passive:
+            raise HarnessError(f"passive report {format_id} cannot have an unreached waiver")
     for case_id in expected.inapplicable:
         if case_id not in case_ids:
             raise HarnessError(f"expected-failures.yaml names case {case_id}, which the corpus does not")
@@ -2426,8 +2452,9 @@ def report(
 
     if args.write_expected_failures:
         failures, refused = {}, []
+        passive = {fmt.id for fmt in work.reached if fmt.passive_report}
         for cell, problems in results.items():
-            if any(unmaskable(problem) for problem in problems):
+            if problems and (cell[0] in passive or any(unmaskable(problem) for problem in problems)):
                 refused.append(cell)
             elif problems:
                 failures[cell] = Listed(reason(problems), digest(problems))

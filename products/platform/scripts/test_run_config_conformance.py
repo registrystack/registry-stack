@@ -2208,6 +2208,45 @@ class CommittedCorpusTest(unittest.TestCase):
         self.cases = runner.load_cases(self.corpus / "cases")
         self.registry = runner.load_registry(ROOT / runner.REGISTRY)
 
+    def test_passive_casework_report_has_a_positive_and_both_integer_controls(self) -> None:
+        fmt = next(fmt for fmt in self.registry if fmt.id == "casework/report")
+        plan = runner.plan(ROOT, [fmt], self.cases, runner.load_harness(self.corpus / "formats.yaml"))
+        self.assertEqual([fmt.id], [item.id for item in plan.reached])
+        self.assertNotIn(fmt.id, plan.skipped)
+        cells = {case.id: case for _, case in plan.cells}
+        self.assertEqual(set(cells), {"baseline", "integer-boundary-sweep"})
+        source = (ROOT / fmt.example).read_text(encoding="utf-8")
+        bounds = cells["integer-boundary-sweep"]
+        mutations = runner.mutate(source, bounds.mutation, fmt)
+        self.assertIn("--deny-warnings", bounds.args)
+        observed = {(mutation.sites[0].values["pointer"], json.loads(mutation.text)["claims"])
+                    for mutation in mutations if mutation.sites[0].values["pointer"] == "/claims"}
+        self.assertEqual(observed, {("/claims", -1), ("/claims", 4294967296)})
+
+    def test_passive_report_cannot_have_a_corpus_waiver(self) -> None:
+        fmt = next(fmt for fmt in self.registry if fmt.id == "casework/report")
+        for expected in (
+            runner.ExpectedFailures({(fmt.id, "baseline"): runner.Listed("fixture", "test")}, {}, {}),
+            runner.ExpectedFailures({}, {fmt.id: "fixture"}, {}),
+        ):
+            with self.assertRaisesRegex(runner.HarnessError, "passive report.*cannot"):
+                runner.validate_ids(expected, self.registry, self.cases, {})
+
+    def test_passive_report_check_that_always_accepts_fails_the_executable_corpus(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "rstack"
+            binary.write_text(
+                f"#!{sys.executable}\nprint('{{\"assessment\":\"owner-report-structure\",\"diagnostics\":[]}}')\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                exit_code = runner.main(["--bin-dir", directory, "--only-format", "casework/report", "--matrix"])
+        self.assertEqual(exit_code, 1, stdout.getvalue())
+        self.assertIn("casework/report\tbaseline\tpass", stdout.getvalue())
+        self.assertIn("casework/report\tinteger-boundary-sweep\tfail", stdout.getvalue())
+
     def test_cfg_check_3_every_case_cites_known_rules(self) -> None:
         convention = (ROOT / "products/platform/CONFIG-CONVENTIONS.md").read_text(encoding="utf-8")
         known = set(re.findall(r"^\*\*(CFG-[A-Z]+-[0-9]+) \(", convention, re.MULTILINE))
