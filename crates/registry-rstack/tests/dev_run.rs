@@ -4120,6 +4120,29 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
     assert!(!state.exists());
     assert!(!project.join("web/dist").exists());
 
+    let service = project.join("service.yaml");
+    let original = fs::read_to_string(&service).unwrap();
+    fs::write(project.join("session.yaml"), "").unwrap();
+    fs::write(&service, format!("{original}session: session.yaml\n")).unwrap();
+    let refused = check(project, &state, true);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["path"], "/preview");
+    assert_eq!(
+        diagnostic["message"],
+        "Checked Session routes are unsupported in local browser previews."
+    );
+    assert!(
+        diagnostic["suggestedAction"]
+            .as_str()
+            .unwrap()
+            .contains("https://github.com/registrystack/registry-stack/issues/2870"),
+        "{diagnostic}"
+    );
+    assert!(!state.exists());
+    fs::write(&service, original).unwrap();
+
     let started = dev_json(&state, &["start", utf8(project)]);
     assert!(!started.status.success(), "{started:?}");
     let failed: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();

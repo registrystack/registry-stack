@@ -181,7 +181,7 @@ function generateProject(): void {
   } })
   if (values.help) { console.log(usage); return }
   if (values['session-routes'] !== undefined || values['session-route'] !== undefined) {
-    throw new Error('Checked Session route generation is unavailable. Use --register with --route-prefix member=/prefix and the public path in the Session runtime configuration.')
+    throw new Error('Checked Session route generation is unavailable. Use --register with --route-prefix member=/prefix and the public path in the Session runtime configuration. Follow https://github.com/registrystack/registry-stack/issues/2870 for checked Session routes.')
   }
   if (!values.register?.length || !values.output?.endsWith('.ts') || values.output.endsWith('.d.ts')) {
     throw new Error(usage)
