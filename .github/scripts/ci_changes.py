@@ -140,6 +140,7 @@ SHARDS = {
         "registry-thunderid-tooling",
         "registry-rstack",
         "registry-rstack-dev",
+        "registry-rstack-service",
         "registry-cli-docs",
         "registry-cli-reference",
         "registry-cli-report",
@@ -343,6 +344,15 @@ DISCOVERY_PROVIDER_IMPLEMENTATION_INPUTS = (
     "crates/registry-evidencectl/src/fixtures.rs",
     "crates/registry-evidencectl/tests/production_build.rs",
 )
+SERVICE_PREVIEW_INPUTS = (
+    "clients/typescript/generate-project.ts",
+    "clients/typescript/generate-service.ts",
+    "clients/typescript/package*.json",
+    "clients/typescript/preview/**",
+    "products/platform/examples/service-previews/**",
+    "products/platform/scripts/test-service-previews.mjs",
+)
+
 # The TypeScript clients generate from these OpenAPI documents, verify the
 # shared Standard Webhooks vectors, and check the documents against what the
 # clients assume.
@@ -1805,6 +1815,12 @@ def classify(
         and bregctl_default_features_include_wasm(bregctl_manifest_path)
     )
 
+    service_previews = (
+        complete
+        or bool(affected & (RSTACK_DEV_HARNESS_PACKAGES | {"registry-breg", "registry-bregctl"}))
+        or any(matches(path, *SERVICE_PREVIEW_INPUTS) for path in paths)
+    )
+
     outputs = {
         "full_sweep": full_sweep,
         # The operator tests read the successor warnings bregctl prints.
@@ -1861,7 +1877,8 @@ def classify(
         "docs": docs,
         "docs_archives": docs_archives,
         "client_bindings": client_bindings,
-        "typescript_clients": complete
+        "service_previews": service_previews,
+        "typescript_clients": service_previews
         or any(matches(path, *TYPESCRIPT_CLIENT_INPUTS) for path in paths),
         "release_linux_node_clients": release_linux_node_clients,
         "evidence_tutorial": evidence_tutorial,

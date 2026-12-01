@@ -89,6 +89,7 @@ jobs:
       docs_archives: ${{ steps.filter.outputs.docs_archives }}
       client_bindings: ${{ steps.filter.outputs.client_bindings }}
       typescript_clients: ${{ steps.filter.outputs.typescript_clients }}
+      service_previews: ${{ steps.filter.outputs.service_previews }}
       release_linux_node_clients: ${{ steps.filter.outputs.release_linux_node_clients }}
       evidence_tutorial: ${{ steps.filter.outputs.evidence_tutorial }}
       breg_tutorial: ${{ steps.filter.outputs.breg_tutorial }}
@@ -4114,7 +4115,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.typescript_clients == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 35
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -4157,6 +4158,29 @@ jobs:
 
       - name: Build
         run: npm --prefix clients/typescript run build
+
+      - name: Build the preview launcher and BReg tools
+        if: needs.changes.outputs.service_previews == 'true'
+        run: cargo build --locked --bins --features registry-breg/runtime -p registry-rstack -p registry-breg -p registry-bregctl
+
+      - name: Install Chromium for previews
+        if: needs.changes.outputs.service_previews == 'true'
+        run: node clients/typescript/node_modules/playwright-core/cli.js install --with-deps chromium
+
+      - name: Run installed service previews in Chromium
+        if: needs.changes.outputs.service_previews == 'true'
+        timeout-minutes: 15
+        env:
+          RSTACK_BREG_BIN: ${{ github.workspace }}/target/debug/breg
+          RSTACK_BREGCTL_BIN: ${{ github.workspace }}/target/debug/bregctl
+        run: |
+          set -euo pipefail
+          client_dir="${GITHUB_WORKSPACE}/clients/typescript"
+          name="$(npm pack "${client_dir}" --ignore-scripts --silent --pack-destination "${RUNNER_TEMP}")"
+          node "${GITHUB_WORKSPACE}/products/platform/scripts/test-service-previews.mjs" \
+            "${GITHUB_WORKSPACE}/target/debug/rstack" \
+            "${client_dir}/node_modules/playwright-core/index.mjs" \
+            "${RUNNER_TEMP}/${name}"
 
   ci-result:
     name: CI result
