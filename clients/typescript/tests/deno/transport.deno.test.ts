@@ -12,11 +12,18 @@ Deno.test('a generated client calls through Fetch and walks a page', async () =>
     fetch: async (url, init) => {
       seen.push(String(url))
       assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer fixture')
-      return Response.json({ items: [], meta, pageInfo: { nextCursor: null } })
+      return Response.json({ items: [], meta, pageInfo: { nextCursor: seen.length === 1 ? 'next+/=' : null } })
     } })
   const page = await client.records_contact_listPage({ query: { accessProfile: 'directory-editor', limit: 5 } })
-  assert.deepEqual(page, { items: [], nextCursor: null })
-  assert.equal(seen[0], 'https://registry.example.org/v1/records/contacts?accessProfile=directory-editor&%24top=5')
+  assert.deepEqual(page, { items: [], nextCursor: 'next+/=' })
+  const second = await client.records_contact_listPage({
+    query: { accessProfile: 'directory-editor', limit: 5 },
+  }, page.nextCursor!)
+  assert.deepEqual(second, { items: [], nextCursor: null })
+  assert.deepEqual(seen, [
+    'https://registry.example.org/v1/records/contacts?accessProfile=directory-editor&limit=5',
+    'https://registry.example.org/v1/records/contacts?accessProfile=directory-editor&cursor=next%2B%2F%3D',
+  ])
 })
 
 Deno.test('a path base resolves against the page origin and dot segments are refused', () => {
