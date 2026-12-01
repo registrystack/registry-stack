@@ -88,7 +88,7 @@ install -d "$BUSINESS_BUNDLE/functions" "$BUSINESS_BUNDLE/$static"
 install -m 0644 "$built/manifest.json" "$BUSINESS_BUNDLE/"
 install -m 0644 "$built/functions/register-business.mjs" "$BUSINESS_BUNDLE/functions/"
 install -m 0644 "$built/$static/"{index.html,app.js,service.css} "$BUSINESS_BUNDLE/$static/"
-rstack dev stop "$run"
+rstack dev stop --clean "$run"
 ```
 
 The recipe uses the bundle's `manifest.json`, `functions/register-business.mjs`, and the three files in
@@ -107,7 +107,10 @@ docker run --rm --network none \
 
 Name the sealed BReg package from that preview project in both BReg inputs.
 Follow the [BReg test and package steps](../../../docs/site/src/content/docs/operate/breg.mdx)
-with a separate schema-test database. Use the same package and recorded digest
+with a separate schema-test database. The reference issuer is not running yet,
+so give the test runtime a static JWKS (`jwksSource.documentRef`) for a
+synthetic signing key and sign the schema-test tokens with that key. Use the
+same package and recorded digest
 for activation and serving. Set `BREG_PACKAGE_DIGEST` in your shell from the
 package receipt.
 
@@ -152,6 +155,7 @@ issue "$REFERENCE_CONFIG/issuer-tls" issuer DNS:identity.reference.test
 issue "$REFERENCE_CONFIG/postgres" server DNS:postgres
 install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/https-ca.pem"
 install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/postgres-ca.pem"
+chmod 0755 "$REFERENCE_CONFIG/trust"
 ```
 
 The Session client secret equals `REGISTRAR_CLIENT_SECRET`. Both ThunderID
