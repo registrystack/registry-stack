@@ -119,8 +119,8 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/organization-membership-access/registry.yaml"
         ),
         module: None,
-        ddl_sha256: "6d6431e3e4fb3eb254ef8f3b2e895aed2c09ed4ee7ca506627e1d063359f4578",
-        revision: "sha256:bae0a8d7f49ab9959743b39c1dacee918540abde36cfbabf065657d2cf13c1e4",
+        ddl_sha256: include_str!("golden/membership-ddl.sha256"),
+        revision: include_str!("golden/membership-revision.txt"),
     },
     Fixture {
         name: "asset-registration-actions",
@@ -168,6 +168,10 @@ fn compile(fixture: &Fixture) -> CompiledRegistry {
 
 fn ddl_sha256(registry: &CompiledRegistry) -> String {
     let bytes = serde_json::to_vec(registry.ddl()).expect("DDL inventory serializes");
+    sha256(&bytes)
+}
+
+fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -180,7 +184,9 @@ fn fixtures_without_consent_keep_their_exact_ddl_and_revision() {
     for fixture in FIXTURES {
         let registry = compile(fixture);
         let ddl = ddl_sha256(&registry);
-        if ddl != fixture.ddl_sha256 || registry.revision() != fixture.revision {
+        if ddl != fixture.ddl_sha256.trim_end()
+            || registry.revision() != fixture.revision.trim_end()
+        {
             drift.push(format!(
                 "{}: ddl_sha256 {ddl}, revision {}",
                 fixture.name,
@@ -216,3 +222,131 @@ const ACTION_FINGERPRINTS: &[&str] = &[
     "facility-registry-actions/transfer-facility: sha256:5f346eabb7d4a8f9bf959432ae47de3aaecaa07962d6fec954452848a31e84d4",
     "household-contact-actions/register-household-contact: sha256:cb90f8518169dafc15d6d66ca467e9f1093b5d04afe68c970d91b966e7f7c905",
 ];
+
+#[test]
+fn membership_fixture_compiles_to_the_recorded_ddl_and_access_inventory() {
+    let fixture = FIXTURES
+        .iter()
+        .find(|fixture| fixture.name == "organization-membership-access")
+        .expect("membership fixture is listed");
+    let registry = compile(fixture);
+    let ddl = serde_json::to_string_pretty(registry.ddl()).expect("DDL serializes") + "\n";
+    let access = serde_json::to_string_pretty(registry.access())
+        .expect("access inventory serializes")
+        + "\n";
+    if std::env::var("REGISTRY_BREG_WRITE_DDL_GOLDEN").as_deref() == Ok("1") {
+        let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+        for (name, contents) in [
+            ("membership-ddl.json", ddl),
+            (
+                "membership-ddl.sha256",
+                format!("{}\n", ddl_sha256(&registry)),
+            ),
+            (
+                "membership-revision.txt",
+                format!("{}\n", registry.revision()),
+            ),
+        ] {
+            std::fs::write(golden.join(name), contents).expect("membership golden writes");
+        }
+    } else {
+        assert_eq!(ddl, include_str!("golden/membership-ddl.json"));
+    }
+    assert_eq!(access, include_str!("golden/membership-access.json"));
+}
+
+#[test]
+fn a_record_type_without_membership_compiles_to_the_same_bytes() {
+    let fixture = &FIXTURES[1];
+    let registry = compile(fixture);
+    assert_eq!(registry.revision(), fixture.revision);
+    for entity in registry.entities().values() {
+        assert!(serde_json::to_value(entity)
+            .unwrap()
+            .get("membership")
+            .is_none());
+    }
+}
+
+#[test]
+fn targets_without_membership_entries_generate_the_same_policies() {
+    for fixture in &FIXTURES[1..] {
+        let registry = compile(fixture);
+        assert_eq!(registry.revision(), fixture.revision);
+        assert_eq!(ddl_sha256(&registry), fixture.ddl_sha256);
+        let actions = serde_json::to_value(registry.actions()).unwrap();
+        assert!(!actions.to_string().contains("membershipBoundaries"));
+    }
+}
+
+const MEMBERSHIP_INDEX_ID: &str = "entity.membership.membership.key-index";
+
+#[test]
+fn a_membership_record_type_generates_its_partial_index() {
+    let registry = compile(&FIXTURES[0]);
+    let index = registry
+        .ddl()
+        .statements
+        .iter()
+        .find(|statement| statement.id == MEMBERSHIP_INDEX_ID)
+        .unwrap();
+    assert_eq!(index.sql, concat!(
+        "CREATE INDEX \"breg_membership_key_b9ee6c3037\" ON registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" ",
+        "(\"breg_f_membership_organization_bfa076d486640343\", \"breg_f_membership_principal_dbfb37e169be4783\") ",
+        "WHERE \"breg_f_membership_active_6e662651da1918d2\" IS TRUE AND record_lifecycle = 'active'"
+    ));
+    assert!(registry
+        .ddl()
+        .statements
+        .iter()
+        .any(|statement| statement.id == "entity.membership.index.reference:organization"));
+}
+
+#[test]
+fn a_record_type_without_membership_generates_no_membership_index() {
+    for fixture in &FIXTURES[1..] {
+        let registry = compile(fixture);
+        assert!(registry
+            .ddl()
+            .statements
+            .iter()
+            .all(|statement| !statement.id.ends_with(".membership.key-index")));
+    }
+}
+
+#[cfg(feature = "runtime")]
+#[test]
+fn an_unchanged_membership_declaration_acquires_its_index_over_a_pre_index_baseline() {
+    use registry_breg::package::{
+        change_set_to_applicable_migration_plan, compiled_registry_change_set_from_baseline,
+        CompiledRegistryMigrationBaseline,
+    };
+    let registry = compile(&FIXTURES[0]);
+    let mut baseline = CompiledRegistryMigrationBaseline::from_compiled("prior", &registry);
+    let mut old_ddl = registry.ddl().clone();
+    old_ddl
+        .statements
+        .retain(|statement| statement.id != MEMBERSHIP_INDEX_ID);
+    let old_digest = format!("sha256:{}", sha256(old_ddl.script().as_bytes()));
+    assert_eq!(
+        old_digest,
+        "sha256:345e560f7390867c94444d031fd5d231bb55e720f3f14a1ede9bd215f98245b4"
+    );
+    baseline.generated_ddl_sha256 = Some(old_digest);
+    let changes = compiled_registry_change_set_from_baseline(&baseline, &registry, "prior");
+    assert!(changes.changes.is_empty());
+    let plan = change_set_to_applicable_migration_plan(&changes).unwrap();
+    let statement = registry
+        .ddl()
+        .statements
+        .iter()
+        .find(|statement| statement.id == MEMBERSHIP_INDEX_ID)
+        .unwrap();
+    assert!(plan.statements.contains(statement));
+    let probe = plan
+        .statements
+        .iter()
+        .find(|statement| statement.id.starts_with("registry_context.membership_"))
+        .unwrap();
+    assert!(probe.sql.starts_with("CREATE OR REPLACE FUNCTION"));
+}

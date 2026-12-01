@@ -2109,7 +2109,7 @@ async fn create_dispatch(
             public_deployment_prefix(&service),
             service.field_encryption.as_deref(),
         ),
-        Err(error) => mutation_problem_for_fields(error, &surface.readable_fields),
+        Err(error) => mutation_problem_for_fields(error, &surface.readable_fields, &correlation),
     }
 }
 
@@ -2288,7 +2288,7 @@ async fn patch_dispatch(
             public_deployment_prefix(&service),
             service.field_encryption.as_deref(),
         ),
-        Err(error) => mutation_problem_for_fields(error, &surface.readable_fields),
+        Err(error) => mutation_problem_for_fields(error, &surface.readable_fields, &correlation),
     }
 }
 
@@ -2441,7 +2441,7 @@ async fn batch_dispatch(
             public_deployment_prefix(&service),
             service.field_encryption.as_deref(),
         ),
-        Err(error) => mutation_problem_for_fields(error, &surface.readable_fields),
+        Err(error) => mutation_problem_for_fields(error, &surface.readable_fields, &correlation),
     }
 }
 
@@ -2592,7 +2592,7 @@ async fn tombstone_dispatch(
             public_deployment_prefix(&service),
             service.field_encryption.as_deref(),
         ),
-        Err(error) => mutation_problem_for_fields(error, &surface.readable_fields),
+        Err(error) => mutation_problem_for_fields(error, &surface.readable_fields, &correlation),
     }
 }
 
@@ -6037,6 +6037,11 @@ fn attachment_slot_problem(problem: ProblemCode, slot: &str) -> Response {
     )
 }
 
+fn membership_precondition_problem(correlation: &RequestCorrelation) -> Response {
+    crate::correlation::record_refusal_check(FailedCheck::Membership, correlation);
+    precondition_failed()
+}
+
 fn mutation_problem(error: MutationError) -> Response {
     let check = error.failed_check();
     let response = mutation_problem_response(error);
@@ -6054,10 +6059,14 @@ fn mutation_problem_response(error: MutationError) -> Response {
         MutationError::InvalidRequestAt(location) => invalid_request_at(&location),
         MutationError::AuthorizationRefused(_)
         | MutationError::PreconditionFailed
+        | MutationError::MembershipPreconditionFailed
         | MutationError::ProposalTargetChanged
         | MutationError::FieldGuardFailed { .. }
         | MutationError::ProposalGuardFailed(_)
         | MutationError::TimerGenerationUnsupported => precondition_failed(),
+        MutationError::MembershipWriteOutsideBoundary => {
+            refusal_problem(ProblemCode::WriteOutsideBoundary, FailedCheck::Membership)
+        }
         MutationError::WriteOutsideBoundary => {
             refusal_problem(ProblemCode::WriteOutsideBoundary, FailedCheck::RowBoundary)
         }
@@ -6094,6 +6103,7 @@ fn mutation_problem_response(error: MutationError) -> Response {
         // the match stays exhaustive over the whole closed vocabulary.
         MutationError::Unavailable
         | MutationError::RetryableConflict
+        | MutationError::MembershipKeyDrift
         | MutationError::CommitUnresolved
         | MutationError::MigrationLockHeld
         | MutationError::PostureMismatch { .. }
@@ -6130,8 +6140,10 @@ fn mutation_problem_response(error: MutationError) -> Response {
 fn mutation_problem_for_fields(
     error: MutationError,
     readable_fields: &BTreeSet<String>,
+    correlation: &RequestCorrelation,
 ) -> Response {
     match error {
+        MutationError::MembershipPreconditionFailed => membership_precondition_problem(correlation),
         MutationError::InvalidTimerWindow {
             at_field,
             not_after_field,
@@ -6302,7 +6314,7 @@ mod held_body_encryption_tests {
                     secret
                 ]
             }},
-            "accessProfiles":{"caseworker": {"default":true,"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{"records":[{
+            "accessProfiles":{"caseworker": {"default":true,"principalClaim":"principal","requiredScopes":["records:write"],"permissions":{"records":[{
                 "recordType":"case","rowBoundaries":"unrestricted","operations":["get","list","create","patch"],
                 "readableFields":["label","secret"],"writableFields":["label","secret"]
             }]}}}
@@ -6822,6 +6834,10 @@ mod refusal_check_tests {
                 FailedCheck::RowBoundary,
             ),
             (
+                MutationError::MembershipWriteOutsideBoundary,
+                FailedCheck::Membership,
+            ),
+            (
                 MutationError::FieldGuardFailed {
                     input: "input".to_owned(),
                 },
@@ -6833,6 +6849,7 @@ mod refusal_check_tests {
         }
         for error in [
             MutationError::PreconditionFailed,
+            MutationError::MembershipPreconditionFailed,
             MutationError::Conflict,
             MutationError::Unavailable,
         ] {

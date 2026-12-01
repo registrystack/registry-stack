@@ -42,13 +42,20 @@ pub(in crate::api) async fn answer(
     };
     if let Err(error) = mutations.proposal_visible(id, &authority).await {
         return match error {
-            MutationError::PreconditionFailed | MutationError::AuthorizationRefused(_) => {
+            MutationError::PreconditionFailed
+            | MutationError::AuthorizationRefused(_)
+            | MutationError::MembershipPreconditionFailed => {
+                let check = if matches!(error, MutationError::MembershipPreconditionFailed) {
+                    FailedCheck::Membership
+                } else {
+                    FailedCheck::Visibility
+                };
                 admitted_http_refusal(
                     mutations,
                     &authority,
                     HttpMethod::Post,
                     &correlation,
-                    concealed(FailedCheck::Visibility),
+                    concealed(check),
                 )
                 .await
             }
@@ -119,6 +126,7 @@ pub(in crate::api) async fn answer(
             "",
             service.field_encryption.as_deref(),
         ),
+        Err(MutationError::MembershipPreconditionFailed) => concealed(FailedCheck::Membership),
         Err(error) => proposal_target_problem(error),
     }
 }

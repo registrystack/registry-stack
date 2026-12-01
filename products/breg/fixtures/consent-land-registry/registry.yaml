@@ -67,7 +67,7 @@
     ],
     "distributions": []
   },
-  "modules": {"consent-land-registry-core":{"digest":"sha256:3b04597b187b7085830952c5b76d14ee8f9d48c6395df0b88f7eeb865906c04f","version":"0.1.0"},"consent-tenure-right":{"digest":"sha256:957c95afa8b02dfb9b02e92e7ca23ad0ee59564ae1c36c4fbffafc9a09dfe1cc","version":"0.1.0"}},
+  "modules": {"consent-land-registry-core":{"digest":"sha256:3b04597b187b7085830952c5b76d14ee8f9d48c6395df0b88f7eeb865906c04f","version":"0.1.0"},"consent-tenure-right":{"digest":"sha256:bc22d4efab34bd3a5c9311049c241544137395017b7672776c3f332512c431c8","version":"0.1.0"}},
   "recipients": {
     "organizations": [
       {
@@ -234,14 +234,10 @@
         "records": [
           {
             "recordType": "tenure-right-consent-decision",
-            "rowBoundaries": "unrestricted",
-            "membershipBoundaries": [
+            "rowBoundaries": [
               {
                 "field": "subject",
-                "membershipRecordType": "tenure-right-consent-link",
-                "membershipKeyField": "subject",
-                "principalField": "principal",
-                "activeField": "active"
+                "membership": "tenure-right-consent-link"
               }
             ],
             "operations": [

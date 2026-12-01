@@ -150,11 +150,9 @@ fn membership_source() -> Value {
     let grant = &mut source["accessProfiles"]["clerk"]["permissions"]["records"][0];
     grant["operations"] = json!(["get", "list"]);
     grant["writableFields"] = json!([]);
-    grant["rowBoundaries"] = json!("unrestricted");
-    grant["membershipBoundaries"] = json!([{
-        "field":"organization", "membershipRecordType":"membership",
-        "membershipKeyField":"organization", "principalField":"principal", "activeField":"active"
-    }]);
+    grant["rowBoundaries"] = json!([{"field":"organization","membership":"membership"}]);
+    source["recordTypes"]["membership"]["membership"] =
+        json!({"key":"organization","principal":"principal","active":"active"});
     source
 }
 
@@ -501,7 +499,7 @@ fn function_action_target_authority_uses_the_compiled_write_ceiling() {
 #[test]
 fn membership_row_reach_is_explicit_and_uses_the_selected_principal() {
     for (boundaries, rows, direct_claims) in [
-        (json!("unrestricted"), "membership_bound", 0),
+        (json!([]), "membership_bound", 0),
         (
             json!([{"field":"district", "claim":"districts", "operator":"in"}]),
             "claim_and_membership_bound",
@@ -509,8 +507,11 @@ fn membership_row_reach_is_explicit_and_uses_the_selected_principal() {
         ),
     ] {
         let mut source = membership_source();
-        source["accessProfiles"]["clerk"]["permissions"]["records"][0]["rowBoundaries"] =
-            boundaries.clone();
+        let authored =
+            &mut source["accessProfiles"]["clerk"]["permissions"]["records"][0]["rowBoundaries"];
+        if let Some(claims) = boundaries.as_array() {
+            authored.as_array_mut().unwrap().extend_from_slice(claims);
+        }
         let registry = compile(&source);
         let explanation = registry_breg::access::explain_access(&registry);
         let inspected = serde_json::to_value(&explanation).unwrap();
@@ -529,7 +530,10 @@ fn membership_row_reach_is_explicit_and_uses_the_selected_principal() {
             .unwrap();
         assert_eq!(reach.rows, rows);
         assert_eq!(reach.membership_boundaries.len(), 1);
-        assert_eq!(reach.membership_boundaries[0].principal_field, "principal");
+        assert_eq!(
+            serde_json::to_value(&reach.membership_boundaries[0]).unwrap()["principalField"],
+            "principal"
+        );
         assert!(!registry.findings().iter().any(|finding| matches!(
             finding.code.as_str(),
             "breg.access.profile-unrestricted-rows" | "breg.access.profile-unrestricted-collection"
@@ -546,24 +550,28 @@ fn membership_changes_report_authority_narrowing_and_widening() {
     use registry_breg::tooling::{classify_registry_diff, AccessChangeDirection};
 
     let mut source = membership_source();
-    source["recordTypes"]["membership"]["fields"]
+    let mut additional = source["recordTypes"]["membership"].clone();
+    additional["route"] = json!("additional-memberships");
+    additional["fields"]
         .as_array_mut()
         .unwrap()
         .push(json!({"id":"approved", "type":"boolean", "classification":"internal"}));
-    let mut additional = source["accessProfiles"]["clerk"]["permissions"]["records"][0]
-        ["membershipBoundaries"][0]
-        .clone();
-    additional["activeField"] = json!("approved");
+    additional["membership"]["active"] = json!("approved");
+    source["recordTypes"]["additional-membership"] = additional;
     let mut boundaries = source["accessProfiles"]["clerk"]["permissions"]["records"][0]
-        ["membershipBoundaries"]
+        ["rowBoundaries"]
         .as_array()
         .unwrap()
         .clone();
-    boundaries.push(additional);
+    boundaries.push(json!({"field":"organization","membership":"additional-membership"}));
     let registries = (0..=2)
         .map(|count| {
-            source["accessProfiles"]["clerk"]["permissions"]["records"][0]
-                ["membershipBoundaries"] = json!(&boundaries[..count]);
+            source["accessProfiles"]["clerk"]["permissions"]["records"][0]["rowBoundaries"] =
+                if count == 0 {
+                    json!("unrestricted")
+                } else {
+                    json!(&boundaries[..count])
+                };
             compile(&source)
         })
         .collect::<Vec<_>>();
@@ -614,4 +622,97 @@ fn synthetic_own_record_preview_reuses_principal_and_refuses_identity_override()
         serde_json::from_value(scenario).unwrap()
     )
     .is_err());
+}
+
+#[allow(dead_code)]
+#[path = "support/proposal_hooks_model.rs"]
+mod proposal_hooks_model;
+
+fn compiled_with_target_membership(
+    mut registry: Value,
+    targets: &str,
+) -> registry_breg::CompiledRegistry {
+    let member_registry = compile(&membership_source());
+    let boundary = &member_registry.entities()["entry"].membership_boundaries["clerk"][0];
+    registry["entities"]["membership"] = json!(member_registry.entities()["membership"]);
+    for target in registry
+        .pointer_mut(targets)
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+    {
+        target["membershipBoundaries"] = json!([boundary]);
+    }
+    serde_json::from_value(registry).unwrap()
+}
+
+const ACTION_TARGETS: &str = "/actionInventory/actions/0/permissions/0/targets";
+const PROPOSAL_TARGETS: &str =
+    "/actionInventory/actions/0/execution/proposal/permissions/0/targets";
+
+#[test]
+fn explain_access_lists_membership_entries_on_action_targets() {
+    let baseline = compile(&repeated_action_target_source());
+    let candidate = compiled_with_target_membership(json!(baseline), ACTION_TARGETS);
+    let explanation = registry_breg::access::explain_access(&candidate);
+    let target = explanation
+        .row_reach
+        .iter()
+        .find(|reach| reach.surface == "action_target")
+        .unwrap();
+    assert_eq!(target.rows, "claim_and_membership_bound");
+    assert_eq!(target.membership_boundaries.len(), 1);
+    assert_eq!(
+        json!(target.membership_boundaries[0]),
+        json!({
+            "field":"organization", "membershipRecordType":"membership",
+            "membershipKeyField":"organization","principalField":"principal","activeField":"active"
+        })
+    );
+}
+
+#[test]
+fn explain_access_lists_membership_entries_on_proposal_targets() {
+    let baseline = compile(&proposal_hooks_model::source(json!([])));
+    let candidate = compiled_with_target_membership(json!(baseline), PROPOSAL_TARGETS);
+    let explanation = registry_breg::access::explain_access(&candidate);
+    let target = explanation
+        .row_reach
+        .iter()
+        .find(|reach| reach.surface == "proposal_target")
+        .unwrap();
+    assert_eq!(target.rows, "membership_bound");
+    assert_eq!(target.membership_boundaries.len(), 1);
+    assert_eq!(
+        json!(target.membership_boundaries[0]),
+        json!({
+            "field":"organization", "membershipRecordType":"membership",
+            "membershipKeyField":"organization","principalField":"principal","activeField":"active"
+        })
+    );
+}
+
+#[cfg(all(feature = "runtime", feature = "tooling"))]
+#[test]
+fn adding_a_membership_entry_to_an_action_target_reads_as_narrowing() {
+    use registry_breg::tooling::{classify_registry_diff, AccessChangeDirection};
+    let baseline = compile(&repeated_action_target_source());
+    let candidate = compiled_with_target_membership(json!(baseline), ACTION_TARGETS);
+    for (before, after, expected) in [
+        (&baseline, &candidate, AccessChangeDirection::Narrowing),
+        (&candidate, &baseline, AccessChangeDirection::Widening),
+    ] {
+        let diff = classify_registry_diff(before, after, "baseline");
+        let details = diff
+            .changes
+            .iter()
+            .flat_map(|change| &change.access_details);
+        assert_eq!(
+            details
+                .filter(|detail| detail.field == "membershipBoundaries")
+                .map(|detail| detail.direction)
+                .collect::<Vec<_>>(),
+            [expected],
+        );
+    }
 }

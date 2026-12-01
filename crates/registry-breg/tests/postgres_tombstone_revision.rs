@@ -602,7 +602,7 @@ fn compiled_registry(tombstone: bool) -> registry_breg::CompiledRegistry {
               {{"id":"message","type":"string","maximumLength":128,"required":true,"classification":"public"}}
             ]
           }}}},
-          "accessProfiles":{{"operator":{{"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+          "accessProfiles":{{"operator":{{"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "requiredPurposes":["case-management"],
             "permissions":{{"records":[{{
               "recordType":"widget","operations":[{operations}],

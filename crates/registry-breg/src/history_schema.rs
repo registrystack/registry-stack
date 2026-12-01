@@ -847,6 +847,7 @@ mod tests {
             change_control: None,
             classification: Classification::Restricted,
             access_requirements: None,
+            membership: None,
             access_log: None,
             disclosure_conditions: Vec::new(),
             geojson: None,

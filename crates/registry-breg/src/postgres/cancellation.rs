@@ -19,6 +19,10 @@
 
 use std::time::Duration;
 
+use deadpool_postgres::ClientWrapper;
+use tokio::sync::OwnedSemaphorePermit;
+use tokio_postgres::{CancelToken, Client};
+
 use super::RuntimePool;
 
 /// How long a guard waits for the cancel request and then for the cancelled
@@ -123,11 +127,62 @@ impl Drop for Discarded {
 /// travels on its own connection and may land on whatever the session runs
 /// next, so a cancelled session is never reused.
 async fn stop_and_discard(session: Discarded, token: tokio_postgres::CancelToken) {
-    let _ = tokio::time::timeout(QUERY_CANCEL_TIMEOUT, session.pool.cancel_query(token)).await;
     if let Some(client) = &session.client {
-        // The empty query is answered only after every request queued before
-        // it, including the cancelled statement and the rollback its dropped
-        // transaction queued, so its answer means the backend is idle.
-        let _ = tokio::time::timeout(QUERY_CANCEL_TIMEOUT, client.simple_query("")).await;
+        cancel_and_drain(&session.pool, token, client).await;
+    }
+}
+
+async fn cancel_and_drain(pool: &RuntimePool, token: CancelToken, client: &Client) {
+    let _ = tokio::time::timeout(QUERY_CANCEL_TIMEOUT, pool.cancel_query(token)).await;
+    // The empty query is answered only after every request queued before
+    // it, including the cancelled statement and the rollback its dropped
+    // transaction queued, so its answer means the backend is idle.
+    let _ = tokio::time::timeout(QUERY_CANCEL_TIMEOUT, client.simple_query("")).await;
+}
+
+/// The dedicated staging session retains its permit while cancellation drains it.
+pub(crate) struct AttachmentStagingGuard {
+    pool: RuntimePool,
+    session: Option<(ClientWrapper, OwnedSemaphorePermit)>,
+}
+
+impl AttachmentStagingGuard {
+    pub(super) fn new(
+        pool: RuntimePool,
+        client: ClientWrapper,
+        permit: OwnedSemaphorePermit,
+    ) -> Self {
+        Self {
+            pool,
+            session: Some((client, permit)),
+        }
+    }
+
+    pub(crate) fn client(&mut self) -> &mut ClientWrapper {
+        &mut self
+            .session
+            .as_mut()
+            .expect("the staging session is guarded")
+            .0
+    }
+
+    pub(crate) fn disarm(mut self) {
+        drop(self.session.take());
+    }
+}
+
+impl Drop for AttachmentStagingGuard {
+    fn drop(&mut self) {
+        if let Some((client, permit)) = self.session.take() {
+            let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+                return;
+            };
+            let pool = self.pool.clone();
+            runtime.spawn(async move {
+                cancel_and_drain(&pool, client.cancel_token(), &client).await;
+                drop(client);
+                drop(permit);
+            });
+        }
     }
 }

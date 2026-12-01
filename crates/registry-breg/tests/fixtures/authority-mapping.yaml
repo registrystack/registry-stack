@@ -52,7 +52,7 @@ accessProfiles:
   reviewer:
     default: true
     principalClaim: registry_principal
-    requiredScopes: unrestricted
+    requiredScopes: [proposals:write]
     permissions:
       actions:
         - action: correction

@@ -89,6 +89,7 @@ journeys:
         accessProfile: operator
         claims:
           principal: fixture-operator
+          scopes: [fixture:write]
           purpose: case-management
           directClaims: {jurisdiction: zone-a}
         request:
@@ -101,6 +102,7 @@ journeys:
         accessProfile: operator
         claims:
           principal: fixture-operator
+          scopes: [fixture:write]
           purpose: case-management
           directClaims: {jurisdiction: zone-a}
         request: {type: list}
@@ -112,6 +114,7 @@ journeys:
         accessProfile: operator
         claims:
           principal: fixture-operator
+          scopes: [fixture:write]
           purpose: case-management
           directClaims: {jurisdiction: zone-a}
         request:
@@ -131,6 +134,7 @@ journeys:
         accessProfile: operator
         claims:
           principal: fixture-operator
+          scopes: [fixture:write]
           purpose: case-management
           directClaims: {jurisdiction: zone-a}
         request:
@@ -142,6 +146,7 @@ journeys:
         accessProfile: operator
         claims:
           principal: fixture-operator
+          scopes: [fixture:write]
           purpose: case-management
           directClaims: {jurisdiction: zone-a}
         request:
@@ -154,6 +159,7 @@ journeys:
         accessProfile: write-only-end
         claims:
           principal: fixture-operator
+          scopes: [fixture:write]
           purpose: case-management
           directClaims: {jurisdiction: zone-a}
         request:
@@ -1638,6 +1644,7 @@ fn operator_token(idp: &MockIdp, purpose: bool) -> String {
         "registry_actor_kind": "service",
         "registry_principal": "fixture-operator",
         "jurisdiction": "zone-a",
+        "scope": "fixture:write",
     });
     if purpose {
         claims["purpose"] = json!("case-management");
@@ -1847,7 +1854,7 @@ fn compiled_compare_constraint_fixture() -> (registry_breg::CompiledRegistry, Ve
             1,
         );
     let write_only_end = format!(
-        "  write-only-end:\n    principalClaim: registry_principal\n    requiredScopes: unrestricted\n    requiredPurposes: [case-management]\n    permissions:\n      records:\n        - recordType: widget\n          operations: [create]\n          readableFields: [{fields}, valid-from]\n          writableFields: [{fields}, valid-from, valid-to]\n          rowBoundaries:\n            - {{field: jurisdiction, claim: jurisdiction, operator: equals}}\n"
+        "  write-only-end:\n    principalClaim: registry_principal\n    requiredScopes: [fixture:write]\n    requiredPurposes: [case-management]\n    permissions:\n      records:\n        - recordType: widget\n          operations: [create]\n          readableFields: [{fields}, valid-from]\n          writableFields: [{fields}, valid-from, valid-to]\n          rowBoundaries:\n            - {{field: jurisdiction, claim: jurisdiction, operator: equals}}\n"
     );
     assert!(
         project_source.contains("right: valid-to}")

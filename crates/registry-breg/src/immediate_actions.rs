@@ -2433,7 +2433,8 @@ fn compile_permissions(
                     "Action permissions support only the invoke operation",
                 ));
             }
-            let target_locks = compile_permission_targets(entities, profile, grant, errors);
+            let target_locks =
+                compile_permission_targets(entities, profile, grant, target_uses, errors);
             validate_permission_covers_uses(&target_locks, target_uses, errors);
             let targets = discriminate_permission_targets(&target_locks, target_uses, errors);
             for result in grant.results.iter() {
@@ -2487,12 +2488,14 @@ fn validate_action_permission_sources(
 struct PermissionTargetLock {
     entity_id: String,
     row_boundaries: Vec<RowBoundarySource>,
+    membership_boundaries: Vec<crate::model::CompiledMembershipBoundary>,
 }
 
 fn compile_permission_targets(
     entities: &BTreeMap<String, CompiledEntity>,
     profile: &ProjectAccessProfileSource,
     grant: &crate::contract::ActionPermissionSource,
+    target_uses: &[CompiledActionTargetUse],
     errors: &mut Vec<Diagnostic>,
 ) -> Vec<PermissionTargetLock> {
     let mut seen = BTreeSet::new();
@@ -2526,13 +2529,61 @@ fn compile_permission_targets(
             "project.accessProfiles[].permissions.actions[].targets",
             errors,
         );
+        let writes = target_uses.iter().any(|use_| {
+            use_.entity_id == target.entity && crate::membership::is_record_write(use_.operation)
+        });
+        let membership_boundaries = compile_target_memberships(
+            entities, profile, entity, &target.row_boundaries, &target.membership_row_boundaries,
+            true,
+            writes,
+            &format!("accessProfiles[id={}].permissions.actions[action={}].targets[recordType={}].rowBoundaries", profile.id, grant.action, target.entity),
+            errors,
+        );
         targets.push(PermissionTargetLock {
             entity_id: target.entity.clone(),
             row_boundaries: target.row_boundaries.clone(),
+            membership_boundaries,
         });
     }
     targets.sort_by(|left, right| left.entity_id.cmp(&right.entity_id));
     targets
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_target_memberships(
+    entities: &BTreeMap<String, CompiledEntity>,
+    profile: &ProjectAccessProfileSource,
+    entity: &CompiledEntity,
+    row_boundaries: &[RowBoundarySource],
+    entries: &[crate::contract::MembershipRowBoundarySource],
+    write_grant: bool,
+    writes_record: bool,
+    location: &str,
+    errors: &mut Vec<Diagnostic>,
+) -> Vec<crate::model::CompiledMembershipBoundary> {
+    crate::membership::validate_write_admission(
+        profile.required_scopes.is_empty(),
+        profile.requester_clients.is_empty(),
+        &profile.principal_claim,
+        write_grant,
+        writes_record && entity.membership.is_some(),
+        row_boundaries,
+        !entries.is_empty(),
+        location,
+        errors,
+    );
+    entries
+        .iter()
+        .filter_map(
+            |entry| match crate::membership::resolve_entry(entry, entities, location) {
+                Ok((physical, _)) => Some(physical),
+                Err(error) => {
+                    errors.push(error);
+                    None
+                }
+            },
+        )
+        .collect()
 }
 
 fn discriminate_permission_targets(
@@ -2553,6 +2604,7 @@ fn discriminate_permission_targets(
                 operation: target_use.operation,
                 source: target_use.source.clone(),
                 row_boundaries: target_lock.row_boundaries.clone(),
+                membership_boundaries: target_lock.membership_boundaries.clone(),
             });
         }
         if !matched {
@@ -3258,9 +3310,27 @@ fn compile_execution(
                     "accessProfiles[].permissions.proposals[].targets",
                     errors,
                 );
+                let write_grant = grant
+                    .operations
+                    .iter()
+                    .copied()
+                    .any(crate::membership::is_proposal_write);
+                let writes = write_grant
+                    && target_uses.iter().any(|use_| {
+                        use_.entity_id == target.record_type
+                            && crate::membership::is_record_write(use_.operation)
+                    });
+                let membership_boundaries = compile_target_memberships(
+                    entities, profile, entity, &target.row_boundaries, &target.membership_row_boundaries,
+                    write_grant,
+                    writes,
+                    &format!("accessProfiles[id={}].permissions.proposals[action={}].targets[recordType={}].rowBoundaries", profile.id, grant.action, target.record_type),
+                    errors,
+                );
                 targets.push(CompiledProposalTargetPermission {
                     entity_id: target.record_type.clone(),
                     row_boundaries: target.row_boundaries.clone(),
+                    membership_boundaries,
                 });
             }
             if !authority_status
@@ -3873,4 +3943,87 @@ pub(crate) fn definition_revision(
             canonicalize_json(&payload).expect("normalized Action canonicalizes")
         ))
     )
+}
+
+#[cfg(test)]
+mod membership_target_tests {
+    use super::*;
+    use crate::compiler::{compile_project, CompileProfile};
+    use crate::contract::{parse_project_json, MembershipRowBoundarySource};
+    use serde_json::json;
+
+    fn project() -> (crate::contract::RegistryProject, crate::CompiledRegistry) {
+        let mut source = crate::proposal_hooks::test_model::source(json!([]));
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../products/breg/fixtures/organization-membership-access/registry.yaml"
+        ))
+        .unwrap();
+        for id in ["membership", "organization"] {
+            source["recordTypes"][id] = fixture["recordTypes"][id].clone();
+            source["recordTypes"][id]["primaryDataset"] = json!("directory");
+        }
+        source["recordTypes"]["membership"]["accessRequirements"]["requiredScopes"] =
+            json!(["proposal:manage"]);
+        source["recordTypes"]["target"]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"organization","type":"reference","target":"organization","classification":"internal"}));
+        let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+        let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+        (project, registry)
+    }
+
+    fn entry() -> MembershipRowBoundarySource {
+        MembershipRowBoundarySource {
+            field: "organization".into(),
+            membership: "membership".into(),
+        }
+    }
+
+    #[test]
+    fn an_action_target_membership_entry_reaches_every_discriminated_use() {
+        let (mut project, registry) = project();
+        let profile = &mut project.access_profiles[0];
+        profile.permissions.actions[0].targets[0].membership_row_boundaries = vec![entry()];
+        let uses = &registry.actions().actions[0].target_uses;
+        let mut errors = Vec::new();
+        let locks = compile_permission_targets(
+            registry.entities(),
+            profile,
+            &profile.permissions.actions[0],
+            uses,
+            &mut errors,
+        );
+        let targets = discriminate_permission_targets(&locks, uses, &mut errors);
+        assert!(targets.len() > 1);
+        assert!(targets.iter().all(|target| {
+            target.membership_boundaries.len() == 1
+                && target.membership_boundaries[0].membership_entity == "membership"
+        }));
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn a_proposal_target_membership_entry_reaches_the_compiled_target() {
+        let (mut project, registry) = project();
+        let action = &registry.actions().actions[0];
+        project.access_profiles[0].permissions.proposals[0].targets[0].membership_row_boundaries =
+            vec![entry()];
+        let mut errors = Vec::new();
+        let execution = compile_execution(
+            &project.actions[0],
+            registry.entities(),
+            &project.access_profiles,
+            &project.review_authorities,
+            &action.target_uses,
+            &mut errors,
+        );
+        let crate::model::CompiledActionExecution::Proposal { proposal } = execution else {
+            panic!("expected a Proposal");
+        };
+        let compiled = &proposal.permissions[0].targets[0].membership_boundaries;
+        assert_eq!(compiled.len(), 1);
+        assert_eq!(compiled[0].membership_entity, "membership");
+        assert!(errors.is_empty(), "{errors:?}");
+    }
 }

@@ -2652,7 +2652,7 @@ async fn snapshot_client_http(
     let claims = registry_breg::api::VerifiedRequestClaims::authenticated(
         "registry_principal",
         "history-erasure-sdk-reader",
-        BTreeSet::new(),
+        BTreeSet::from(["records:write".to_owned()]),
         Some("operations".to_owned()),
         BTreeMap::new(),
     )
@@ -2692,7 +2692,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
           "accessProfiles":{"writer": {
             "default":true,
             "principalClaim":"registry_principal",
-            "requiredScopes":"unrestricted",
+            "requiredScopes":["records:write"],
             "requiredPurposes":["operations"],
             "permissions":{"records":[{
               "recordType":"membership",

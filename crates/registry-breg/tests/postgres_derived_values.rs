@@ -291,7 +291,7 @@ async fn real_postgres_derived_values_enforce_declared_contracts() {
         VerifiedRequestClaims::authenticated(
             "registry_principal",
             "test-principal",
-            BTreeSet::new(),
+            BTreeSet::from(["records:write".to_owned()]),
             None,
             BTreeMap::new(),
         )
@@ -343,7 +343,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
                 ]
             }]
         }},
-        "accessProfiles":{"reader": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+        "accessProfiles":{"reader": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "permissions":{"records":[{
                 "recordType":"entry","operations":["create","get","list"],
                 "readableFields":["scenario","short-code","description","amount","count","state"],

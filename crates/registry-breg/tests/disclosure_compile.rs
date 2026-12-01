@@ -313,9 +313,10 @@ fn workflow_source() -> Value {
     let targets =
         |record_type: &str| json!([{"recordType":record_type,"rowBoundaries":"unrestricted"}]);
     let clerk = |permissions: Value| {
-        json!({"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+        json!({"principalClaim":"registry_principal","requiredScopes":["registry:workflow"],
             "permissions":permissions})
     };
+    value["accessProfiles"]["protection-officer"]["requiredScopes"] = json!(["registry:workflow"]);
     value["accessProfiles"]["protection-officer"]["permissions"]["actions"] = json!([
         {"action":"propose-person-name","operations":["start"],"targets":targets("person")}]);
     let profiles = value["accessProfiles"].as_object_mut().unwrap();
@@ -1597,8 +1598,7 @@ fn a_membership_boundary_on_a_derived_source_grant_is_a_finding() {
     value["recordTypes"]["facility"]["derived"] = json!([{"id":"inspection-state","sql":"sql/derived.sql","key":"id",
         "fields":[{"id":"has-passed-inspection","type":"boolean","classification":"internal"}]}]);
     let sql = "SELECT f.id AS id, (count(i.id) FILTER (WHERE i.passed IS TRUE) > 0) AS has_passed_inspection FROM registry_source.facility f LEFT JOIN registry_source.inspection i ON i.facility = f.id GROUP BY f.id";
-    let membership = json!([{"field":"organization","membershipRecordType":"membership",
-        "membershipKeyField":"organization","principalField":"principal","activeField":"active"}]);
+    let membership = json!([{"field":"organization","membership":"membership"}]);
     let grant = |profile: &str, value: &mut Value, membership: Option<&Value>| {
         let records = value["accessProfiles"][profile]["permissions"]["records"]
             .as_array_mut()
@@ -1614,7 +1614,7 @@ fn a_membership_boundary_on_a_derived_source_grant_is_a_finding() {
         let mut inspection = json!({"recordType":"inspection","operations":["get"],
             "rowBoundaries":"unrestricted","readableFields":["facility"]});
         if let Some(membership) = membership {
-            inspection["membershipBoundaries"] = membership.clone();
+            inspection["rowBoundaries"] = membership.clone();
         }
         records.push(inspection);
     };
@@ -1623,13 +1623,53 @@ fn a_membership_boundary_on_a_derived_source_grant_is_a_finding() {
     grant("member", &mut member, None);
     assert!(withheld_source_rows(compile_with_sql(&member, sql)).is_empty());
 
+    let mut missing = member.clone();
+    missing["accessProfiles"]["member"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    let unreadable = compile_with_sql(&missing, sql).unwrap_err();
+    let message = &unreadable
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code == UNREADABLE_SOURCE)
+        .unwrap()
+        .message;
+    assert!(
+        message.contains("requires membership through `membership`"),
+        "{message}"
+    );
+    assert!(!message.contains("`unrestricted`"), "{message}");
+
+    let mut different = member.clone();
+    different["recordTypes"]["inspection"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"id":"region","type":"string","maximumLength":16,"classification":"internal"}),
+        );
+    different["accessProfiles"]["member"]["permissions"]["records"][1]["rowBoundaries"] =
+        json!([{"field":"region","claim":"region","operator":"equals"}]);
+    let mismatch = compile_with_sql(&different, sql).unwrap_err();
+    let message = &mismatch
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code == SOURCE_BOUNDARY)
+        .unwrap()
+        .message;
+    assert!(
+        message.contains("retaining the required membership restrictions"),
+        "{message}"
+    );
+    assert!(!message.contains("`unrestricted`"), "{message}");
+
     // The reader's grant on the facility carries the same membership.
     let mut member = value.clone();
     grant("member", &mut member, Some(&membership));
     let found = withheld_source_rows(compile_with_sql(&member, sql));
     assert_eq!(
         finding_paths(&found),
-        ["recordTypes[id=inspection].accessProfiles[id=member].membershipBoundaries"]
+        ["recordTypes[id=inspection].accessProfiles[id=member].rowBoundaries"]
     );
     for named in [
         "`member`",
@@ -1647,14 +1687,14 @@ fn a_membership_boundary_on_a_derived_source_grant_is_a_finding() {
     grant("member", &mut member, Some(&other_field));
     assert_eq!(
         finding_paths(&withheld_source_rows(compile_with_sql(&member, sql))),
-        ["recordTypes[id=inspection].accessProfiles[id=member].membershipBoundaries"]
+        ["recordTypes[id=inspection].accessProfiles[id=member].rowBoundaries"]
     );
 
-    // The steward's grant on the facility carries none.
+    // The membership writer's grant on the facility carries none.
     grant("steward", &mut value, Some(&membership));
     assert_eq!(
         finding_paths(&withheld_source_rows(compile_with_sql(&value, sql))),
-        ["recordTypes[id=inspection].accessProfiles[id=steward].membershipBoundaries"]
+        ["recordTypes[id=inspection].accessProfiles[id=steward].rowBoundaries"]
     );
 }
 

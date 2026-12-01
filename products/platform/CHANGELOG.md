@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The closed set of refusal checks includes `membership` in the admission class.
+
 ## 0.50.0 - 2026-12-01
 
 - BREAKING: Projects with authored development people must replace their grants with roles defined in `service.yaml` and assigned under `people.<id>.roles` in `dev.yaml`. See the [Stack migration notes](../../release/notes/v0.50.0.md#service-roles).

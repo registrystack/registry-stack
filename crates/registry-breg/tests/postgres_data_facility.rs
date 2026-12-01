@@ -21,13 +21,15 @@ const PROFILE: &str = "facility-operator";
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn real_postgres_facility_import_is_authenticated_chunked_resumable_and_race_safe() {
     let harness = PilotHarness::start("facility").await;
-    let north_token = harness.token(
+    let north_token = harness.token_with_scopes(
         "facility-registry",
         &[("administrative_boundaries", json!(["north-district"]))],
+        &["registry:facility:operate"],
     );
-    let south_token = harness.token(
+    let south_token = harness.token_with_scopes(
         "facility-registry",
         &[("administrative_boundaries", json!(["south-district"]))],
+        &["registry:facility:operate"],
     );
     let facility_id = create(
         &harness,

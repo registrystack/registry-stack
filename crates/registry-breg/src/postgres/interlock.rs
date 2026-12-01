@@ -5171,7 +5171,7 @@ mod tests {
                 "accessProfiles": {"caseworker": {
                     "default": true,
                     "principalClaim": "principal",
-                    "requiredScopes": "unrestricted",
+                    "requiredScopes": ["records:write"],
                     "permissions": {"records": [{
                         "recordType": "case",
                         "rowBoundaries": "unrestricted",

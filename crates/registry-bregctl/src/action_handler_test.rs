@@ -769,7 +769,7 @@ accessProfiles:
   registrar:
     default: true
     principalClaim: registry_principal
-    requiredScopes: unrestricted
+    requiredScopes: [records:write]
     permissions:
       actions:
         - action: register-person

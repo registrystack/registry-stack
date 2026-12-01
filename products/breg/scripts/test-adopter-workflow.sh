@@ -165,8 +165,9 @@ write_jwt() {
   local key_id=$2
   local principal=$3
   local purpose=$4
-  local output=$5
-  python3 - "$key_id" "$principal" "$purpose" "$output.signing-input" <<'PY'
+  local scope=$5
+  local output=$6
+  python3 - "$key_id" "$principal" "$purpose" "$scope" "$output.signing-input" <<'PY'
 import base64
 import json
 import sys
@@ -185,12 +186,13 @@ claims = {
     "jti": f"adopter-{now}-{sys.argv[2]}-{sys.argv[3] or 'none'}",
     "registry_actor_kind": "service",
     "registry_principal": sys.argv[2],
+    "scope": sys.argv[4],
     "sub": sys.argv[2],
 }
 if sys.argv[3]:
     claims["registry_purpose"] = sys.argv[3]
 header = {"alg": "EdDSA", "kid": sys.argv[1], "typ": "JWT"}
-open(sys.argv[4], "w", encoding="ascii").write(f"{b64(header)}.{b64(claims)}")
+open(sys.argv[5], "w", encoding="ascii").write(f"{b64(header)}.{b64(claims)}")
 PY
   openssl pkeyutl -sign -rawin -inkey "$private_key" -in "$output.signing-input" -out "$output.signature"
   python3 - "$output.signing-input" "$output.signature" "$output" <<'PY'
@@ -577,9 +579,9 @@ chmod 600 "$temporary_root/oidc-signer.pem"
 write_public_jwk "$temporary_root/oidc-signer.pem" "adopter-oidc-key" "$temporary_root/oidc-signer.public.jwk"
 write_jwks "$temporary_root/oidc-signer.public.jwk" "$temporary_root/secrets/oidc-jwks"
 
-write_jwt "$temporary_root/oidc-signer.pem" "adopter-oidc-key" "synthetic-asset-operator" "asset-management" "$temporary_root/secrets/operator-token"
-write_jwt "$temporary_root/oidc-signer.pem" "adopter-oidc-key" "synthetic-site-planner" "site-planning" "$temporary_root/secrets/planner-token"
-write_jwt "$temporary_root/oidc-signer.pem" "adopter-oidc-key" "synthetic-site-planner" "" "$temporary_root/secrets/planner-no-purpose-token"
+write_jwt "$temporary_root/oidc-signer.pem" "adopter-oidc-key" "synthetic-asset-operator" "asset-management" "asset:manage" "$temporary_root/secrets/operator-token"
+write_jwt "$temporary_root/oidc-signer.pem" "adopter-oidc-key" "synthetic-site-planner" "site-planning" "asset:plan" "$temporary_root/secrets/planner-token"
+write_jwt "$temporary_root/oidc-signer.pem" "adopter-oidc-key" "synthetic-site-planner" "" "asset:plan" "$temporary_root/secrets/planner-no-purpose-token"
 
 cat >"$temporary_root/schema-test-credentials.yaml" <<'EOF'
 apiVersion: id.registrystack.org/formats/breg/schema-test-credentials/v1

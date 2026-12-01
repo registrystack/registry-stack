@@ -1883,7 +1883,7 @@ mod tests {
             }},
             "accessProfiles": {PROFILE: {
                 "principalClaim": "principal",
-                "requiredScopes": "unrestricted",
+                "requiredScopes": ["records:write"],
                 "permissions": {"records": [{
                     "recordType": ENTITY,
                     "operations": operations,
@@ -2881,7 +2881,7 @@ mod tests {
             }},
             "accessProfiles": {PROFILE: {
                 "principalClaim": "principal",
-                "requiredScopes": "unrestricted",
+                "requiredScopes": ["records:write"],
                 "permissions": {"records": [{
                     "recordType": ENTITY,
                     "operations": ["create", "batch", "list"],

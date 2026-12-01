@@ -28,7 +28,7 @@ fn project(loader_operations: &[&str]) -> Value {
         "mutationPolicy":{"patch":"proposal-required"},
         "fields":[{"id":"label","type":"string","maximumLength":32,"required":true,"classification":"internal"}]
       }},
-      "accessProfiles":{"loader": {"default":true,"principalClaim":"principal","requiredScopes":"unrestricted",
+      "accessProfiles":{"loader": {"default":true,"principalClaim":"principal","requiredScopes":["records:write"],
         "permissions":{"records":[{
           "recordType":"enrollment","operations":loader_operations,"readableFields":["label"],"writableFields":["label"],
           "rowBoundaries":"unrestricted"

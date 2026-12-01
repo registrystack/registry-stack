@@ -1106,7 +1106,7 @@ async fn absent_optional_copy_has_the_same_safe_failure_at_invoke_and_submit() {
     let claims = VerifiedRequestClaims::authenticated_with_actor_kind(
         "sub",
         "author",
-        BTreeSet::new(),
+        BTreeSet::from(["entries:write".to_owned()]),
         None,
         BTreeMap::new(),
         registry_platform_oidc::ActorKind::Human,

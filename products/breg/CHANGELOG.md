@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Record Create, Patch, Tombstone, and Batch grants and immediate Action targets accept membership entries. A bounded write commits only while an active membership names the caller for each required key. A lock timeout returns `503 service.unavailable`. A writer may acquire a shared membership lock while a removal waits.
+- Generate a partial index over the key and principal of active membership records. A successor package builds it for existing membership declarations.
+- Grant the runtime role column-level row-lock privilege only where a compiled write grant needs to lock membership records and table-level update privilege is absent. A successor package reconciles the grant.
+- BREAKING: Declare membership fields once on the membership Record type and use membership entries in `rowBoundaries`. Migration: Add `membership: {key, principal, active}` to the membership Record type and replace each authored `membershipBoundaries` entry with `{field, membership}` in `rowBoundaries`. The AccessExplanation schema accepts an empty claim array only when membership boundaries are present.
+- Check membership and open-profile write admission with `breg.access.membership-import-unsupported`, `breg.access.membership-access-requirement-unsupported`, `breg.access.membership-hook-unsupported`, `breg.access.membership-timer-unsupported`, `breg.access.open-write-without-principal-boundary`, `breg.access.scopeless-membership-source-write`, and `breg.access.open-membership-principal-not-sub`.
+- Proposal Start and lifecycle target grants accept membership entries in `rowBoundaries`. Caller Apply holds shared membership locks through the write. Proposal reads and lifecycle operations check current membership for the targets they authorize.
+- Observed membership refusals count under `membership` in `breg_request_refusals_total{check}` and in the refusal log. Generic precondition responses retain their existing body in both postures.
+
 ## 0.49.0 - 2026-12-01
 
 - BREAKING: `bregctl data export` JSONL uses `recordId` and `revisionId` in place of v0.48.0's `recordIdentifier` and `revisionIdentifier`. Migration: Update export file consumers for both keys. Finish an in-progress export with the matching v0.48.0 `bregctl`, serving runtime, and compiled package before upgrading, or start a fresh output and checkpoint pair after upgrading. Convert archived exports on a separate copy to preserve any checkpoint digest.

@@ -2347,7 +2347,9 @@ fn additive_migration_plan(
         .map(|statement| (statement.id.as_str(), statement))
         .collect::<BTreeMap<_, _>>();
     for (id, statement) in &candidate_probe_functions {
-        if previous_probe_functions.get(id) != Some(statement) {
+        if previous_probe_functions.get(id) != Some(statement)
+            || (refresh_compiler_owned_ddl && id.starts_with("registry_context.membership_"))
+        {
             new_statement_ids.insert((*id).to_owned());
             if previous_probe_functions.contains_key(id) {
                 replacement_statement_ids.insert((*id).to_owned());
@@ -2765,6 +2767,26 @@ fn additive_migration_plan(
         for (id, _, sql) in &candidate_indexes {
             if !previous_indexes.iter().any(|previous| &previous.2 == sql) {
                 new_statement_ids.insert(id.clone());
+            }
+        }
+        let previous_index = crate::membership::index_statement(previous_entity);
+        let candidate_index = crate::membership::index_statement(candidate_entity);
+        // A baseline compiled without the index still projects it when
+        // regenerated here. Refresh it on compiler drift even if the model
+        // declares the same membership columns.
+        if refresh_compiler_owned_ddl || previous_index != candidate_index {
+            if let Some((id, name, _)) = previous_index {
+                removed_dependency_statements.push(DdlStatement {
+                    id: format!("{id}.drop"),
+                    kind: DdlStatementKind::Index,
+                    sql: format!(
+                        "DROP INDEX IF EXISTS registry_data.{}",
+                        quote_identifier(&name)
+                    ),
+                });
+            }
+            if let Some((id, _, _)) = candidate_index {
+                new_statement_ids.insert(id);
             }
         }
     }

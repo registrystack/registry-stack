@@ -254,6 +254,23 @@ async fn mutate(
                 )
                 .await
             }
+            MutationError::MembershipPreconditionFailed => {
+                super::proposals::admitted_http_refusal_with(
+                    mutations,
+                    &authority,
+                    mutation_method(removal, addition),
+                    &correlation,
+                    || {
+                        if addition {
+                            concealed(FailedCheck::Membership)
+                        } else {
+                            // Count the generic 412 only after audit accepts it.
+                            membership_precondition_problem(&correlation)
+                        }
+                    },
+                )
+                .await
+            }
             MutationError::PreconditionFailed if addition => {
                 super::proposals::admitted_http_refusal(
                     mutations,
@@ -388,6 +405,12 @@ async fn mutate(
             "",
             service.field_encryption.as_deref(),
         ),
+        Err(MutationError::MembershipPreconditionFailed) if addition => {
+            concealed(FailedCheck::Membership)
+        }
+        Err(MutationError::MembershipPreconditionFailed) => {
+            membership_precondition_problem(&correlation)
+        }
         Err(MutationError::PreconditionFailed) => precondition_failed(),
         Err(error) => super::proposals::proposal_target_problem(error),
     }
@@ -510,6 +533,7 @@ async fn download_file(
             .header(VARY, "authorization")
             .body(Body::from(bytes))
             .unwrap_or_else(|_| unavailable()),
+        Err(MutationError::MembershipPreconditionFailed) => concealed(FailedCheck::Membership),
         Err(MutationError::PreconditionFailed) => concealed(FailedCheck::Visibility),
         Err(error) => super::proposals::proposal_target_problem(error),
     }

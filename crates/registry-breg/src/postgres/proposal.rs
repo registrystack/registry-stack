@@ -1646,27 +1646,21 @@ impl PostgresRecordMutationService {
                 .await?;
                 #[cfg(feature = "postgres-test")]
                 self.pause_proposal_read_for_test().await;
-                match self
-                    .coordinator
-                    .authorize_proposal_document(
-                        guarded.transaction(),
-                        &self.registry,
-                        &document,
-                        authority,
-                    )
-                    .await
-                {
-                    Ok(()) => {}
-                    Err(
-                        MutationError::AuthorizationRefused(_) | MutationError::PreconditionFailed,
-                    ) => {
-                        guarded
-                            .rollback()
-                            .await
-                            .map_err(|_| MutationError::Unavailable)?;
-                        continue;
-                    }
-                    Err(error) => return Err(error),
+                if !link_readable(
+                    self.coordinator
+                        .authorize_proposal_document(
+                            guarded.transaction(),
+                            &self.registry,
+                            &document,
+                            authority,
+                        )
+                        .await,
+                )? {
+                    guarded
+                        .rollback()
+                        .await
+                        .map_err(|_| MutationError::Unavailable)?;
+                    continue;
                 }
                 // Only an authorized UUID may become a continuation. An extra
                 // authorized candidate proves another bounded page is useful.
@@ -1826,6 +1820,7 @@ mod tests {
                 registry_platform_authcommon::FailedCheck::Ownership,
             ),
             MutationError::PreconditionFailed,
+            MutationError::MembershipPreconditionFailed,
         ] {
             assert_eq!(link_readable(Err(refusal)), Ok(false));
         }

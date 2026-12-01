@@ -3837,6 +3837,89 @@ mod tests {
     };
 
     #[test]
+    fn canonical_facility_schema_people_require_exact_scopes_and_assignments() {
+        const JOURNEY: &str = "bounded-facility-and-batch-validation";
+        const NORTH: &str = "facility-operator";
+        const SOUTH: &str = "facility-south-operator";
+        const FIRST: &str = "create-north-district-facility";
+        const CONCEALED: &str = "south-district-claim-cannot-see-north-record";
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/breg/acceptance/facility")
+            .canonicalize()
+            .unwrap();
+        let mut plan = plan::load(&root).unwrap().plan;
+
+        let bindings = schema_people(&root, &plan, true).unwrap();
+        assert_eq!(
+            bindings
+                .iter()
+                .map(|binding| (
+                    binding.journey.as_str(),
+                    binding.step.as_str(),
+                    binding.person.as_str(),
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (JOURNEY, FIRST, NORTH),
+                (JOURNEY, "get-north-district-facility", NORTH),
+                (JOURNEY, "rename-north-district-facility", NORTH),
+                (JOURNEY, "list-north-district-facilities", NORTH),
+                (JOURNEY, CONCEALED, SOUTH),
+                (JOURNEY, "batch-refuses-out-of-bounds-installation", NORTH),
+            ],
+        );
+        for (alias, district) in [(NORTH, "north-district"), (SOUTH, "south-district")] {
+            let person = &plan.people[alias];
+            assert_eq!(person.subject, "synthetic-facility-operator");
+            assert_eq!(person.client, "facility-operator");
+            let grant = &person.grants[&Product::Breg];
+            assert_eq!(grant.scopes, ["registry:facility:operate"]);
+            assert_eq!(grant.claims["administrative_boundaries"], json!([district]));
+        }
+
+        let assert_refused = |plan: &Plan, step| {
+            let Err(refusal) = schema_people(&root, plan, true) else {
+                panic!("expected the facility schema assignment to fail for {step}");
+            };
+            assert_eq!(
+                refusal.to_string(),
+                format!(
+                    "dev.yaml /schemaTestPeople/{JOURNEY}/{step}: A BReg fixture step must resolve to exactly one test person with matching profile, scopes, and purpose. Next: Add or update a matching BReg grant, or select the matching person in schemaTestPeople."
+                )
+            );
+        };
+        for (alias, step) in [(NORTH, FIRST), (SOUTH, CONCEALED)] {
+            let mut plan = plan::load(&root).unwrap().plan;
+            let grant = plan
+                .people
+                .get_mut(alias)
+                .unwrap()
+                .grants
+                .get_mut(&Product::Breg)
+                .unwrap();
+            let scopes = std::mem::take(&mut grant.scopes);
+            assert_refused(&plan, step);
+
+            let grant = plan
+                .people
+                .get_mut(alias)
+                .unwrap()
+                .grants
+                .get_mut(&Product::Breg)
+                .unwrap();
+            grant.scopes = scopes;
+            grant.scopes.push("registry:facility:extra".to_owned());
+            assert_refused(&plan, step);
+        }
+
+        plan.schema_test_people
+            .get_mut(JOURNEY)
+            .unwrap()
+            .remove(CONCEALED);
+        assert_refused(&plan, CONCEALED);
+    }
+
+    #[test]
     fn the_project_copy_is_private_to_the_owner() {
         let scratch = tempfile::tempdir().unwrap();
         let source = scratch.path().join("source");

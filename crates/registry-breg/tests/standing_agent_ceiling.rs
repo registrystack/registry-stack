@@ -48,7 +48,7 @@ fn project() -> Value {
                 "plan":{"type":"fixed","effects":[{"id":"corrected","target":{"fromInput":"case-ref"},"operation":"patch","set":{"label":{"fromInput":"new-label"}}}]}}
         },
         "accessProfiles":{
-            "clerk": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted","actorKind":"human","requesterClients":["clerk-portal"],
+            "clerk": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],"actorKind":"human","requesterClients":["clerk-portal"],
                 "permissions":{"records":[
                     {"recordType":"case","operations":["create","get","list","import"],"readableFields":["label"],"writableFields":["label"],"rowBoundaries":"unrestricted"},
                     {"recordType":"memo","operations":["create","get","list","patch"],"readableFields":["label"],"writableFields":["label"],"rowBoundaries":"unrestricted"},
@@ -57,7 +57,7 @@ fn project() -> Value {
                         {"action":"relabel-note","operations":["invoke"],"targets":[{"recordType":"note","rowBoundaries":"unrestricted"}],"results":["relabelled"]},
                         {"action":"correct-case","operations":["start"],"targets":[{"recordType":"case","rowBoundaries":"unrestricted"}]}],
                     "proposals":[{"action":"correct-case","operations":["get","list","edit","submit","revise","cancel","apply","rebase","retry","get-review-status"],"ownership":"caller","readableInputs":["case-ref","new-label"],"targets":[{"recordType":"case","rowBoundaries":"unrestricted"}]}]}},
-            "assistant": {"principalClaim":"registry_principal","requiredScopes":"unrestricted","actorKind":"agent","requesterClients":["assistant-client"],
+            "assistant": {"principalClaim":"registry_principal","requiredScopes":["proposals:draft"],"actorKind":"agent","requesterClients":["assistant-client"],
                 "permissions":{"records":[
                     {"recordType":"case","operations":["get","list"],"readableFields":["label"],"rowBoundaries":"unrestricted"},
                     {"recordType":"memo","operations":["get","list"],"readableFields":["label"],"writableFields":["label"],"rowBoundaries":"unrestricted"},

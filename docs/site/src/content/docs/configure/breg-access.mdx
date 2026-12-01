@@ -343,23 +343,26 @@ permission, with the reason `required-filters`, and still exports its `get`.
 
 ## Require a current membership
 
-A row boundary works when the Record carries the claim value it is compared with. Sometimes the
-right to read follows an affiliation that changes over time: a facility belongs to an
-organisation, and whoever is currently a member of that organisation may read it. Copying members
-into tokens would leave access in place until each token expired.
+Use a membership boundary when access follows an affiliation that can change.
+For example, a facility belongs to an organisation, and its current members may read it.
 
-`membershipBoundaries` on a record permission puts that rule into the registry. Each entry names
-the Record's reference `field`, a `membershipRecordType`, and that type's `membershipKeyField`,
-`principalField`, and `activeField`. A row is readable only while a membership Record exists with
-the same key, the caller's verified principal, and `active: true`. Memberships are ordinary
-Records that a separate steward profile creates and deactivates. A request that starts after a
-deactivation commits no longer sees the Records; a read already running may finish. Historical
-reads compare against current memberships too, so a past membership cannot restore access.
+Declare the membership fields once on the Record type that holds the affiliation.
+In the example, both the facility and the membership Record store an `organization`
+reference to the same Record type. Add this declaration under the membership Record type.
 
-A facility stores `organization`, a reference to an `organization` Record type.
-A separate `membership` Record type stores an `organization` reference, a string `principal`, and a Boolean `active`.
-Its optional descriptive fields can remain private.
-Add the boundary to the facility's read grant:
+```yaml
+recordTypes:
+  membership:
+    membership:
+      key: organization
+      principal: principal
+      active: active
+```
+
+`key` names the stored reference. `principal` names a stored plaintext string or text field.
+`active` names a stored Boolean field. Add an entry to `rowBoundaries` on each grant you
+want to restrict. The entry's `field` names the protected Record's reference, and
+`membership` names the Record type with the declaration.
 
 ```yaml
 accessProfiles:
@@ -371,7 +374,9 @@ accessProfiles:
     permissions:
       records:
         - recordType: facility
-          rowBoundaries: unrestricted
+          rowBoundaries:
+            - field: organization
+              membership: membership
           operations:
             - get
             - list
@@ -389,88 +394,121 @@ accessProfiles:
           lookups:
             - selector: label
               valueOrigin: request
-          membershipBoundaries:
-            - field: organization
-              membershipRecordType: membership
-              membershipKeyField: organization
-              principalField: principal
-              activeField: active
 ```
 
 The `label` lookup selector must already be declared on the facility Record type.
-The two organisation fields must be stored references to the same Record type.
-`principalField` must be a stored string or text field and `activeField` a stored Boolean.
-Only active-lifecycle membership rows with `active: true` and an exact match to the profile's verified principal grant access.
-A missing membership, null value, inactive membership, or other principal does not.
-Configure a stable identity claim from a trusted issuer, and do not accept caller-submitted principal values as authority.
+The maintained synthetic organisation membership fixture in the repository contains the full
+declarations and separate grants for the `member` and `steward` profiles.
+To create a membership Record or set its `active` field to `false`, use a profile with a
+write grant on the membership Record type for the requested operation and fields. The
+fixture's `steward` profile grants both operations. Use the fixture from the
+version you are running to check the complete project with `bregctl check`.
 
-Every listed membership boundary and ordinary `rowBoundaries` predicate must hold.
-Declare `rowBoundaries` explicitly even when membership is the only row restriction; `rowBoundaries: unrestricted` adds no direct claim predicate and leaves the membership checks in force.
-Up to eight membership boundaries are supported.
-The declared fields are authorisation inputs, not an additional readable-field grant.
-The root profile must satisfy the membership Record type's mandatory scopes and purposes.
-The current boundary does not carry additional direct row requirements from that source, so the compiler rejects a membership Record type with mandatory `rowBoundaries`.
+If you have an older project with `membershipBoundaries`, move the source field names into
+the Record type's `membership` declaration and replace the old entries with `field` and
+`membership` entries in `rowBoundaries`. Claim predicates can share the same list.
+Every entry must hold. You can declare up to eight distinct membership entries per grant,
+including entries expanded from a row boundary set.
 
-The organisation membership access example project in the repository (at your release tag) holds the complete authored model, including separate steward grants and an index on principal, organisation, and active status.
-Run `bregctl check` against that directory to compile it.
-The same boundary compiles for facility and document registries without new server code.
+An active-lifecycle membership Record must match the key and the verified principal exactly,
+with `active: true`. A missing match or a null key grants no access. Set `principalClaim` to
+a stable identity claim from a trusted issuer. If the profile requires neither scopes nor
+requester clients, it must use `sub` for membership. A profile that admits tokens without
+scopes cannot write to a Record type that declares membership. An open profile's write target
+needs a membership boundary or a claim boundary on its `principalClaim`.
 
-{/* Evidence: crates/registry-breg/src/contract.rs MembershipBoundarySource;
-    crates/registry-breg/src/membership.rs breg.access.membership-limit, breg.access.membership-key-type,
-    breg.access.membership-principal-type, breg.access.membership-active-type,
-    breg.access.membership-source-row-requirement;
-    crates/registry-breg/tests/membership_access.rs membership_boundaries_compile_for_distinct_registry_models;
+The grant's profile must satisfy the membership Record type's mandatory scopes and purposes.
+Membership inputs remain private unless a separate field grant exposes them.
+The compiler refuses membership entries in mandatory access requirements and refuses a
+membership source with mandatory row predicates, membership boundaries, or incoming
+relationship read paths.
+
+{/* Evidence: crates/registry-breg/src/contract.rs, MembershipDeclarationSource, MembershipRowBoundarySource;
+    crates/registry-breg/src/membership.rs, validate_declaration, validate_entries, validate_write_admission, source_predicate;
+    crates/registry-breg/tests/membership_authoring.rs, claim_and_membership_entries_share_one_row_boundaries_list,
+    membership_entries_are_limited_and_unique_after_set_expansion, open_profiles_with_membership_must_use_sub,
+    a_scopeless_profile_with_requester_clients_cannot_write_membership_records,
+    a_membership_entry_in_access_requirements_is_refused;
+    crates/registry-breg/tests/membership_access.rs, membership_boundaries_is_refused_with_its_replacement_named;
     products/breg/fixtures/organization-membership-access/registry.yaml. */}
 
-Membership boundaries apply to reads only: get, lookup, list, count, snapshot, and revisions.
-A record grant with a membership boundary cannot also grant writes.
-Action and Proposal grants do not accept `membershipBoundaries` and do not inherit membership checks from read grants.
-Give record mutations and membership administration to a separate, explicitly authorised steward profile.
-Cursor replay on a read re-evaluates live membership, and a read grant never authorises a mutation or its replay.
-Spatial bbox permissions use a separate authority role and cannot currently be combined with membership boundaries; ordinary reads of facilities remain available under the membership profile.
+You can use membership with these grants:
 
-Membership profiles can protect the root of a relationship read path.
-A related Record type's membership rules cannot silently be bypassed by targeting it through a separate root grant, so the compiler rejects such target permissions.
-Membership sources must remain leaf Record types without their own membership boundaries or incoming relationship read paths, which prevents recursive row-security policies.
+- Record get, lookup, list, count, snapshot, and revisions. Count still requires `allowCount`.
+- Record Create, Patch, Tombstone, and Batch.
+- Immediate Action targets and Proposal Start and lifecycle targets. Put the boundary on
+  the target grant. An ordinary Record read grant supplies no Action or Proposal authority.
 
-{/* Evidence: crates/registry-breg/src/membership.rs breg.access.membership-read-only,
-    breg.access.membership-read-path-target, breg.access.membership-source-recursive,
-    breg.access.membership-spatial-unsupported;
-    crates/registry-breg/tests/membership_access.rs membership_boundaries_refuse_unenforced_authority_paths. */}
+The compiler refuses membership on Import, spatial bounding-box queries, Action grants used
+by hooks, and grants used by timers. Use separately authorised grants for those paths.
+A membership boundary can protect the root of a relationship read. The compiler refuses a
+relationship read path through or to a Record type with membership-filtered permissions.
+Use a direct read of that Record type.
+
+{/* Evidence: crates/registry-breg/src/membership.rs, validate_target_entries, refuse_membership_write;
+    crates/registry-breg/tests/membership_access.rs, membership_boundaries_refuse_unenforced_authority_paths;
+    crates/registry-breg/tests/membership_authoring.rs, import_grants_refuse_membership_entries,
+    membership_entries_are_incompatible_with_spatial_queries,
+    production_admits_a_membership_bound_immediate_action_target,
+    production_admits_membership_on_proposal_start_and_lifecycle_targets,
+    a_hook_cannot_use_an_action_grant_with_membership, a_timer_cannot_use_an_action_grant_with_membership. */}
 
 ### Revocation and history
 
-Authorisation queries read current membership Records in PostgreSQL.
-A new request issued after a membership deactivation commits is denied or returns an empty authorised collection, including counts, lookups, and cursor continuations.
-An already running read can finish from the statement snapshot that preceded revocation.
-There is no token membership cache, external authorisation service, or registry-wide authorisation lock.
+Authorisation checks use current membership Records in PostgreSQL. After a deactivation commits,
+a new request loses access through that membership, including when it continues a list cursor.
+An already running read can finish from its earlier statement snapshot.
 
-Snapshots and revisions compare the retained Record's organisation with current memberships.
-The historical membership state cannot restore access, and deactivation removes access to those historical Records as well.
-Moving a facility to another organisation does not by itself remove access to its older revisions from members of the previous organisation.
-This preserves the ordinary historical row-boundary contract, and current-owner-only history is a different policy that this feature does not imply.
-Erased history remains unavailable.
+Snapshots and revisions compare the retained Record's key with current memberships.
+Erased history remains unavailable. If the caller loses access to a Proposal, the history response
+can still return the Record revision while concealing its Proposal link.
 
-{/* Evidence: crates/registry-breg/tests/postgres_membership_access.rs
-    real_postgres_membership_reads_recheck_live_membership_and_hide_processing_inputs. */}
-{/* TODO[evidence]: the claim that moving a facility keeps older-revision access for previous members is not asserted by a test I could name. */}
+A Proposal's target membership also applies when filtering its list, disclosing review context
+and saved documents, and admitting answers, commands, and attachments. Review context checks
+current Record authority and membership for each frozen subject.
+
+{/* Evidence: crates/registry-breg/tests/postgres_membership_access.rs,
+    real_postgres_membership_reads_recheck_live_membership_and_hide_processing_inputs;
+    crates/registry-breg/tests/postgres_proposal.rs, proposal_list_correlates_membership_filtered_page_with_its_journal;
+    crates/registry-breg/tests/postgres_proposal_security.rs,
+    review_context_checks_each_frozen_membership_and_saved_document,
+    submitted_create_membership_controls_attachments_answers_and_commands,
+    record_history_rechecks_proposal_membership_without_hiding_the_revision. */}
 
 ### How PostgreSQL enforces it
 
-PostgreSQL enforces the predicate through generated `SECURITY INVOKER` functions and forced row-level security.
-Each generated PL/pgSQL function saves the prior authorisation context, enables only its matching membership probe, and restores the context before returning.
-Its exception block rolls back the local context on errors.
-It does not grant direct membership endpoints or derived views access to private membership Records.
-The logical source views keep `security_invoker`, so the caller's row-level security policies decide every read through them; they are not barrier views.
-No additional database role or RLS bypass is required.
-PostgreSQL 17 remains the minimum for this surface, and other enabled features can require a newer supported version.
+PostgreSQL enforces the read predicate through generated `SECURITY INVOKER` functions and
+forced row-level security. Each function temporarily enables only the matching membership probe
+and restores the prior authorisation context. The check grants no direct access to membership
+Records or their private fields. Source views use `security_invoker`. BReg generates a partial
+index on key and principal for active membership rows. PostgreSQL 17 remains the minimum
+for this surface.
 
-Use `bregctl explain access` to inspect the expanded membership boundary alongside its scopes, purposes, and ordinary row boundaries.
-Compiler diagnostics identify the unsupported field or grant and describe the supported alternative.
+For membership-bounded Record writes, immediate Actions, and caller Apply, BReg takes shared
+locks on the matching membership rows and checks the required keys in the write transaction.
+When a write moves a Record between keys, the caller needs membership for both the stored and
+proposed keys. If deactivation wins the lock first, the write can lose admission. If the write
+locks the membership first, deactivation waits. A lock timeout returns `503 service.unavailable`.
+Membership refusal uses the same concealment or generic precondition response as the equivalent
+claim boundary. System Apply uses the pinned system grant for the frozen submission and has
+no caller membership to lock.
 
-{/* Evidence: crates/registry-breg/src/membership.rs;
-    crates/registry-breg/tests/postgres_membership_access.rs
-    real_postgres_membership_reads_recheck_live_membership_and_hide_processing_inputs. */}
+Use `bregctl explain access` to inspect the expanded predicate. Its output retains the
+`membershipBoundaries` property and can show an empty claim-boundary array for a
+membership-only grant.
+
+{/* Evidence: crates/registry-breg/src/generated_ddl.rs, security_invoker;
+    crates/registry-breg/src/membership.rs, source_guard, source_predicate, index_statement;
+    crates/registry-breg/src/mutation/membership.rs, verify_locked, authorize_proposed;
+    crates/registry-breg/src/postgres/proposal_context.rs, locks_membership, SystemApplyAuthority;
+    crates/registry-breg/tests/support/membership_write_journeys.rs,
+    record_write_first_makes_the_removal_wait, record_removal_first_refuses_the_write,
+    a_lock_wait_past_lock_timeout_answers_service_unavailable,
+    membership_refusals_match_the_claim_boundary_answer_at_each_step,
+    proposal_membership_refusals_match_the_claim_boundary_answer,
+    proposal_apply_refuses_a_key_move_when_only_the_old_key_is_admitted,
+    automatic_worker_keeps_system_authority_and_human_apply_has_a_source_lock;
+    products/breg/contracts/explain/AccessExplanation.schema.json, membershipBoundaries. */}
 
 ## Require the subject's consent
 

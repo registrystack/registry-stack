@@ -1374,3 +1374,40 @@ fn registered_ctl_report_example_matches_current_actions_report() {
         "{path:?} differs from current report bytes"
     );
 }
+
+#[test]
+fn access_contract_requires_membership_to_report_an_empty_claim_list() {
+    let fixture = fixture_path("products/breg/fixtures/organization-membership-access");
+    let explanation = explain("access", &fixture);
+    let schema = load_schema("AccessExplanation");
+    let path = "/recordTypes/0/profiles/0";
+    let profile = explanation.pointer(path).unwrap();
+    assert_eq!(profile["rowBoundaries"], json!([]));
+    assert!(!profile["membershipBoundaries"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(schema.is_valid(&explanation));
+
+    let mut no_membership = explanation.clone();
+    no_membership
+        .pointer_mut(path)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("membershipBoundaries");
+    assert!(!schema.is_valid(&no_membership));
+
+    let mut empty_membership = explanation.clone();
+    empty_membership.pointer_mut(path).unwrap()["membershipBoundaries"] = json!([]);
+    assert!(!schema.is_valid(&empty_membership));
+
+    let mut physical = explanation.clone();
+    physical.pointer_mut(path).unwrap()["membershipBoundaries"][0]["membershipTable"] =
+        json!("physical-table");
+    assert!(!schema.is_valid(&physical));
+
+    let mut unrestricted = explanation;
+    unrestricted.pointer_mut(path).unwrap()["rowBoundaries"] = json!("unrestricted");
+    assert!(!schema.is_valid(&unrestricted));
+}

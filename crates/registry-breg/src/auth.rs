@@ -381,6 +381,7 @@ pub(crate) fn compiled_profile_facts(
                     .row_boundaries
                     .iter()
                     .any(|boundary| claim_is_principal(&boundary.claim, principal))
+                    || !target.membership_boundaries.is_empty()
             });
             entry.has_subject_row_rule |= subject_row;
             entry.reads_principal |= subject_row;
@@ -399,6 +400,7 @@ pub(crate) fn compiled_profile_facts(
                             .row_boundaries
                             .iter()
                             .any(|boundary| claim_is_principal(&boundary.claim, principal))
+                            || !target.membership_boundaries.is_empty()
                     });
                 entry.has_subject_row_rule |= subject_row;
                 entry.reads_principal |= subject_row;

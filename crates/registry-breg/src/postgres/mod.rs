@@ -56,9 +56,10 @@ pub use config::{
     TlsPolicy,
 };
 pub(crate) use context::{
-    begin_action_transaction, begin_timer_action_transaction, snapshot_matches_boundaries,
-    ActionClaimContext, ImmediateActionLinkBinding, ImmediateActionLinkContext,
-    ImmediateActionTargetBinding, ImmediateActionTargetContext,
+    begin_action_transaction, begin_action_transaction_for_write,
+    begin_record_transaction_for_write, begin_timer_action_transaction,
+    snapshot_matches_boundaries, ActionClaimContext, ImmediateActionLinkBinding,
+    ImmediateActionLinkContext, ImmediateActionTargetBinding, ImmediateActionTargetContext,
 };
 pub(crate) use context::{
     begin_proposal_transaction, ProposalAuthority, ProposalAuthorityOperation, ProposalTargetPhase,
@@ -69,7 +70,8 @@ pub use context::{
 };
 pub(crate) use context::{
     begin_registry_read_transaction_with_reason, begin_registry_transaction,
-    begin_registry_transaction_with_reason, RegistryLockFailure, RegistryTransactionError,
+    begin_registry_transaction_with_reason, set_transaction_statement_budget,
+    verify_registry_transaction_identity, RegistryLockFailure, RegistryTransactionError,
 };
 pub(crate) use context::{install_spatial_bbox_context, validate_field_value, SpatialBboxContext};
 pub use failure::PostgresFailure;
@@ -102,7 +104,7 @@ pub(crate) use migration_ledger::{
     MigrationLedgerEntry, MigrationLedgerStep, MigrationLedgerStepKind,
 };
 pub use migration_ledger::{ActivationPlanKind, RoleMode};
-pub(crate) use mutation::api_boundary;
+pub(crate) use mutation::{api_boundary, ActionTargetMembershipObservation};
 pub use mutation::{
     IngestionChunkSubmitInput, IngestionRunCreateInput, IngestionRunListQuery,
     IngestionServiceError, PostgresRecordMutationService,

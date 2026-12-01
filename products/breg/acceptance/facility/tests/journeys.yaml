@@ -9,8 +9,8 @@ journeys:
         accessProfile: facility-operator
         claims:
           principal: synthetic-facility-operator
+          scopes: [registry:facility:operate]
           purpose: facility-registry
-          scopes: []
           directClaims:
             administrative_boundaries: [north-district]
         request:
@@ -33,8 +33,8 @@ journeys:
         accessProfile: facility-operator
         claims:
           principal: synthetic-facility-operator
+          scopes: [registry:facility:operate]
           purpose: facility-registry
-          scopes: []
           directClaims:
             administrative_boundaries: [north-district]
         request:
@@ -52,8 +52,8 @@ journeys:
         accessProfile: facility-operator
         claims:
           principal: synthetic-facility-operator
+          scopes: [registry:facility:operate]
           purpose: facility-registry
-          scopes: []
           directClaims:
             administrative_boundaries: [north-district]
         request:
@@ -77,8 +77,8 @@ journeys:
         accessProfile: facility-operator
         claims:
           principal: synthetic-facility-operator
+          scopes: [registry:facility:operate]
           purpose: facility-registry
-          scopes: []
           directClaims:
             administrative_boundaries: [north-district]
         request:
@@ -93,8 +93,8 @@ journeys:
         accessProfile: facility-operator
         claims:
           principal: synthetic-facility-operator
+          scopes: [registry:facility:operate]
           purpose: facility-registry
-          scopes: []
           directClaims:
             administrative_boundaries: [south-district]
         request:
@@ -110,8 +110,8 @@ journeys:
         accessProfile: facility-operator
         claims:
           principal: synthetic-facility-operator
+          scopes: [registry:facility:operate]
           purpose: facility-registry
-          scopes: []
           directClaims:
             administrative_boundaries: [north-district]
         request:

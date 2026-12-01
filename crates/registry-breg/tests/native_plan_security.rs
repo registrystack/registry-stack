@@ -19,7 +19,7 @@ fn source() -> Value {
                 {"id":"unbound","type":"string","maximumLength":64,"classification":"restricted"}],
             "plan":{"type":"function","function":"calculate","inputs":["label"],
                 "writes":[{"id":"item","target":{"recordType":"item"},"operation":"create","fields":["label"]}]}}},
-        "accessProfiles":{"registrar": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+        "accessProfiles":{"registrar": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "permissions":{"actions":[{"action":"register-item","operations":["invoke"],"targets":[{"recordType":"item","rowBoundaries":"unrestricted"}],"results":["item"]}]}}}})
 }
 fn compile(script: &str) -> Result<registry_breg::CompiledRegistry, registry_breg::CompileFailure> {
