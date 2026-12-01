@@ -146,8 +146,8 @@ pub struct FileSecretProviderConfig {
     /// `compose-native` also accepts a root-owned regular file with one hard
     /// link and mode exactly 0444, the shape of a Docker Compose secret mount.
     /// Every user in the container can read such a file. Startup and `check`
-    /// report this explicit production setting. Absent, the stricter rule
-    /// above applies.
+    /// report this explicit production setting. Without it, only the file
+    /// shapes `root` describes are accepted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(with = "Stated<SecretMountPolicy>"))]
     mount_policy: Option<Stated<SecretMountPolicy>>,
