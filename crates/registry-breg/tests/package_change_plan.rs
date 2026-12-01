@@ -98,6 +98,81 @@ fn geojson_binding_changes_are_classified_as_disclosure_even_for_get_only_profil
 
 #[cfg(feature = "tooling")]
 #[test]
+fn stored_field_ceiling_widens_compiled_access_on_successor_field_changes() {
+    use registry_breg::tooling::{
+        classify_registry_diff, AccessChangeDirection, DiffClassification,
+    };
+
+    let source = json!({
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
+        "kind":"BRegProject",
+        "project":{"id":"ceiling-change", "version":"1", "defaultLanguage":"en",
+            "canonicalBaseIri":"https://ceiling.example.test"},
+        "datasets":{"records":{}},
+        "recordTypes":{"record":{
+            "primaryDataset":"records","route":"records",
+            "mutationMode":"mutable","classification":"internal",
+            "fields":[{"id":"label","type":"string","maximumLength":64,"classification":"internal"}]
+        }},
+        "accessProfiles":{"reader":{
+            "principalClaim":"sub","requiredScopes":["records:read"],
+            "permissions":{"records":[{
+                "recordType":"record","operations":["get"],"rowBoundaries":"unrestricted",
+                "readableFields":{"upToClassification":"internal"}
+            }]}
+        }}
+    });
+    let compile = |value: &serde_json::Value| {
+        let project = parse_project_json(&serde_json::to_vec(value).unwrap()).unwrap();
+        compile_project(&project, &[], CompileProfile::Authoring).unwrap()
+    };
+    let mut restricted = source.clone();
+    restricted["recordTypes"]["record"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"id":"note","type":"string","maximumLength":64,"classification":"restricted"}),
+        );
+    let mut included = restricted.clone();
+    included["recordTypes"]["record"]["fields"][1]["classification"] = json!("internal");
+    let candidate = compile(&included);
+    for predecessor in [source, restricted] {
+        assert_eq!(predecessor["accessProfiles"], included["accessProfiles"]);
+        let previous = compile(&predecessor);
+        assert!(!previous.entities()["record"].access_profiles["reader"]
+            .readable_fields
+            .contains("note"));
+        assert!(candidate.entities()["record"].access_profiles["reader"]
+            .readable_fields
+            .contains("note"));
+        let diff = classify_registry_diff(&previous, &candidate, PRIOR_REVISION);
+        let change = diff
+            .changes
+            .iter()
+            .find(|change| change.change.code == CompiledRegistryChangeCode::AccessProfileChanged)
+            .expect("the unchanged authored ceiling widens the compiled grant");
+        assert_eq!(
+            change.classification,
+            DiffClassification::DisclosureWidening
+        );
+        assert_eq!(
+            change.change.target.record_type_id.as_deref(),
+            Some("record")
+        );
+        assert_eq!(change.change.target.member_id.as_deref(), Some("reader"));
+        let detail = change
+            .access_details
+            .iter()
+            .find(|detail| detail.field == "readableFields")
+            .expect("the report identifies the field grant that widens");
+        assert_eq!(detail.direction, AccessChangeDirection::Widening);
+        assert_eq!(detail.before, json!(["label"]));
+        assert_eq!(detail.after, json!(["label", "note"]));
+    }
+}
+
+#[cfg(feature = "tooling")]
+#[test]
 fn geojson_only_successor_uses_existing_metadata_review_without_dummy_sql() {
     let previous = compile_source(&geojson_source(None));
     let source = geojson_source(Some("location"));

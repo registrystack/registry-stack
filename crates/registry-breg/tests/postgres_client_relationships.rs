@@ -168,6 +168,16 @@ async fn sdk_relationship_continuation_keeps_source_path_authority_and_target_pr
     }
     assert_eq!(seen, linked_ids);
     assert!(!seen.contains(&unlinked.value.data.record_id));
+    let refused = client
+        .list_relationship_records(
+            "households",
+            &household.value.data.record_id,
+            "people",
+            &relationship_request("operator", "sensitiveNote"),
+        )
+        .await
+        .expect_err("an explicit select cannot exceed the path's classification ceiling");
+    assert_eq!(refused.status(), Some(400));
     fixture.finish().await;
 }
 
@@ -399,7 +409,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
             },
             "person": {"primaryDataset":"test-dataset","route":"people","mutationMode":"mutable","classification":"restricted",
               "fields":[
-                {"id":"person-code","type":"string","required":true,"maximumLength":64,"classification":"restricted"},
+                {"id":"person-code","type":"string","required":true,"maximumLength":64,"classification":"internal"},
                 {"id":"sensitive-note","type":"string","required":true,"maximumLength":64,"classification":"restricted"}
               ]
             }
@@ -411,7 +421,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
                 {
                   "recordType":"household","rowBoundaries":"unrestricted","operations":["create","get","list"],
                   "readableFields":["household-code"],"writableFields":["household-code"],
-                  "readPaths":[{"path":"people","readableFields":["person-code"],"sortableFields":["person-code"],"allowCount":true}]
+                  "readPaths":[{"path":"people","readableFields":{"upToClassification":"internal"},"sortableFields":["person-code"],"allowCount":true}]
                 },
                 {"recordType":"membership","rowBoundaries":"unrestricted","operations":["create"],"readableFields":["household","person"],"writableFields":["household","person"]},
                 {

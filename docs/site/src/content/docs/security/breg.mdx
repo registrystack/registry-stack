@@ -270,6 +270,16 @@ Review the public Source, the Evidence derivation and the target activation toge
 
 ### Disclosure conditions
 
+BReg resolves a stored-field classification ceiling to field IDs at package compilation.
+The ceiling applies to owned Record fields on a direct grant or at the target of a read path.
+Existing row and field disclosure checks still apply to the resolved grant.
+Field additions and reclassification can widen the next compiled grant.
+Review that change before activation. [Compare the candidate with the active package](../../operate/breg-changes/#compare-the-candidate-with-the-active-package).
+
+{/* Evidence: crates/registry-breg/src/compiler.rs, resolve_readable_fields();
+    crates/registry-breg/tests/disclosure/fields.rs, stored_field_classification_ceiling_limits_the_served_profile;
+    crates/registry-breg/tests/package_change_plan.rs, stored_field_ceiling_widens_compiled_access_on_successor_field_changes. */}
+
 A disclosure condition withholds a Record, its history, or named fields from every access profile it
 does not exempt, while the Record's current values match the condition.
 A `record` condition is a restrictive row-level security policy on the Record table.

@@ -22,7 +22,7 @@ pub use crate::unique_set::UniqueSet;
 pub(crate) mod readable_fields;
 mod sentinel;
 
-pub use readable_fields::{ExternalReadableFields, ReadableFields, ReadableFieldsCeiling};
+pub use readable_fields::{ReadableFields, ReadableFieldsCeiling};
 
 /// Serialize a union read by `tagged_union!` in its authored form: one
 /// mapping whose `tag` member names the variant. `external` is the variant as
@@ -5926,8 +5926,7 @@ pub struct PermissionsSource {
     #[serde(default)]
     pub datasets: Vec<DatasetPermissionSource>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub external_views:
-        Vec<crate::external_views::ExternalViewPermissionSource<ExternalReadableFields>>,
+    pub external_views: Vec<crate::external_views::ExternalViewPermissionSource>,
     #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
     pub refresh_external_projections: UniqueSet<LocalId>,
 }

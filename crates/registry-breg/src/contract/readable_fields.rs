@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use registry_platform_yaml::{shape_union, LocalId};
+use registry_platform_yaml::shape_union;
 use serde::{Deserialize, Serialize};
 
 use super::{Classification, ReadPathPermissionSource, UniqueSet};
@@ -14,10 +14,10 @@ pub struct ReadableFieldsCeiling {
 }
 
 impl ReadableFieldsCeiling {
-    pub(crate) fn select<'a, T: Clone + Ord + 'a>(
+    pub(crate) fn select<'a>(
         self,
-        fields: impl Iterator<Item = (&'a T, Classification)>,
-    ) -> UniqueSet<T> {
+        fields: impl Iterator<Item = (&'a String, Classification)>,
+    ) -> UniqueSet<String> {
         fields
             .filter(|(_, classification)| *classification <= self.up_to_classification)
             .map(|(id, _)| id.clone())
@@ -25,23 +25,16 @@ impl ReadableFieldsCeiling {
     }
 }
 
-macro_rules! readable_fields {
-    ($name:ident, $id:ty) => {
-        /// An explicit field list or an inclusive ceiling on stored field classification.
-        #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-        #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-        #[serde(untagged)]
-        pub enum $name {
-            Explicit(UniqueSet<$id>),
-            Ceiling(ReadableFieldsCeiling),
-        }
-
-        shape_union!($name { list => Explicit, mapping => Ceiling });
-    };
+/// An explicit field list or an inclusive ceiling on stored field classification.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ReadableFields {
+    Explicit(UniqueSet<String>),
+    Ceiling(ReadableFieldsCeiling),
 }
 
-readable_fields!(ReadableFields, String);
-readable_fields!(ExternalReadableFields, LocalId);
+shape_union!(ReadableFields { list => Explicit, mapping => Ceiling });
 
 impl Default for ReadableFields {
     fn default() -> Self {

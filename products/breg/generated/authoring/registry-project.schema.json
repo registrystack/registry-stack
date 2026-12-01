@@ -2738,7 +2738,11 @@
           "$ref": "#/$defs/LocalId"
         },
         "readableFields": {
-          "$ref": "#/$defs/ExternalReadableFields"
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
         },
         "sortableFields": {
           "items": {
@@ -2760,21 +2764,6 @@
         "indexed"
       ],
       "type": "string"
-    },
-    "ExternalReadableFields": {
-      "anyOf": [
-        {
-          "items": {
-            "$ref": "#/$defs/LocalId"
-          },
-          "type": "array",
-          "uniqueItems": true
-        },
-        {
-          "$ref": "#/$defs/ReadableFieldsCeiling"
-        }
-      ],
-      "description": "An explicit field list or an inclusive ceiling on stored field classification."
     },
     "ExternalReferenceSource": {
       "additionalProperties": false,

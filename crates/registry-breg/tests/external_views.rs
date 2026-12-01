@@ -103,27 +103,29 @@ fn external_views_are_compiled_separately_from_owned_fields_and_permissions() {
 }
 
 #[test]
-fn classification_ceiling_selects_only_projected_fields_and_preserves_query_refusals() {
-    let source = PROJECT.replace(
-        "      - {id: code, type: integer, classification: restricted}",
-        "      - {id: code, type: integer, classification: restricted}\n      - {id: outside, type: string, classification: public}",
-    );
-    let explicit = compile(&source).expect("the explicit external field list compiles");
-    let ceiling = source.replace(
-        "readableFields: [label]",
-        "readableFields: {upToClassification: internal}",
-    );
-    let compiled = compile(&ceiling).expect("the external ceiling compiles");
-    assert_eq!(explicit.revision(), compiled.revision());
-    assert_eq!(explicit.artifacts(), compiled.artifacts());
-    rejects(
-        &ceiling.replace("filterableFields: [label]", "filterableFields: [code]"),
-        "breg.external-view.processing-wider-than-read",
-    );
-    rejects(
-        &ceiling.replace("upToClassification: internal", "upToClassification: public"),
-        "breg.external-view.invalid-read-grant",
-    );
+fn both_external_projection_modes_require_explicit_readable_fields() {
+    let indexed = PROJECT.to_owned();
+    let live = PROJECT
+        .replace("mode: indexed", "mode: live")
+        .replace("    cacheTtlSeconds: 600\n", "")
+        .replace("              filterableFields: [label]\n", "");
+    for source in [indexed, live] {
+        compile(&source).expect("an explicit external field list compiles");
+        let ceiling = source.replace(
+            "readableFields: [label]",
+            "readableFields: {upToClassification: internal}",
+        );
+        let error =
+            parse_project_yaml(ceiling.as_bytes()).expect_err("external ceiling is refused");
+        assert!(
+            error.diagnostics().iter().any(|diagnostic| {
+                diagnostic.code == "config.invalid-type"
+                    && diagnostic.path
+                        == "project.accessProfiles.reader.permissions.externalViews[0].links[0].readableFields"
+            }),
+            "{error:?}"
+        );
+    }
 }
 
 #[test]

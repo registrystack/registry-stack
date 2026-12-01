@@ -122,6 +122,16 @@ credentials; the report says `integrity-only`. Pass `--runtime-config` instead t
 the package the database has activated. For an access change the diff also marks each detail as
 `widening`, `narrowing`, or `review-required`.
 
+When a permission uses `readableFields.upToClassification`, compare its compiled grant in both packages.
+A new stored field within the ceiling enters the successor grant automatically.
+Lowering a stored field's classification can also bring it into the grant.
+The diff lists a widened direct field grant as `widening` and a changed read path as `review-required`.
+The holder of the migration credential reviews the changed access before applying the successor.
+
+{/* Evidence: crates/registry-breg/src/compiler.rs, resolve_readable_fields();
+    crates/registry-breg/src/tooling.rs, classify_registry_diff();
+    crates/registry-breg/tests/package_change_plan.rs, stored_field_ceiling_widens_compiled_access_on_successor_field_changes. */}
+
 Removing a field or a Record type is not erasure. The successor drops the live column or table, but
 every earlier revision snapshot and every backup still holds the removed values, and the diff warns
 with `diff.history.removed-values-retained`. When the removal is for data minimisation, also
