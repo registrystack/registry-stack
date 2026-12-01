@@ -310,7 +310,7 @@ test('a signed operation omits cookies and keeps a 401 as a signature refusal in
   const { seen, fetch } = recording(() => new Response(null, { status: 401 }))
   const coordinator = make(Coordinator, { baseUrl, fetch })
   const headers = { 'webhook-id': '00000000-0000-4000-8000-000000000001', 'webhook-timestamp': '1', 'webhook-signature': 'v1,x' }
-  await assert.rejects(coordinator.call('admitEvent', { path: { workflow: 'w', trigger: 't' }, headers, body: Uint8Array.of(123, 125) }),
+  await assert.rejects(coordinator.call('admitEvent', { path: { workflowId: 'w', triggerId: 't' }, headers, body: Uint8Array.of(123, 125) }),
     { reason: 'status', status: 401 })
   assert.deepEqual(seen, [{ authorization: null, credentials: 'omit', page: 'page' }])
 })

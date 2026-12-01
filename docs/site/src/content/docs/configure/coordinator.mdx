@@ -484,7 +484,7 @@ A trigger accepts a logical source, an exact event type and data-schema identity
 The event source owns event meaning and disclosure, and product event names and payload meanings stay in the authored project.
 The receiving workflow uses the same finite execution engine and independently authorised downstream connections as an explicit start.
 
-The receiver is `POST /v1/events/{workflow}/{trigger}`.
+The receiver is `POST /v1/events/{workflowId}/{triggerId}`.
 It accepts the shared HookEnvelope signed with Standard Webhooks using the key configured for that workflow and trigger under `eventSources`.
 
 - The authenticated source URI, the event ID, and the trigger bind admission independently of the local source alias, and the canonical event bytes bind exact retries.

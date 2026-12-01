@@ -63,7 +63,7 @@ schema leaves open, and values a Transform computes, are left to scenarios and t
 
 An authorised caller starts a run with `POST /v1/runs`, giving the expected workflow revision, its
 input, and an idempotency key. An authored event trigger can also start one from a signed product
-event at `POST /v1/events/{workflow}/{trigger}`, and an authored calendar trigger starts one on a
+event at `POST /v1/events/{workflowId}/{triggerId}`, and an authored calendar trigger starts one on a
 schedule with no caller. The same key with the same revision and input
 returns the same run, and the
 [API reference](../../reference/apis/registry-coordinator/) states what a conflicting reuse gets.
