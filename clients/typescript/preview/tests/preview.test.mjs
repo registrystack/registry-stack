@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { createServer, request } from 'node:http'
 import { test } from 'node:test'
 import { startFunctionHost } from '../host.mjs'
-import { startPreviewGateway } from '../gateway.mjs'
+import { collectStaticFiles, startPreviewGateway } from '../gateway.mjs'
 import { prepareRuntimeConfig } from '../config.mjs'
 import { buildPreview } from '../build.mjs'
 import { createHash } from 'node:crypto'
@@ -39,6 +39,20 @@ test('prepare binds the run to the declaration, product, audience and loopback a
   }
   await writeFile(deployment, 'changed declaration')
   await assert.rejects(prepareRuntimeConfig({ artifact, deployment, run }), /declaration changed/i)
+})
+
+test('static output preserves its allowlist and aggregate byte limit', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-static-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), 'page')
+  await writeFile(join(root, 'ignored.txt'), 'ignored')
+  await symlink('index.html', join(root, 'linked.html'))
+  assert.deepEqual([...await collectStaticFiles(root)].map(([path]) => path), ['/index.html'])
+
+  const large = Buffer.alloc(17 * 1024 * 1024)
+  await writeFile(join(root, 'a.js'), large)
+  await writeFile(join(root, 'b.js'), large)
+  await assert.rejects(collectStaticFiles(root), /exceeds 32 MiB/u)
 })
 
 test('gateway permits exact paths and forwards only the chosen principal', async (t) => {

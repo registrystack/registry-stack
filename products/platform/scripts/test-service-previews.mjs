@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cp, mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { cp, mkdtemp, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
@@ -52,6 +53,26 @@ function loopback(value) {
   assert.equal(url.username, '')
   assert.equal(url.password, '')
   return url
+}
+
+async function readPrivateOrigin(marker) {
+  const file = await open(marker, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const info = await file.stat()
+    assert.ok(info.isFile(), 'The private function origin marker must be a regular file.')
+    assert.equal(info.mode & 0o077, 0)
+    const buffer = Buffer.alloc(129)
+    let length = 0
+    while (length < buffer.length) {
+      const { bytesRead } = await file.read(buffer, length, buffer.length - length)
+      if (bytesRead === 0) break
+      length += bytesRead
+    }
+    assert.ok(length < buffer.length, 'The private function origin marker exceeds 128 bytes.')
+    return loopback(buffer.toString('utf8', 0, length).trim())
+  } finally {
+    await file.close()
+  }
 }
 
 function registryUrl(origin, id, type, profile, recordId = '') {
@@ -264,8 +285,7 @@ async function main() {
       url = loopback(report.preview ?? report.application)
       assert.equal(loopback(status.preview ?? status.application).href, url.href)
       const marker = join(dirname(report.logs), 'application-preview-function-origin')
-      assert.equal((await stat(marker)).mode & 0o077, 0)
-      privateOrigin = loopback((await readFile(marker, 'utf8')).trim())
+      privateOrigin = await readPrivateOrigin(marker)
       assert.notEqual(privateOrigin.origin, url.origin)
       const anonymous = await fetch(new URL(`/functions/${functionName}`, privateOrigin), {
         method: 'POST',
