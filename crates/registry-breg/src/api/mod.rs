@@ -945,7 +945,7 @@ async fn read_dispatch(
                 &route,
                 &claims,
                 path.get("record_id"),
-                error.record_problem(),
+                error.problem(),
                 &correlation,
             )
             .await;
@@ -1234,7 +1234,7 @@ async fn lookup_dispatch(
                 &route,
                 &claims,
                 None,
-                error.record_problem(),
+                error.problem(),
                 &correlation,
             )
             .await;
@@ -1503,7 +1503,7 @@ async fn revision_dispatch(
                 &route,
                 &claims,
                 path.get("record_id"),
-                error.record_problem(),
+                error.problem(),
                 &correlation,
             )
             .await;
@@ -5274,16 +5274,6 @@ impl QueryParseError {
         match self {
             Self::Invalid => invalid_query(),
             Self::InvalidAt(parameter) => invalid_query_at(parameter),
-        }
-    }
-
-    fn record_problem(self) -> Response {
-        match self {
-            Self::InvalidAt("limit") => invalid_query_at_with_detail(
-                "limit",
-                "A record listing takes `$top` for its page size; `limit` is not accepted.",
-            ),
-            other => other.problem(),
         }
     }
 }
