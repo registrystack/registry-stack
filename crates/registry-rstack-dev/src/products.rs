@@ -120,7 +120,20 @@ pub(super) struct ApplicationLaunch {
     pub(super) workdir: PathBuf,
     pub(super) environment: BTreeMap<String, String>,
     pub(super) reservation: TcpListener,
+    /// The preview's private function host port, held until the host starts.
+    pub(super) function_host: Option<TcpListener>,
     pub(super) health_path: String,
+}
+
+/// The preview's private function host: a loopback port reserved before any
+/// product starts, so Coordinator can name it, and a per-run key that only
+/// the function host accepts. Coordinator presents the key as the bearer of
+/// its service function calls; no product accepts it.
+struct FunctionHost {
+    listener: RefCell<Option<TcpListener>>,
+    port: u16,
+    key_ref: String,
+    key_file: PathBuf,
 }
 
 pub(super) struct PreparedApplication {
@@ -346,6 +359,7 @@ pub(super) struct ProductRunner<'a> {
     /// The loopback key set server Evidence's target names, stopped with the run.
     jwks: Option<evidence::JwksServer>,
     coordinator_issuer: Option<evidence::JwksServer>,
+    function_host: Option<FunctionHost>,
     /// The mock gateway Messaging's `http` providers send to, stopped with the
     /// run.
     gateway: Option<GatewayServer>,
@@ -388,6 +402,7 @@ impl<'a> ProductRunner<'a> {
             issuer_listener: None,
             jwks: None,
             coordinator_issuer: None,
+            function_host: None,
             gateway: None,
             hook_sink: None,
             signed_hook_sinks: BTreeMap::new(),
@@ -557,6 +572,7 @@ impl<'a> ProductRunner<'a> {
                 &issuer.public_jwks(),
             )?);
         }
+        self.reserve_function_host()?;
         // Keep the reservations for later products until each is ready to bind.
         let ports: Vec<_> = self
             .input
@@ -687,6 +703,7 @@ impl<'a> ProductRunner<'a> {
         let log = open_log(self.root, "application-runtime")?;
         command.stdout(log.try_clone()?).stderr(log);
         drop(launch.reservation);
+        drop(launch.function_host);
         let child = command
             .spawn()
             .context("cannot start application")
@@ -792,6 +809,7 @@ impl<'a> ProductRunner<'a> {
                         "profile": build.product.profile,
                         "declarationDigest": build.declaration_digest,
                         "authorizationFile": authorization_file,
+                        "functionHost": self.function_host_input()?,
                     },
                 }),
                 None,
@@ -870,6 +888,11 @@ impl<'a> ProductRunner<'a> {
                 workdir: root.to_owned(),
                 environment,
                 reservation,
+                function_host: preview_artifact.and_then(|_| {
+                    self.function_host
+                        .as_ref()
+                        .and_then(|host| host.listener.borrow_mut().take())
+                }),
                 health_path: plan.health_path.clone(),
             },
             client,
@@ -1628,6 +1651,7 @@ impl<'a> ProductRunner<'a> {
                 authentication["accessProfiles"] = json!(profiles);
                 let key = |file| self.retained_secret(name, file, random_key_bytes()?.as_slice());
                 let mut connections = runtime["connections"].clone();
+                self.bind_service_functions(&mut connections)?;
                 if let Some(connections) = connections.as_object_mut() {
                     for (id, connection) in connections {
                         registry_platform_yaml::LocalId::new(id.as_str())
@@ -1901,6 +1925,86 @@ impl<'a> ProductRunner<'a> {
         Ok(path)
     }
 
+    /// Reserve the preview function host before products start. The port is
+    /// kept with the Coordinator state, like its issuer, because a live
+    /// workflow binds the function host address.
+    fn reserve_function_host(&mut self) -> Result<()> {
+        if self.input.plan.preview.is_none() || self.function_host.is_some() {
+            return Ok(());
+        }
+        let state = self
+            .input
+            .plan
+            .products
+            .iter()
+            .any(|entry| entry.product == Product::Coordinator)
+            .then(|| self.product_state("coordinator"))
+            .flatten();
+        let listener = retained_loopback_listener(
+            state.as_deref(),
+            "preview-function-host-port",
+            "the preview function host",
+        )?;
+        let port = listener.local_addr()?.port();
+        let key_ref = self.secret(FUNCTION_HOST_KEY, random_secret()?.as_bytes())?;
+        self.function_host = Some(FunctionHost {
+            listener: RefCell::new(Some(listener)),
+            port,
+            key_ref,
+            key_file: self.root.join(FUNCTION_HOST_KEY),
+        });
+        Ok(())
+    }
+
+    /// Bind each `service-function` connection to the preview function host
+    /// and its per-run key. The function must be one the preview serves,
+    /// which `service.yaml` declares.
+    fn bind_service_functions(&self, connections: &mut Value) -> Result<()> {
+        let Some(connections) = connections.as_object_mut() else {
+            return Ok(());
+        };
+        for (id, connection) in connections {
+            if connection["type"] != "service-function" {
+                continue;
+            }
+            let host = self.function_host.as_ref().with_context(|| {
+                format!("Coordinator connection {id} calls a service function, which needs the preview function host. Declare preview.functions in dev.yaml.")
+            })?;
+            let function = connection["function"]
+                .as_str()
+                .with_context(|| format!("Coordinator connection {id} names no function"))?;
+            let served = self.input.plan.preview.as_ref().is_some_and(|preview| {
+                preview
+                    .functions
+                    .iter()
+                    .any(|name| name.as_str() == function)
+            });
+            ensure!(
+                served,
+                "Coordinator connection {id} binds function {function}, which the preview does not serve. Declare it in service.yaml functions and dev.yaml preview.functions."
+            );
+            let object = connection
+                .as_object_mut()
+                .context("a Coordinator connection must be a mapping")?;
+            object.remove("authorization");
+            object.insert(
+                "baseUrl".into(),
+                json!(format!("http://127.0.0.1:{}/", host.port)),
+            );
+            object.insert("hostKeyRef".into(), json!(host.key_ref));
+        }
+        Ok(())
+    }
+
+    /// The preview run input's function host member.
+    fn function_host_input(&self) -> Result<Value> {
+        let host = self
+            .function_host
+            .as_ref()
+            .context("missing preview function host reservation")?;
+        Ok(json!({"port": host.port, "keyFile": host.key_file}))
+    }
+
     fn product_state(&self, name: &str) -> Option<PathBuf> {
         self.input
             .project_state(self.root)
@@ -2094,19 +2198,31 @@ fn needs_stable_issuer(runtime: &Value, external_jwks: Option<&str>) -> bool {
 }
 
 fn coordinator_issuer_listener(state: Option<&Path>) -> Result<TcpListener> {
+    retained_loopback_listener(
+        state,
+        "coordinator-issuer-port",
+        "the Coordinator development issuer",
+    )
+}
+
+const FUNCTION_HOST_KEY: &str = "preview-function-host-key";
+
+/// A loopback listener whose port is kept in the project state, so a resumed
+/// run binds the same address its live workflows name.
+fn retained_loopback_listener(state: Option<&Path>, name: &str, what: &str) -> Result<TcpListener> {
     let Some(state) = state else {
         return Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?);
     };
-    let file = state.join("coordinator-issuer-port");
+    let file = state.join(name);
     let port = match super::read_private(&file)? {
         Some(saved) => std::str::from_utf8(&saved)?
             .parse::<std::num::NonZeroU16>()
-            .context("the retained Coordinator issuer port is invalid")?
+            .with_context(|| format!("the retained port of {what} is invalid"))?
             .get(),
         None => 0,
     };
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).with_context(|| {
-        format!("cannot bind the Coordinator development issuer on loopback port {port}, which is kept for resumable workflow connections. Start with --clean")
+        format!("cannot bind {what} on loopback port {port}, which is kept for resumable workflow connections. Start with --clean")
     })?;
     if port == 0 {
         write_private(&file, listener.local_addr()?.port().to_string().as_bytes())?;
@@ -5326,6 +5442,7 @@ mod tests {
                 workdir: root.to_path_buf(),
                 environment,
                 reservation,
+                function_host: None,
                 health_path: "/health".to_owned(),
             },
             port,
@@ -5476,6 +5593,143 @@ mod tests {
         drop(listener);
         let restarted = coordinator_issuer_listener(Some(state.path())).unwrap();
         assert_eq!(restarted.local_addr().unwrap(), address);
+    }
+
+    /// A Coordinator project whose runtime declares one service function
+    /// connection, run with a preview serving `served`.
+    fn function_runner_input(served: Option<&[&str]>) -> RunInput {
+        let mut input = breg_input(false);
+        input.plan.products = serde_json::from_value(json!([
+            {"product": "breg", "project": ".", "audience": "registry"},
+            {"product": "coordinator", "project": ".", "audience": "urn:example:local"}
+        ]))
+        .unwrap();
+        input.plan.people.clear();
+        input.plan.people.insert(
+            "tester".to_owned(),
+            serde_json::from_value(json!({
+                "subject": "tester", "client": "console",
+                "grants": {"coordinator": {"profile": "local-console", "scopes": ["read"]}}
+            }))
+            .unwrap(),
+        );
+        input.plan.preview = served.map(|functions| {
+            serde_json::from_value(json!({
+                "actor": "tester", "page": "/", "breg": {}, "functions": functions
+            }))
+            .unwrap()
+        });
+        input
+    }
+
+    fn function_project(root: &Path) -> PathBuf {
+        let package = root.join("package");
+        fs::create_dir(&package).unwrap();
+        fs::write(package.join("SHA256SUMS"), b"test checksum file").unwrap();
+        fs::write(root.join("workflow.yaml"), "project: {id: notices}").unwrap();
+        fs::write(
+            root.join("runtime.yaml"),
+            "connections:\n  drafts:\n    type: service-function\n    baseUrl: http://127.0.0.1:1/\n    function: draft-notice\n    authorization: {tokenEndpoint: 'http://127.0.0.1:1/token', clientAssertionAudience: 'http://127.0.0.1:1', clientId: authored, signingKeyRef: 'secret:file/authored-key', resource: 'urn:example:authored', scopes: [x]}\n    responseSchema: {type: object}\n",
+        )
+        .unwrap();
+        package
+    }
+
+    fn coordinator_config(runner: &ProductRunner, root: &Path, package: &Path) -> Result<Value> {
+        let database = DatabaseUrls {
+            runtime: "postgresql://runtime@localhost/database".to_owned(),
+            migration: "postgresql://migration@localhost/database".to_owned(),
+            transport: DatabaseTransport::VerifiedTls,
+        };
+        runner.additional_config(
+            Product::Coordinator,
+            root,
+            "127.0.0.1:34567",
+            package,
+            Some(&database),
+        )
+    }
+
+    #[test]
+    fn a_service_function_connection_names_the_preview_host_and_its_run_key() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let package = function_project(root.path());
+        let terminate = AtomicBool::new(false);
+        let mut runner = ProductRunner::new(
+            Arc::new(function_runner_input(Some(&[
+                "draft-notice",
+                "publish-notice",
+            ]))),
+            root.path(),
+            &terminate,
+        )
+        .unwrap();
+        runner.reserve_function_host().unwrap();
+        let host = runner.function_host.as_ref().unwrap();
+        let port = host.port;
+        let config = coordinator_config(&runner, root.path(), &package).unwrap();
+        let drafts = &config["connections"]["drafts"];
+        assert_eq!(drafts["baseUrl"], format!("http://127.0.0.1:{port}/"));
+        assert_eq!(drafts["hostKeyRef"], secret_ref(FUNCTION_HOST_KEY));
+        assert!(drafts.get("authorization").is_none(), "{drafts}");
+
+        // The key is an owner-only bearer-safe secret in the run directory,
+        // the same file the preview host reads.
+        let key_file = root.path().join(FUNCTION_HOST_KEY);
+        let key = fs::read_to_string(&key_file).unwrap();
+        assert!(
+            key.len() >= 32
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        );
+        assert_eq!(
+            fs::metadata(&key_file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            runner.function_host_input().unwrap(),
+            json!({"port": port, "keyFile": key_file})
+        );
+        // The port stays reserved until the preview host starts.
+        assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err());
+    }
+
+    #[test]
+    fn a_service_function_the_preview_does_not_serve_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let package = function_project(root.path());
+        let terminate = AtomicBool::new(false);
+        let mut runner = ProductRunner::new(
+            Arc::new(function_runner_input(Some(&["publish-notice"]))),
+            root.path(),
+            &terminate,
+        )
+        .unwrap();
+        runner.reserve_function_host().unwrap();
+        let error = coordinator_config(&runner, root.path(), &package)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("draft-notice") && error.contains("service.yaml"),
+            "{error}"
+        );
+
+        let root = tempfile::tempdir().unwrap();
+        let package = function_project(root.path());
+        let mut runner = ProductRunner::new(
+            Arc::new(function_runner_input(None)),
+            root.path(),
+            &terminate,
+        )
+        .unwrap();
+        runner.reserve_function_host().unwrap();
+        assert!(runner.function_host.is_none());
+        let error = coordinator_config(&runner, root.path(), &package)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("preview.functions"), "{error}");
     }
 
     #[test]

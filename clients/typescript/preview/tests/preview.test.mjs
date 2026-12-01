@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer, request } from 'node:http'
 import { test } from 'node:test'
-import { startFunctionHost } from '../host.mjs'
+import { functionHostAuthorizer, startFunctionHost } from '../host.mjs'
 import { collectStaticFiles, previewPolicy, startPreviewGateway } from '../gateway.mjs'
 import { prepareRuntimeConfig } from '../config.mjs'
 import { buildPreview } from '../build.mjs'
@@ -63,16 +63,21 @@ test('prepare binds the run to the declaration, product, audience and loopback a
   const authorizationFile = join(root, 'authorization')
   await writeFile(deployment, 'service declaration')
   await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
+  const keyFile = join(root, 'function-host-key')
   const declarationDigest = createHash('sha256').update('service declaration').digest('hex')
   const artifact = { declarationDigest, product: { id: 'licenses', member: 'licenses', audience: 'urn:preview', profile: 'holder' } }
   const run = {
     schema: 'registry-stack.local-service-preview/v1',
     runId: 'fixture-run', origin: 'http://127.0.0.1:23456', port: 23456, insecureLocal: true,
     breg: { baseUrl: 'http://127.0.0.1:34567', audience: 'urn:preview' },
-    preview: { productId: 'licenses', profile: 'holder', authorizationFile, declarationDigest },
+    preview: {
+      productId: 'licenses', profile: 'holder', authorizationFile, declarationDigest,
+      functionHost: { port: 45678, keyFile },
+    },
   }
   const valid = await prepareRuntimeConfig({ artifact, deployment, run })
   assert.equal(valid.breg.baseUrl, run.breg.baseUrl)
+  assert.deepEqual(valid.preview.functionHost, { port: 45678, keyFile })
   for (const invalid of [
     { ...run, breg: { ...run.breg, audience: 'urn:wrong' } },
     { ...run, breg: { ...run.breg, baseUrl: 'http://example.test:34567' } },
@@ -80,6 +85,11 @@ test('prepare binds the run to the declaration, product, audience and loopback a
     { ...run, preview: { ...run.preview, profile: 'wrong' } },
     { ...run, preview: { ...run.preview, declarationDigest: 'wrong' } },
     { ...run, port: 34567 },
+    { ...run, preview: { ...run.preview, functionHost: undefined } },
+    { ...run, preview: { ...run.preview, functionHost: { port: 23456, keyFile } } },
+    { ...run, preview: { ...run.preview, functionHost: { port: 34567, keyFile } } },
+    { ...run, preview: { ...run.preview, functionHost: { port: 0, keyFile } } },
+    { ...run, preview: { ...run.preview, functionHost: { port: 45678, keyFile: 'relative-key' } } },
   ]) {
     await assert.rejects(prepareRuntimeConfig({ artifact, deployment, run: invalid }))
   }
@@ -198,4 +208,43 @@ test('build refuses a changed declaration or a linked function before staging', 
     ...plan, functions: { linked: join(linked, 'index.ts') },
     preview: { ...plan.preview, functions: ['linked'] },
   }, join(root, 'artifact')), /source resolves outside/i)
+})
+
+test('the function host binds its reserved port and admits only the run host key', async (t) => {
+  const key = 'synthetic-function-host-key-0123456789abcdefghij'
+  const authorize = functionHostAuthorizer(key)
+  const call = headers => new Request('http://127.0.0.1/functions/renew', { method: 'POST', headers })
+  // The gateway relays the page's principal with the host key header.
+  assert.equal(authorize(call({ authorization: 'Bearer page.token', 'x-registry-preview-function': key })), true)
+  // Coordinator presents the host key itself as its bearer credential.
+  assert.equal(authorize(call({ authorization: 'Bearer ' + key })), true)
+  for (const headers of [
+    { authorization: 'Bearer page.token' },
+    { authorization: 'Bearer ' + key + 'x' },
+    { authorization: 'Bearer page.token', 'x-registry-preview-function': 'wrong' },
+    { authorization: 'Bearer ' + key, 'x-registry-preview-function': 'wrong' },
+  ]) {
+    assert.equal(authorize(call(headers)), false, JSON.stringify(headers))
+  }
+  assert.throws(() => functionHostAuthorizer('short'))
+
+  const reservation = createServer()
+  await new Promise(resolve => reservation.listen(0, '127.0.0.1', resolve))
+  const { port } = reservation.address()
+  await new Promise(resolve => reservation.close(resolve))
+  let seen
+  const host = await startFunctionHost(new Map([
+    ['renew', async request => {
+      seen = request.headers.get('authorization')
+      return new Response('renewed')
+    }],
+  ]), { authorize, port })
+  t.after(() => host.close())
+  assert.equal(host.origin, 'http://127.0.0.1:' + port)
+  const route = host.origin + '/functions/renew'
+  assert.equal((await fetch(route, { method: 'POST', headers: { authorization: 'Bearer other.token' } })).status, 401)
+  const answer = await fetch(route, { method: 'POST', headers: { authorization: 'Bearer ' + key } })
+  assert.equal(await answer.text(), 'renewed')
+  // The function receives the host key, which no product accepts.
+  assert.equal(seen, 'Bearer ' + key)
 })

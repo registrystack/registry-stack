@@ -1,9 +1,8 @@
-import { randomBytes } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { artifactDirectory, checkRuntimeConfig, configEnvironment, readArtifact, readAuthorization } from './config.mjs'
+import { artifactDirectory, checkRuntimeConfig, configEnvironment, readArtifact, readAuthorization, readHostKey } from './config.mjs'
 import { startPreviewGateway } from './gateway.mjs'
-import { startFunctionHost } from './host.mjs'
+import { functionHostAuthorizer, startFunctionHost } from './host.mjs'
 
 async function run() {
   const configFile = process.env[configEnvironment]
@@ -24,9 +23,10 @@ async function run() {
     }
   }
 
-  const functionKey = randomBytes(32).toString('base64url')
+  const functionKey = await readHostKey(config.preview.functionHost.keyFile)
   const privateHost = await startFunctionHost(handlers, {
-    authorize: request => request.headers.get('x-registry-preview-function') === functionKey,
+    authorize: functionHostAuthorizer(functionKey),
+    port: config.preview.functionHost.port,
   })
   let gateway
   try {
