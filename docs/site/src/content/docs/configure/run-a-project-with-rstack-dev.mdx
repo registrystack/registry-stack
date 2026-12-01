@@ -578,7 +578,7 @@ When each step names its actor and the run uses its own issuer, the rehearsal ob
 The run obtains the normal schema-test receipt before packaging.
 
 A role may refer to a profile that grants only proposal permissions.
-Both `rstack dev check` and `rstack dev start` refuse assignments to profiles with no product facts.
+Dev runs and hosted identity generation check all role references for products whose identity facts they load, including references in unassigned roles. Every assigned role must have identity facts for each product it names. Invalid references point to the corresponding `accessProfiles` entry in `service.yaml`.
 When migrating an existing plan, move profile references to `service.yaml` and replace each
 person's `grants` with their role IDs. Remove the per-person scopes and actor kind.
 

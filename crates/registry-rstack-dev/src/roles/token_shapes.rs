@@ -7,46 +7,101 @@ use serde_json::Value;
 
 use crate::{plan, products, Issuer, RunInput};
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+const BASELINE: &str = "4d1ac9ee7ae93c689102f2f8441ea3d028eeb387";
+
+#[derive(PartialEq, Eq, Serialize)]
 struct Shape {
     scopes: Vec<String>,
-    purpose: Option<String>,
-    actor_kind: Option<String>,
-    claims: BTreeMap<String, &'static str>,
+    claims: BTreeMap<String, Value>,
 }
 
-fn shape(token: &str) -> Result<Shape> {
+#[test]
+fn compares_claim_values_and_publishable_scope_sets() -> Result<()> {
+    let claims = serde_json::json!({
+        "iss": "fixture",
+        "scope": "registry:write registry:read",
+        "evidence_tags": ["reader"],
+        "iat": 1,
+        "exp": 2,
+        "jti": "ephemeral",
+    });
+    let mut reordered = claims.clone();
+    reordered["scope"] = serde_json::json!("registry:read registry:write");
+    reordered["jti"] = serde_json::json!("different");
+    let before = shape_from_claims(&claims, "fixture")?;
+    let after = shape_from_claims(&reordered, "fixture")?;
+    assert!(before == after);
+    assert!(!before.claims.contains_key("jti"));
+    assert!(!before.claims.contains_key("iss"));
+    reordered["evidence_tags"] = serde_json::json!(["operator"]);
+    assert!(before != shape_from_claims(&reordered, "fixture")?);
+    reordered["unexpected"] = serde_json::json!("unreviewed");
+    assert!(shape_from_claims(&reordered, "fixture").is_err());
+    Ok(())
+}
+
+fn shape(token: &str, issuer: &str) -> Result<Shape> {
     let payload = token.split('.').nth(1).context("no JWT payload")?;
-    let payload = URL_SAFE_NO_PAD.decode(payload)?;
-    let document: Value = serde_json::from_slice(&payload)?;
+    let payload = URL_SAFE_NO_PAD
+        .decode(payload)
+        .context("invalid JWT payload encoding")?;
+    let document: Value =
+        serde_json::from_slice(&payload).map_err(|_| anyhow::anyhow!("invalid JWT claims JSON"))?;
+    shape_from_claims(&document, issuer)
+}
+
+fn shape_from_claims(document: &Value, issuer: &str) -> Result<Shape> {
     let claims = document.as_object().context("no JWT claims")?;
-    let text = |name| claims.get(name).and_then(Value::as_str);
-    let mut scopes: Vec<_> = text("scope")
-        .unwrap_or_default()
+    anyhow::ensure!(
+        document["iss"].as_str() == Some(issuer),
+        "unexpected fixture issuer"
+    );
+    anyhow::ensure!(
+        document["iat"].is_number() && document["exp"].is_number() && document["jti"].is_string(),
+        "unexpected registered JWT metadata"
+    );
+    let mut scopes: Vec<_> = document["scope"]
+        .as_str()
+        .context("missing string scope claim")?
         .split_whitespace()
         .map(str::to_owned)
         .collect();
     scopes.sort_unstable();
+    anyhow::ensure!(
+        scopes.windows(2).all(|pair| pair[0] != pair[1]),
+        "duplicate signed scope"
+    );
+
+    let mut semantic = BTreeMap::new();
+    for (name, value) in claims {
+        match name.as_str() {
+            "iss" | "iat" | "exp" | "jti" | "scope" => {}
+            "administrative_boundaries"
+            | "alert_source"
+            | "allowed_jurisdictions"
+            | "application_reference"
+            | "aud"
+            | "client_id"
+            | "districts"
+            | "evidence_audience"
+            | "evidence_tags"
+            | "jurisdiction"
+            | "producer_identity"
+            | "registry_actor_kind"
+            | "registry_posture"
+            | "registry_principal"
+            | "registry_purpose"
+            | "registry_record_status"
+            | "service_zones"
+            | "sub" => {
+                semantic.insert(name.clone(), value.clone());
+            }
+            _ => anyhow::bail!("unreviewed fixture token claim"),
+        }
+    }
     Ok(Shape {
         scopes,
-        purpose: text("registry_purpose").map(str::to_owned),
-        actor_kind: text("registry_actor_kind").map(str::to_owned),
-        claims: claims
-            .iter()
-            .map(|(name, value)| {
-                (
-                    name.clone(),
-                    match value {
-                        Value::Null => "null",
-                        Value::Bool(_) => "bool",
-                        Value::Number(_) => "number",
-                        Value::String(_) => "string",
-                        Value::Array(_) => "array",
-                        Value::Object(_) => "object",
-                    },
-                )
-            })
-            .collect(),
+        claims: semantic,
     })
 }
 
@@ -83,7 +138,10 @@ fn capture(
     for (actor, person) in &input.plan.people {
         for &product in person.grants.keys() {
             let bearer = issuer.token(&input, person, product, expires)?;
-            rows.insert((actor.clone(), product.name().to_owned()), shape(&bearer)?);
+            rows.insert(
+                (actor.clone(), product.name().to_owned()),
+                shape(&bearer, &input.plan.issuer)?,
+            );
         }
     }
     Ok(rows)
@@ -105,6 +163,7 @@ fn comparison_project(root: &Path, relative: &Path, scratch: &Path) -> Result<st
         .arg("init")
         .arg(&project)
         .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .status()?;
     anyhow::ensure!(status.success(), "fixture scaffold failed");
     for name in ["dev.yaml", "dev-journeys.yaml", "service.yaml"] {
@@ -116,7 +175,7 @@ fn comparison_project(root: &Path, relative: &Path, scratch: &Path) -> Result<st
     Ok(project)
 }
 
-/// Compare JWT claim shapes from the same signer path for every tracked fixture.
+/// Compare semantic claims from the same signer path for every tracked fixture.
 /// No token is written or included in assertion output.
 #[test]
 #[ignore = "requires a baseline fixture tree and the native product authoring tools"]
@@ -140,21 +199,34 @@ fn compare_dev_fixture_token_shapes() -> Result<()> {
         "cannot list tracked development fixtures"
     );
     let mut compared = 0;
+    let mut actor_additions = 0;
+    let mut scope_narrowings = 0;
     let mut report = BTreeMap::new();
     for file in String::from_utf8(list.stdout)?.lines() {
         let relative = Path::new(file).parent().context("no fixture directory")?;
         let before = comparison_project(&baseline, relative, before_scratch.path())?;
         let after = comparison_project(&current, relative, after_scratch.path())?;
+        let legacy_bytes = std::fs::read(before.join("dev.yaml"))?;
+        let expected = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&current)
+            .args(["show", &format!("{BASELINE}:{file}")])
+            .output()?;
+        anyhow::ensure!(
+            expected.status.success() && expected.stdout == legacy_bytes,
+            "baseline fixture bytes differ for {file}"
+        );
         let mut legacy_format = plan::FORMAT;
         legacy_format.removed_keys = &[];
         let legacy = Reader::new("dev.yaml")
-            .decode::<plan::Plan>(
-                &std::fs::read(before.join("dev.yaml"))?,
-                &Expect::one(&legacy_format),
-            )?
+            .decode::<plan::Plan>(&legacy_bytes, &Expect::one(&legacy_format))?
             .value;
-        let mut old = capture(&before, legacy, None).with_context(|| format!("baseline {file}"))?;
         let loaded = plan::load(&after).with_context(|| format!("authored {file}"))?;
+        anyhow::ensure!(
+            legacy.issuer == loaded.plan.issuer,
+            "fixture issuer changed for {file}"
+        );
+        let mut old = capture(&before, legacy, None).with_context(|| format!("baseline {file}"))?;
         let new = capture(&after, loaded.plan, Some(loaded.authored_digests))
             .with_context(|| format!("migrated {file}"))?;
         let safe_rows = |rows: &BTreeMap<(String, String), Shape>| {
@@ -166,17 +238,53 @@ fn compare_dev_fixture_token_shapes() -> Result<()> {
             file.to_owned(),
             serde_json::json!({"before": safe_rows(&old), "after": safe_rows(&new)}),
         );
+        let added_actor = match file {
+            "products/adapter/examples/dev-starter/dev.yaml" => {
+                Some(("reader", "adapter", "service"))
+            }
+            "products/casework/examples/standalone-decision/dev.yaml" => {
+                Some(("requester", "casework", "service"))
+            }
+            "products/coordinator/examples/delayed-follow-up/dev.yaml" => {
+                Some(("reader", "coordinator", "service"))
+            }
+            "products/messaging/examples/starter/dev.yaml" => {
+                Some(("operator", "messaging", "human"))
+            }
+            "products/render/examples/starter/dev.yaml" => Some(("reader", "render", "service")),
+            _ => None,
+        };
+        if let Some((person, product, kind)) = added_actor {
+            let previous = old
+                .get_mut(&(person.to_owned(), product.to_owned()))
+                .with_context(|| format!("missing expected fixture holder in {file}"))?;
+            anyhow::ensure!(
+                previous
+                    .claims
+                    .insert("registry_actor_kind".to_owned(), Value::from(kind))
+                    .is_none(),
+                "actor kind already present on baseline fixture in {file}"
+            );
+            actor_additions += 1;
+        }
         if file == "products/platform/conformance/projects/breg-project-dev/dev.yaml" {
             let conformance = old
                 .get_mut(&("operator".to_owned(), "breg".to_owned()))
-                .unwrap();
-            assert_eq!(conformance.scopes, ["registry:read"]);
+                .context("missing baseline BReg conformance operator")?;
+            anyhow::ensure!(
+                conformance.scopes == ["registry:read"],
+                "unexpected baseline BReg conformance scopes"
+            );
             conformance.scopes.clear();
+            scope_narrowings += 1;
         }
-        assert_eq!(old, new, "minimized bearer shapes for {file}");
+        anyhow::ensure!(
+            old == new,
+            "signed semantic claims or scopes changed for {file}"
+        );
         compared += new.len();
     }
-    assert_eq!(compared, 72);
+    assert_eq!((compared, actor_additions, scope_narrowings), (72, 5, 1));
     if let Some(output) = std::env::var_os("RSTACK_ROLE_SHAPE_REPORT") {
         let file = std::fs::OpenOptions::new()
             .write(true)

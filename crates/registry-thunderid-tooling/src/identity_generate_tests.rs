@@ -384,10 +384,26 @@ fn a_grant_beyond_a_profiles_requester_clients_is_refused() {
 fn unknown_products_and_profiles_are_refused() {
     let mut product = case();
     product.deployment = product.deployment.replace("product: evidence\n        accessProfiles: [invoke]", "product: nowhere\n        accessProfiles: [invoke]");
-    assert_eq!(product.refusal(), ["identity.deployment.unknown-product"]);
     let mut profile = case();
     profile.deployment = profile.deployment.replace("accessProfiles: [invoke]", "accessProfiles: [missing]");
-    assert_eq!(profile.refusal(), ["identity.deployment.unknown-profile"]);
+    for (case, code, product) in [
+        (product, "identity.deployment.unknown-product", "nowhere"),
+        (profile, "identity.deployment.unknown-profile", "evidence"),
+    ] {
+        let Err(error) = case.run() else {
+            panic!("the run was accepted");
+        };
+        let [diagnostic] = error.report().unwrap().diagnostics() else {
+            panic!("expected exactly one diagnostic");
+        };
+        assert_eq!(diagnostic.code, code);
+        assert!(diagnostic.path.starts_with("/roles/"));
+        assert!(diagnostic.path.ends_with(&format!("/accessProfiles/{product}")));
+        let source = diagnostic.source.as_ref().unwrap();
+        assert_eq!(source.file, "service.yaml");
+        assert!(source.line.is_some());
+        assert!(source.column.is_some());
+    }
 }
 
 #[test]

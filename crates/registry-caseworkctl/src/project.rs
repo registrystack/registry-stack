@@ -334,14 +334,11 @@ fn development_plan(project: &CaseworkProject) -> Result<(String, String, String
                 "accessProfiles": {"casework": [profile.id]},
             }),
         );
-        let mut person = json!({
+        let person = json!({
             "subject": subject,
             "client": profile.id,
             "roles": [profile.id],
         });
-        if requester {
-            person["tokenFixtures"] = json!({"casework": {"omitClaims": ["registry_actor_kind"]}});
-        }
         people.insert(profile.id.clone(), person);
     }
     let service = serde_norway::to_string(&json!({

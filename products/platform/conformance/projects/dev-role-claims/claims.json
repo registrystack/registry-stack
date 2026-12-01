@@ -1,0 +1,2727 @@
+{
+  "products/adapter/examples/dev-starter/dev.yaml": {
+    "after": [
+      {
+        "person": "reader",
+        "product": "adapter",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:adapter",
+            "client_id": "starter-client",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "starter-reader"
+          },
+          "scopes": [
+            "records.write"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "reader",
+        "product": "adapter",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:adapter",
+            "client_id": "starter-client",
+            "registry_posture": "development",
+            "sub": "starter-reader"
+          },
+          "scopes": [
+            "records.write"
+          ]
+        }
+      }
+    ]
+  },
+  "products/breg/acceptance/facility/dev.yaml": {
+    "after": [
+      {
+        "person": "facility-operator",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "administrative_boundaries": [
+              "north-district"
+            ],
+            "aud": "urn:example:facility-registry",
+            "client_id": "facility-operator",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-facility-operator",
+            "registry_purpose": "facility-registry",
+            "sub": "synthetic-facility-operator"
+          },
+          "scopes": []
+        }
+      },
+      {
+        "person": "facility-south-operator",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "administrative_boundaries": [
+              "south-district"
+            ],
+            "aud": "urn:example:facility-registry",
+            "client_id": "facility-operator",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-facility-operator",
+            "registry_purpose": "facility-registry",
+            "sub": "synthetic-facility-operator"
+          },
+          "scopes": []
+        }
+      },
+      {
+        "person": "statistics-publisher",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "statistics-publisher",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-statistics-publisher",
+            "registry_purpose": "facility-registry",
+            "sub": "synthetic-statistics-publisher"
+          },
+          "scopes": [
+            "registry:facility:statistics:publish"
+          ]
+        }
+      },
+      {
+        "person": "statistics-reader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "statistics-reader",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-statistics-reader",
+            "registry_purpose": "facility-registry",
+            "sub": "synthetic-statistics-reader"
+          },
+          "scopes": [
+            "registry:facility:statistics:read"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "facility-operator",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "administrative_boundaries": [
+              "north-district"
+            ],
+            "aud": "urn:example:facility-registry",
+            "client_id": "facility-operator",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-facility-operator",
+            "registry_purpose": "facility-registry",
+            "sub": "synthetic-facility-operator"
+          },
+          "scopes": []
+        }
+      },
+      {
+        "person": "facility-south-operator",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "administrative_boundaries": [
+              "south-district"
+            ],
+            "aud": "urn:example:facility-registry",
+            "client_id": "facility-operator",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-facility-operator",
+            "registry_purpose": "facility-registry",
+            "sub": "synthetic-facility-operator"
+          },
+          "scopes": []
+        }
+      },
+      {
+        "person": "statistics-publisher",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "statistics-publisher",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-statistics-publisher",
+            "registry_purpose": "facility-registry",
+            "sub": "synthetic-statistics-publisher"
+          },
+          "scopes": [
+            "registry:facility:statistics:publish"
+          ]
+        }
+      },
+      {
+        "person": "statistics-reader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "statistics-reader",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-statistics-reader",
+            "registry_purpose": "facility-registry",
+            "sub": "synthetic-statistics-reader"
+          },
+          "scopes": [
+            "registry:facility:statistics:read"
+          ]
+        }
+      }
+    ]
+  },
+  "products/breg/acceptance/generated-identifiers/dev.yaml": {
+    "after": [
+      {
+        "person": "clerk-a",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:generated-identifiers",
+            "client_id": "clerk-a",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-clerk-a",
+            "registry_purpose": "application-administration",
+            "sub": "synthetic-clerk-a"
+          },
+          "scopes": [
+            "registry:applications:write"
+          ]
+        }
+      },
+      {
+        "person": "clerk-b",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:generated-identifiers",
+            "client_id": "clerk-b",
+            "jurisdiction": "zone-b",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-clerk-b",
+            "registry_purpose": "application-administration",
+            "sub": "synthetic-clerk-b"
+          },
+          "scopes": [
+            "registry:applications:write"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "clerk-a",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:generated-identifiers",
+            "client_id": "clerk-a",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-clerk-a",
+            "registry_purpose": "application-administration",
+            "sub": "synthetic-clerk-a"
+          },
+          "scopes": [
+            "registry:applications:write"
+          ]
+        }
+      },
+      {
+        "person": "clerk-b",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:generated-identifiers",
+            "client_id": "clerk-b",
+            "jurisdiction": "zone-b",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-clerk-b",
+            "registry_purpose": "application-administration",
+            "sub": "synthetic-clerk-b"
+          },
+          "scopes": [
+            "registry:applications:write"
+          ]
+        }
+      }
+    ]
+  },
+  "products/breg/acceptance/issuer-portability/dev.yaml": {
+    "after": [
+      {
+        "person": "clerk-service",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:issuer-portability",
+            "client_id": "clerk-service",
+            "districts": "district-a",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "urn:institution:service-clerk",
+            "registry_purpose": "registry-administration",
+            "sub": "urn:institution:service-clerk"
+          },
+          "scopes": [
+            "registry:read"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "clerk-service",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:issuer-portability",
+            "client_id": "clerk-service",
+            "districts": "district-a",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "urn:institution:service-clerk",
+            "registry_purpose": "registry-administration",
+            "sub": "urn:institution:service-clerk"
+          },
+          "scopes": [
+            "registry:read"
+          ]
+        }
+      }
+    ]
+  },
+  "products/breg/acceptance/reviewed-evidence-journey/dev.yaml": {
+    "after": [
+      {
+        "person": "administrator",
+        "product": "casework",
+        "shape": {
+          "claims": {
+            "aud": "urn:journey:casework",
+            "client_id": "administrator",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "sub": "administrator"
+          },
+          "scopes": [
+            "casework:admin"
+          ]
+        }
+      },
+      {
+        "person": "applier",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:journey:breg",
+            "client_id": "applier",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "applier",
+            "registry_purpose": "registry-operations",
+            "sub": "applier"
+          },
+          "scopes": [
+            "registry:apply"
+          ]
+        }
+      },
+      {
+        "person": "context-status",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:journey:breg",
+            "client_id": "context-status",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "context-status",
+            "registry_purpose": "registry-operations",
+            "sub": "context-status"
+          },
+          "scopes": [
+            "registry:review-status"
+          ]
+        }
+      },
+      {
+        "person": "operator",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:journey:breg",
+            "client_id": "operator",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "generic-registry-operator",
+            "registry_purpose": "registry-operations",
+            "sub": "generic-registry-operator"
+          },
+          "scopes": [
+            "registry:generic:operate"
+          ]
+        }
+      },
+      {
+        "person": "producer",
+        "product": "casework",
+        "shape": {
+          "claims": {
+            "aud": "urn:journey:casework",
+            "client_id": "producer",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "producer"
+          },
+          "scopes": [
+            "casework:request"
+          ]
+        }
+      },
+      {
+        "person": "reviewer",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:journey:breg",
+            "client_id": "staff",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "staff",
+            "registry_purpose": "registry-operations",
+            "sub": "staff"
+          },
+          "scopes": [
+            "registry:review"
+          ]
+        }
+      },
+      {
+        "person": "reviewer",
+        "product": "casework",
+        "shape": {
+          "claims": {
+            "aud": "urn:journey:casework",
+            "client_id": "staff",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_purpose": "registry-operations",
+            "sub": "staff"
+          },
+          "scopes": [
+            "casework:staff"
+          ]
+        }
+      },
+      {
+        "person": "source",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:journey:breg",
+            "client_id": "source",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "evidence-source",
+            "registry_purpose": "evidence-source-read",
+            "sub": "evidence-source"
+          },
+          "scopes": [
+            "registry:evidence:lookup"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "administrator",
+        "product": "casework",
+        "shape": {
+          "claims": {
+            "aud": "urn:journey:casework",
+            "client_id": "administrator",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "sub": "administrator"
+          },
+          "scopes": [
+            "casework:admin"
+          ]
+        }
+      },
+      {
+        "person": "applier",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:journey:breg",
+            "client_id": "applier",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "applier",
+            "registry_purpose": "registry-operations",
+            "sub": "applier"
+          },
+          "scopes": [
+            "registry:apply"
+          ]
+        }
+      },
+      {
+        "person": "context-status",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:journey:breg",
+            "client_id": "context-status",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "context-status",
+            "registry_purpose": "registry-operations",
+            "sub": "context-status"
+          },
+          "scopes": [
+            "registry:review-status"
+          ]
+        }
+      },
+      {
+        "person": "operator",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:journey:breg",
+            "client_id": "operator",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "generic-registry-operator",
+            "registry_purpose": "registry-operations",
+            "sub": "generic-registry-operator"
+          },
+          "scopes": [
+            "registry:generic:operate"
+          ]
+        }
+      },
+      {
+        "person": "producer",
+        "product": "casework",
+        "shape": {
+          "claims": {
+            "aud": "urn:journey:casework",
+            "client_id": "producer",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "producer"
+          },
+          "scopes": [
+            "casework:request"
+          ]
+        }
+      },
+      {
+        "person": "reviewer",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:journey:breg",
+            "client_id": "staff",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "staff",
+            "registry_purpose": "registry-operations",
+            "sub": "staff"
+          },
+          "scopes": [
+            "registry:review"
+          ]
+        }
+      },
+      {
+        "person": "reviewer",
+        "product": "casework",
+        "shape": {
+          "claims": {
+            "aud": "urn:journey:casework",
+            "client_id": "staff",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_purpose": "registry-operations",
+            "sub": "staff"
+          },
+          "scopes": [
+            "casework:staff"
+          ]
+        }
+      },
+      {
+        "person": "source",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:journey:breg",
+            "client_id": "source",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "evidence-source",
+            "registry_purpose": "evidence-source-read",
+            "sub": "evidence-source"
+          },
+          "scopes": [
+            "registry:evidence:lookup"
+          ]
+        }
+      }
+    ]
+  },
+  "products/breg/acceptance/spatial-service-sites/dev.yaml": {
+    "after": [
+      {
+        "person": "get-only-map-reader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:service-sites",
+            "client_id": "get-only-map-reader",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-site-reader",
+            "registry_purpose": "service-site-map",
+            "sub": "synthetic-site-reader"
+          },
+          "scopes": [
+            "service-sites:site:read"
+          ]
+        }
+      },
+      {
+        "person": "hidden-geometry-reader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:service-sites",
+            "client_id": "hidden-geometry-reader",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-directory-reader",
+            "registry_purpose": "service-site-directory",
+            "sub": "synthetic-directory-reader"
+          },
+          "scopes": [
+            "service-sites:directory:read"
+          ]
+        }
+      },
+      {
+        "person": "installation-map-reader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:service-sites",
+            "client_id": "installation-map-reader",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-qgis-installation",
+            "registry_purpose": "service-site-map",
+            "service_zones": "central",
+            "sub": "synthetic-qgis-installation"
+          },
+          "scopes": [
+            "service-sites:map:read"
+          ]
+        }
+      },
+      {
+        "person": "operator",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:service-sites",
+            "client_id": "operator",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-service-site-admin",
+            "registry_purpose": "service-site-administration",
+            "sub": "synthetic-service-site-admin"
+          },
+          "scopes": [
+            "service-sites:seed"
+          ]
+        }
+      },
+      {
+        "person": "public-area-map-reader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:service-sites",
+            "client_id": "public-area-map-reader",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-public-area-map",
+            "registry_purpose": "service-area-public-map",
+            "sub": "synthetic-public-area-map"
+          },
+          "scopes": [
+            "service-areas:public:read"
+          ]
+        }
+      },
+      {
+        "person": "public-directory-reader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:service-sites",
+            "client_id": "public-directory-reader",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-public-directory",
+            "registry_purpose": "service-site-public-directory",
+            "sub": "synthetic-public-directory"
+          },
+          "scopes": [
+            "service-sites:public:read"
+          ]
+        }
+      },
+      {
+        "person": "public-map-reader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:service-sites",
+            "client_id": "public-map-reader",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-public-map",
+            "registry_purpose": "service-site-public-map",
+            "sub": "synthetic-public-map"
+          },
+          "scopes": [
+            "service-sites:public:read"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "get-only-map-reader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:service-sites",
+            "client_id": "get-only-map-reader",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-site-reader",
+            "registry_purpose": "service-site-map",
+            "sub": "synthetic-site-reader"
+          },
+          "scopes": [
+            "service-sites:site:read"
+          ]
+        }
+      },
+      {
+        "person": "hidden-geometry-reader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:service-sites",
+            "client_id": "hidden-geometry-reader",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-directory-reader",
+            "registry_purpose": "service-site-directory",
+            "sub": "synthetic-directory-reader"
+          },
+          "scopes": [
+            "service-sites:directory:read"
+          ]
+        }
+      },
+      {
+        "person": "installation-map-reader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:service-sites",
+            "client_id": "installation-map-reader",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-qgis-installation",
+            "registry_purpose": "service-site-map",
+            "service_zones": "central",
+            "sub": "synthetic-qgis-installation"
+          },
+          "scopes": [
+            "service-sites:map:read"
+          ]
+        }
+      },
+      {
+        "person": "operator",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:service-sites",
+            "client_id": "operator",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-service-site-admin",
+            "registry_purpose": "service-site-administration",
+            "sub": "synthetic-service-site-admin"
+          },
+          "scopes": [
+            "service-sites:seed"
+          ]
+        }
+      },
+      {
+        "person": "public-area-map-reader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:service-sites",
+            "client_id": "public-area-map-reader",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-public-area-map",
+            "registry_purpose": "service-area-public-map",
+            "sub": "synthetic-public-area-map"
+          },
+          "scopes": [
+            "service-areas:public:read"
+          ]
+        }
+      },
+      {
+        "person": "public-directory-reader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:service-sites",
+            "client_id": "public-directory-reader",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-public-directory",
+            "registry_purpose": "service-site-public-directory",
+            "sub": "synthetic-public-directory"
+          },
+          "scopes": [
+            "service-sites:public:read"
+          ]
+        }
+      },
+      {
+        "person": "public-map-reader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:service-sites",
+            "client_id": "public-map-reader",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-public-map",
+            "registry_purpose": "service-site-public-map",
+            "sub": "synthetic-public-map"
+          },
+          "scopes": [
+            "service-sites:public:read"
+          ]
+        }
+      }
+    ]
+  },
+  "products/breg/evidence/registry/dev.yaml": {
+    "after": [
+      {
+        "person": "operator",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:evidence-registry",
+            "client_id": "operator",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "generic-registry-operator",
+            "registry_purpose": "registry-operations",
+            "sub": "generic-registry-operator"
+          },
+          "scopes": [
+            "registry:generic:operate"
+          ]
+        }
+      },
+      {
+        "person": "source",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:evidence-registry",
+            "client_id": "source",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "evidence-source",
+            "registry_purpose": "evidence-source-read",
+            "sub": "evidence-source"
+          },
+          "scopes": [
+            "registry:evidence:lookup"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "operator",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:evidence-registry",
+            "client_id": "operator",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "generic-registry-operator",
+            "registry_purpose": "registry-operations",
+            "sub": "generic-registry-operator"
+          },
+          "scopes": [
+            "registry:generic:operate"
+          ]
+        }
+      },
+      {
+        "person": "source",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:evidence-registry",
+            "client_id": "source",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "evidence-source",
+            "registry_purpose": "evidence-source-read",
+            "sub": "evidence-source"
+          },
+          "scopes": [
+            "registry:evidence:lookup"
+          ]
+        }
+      }
+    ]
+  },
+  "products/breg/examples/external-views/dev.yaml": {
+    "after": [
+      {
+        "person": "fixture-editor",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:breg:external-views-fixture",
+            "client_id": "fixture-editor",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-licensing-editor",
+            "registry_purpose": "licensing",
+            "sub": "synthetic-licensing-editor"
+          },
+          "scopes": [
+            "registry:licensing:write"
+          ]
+        }
+      },
+      {
+        "person": "officer",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:breg:external-views-fixture",
+            "client_id": "officer",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-licensing-officer",
+            "registry_purpose": "licensing",
+            "sub": "synthetic-licensing-officer"
+          },
+          "scopes": [
+            "registry:licensing:read"
+          ]
+        }
+      },
+      {
+        "person": "restricted",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:breg:external-views-fixture",
+            "client_id": "restricted",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-licensing-restricted",
+            "registry_purpose": "licensing",
+            "sub": "synthetic-licensing-restricted"
+          },
+          "scopes": [
+            "registry:licensing:read"
+          ]
+        }
+      },
+      {
+        "person": "staff-app",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:breg:external-views-fixture",
+            "client_id": "staff-app",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-licensing-staff-app",
+            "registry_purpose": "licensing",
+            "sub": "synthetic-licensing-staff-app"
+          },
+          "scopes": [
+            "registry:licensing:staff-refresh"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "fixture-editor",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:breg:external-views-fixture",
+            "client_id": "fixture-editor",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-licensing-editor",
+            "registry_purpose": "licensing",
+            "sub": "synthetic-licensing-editor"
+          },
+          "scopes": [
+            "registry:licensing:write"
+          ]
+        }
+      },
+      {
+        "person": "officer",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:breg:external-views-fixture",
+            "client_id": "officer",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-licensing-officer",
+            "registry_purpose": "licensing",
+            "sub": "synthetic-licensing-officer"
+          },
+          "scopes": [
+            "registry:licensing:read"
+          ]
+        }
+      },
+      {
+        "person": "restricted",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:breg:external-views-fixture",
+            "client_id": "restricted",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-licensing-restricted",
+            "registry_purpose": "licensing",
+            "sub": "synthetic-licensing-restricted"
+          },
+          "scopes": [
+            "registry:licensing:read"
+          ]
+        }
+      },
+      {
+        "person": "staff-app",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:breg:external-views-fixture",
+            "client_id": "staff-app",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-licensing-staff-app",
+            "registry_purpose": "licensing",
+            "sub": "synthetic-licensing-staff-app"
+          },
+          "scopes": [
+            "registry:licensing:staff-refresh"
+          ]
+        }
+      }
+    ]
+  },
+  "products/breg/examples/facility/dev.yaml": {
+    "after": [
+      {
+        "person": "applier",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "applier",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-applier",
+            "registry_purpose": "facility-administration",
+            "sub": "synthetic-applier"
+          },
+          "scopes": [
+            "registry:facility:correction:apply"
+          ]
+        }
+      },
+      {
+        "person": "author",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "author",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-author",
+            "registry_purpose": "facility-administration",
+            "sub": "synthetic-author"
+          },
+          "scopes": [
+            "registry:facility:correction:submit"
+          ]
+        }
+      },
+      {
+        "person": "directory-editor",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "directory-editor",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-directory-editor",
+            "registry_purpose": "directory-administration",
+            "sub": "synthetic-directory-editor"
+          },
+          "scopes": [
+            "registry:directory:write"
+          ]
+        }
+      },
+      {
+        "person": "foreign-reader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "foreign-reader",
+            "jurisdiction": "zone-b",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-foreign-reader",
+            "registry_purpose": "facility-administration",
+            "sub": "synthetic-foreign-reader"
+          },
+          "scopes": [
+            "registry:facility:read"
+          ]
+        }
+      },
+      {
+        "person": "operator-editor",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "operator-editor",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-operator-editor",
+            "registry_purpose": "facility-administration",
+            "sub": "synthetic-operator-editor"
+          },
+          "scopes": [
+            "registry:operator:write"
+          ]
+        }
+      },
+      {
+        "person": "other-author",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "other-author",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-other-author",
+            "registry_purpose": "facility-administration",
+            "sub": "synthetic-other-author"
+          },
+          "scopes": [
+            "registry:facility:correction:submit"
+          ]
+        }
+      },
+      {
+        "person": "reader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "reader",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-reader",
+            "registry_purpose": "facility-administration",
+            "sub": "synthetic-reader"
+          },
+          "scopes": [
+            "registry:facility:read"
+          ]
+        }
+      },
+      {
+        "person": "registrar",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "registrar",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-registrar",
+            "registry_purpose": "facility-administration",
+            "sub": "synthetic-registrar"
+          },
+          "scopes": [
+            "registry:facility:register"
+          ]
+        }
+      },
+      {
+        "person": "reviewer",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "reviewer",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-reviewer",
+            "registry_purpose": "facility-review",
+            "sub": "synthetic-reviewer"
+          },
+          "scopes": [
+            "registry:proposal:review"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "applier",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "applier",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-applier",
+            "registry_purpose": "facility-administration",
+            "sub": "synthetic-applier"
+          },
+          "scopes": [
+            "registry:facility:correction:apply"
+          ]
+        }
+      },
+      {
+        "person": "author",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "author",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-author",
+            "registry_purpose": "facility-administration",
+            "sub": "synthetic-author"
+          },
+          "scopes": [
+            "registry:facility:correction:submit"
+          ]
+        }
+      },
+      {
+        "person": "directory-editor",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "directory-editor",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-directory-editor",
+            "registry_purpose": "directory-administration",
+            "sub": "synthetic-directory-editor"
+          },
+          "scopes": [
+            "registry:directory:write"
+          ]
+        }
+      },
+      {
+        "person": "foreign-reader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "foreign-reader",
+            "jurisdiction": "zone-b",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-foreign-reader",
+            "registry_purpose": "facility-administration",
+            "sub": "synthetic-foreign-reader"
+          },
+          "scopes": [
+            "registry:facility:read"
+          ]
+        }
+      },
+      {
+        "person": "operator-editor",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "operator-editor",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-operator-editor",
+            "registry_purpose": "facility-administration",
+            "sub": "synthetic-operator-editor"
+          },
+          "scopes": [
+            "registry:operator:write"
+          ]
+        }
+      },
+      {
+        "person": "other-author",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "other-author",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-other-author",
+            "registry_purpose": "facility-administration",
+            "sub": "synthetic-other-author"
+          },
+          "scopes": [
+            "registry:facility:correction:submit"
+          ]
+        }
+      },
+      {
+        "person": "reader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "reader",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-reader",
+            "registry_purpose": "facility-administration",
+            "sub": "synthetic-reader"
+          },
+          "scopes": [
+            "registry:facility:read"
+          ]
+        }
+      },
+      {
+        "person": "registrar",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "registrar",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-registrar",
+            "registry_purpose": "facility-administration",
+            "sub": "synthetic-registrar"
+          },
+          "scopes": [
+            "registry:facility:register"
+          ]
+        }
+      },
+      {
+        "person": "reviewer",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:facility-registry",
+            "client_id": "reviewer",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-reviewer",
+            "registry_purpose": "facility-review",
+            "sub": "synthetic-reviewer"
+          },
+          "scopes": [
+            "registry:proposal:review"
+          ]
+        }
+      }
+    ]
+  },
+  "products/breg/examples/minimal/dev.yaml": {
+    "after": [
+      {
+        "person": "editor",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:local-directory",
+            "client_id": "directory-editor",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-directory-editor",
+            "registry_purpose": "directory-administration",
+            "sub": "synthetic-directory-editor"
+          },
+          "scopes": [
+            "registry:directory:write"
+          ]
+        }
+      },
+      {
+        "person": "foreign-editor",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:local-directory",
+            "client_id": "directory-editor",
+            "jurisdiction": "zone-b",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-foreign-editor",
+            "registry_purpose": "directory-administration",
+            "sub": "synthetic-foreign-editor"
+          },
+          "scopes": [
+            "registry:directory:write"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "editor",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:local-directory",
+            "client_id": "directory-editor",
+            "jurisdiction": "zone-a",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-directory-editor",
+            "registry_purpose": "directory-administration",
+            "sub": "synthetic-directory-editor"
+          },
+          "scopes": [
+            "registry:directory:write"
+          ]
+        }
+      },
+      {
+        "person": "foreign-editor",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:local-directory",
+            "client_id": "directory-editor",
+            "jurisdiction": "zone-b",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-foreign-editor",
+            "registry_purpose": "directory-administration",
+            "sub": "synthetic-foreign-editor"
+          },
+          "scopes": [
+            "registry:directory:write"
+          ]
+        }
+      }
+    ]
+  },
+  "products/breg/fixtures/generic-operator-workflows/dev.yaml": {
+    "after": [
+      {
+        "person": "operator",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:generic-registry",
+            "client_id": "operator",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "generic-registry-operator",
+            "registry_purpose": "registry-operations",
+            "sub": "generic-registry-operator"
+          },
+          "scopes": [
+            "registry:generic:operate"
+          ]
+        }
+      },
+      {
+        "person": "reader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:generic-registry",
+            "client_id": "reader",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "generic-registry-reader",
+            "registry_purpose": "registry-reporting",
+            "registry_record_status": "active",
+            "sub": "generic-registry-reader"
+          },
+          "scopes": [
+            "registry:generic:read"
+          ]
+        }
+      },
+      {
+        "person": "source",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:generic-registry",
+            "client_id": "source",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "generic-registry-source",
+            "registry_purpose": "evidence-source-read",
+            "sub": "generic-registry-source"
+          },
+          "scopes": [
+            "registry:evidence:lookup"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "operator",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:generic-registry",
+            "client_id": "operator",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "generic-registry-operator",
+            "registry_purpose": "registry-operations",
+            "sub": "generic-registry-operator"
+          },
+          "scopes": [
+            "registry:generic:operate"
+          ]
+        }
+      },
+      {
+        "person": "reader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:generic-registry",
+            "client_id": "reader",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "generic-registry-reader",
+            "registry_purpose": "registry-reporting",
+            "registry_record_status": "active",
+            "sub": "generic-registry-reader"
+          },
+          "scopes": [
+            "registry:generic:read"
+          ]
+        }
+      },
+      {
+        "person": "source",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:generic-registry",
+            "client_id": "source",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "generic-registry-source",
+            "registry_purpose": "evidence-source-read",
+            "sub": "generic-registry-source"
+          },
+          "scopes": [
+            "registry:evidence:lookup"
+          ]
+        }
+      }
+    ]
+  },
+  "products/breg/fixtures/multi-reference-array-claim/dev.yaml": {
+    "after": [
+      {
+        "person": "north-only-transfer-clerk",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "allowed_jurisdictions": [
+              "north-district"
+            ],
+            "aud": "urn:example:permit-registry",
+            "client_id": "north-only-transfer-clerk",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-transfer-clerk",
+            "registry_purpose": "permit-administration",
+            "sub": "synthetic-transfer-clerk"
+          },
+          "scopes": [
+            "registry:permit:transfer"
+          ]
+        }
+      },
+      {
+        "person": "reference-loader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:permit-registry",
+            "client_id": "reference-loader",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-reference-loader",
+            "registry_purpose": "permit-administration",
+            "sub": "synthetic-reference-loader"
+          },
+          "scopes": [
+            "registry:authority:load"
+          ]
+        }
+      },
+      {
+        "person": "south-only-transfer-clerk",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "allowed_jurisdictions": [
+              "south-district"
+            ],
+            "aud": "urn:example:permit-registry",
+            "client_id": "south-only-transfer-clerk",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-transfer-clerk",
+            "registry_purpose": "permit-administration",
+            "sub": "synthetic-transfer-clerk"
+          },
+          "scopes": [
+            "registry:permit:transfer"
+          ]
+        }
+      },
+      {
+        "person": "transfer-clerk",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "allowed_jurisdictions": [
+              "north-district",
+              "south-district"
+            ],
+            "aud": "urn:example:permit-registry",
+            "client_id": "transfer-clerk",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-transfer-clerk",
+            "registry_purpose": "permit-administration",
+            "sub": "synthetic-transfer-clerk"
+          },
+          "scopes": [
+            "registry:permit:transfer"
+          ]
+        }
+      },
+      {
+        "person": "transfer-clerk-without-claim",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:permit-registry",
+            "client_id": "transfer-clerk-without-claim",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-transfer-clerk",
+            "registry_purpose": "permit-administration",
+            "sub": "synthetic-transfer-clerk"
+          },
+          "scopes": [
+            "registry:permit:transfer"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "north-only-transfer-clerk",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "allowed_jurisdictions": [
+              "north-district"
+            ],
+            "aud": "urn:example:permit-registry",
+            "client_id": "north-only-transfer-clerk",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-transfer-clerk",
+            "registry_purpose": "permit-administration",
+            "sub": "synthetic-transfer-clerk"
+          },
+          "scopes": [
+            "registry:permit:transfer"
+          ]
+        }
+      },
+      {
+        "person": "reference-loader",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:permit-registry",
+            "client_id": "reference-loader",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-reference-loader",
+            "registry_purpose": "permit-administration",
+            "sub": "synthetic-reference-loader"
+          },
+          "scopes": [
+            "registry:authority:load"
+          ]
+        }
+      },
+      {
+        "person": "south-only-transfer-clerk",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "allowed_jurisdictions": [
+              "south-district"
+            ],
+            "aud": "urn:example:permit-registry",
+            "client_id": "south-only-transfer-clerk",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-transfer-clerk",
+            "registry_purpose": "permit-administration",
+            "sub": "synthetic-transfer-clerk"
+          },
+          "scopes": [
+            "registry:permit:transfer"
+          ]
+        }
+      },
+      {
+        "person": "transfer-clerk",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "allowed_jurisdictions": [
+              "north-district",
+              "south-district"
+            ],
+            "aud": "urn:example:permit-registry",
+            "client_id": "transfer-clerk",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-transfer-clerk",
+            "registry_purpose": "permit-administration",
+            "sub": "synthetic-transfer-clerk"
+          },
+          "scopes": [
+            "registry:permit:transfer"
+          ]
+        }
+      },
+      {
+        "person": "transfer-clerk-without-claim",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:permit-registry",
+            "client_id": "transfer-clerk-without-claim",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "registry_principal": "synthetic-transfer-clerk",
+            "registry_purpose": "permit-administration",
+            "sub": "synthetic-transfer-clerk"
+          },
+          "scopes": [
+            "registry:permit:transfer"
+          ]
+        }
+      }
+    ]
+  },
+  "products/casework/examples/standalone-decision/dev.yaml": {
+    "after": [
+      {
+        "person": "administrator",
+        "product": "casework",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:standalone-decision",
+            "client_id": "standalone-workbench",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "sub": "administrator"
+          },
+          "scopes": [
+            "casework:admin"
+          ]
+        }
+      },
+      {
+        "person": "requester",
+        "product": "casework",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:standalone-decision",
+            "client_id": "standalone-requester",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "requester"
+          },
+          "scopes": [
+            "casework:request"
+          ]
+        }
+      },
+      {
+        "person": "staff",
+        "product": "casework",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:standalone-decision",
+            "client_id": "standalone-workbench",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "sub": "staff"
+          },
+          "scopes": [
+            "casework:staff"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "administrator",
+        "product": "casework",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:standalone-decision",
+            "client_id": "standalone-workbench",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "sub": "administrator"
+          },
+          "scopes": [
+            "casework:admin"
+          ]
+        }
+      },
+      {
+        "person": "requester",
+        "product": "casework",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:standalone-decision",
+            "client_id": "standalone-requester",
+            "registry_posture": "development",
+            "sub": "requester"
+          },
+          "scopes": [
+            "casework:request"
+          ]
+        }
+      },
+      {
+        "person": "staff",
+        "product": "casework",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:standalone-decision",
+            "client_id": "standalone-workbench",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "sub": "staff"
+          },
+          "scopes": [
+            "casework:staff"
+          ]
+        }
+      }
+    ]
+  },
+  "products/coordinator/examples/delayed-follow-up/dev.yaml": {
+    "after": [
+      {
+        "person": "reader",
+        "product": "coordinator",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:coordinator",
+            "client_id": "starter-reader",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "starter-reader"
+          },
+          "scopes": [
+            "coordinator:start"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "reader",
+        "product": "coordinator",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:coordinator",
+            "client_id": "starter-reader",
+            "registry_posture": "development",
+            "sub": "starter-reader"
+          },
+          "scopes": [
+            "coordinator:start"
+          ]
+        }
+      }
+    ]
+  },
+  "products/coordinator/examples/earlier-appointment-alerts/source-registry/dev.yaml": {
+    "after": [
+      {
+        "person": "alert-administrator",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "alert_source": "earlier-alert-source",
+            "aud": "urn:example:earlier-appointment-alert-source",
+            "client_id": "alert-administrator",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "alert-administrator"
+          },
+          "scopes": [
+            "alerts:manage"
+          ]
+        }
+      },
+      {
+        "person": "earlier-alert-coordinator",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "alert_source": "earlier-alert-source",
+            "aud": "urn:example:earlier-appointment-alert-source",
+            "client_id": "earlier-alert-coordinator",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "earlier-alert-coordinator"
+          },
+          "scopes": [
+            "alerts:workflow"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "alert-administrator",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "alert_source": "earlier-alert-source",
+            "aud": "urn:example:earlier-appointment-alert-source",
+            "client_id": "alert-administrator",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "alert-administrator"
+          },
+          "scopes": [
+            "alerts:manage"
+          ]
+        }
+      },
+      {
+        "person": "earlier-alert-coordinator",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "alert_source": "earlier-alert-source",
+            "aud": "urn:example:earlier-appointment-alert-source",
+            "client_id": "earlier-alert-coordinator",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "earlier-alert-coordinator"
+          },
+          "scopes": [
+            "alerts:workflow"
+          ]
+        }
+      }
+    ]
+  },
+  "products/discovery/examples/starter/dev.yaml": {
+    "after": [],
+    "before": []
+  },
+  "products/documents/examples/development-starter/dev.yaml": {
+    "after": [
+      {
+        "person": "citizen",
+        "product": "documents",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:documents",
+            "client_id": "citizen-portal",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "sub": "starter-citizen"
+          },
+          "scopes": [
+            "documents:own"
+          ]
+        }
+      },
+      {
+        "person": "partner",
+        "product": "documents",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:documents",
+            "client_id": "partner-portal",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "sub": "starter-partner"
+          },
+          "scopes": [
+            "documents:read"
+          ]
+        }
+      },
+      {
+        "person": "reader",
+        "product": "documents",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:documents",
+            "client_id": "civil-registry-app",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "starter-reader"
+          },
+          "scopes": [
+            "documents:custody"
+          ]
+        }
+      },
+      {
+        "person": "staff",
+        "product": "documents",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:documents",
+            "client_id": "case-portal",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "sub": "starter-staff"
+          },
+          "scopes": [
+            "documents:staff"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "citizen",
+        "product": "documents",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:documents",
+            "client_id": "citizen-portal",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "sub": "starter-citizen"
+          },
+          "scopes": [
+            "documents:own"
+          ]
+        }
+      },
+      {
+        "person": "partner",
+        "product": "documents",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:documents",
+            "client_id": "partner-portal",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "sub": "starter-partner"
+          },
+          "scopes": [
+            "documents:read"
+          ]
+        }
+      },
+      {
+        "person": "reader",
+        "product": "documents",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:documents",
+            "client_id": "civil-registry-app",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "starter-reader"
+          },
+          "scopes": [
+            "documents:custody"
+          ]
+        }
+      },
+      {
+        "person": "staff",
+        "product": "documents",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:documents",
+            "client_id": "case-portal",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "sub": "starter-staff"
+          },
+          "scopes": [
+            "documents:staff"
+          ]
+        }
+      }
+    ]
+  },
+  "products/evidence/examples/fhir/dev.yaml": {
+    "after": [
+      {
+        "person": "caller",
+        "product": "evidence",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:resource:fhir-record-evidence",
+            "client_id": "fhir-client",
+            "evidence_audience": "urn:example:audience:fhir-record-evidence",
+            "evidence_tags": [
+              "fhir-service"
+            ],
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "urn:registrystack:evidence:local:client:fhir-client"
+          },
+          "scopes": [
+            "evidence:request"
+          ]
+        }
+      },
+      {
+        "person": "stranger",
+        "product": "evidence",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:resource:fhir-record-evidence",
+            "client_id": "stranger",
+            "evidence_audience": "urn:example:audience:fhir-record-evidence",
+            "evidence_tags": [
+              "unlisted-service"
+            ],
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "urn:registrystack:evidence:local:client:stranger"
+          },
+          "scopes": [
+            "evidence:request"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "caller",
+        "product": "evidence",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:resource:fhir-record-evidence",
+            "client_id": "fhir-client",
+            "evidence_audience": "urn:example:audience:fhir-record-evidence",
+            "evidence_tags": [
+              "fhir-service"
+            ],
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "urn:registrystack:evidence:local:client:fhir-client"
+          },
+          "scopes": [
+            "evidence:request"
+          ]
+        }
+      },
+      {
+        "person": "stranger",
+        "product": "evidence",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:resource:fhir-record-evidence",
+            "client_id": "stranger",
+            "evidence_audience": "urn:example:audience:fhir-record-evidence",
+            "evidence_tags": [
+              "unlisted-service"
+            ],
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "urn:registrystack:evidence:local:client:stranger"
+          },
+          "scopes": [
+            "evidence:request"
+          ]
+        }
+      }
+    ]
+  },
+  "products/evidence/examples/standalone/dev.yaml": {
+    "after": [
+      {
+        "person": "caller",
+        "product": "evidence",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:resource:standalone-evidence",
+            "client_id": "example-caller",
+            "evidence_audience": "urn:example:audience:standalone-app",
+            "evidence_tags": [
+              "standalone-service"
+            ],
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "urn:registrystack:evidence:local:client:example-caller"
+          },
+          "scopes": [
+            "evidence:request"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "caller",
+        "product": "evidence",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:resource:standalone-evidence",
+            "client_id": "example-caller",
+            "evidence_audience": "urn:example:audience:standalone-app",
+            "evidence_tags": [
+              "standalone-service"
+            ],
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "urn:registrystack:evidence:local:client:example-caller"
+          },
+          "scopes": [
+            "evidence:request"
+          ]
+        }
+      }
+    ]
+  },
+  "products/messaging/examples/starter/dev.yaml": {
+    "after": [
+      {
+        "person": "case-system",
+        "product": "messaging",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:messaging",
+            "client_id": "case-system",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "case-system"
+          },
+          "scopes": [
+            "messaging:send"
+          ]
+        }
+      },
+      {
+        "person": "operator",
+        "product": "messaging",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:messaging",
+            "client_id": "operations-console",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "sub": "operator"
+          },
+          "scopes": [
+            "messaging:operate"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "case-system",
+        "product": "messaging",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:messaging",
+            "client_id": "case-system",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "case-system"
+          },
+          "scopes": [
+            "messaging:send"
+          ]
+        }
+      },
+      {
+        "person": "operator",
+        "product": "messaging",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:messaging",
+            "client_id": "operations-console",
+            "registry_posture": "development",
+            "sub": "operator"
+          },
+          "scopes": [
+            "messaging:operate"
+          ]
+        }
+      }
+    ]
+  },
+  "products/platform/conformance/projects/breg-project-dev/dev.yaml": {
+    "after": [
+      {
+        "person": "operator",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:registry",
+            "client_id": "operator-client",
+            "registry_posture": "development",
+            "registry_principal": "operator",
+            "sub": "operator"
+          },
+          "scopes": []
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "operator",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:registry",
+            "client_id": "operator-client",
+            "registry_posture": "development",
+            "registry_principal": "operator",
+            "sub": "operator"
+          },
+          "scopes": [
+            "registry:read"
+          ]
+        }
+      }
+    ]
+  },
+  "products/platform/examples/licensing/dev.yaml": {
+    "after": [
+      {
+        "person": "administrator",
+        "product": "casework",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:licensing:review",
+            "client_id": "licensing-workbench",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "sub": "administrator"
+          },
+          "scopes": [
+            "casework:admin"
+          ]
+        }
+      },
+      {
+        "person": "applicant",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "application_reference": "application-001",
+            "aud": "urn:example:licensing:registry",
+            "client_id": "applicant-portal",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "applicant",
+            "sub": "applicant"
+          },
+          "scopes": [
+            "licensing:apply"
+          ]
+        }
+      },
+      {
+        "person": "intake",
+        "product": "casework",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:licensing:review",
+            "client_id": "licensing-intake",
+            "producer_identity": "intake",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "intake"
+          },
+          "scopes": [
+            "casework:intake"
+          ]
+        }
+      },
+      {
+        "person": "reviewer",
+        "product": "casework",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:licensing:review",
+            "client_id": "licensing-workbench",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "sub": "reviewer"
+          },
+          "scopes": [
+            "casework:review"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "administrator",
+        "product": "casework",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:licensing:review",
+            "client_id": "licensing-workbench",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "sub": "administrator"
+          },
+          "scopes": [
+            "casework:admin"
+          ]
+        }
+      },
+      {
+        "person": "applicant",
+        "product": "breg",
+        "shape": {
+          "claims": {
+            "application_reference": "application-001",
+            "aud": "urn:example:licensing:registry",
+            "client_id": "applicant-portal",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "registry_principal": "applicant",
+            "sub": "applicant"
+          },
+          "scopes": [
+            "licensing:apply"
+          ]
+        }
+      },
+      {
+        "person": "intake",
+        "product": "casework",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:licensing:review",
+            "client_id": "licensing-intake",
+            "producer_identity": "intake",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "intake"
+          },
+          "scopes": [
+            "casework:intake"
+          ]
+        }
+      },
+      {
+        "person": "reviewer",
+        "product": "casework",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:licensing:review",
+            "client_id": "licensing-workbench",
+            "registry_actor_kind": "human",
+            "registry_posture": "development",
+            "sub": "reviewer"
+          },
+          "scopes": [
+            "casework:review"
+          ]
+        }
+      }
+    ]
+  },
+  "products/render/examples/starter/dev.yaml": {
+    "after": [
+      {
+        "person": "reader",
+        "product": "render",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:render",
+            "client_id": "starter-client",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "starter-reader"
+          },
+          "scopes": [
+            "render:render"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "reader",
+        "product": "render",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:render",
+            "client_id": "starter-client",
+            "registry_posture": "development",
+            "sub": "starter-reader"
+          },
+          "scopes": [
+            "render:render"
+          ]
+        }
+      }
+    ]
+  },
+  "products/scheduling/examples/resource-reservations/dev.yaml": {
+    "after": [
+      {
+        "person": "reader",
+        "product": "scheduling",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:scheduling",
+            "client_id": "starter-client",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "starter-reader"
+          },
+          "scopes": [
+            "scheduling:read"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "reader",
+        "product": "scheduling",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:scheduling",
+            "client_id": "starter-client",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "starter-reader"
+          },
+          "scopes": [
+            "scheduling:read"
+          ]
+        }
+      }
+    ]
+  },
+  "products/scheduling/examples/standalone-arrival-window/dev.yaml": {
+    "after": [
+      {
+        "person": "reader",
+        "product": "scheduling",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:scheduling",
+            "client_id": "starter-client",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "starter-reader"
+          },
+          "scopes": [
+            "scheduling:read"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "reader",
+        "product": "scheduling",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:scheduling",
+            "client_id": "starter-client",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "starter-reader"
+          },
+          "scopes": [
+            "scheduling:read"
+          ]
+        }
+      }
+    ]
+  },
+  "products/scheduling/examples/standalone-exact-time/dev.yaml": {
+    "after": [
+      {
+        "person": "reader",
+        "product": "scheduling",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:scheduling",
+            "client_id": "starter-client",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "starter-reader"
+          },
+          "scopes": [
+            "scheduling:read"
+          ]
+        }
+      }
+    ],
+    "before": [
+      {
+        "person": "reader",
+        "product": "scheduling",
+        "shape": {
+          "claims": {
+            "aud": "urn:example:scheduling",
+            "client_id": "starter-client",
+            "registry_actor_kind": "service",
+            "registry_posture": "development",
+            "sub": "starter-reader"
+          },
+          "scopes": [
+            "scheduling:read"
+          ]
+        }
+      }
+    ]
+  }
+}
