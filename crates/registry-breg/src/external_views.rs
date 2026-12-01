@@ -7,8 +7,8 @@ use registry_platform_yaml::{BoundedU32, ExternalId, LocalId};
 use serde::{Deserialize, Serialize};
 
 use crate::contract::{
-    ActorKindSource, Classification, DisplaySource, FieldTypeSource, Operation, RegistryProject,
-    UniqueSet,
+    ActorKindSource, Classification, DisplaySource, ExternalReadableFields, FieldTypeSource,
+    Operation, RegistryProject, UniqueSet,
 };
 use crate::diagnostics::Diagnostic;
 use crate::model::CompiledEntity;
@@ -195,17 +195,17 @@ pub struct ExternalLabelSource {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ExternalViewPermissionSource {
+pub struct ExternalViewPermissionSource<Fields = UniqueSet<LocalId>> {
     pub view: LocalId,
-    pub links: Vec<ExternalLinkPermissionSource>,
+    pub links: Vec<ExternalLinkPermissionSource<Fields>>,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ExternalLinkPermissionSource {
+pub struct ExternalLinkPermissionSource<Fields = UniqueSet<LocalId>> {
     pub link: LocalId,
-    pub readable_fields: UniqueSet<LocalId>,
+    pub readable_fields: Fields,
     #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
     pub filterable_fields: UniqueSet<LocalId>,
     #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
@@ -619,10 +619,7 @@ pub(crate) fn compile(
                     "Grant get on the local root record type in this same profile.",
                 );
             }
-            if view_grants
-                .insert(permission.view.as_str().to_owned(), permission.clone())
-                .is_some()
-            {
+            if view_grants.contains_key(permission.view.as_str()) {
                 error(
                     &mut diagnostics,
                     "duplicate-view-grant",
@@ -631,6 +628,7 @@ pub(crate) fn compile(
                 );
             }
             let mut link_grants = BTreeSet::new();
+            let mut compiled_links = Vec::new();
             for (link_index, grant) in permission.links.iter().enumerate() {
                 let path = format!("{path}/links/{link_index}");
                 if !link_grants.insert(&grant.link) {
@@ -650,8 +648,22 @@ pub(crate) fn compile(
                     );
                     continue;
                 };
-                if grant.readable_fields.is_empty()
-                    || !grant.readable_fields.is_subset(&link.fields)
+                let projection = projections.get(link.projection.as_str());
+                let readable_fields = match &grant.readable_fields {
+                    ExternalReadableFields::Explicit(fields) => fields.clone(),
+                    ExternalReadableFields::Ceiling(ceiling) => ceiling.select(
+                        projection
+                            .and_then(|projection| {
+                                record_types.get(projection.record_type.as_str())
+                            })
+                            .into_iter()
+                            .flat_map(|record_type| &record_type.fields)
+                            .filter(|field| link.fields.contains(&field.id))
+                            .map(|field| (&field.id, field.classification)),
+                    ),
+                };
+                if readable_fields.is_empty()
+                    || !readable_fields.is_subset(&link.fields)
                     || (!grant.label_fields.is_empty()
                         && !link
                             .label
@@ -661,8 +673,8 @@ pub(crate) fn compile(
                     error(&mut diagnostics, "invalid-read-grant", path.clone(),
                         "Grant only declared link fields, with an explicit separate grant for labels.");
                 }
-                if !grant.filterable_fields.is_subset(&grant.readable_fields)
-                    || !grant.sortable_fields.is_subset(&grant.readable_fields)
+                if !grant.filterable_fields.is_subset(&readable_fields)
+                    || !grant.sortable_fields.is_subset(&readable_fields)
                 {
                     error(
                         &mut diagnostics,
@@ -674,7 +686,7 @@ pub(crate) fn compile(
                 let uses_query = !grant.filterable_fields.is_empty()
                     || !grant.sortable_fields.is_empty()
                     || grant.allow_count;
-                if let Some(projection) = projections.get(link.projection.as_str()) {
+                if let Some(projection) = projection {
                     if !profile
                         .required_purposes
                         .contains(projection.purpose.as_str())
@@ -706,7 +718,22 @@ pub(crate) fn compile(
                         "Grant list and, for a count, allowCount on the local record type.",
                     );
                 }
+                compiled_links.push(ExternalLinkPermissionSource {
+                    link: grant.link.clone(),
+                    readable_fields,
+                    filterable_fields: grant.filterable_fields.clone(),
+                    sortable_fields: grant.sortable_fields.clone(),
+                    allow_count: grant.allow_count,
+                    label_fields: grant.label_fields.clone(),
+                });
             }
+            view_grants.insert(
+                permission.view.as_str().to_owned(),
+                ExternalViewPermissionSource {
+                    view: permission.view.clone(),
+                    links: compiled_links,
+                },
+            );
         }
         if !view_grants.is_empty() {
             grants.insert(profile.id.clone(), view_grants);

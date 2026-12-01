@@ -103,6 +103,30 @@ fn external_views_are_compiled_separately_from_owned_fields_and_permissions() {
 }
 
 #[test]
+fn classification_ceiling_selects_only_projected_fields_and_preserves_query_refusals() {
+    let source = PROJECT.replace(
+        "      - {id: code, type: integer, classification: restricted}",
+        "      - {id: code, type: integer, classification: restricted}\n      - {id: outside, type: string, classification: public}",
+    );
+    let explicit = compile(&source).expect("the explicit external field list compiles");
+    let ceiling = source.replace(
+        "readableFields: [label]",
+        "readableFields: {upToClassification: internal}",
+    );
+    let compiled = compile(&ceiling).expect("the external ceiling compiles");
+    assert_eq!(explicit.revision(), compiled.revision());
+    assert_eq!(explicit.artifacts(), compiled.artifacts());
+    rejects(
+        &ceiling.replace("filterableFields: [label]", "filterableFields: [code]"),
+        "breg.external-view.processing-wider-than-read",
+    );
+    rejects(
+        &ceiling.replace("upToClassification: internal", "upToClassification: public"),
+        "breg.external-view.invalid-read-grant",
+    );
+}
+
+#[test]
 fn query_grant_cannot_use_a_hidden_external_field() {
     rejects(
         &PROJECT.replace("filterableFields: [label]", "filterableFields: [code]"),

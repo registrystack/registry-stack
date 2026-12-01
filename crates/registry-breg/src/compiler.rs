@@ -329,6 +329,7 @@ pub fn compile_project_with_assets(
     disclosure::validate_module_access_reason_operations(&sources, &mut diagnostics);
     let module_profiles = crate::access::module_profile_keys(&sources);
     expand_project_access(project, &mut sources, &mut diagnostics);
+    resolve_readable_fields(&mut sources);
     resolve_vocabularies(project, &mut sources, &mut action_sources, &mut diagnostics);
     validate_entities(
         &project.project.id,
@@ -4188,6 +4189,7 @@ pub(crate) fn expand_project_access(
                 require_access_reason: profile.require_access_reason,
                 operations: grant.operations.clone(),
                 readable_fields: grant.readable_fields.clone(),
+                readable_fields_ceiling: grant.readable_fields_ceiling,
                 readable_attachments: grant.readable_attachments.clone(),
                 writable_fields: grant.writable_fields.clone(),
                 filterable_fields: grant.filterable_fields.clone(),
@@ -4205,6 +4207,54 @@ pub(crate) fn expand_project_access(
                 allow_data_export: grant.allow_data_export,
             });
         }
+    }
+}
+
+// Resolve against the composed record types, so grants include fields supplied
+// by extensions and paths see the fields of their target record type.
+fn resolve_readable_fields(entities: &mut BTreeMap<String, EntitySource>) {
+    for id in entities.keys().cloned().collect::<Vec<_>>() {
+        if entities[&id].access_profiles.iter().all(|profile| {
+            profile.readable_fields_ceiling.is_none()
+                && profile
+                    .read_paths
+                    .iter()
+                    .all(|grant| grant.readable_fields_ceiling.is_none())
+        }) {
+            continue;
+        }
+        let mut profiles = std::mem::take(&mut entities.get_mut(&id).unwrap().access_profiles);
+        let entity = &entities[&id];
+        for profile in &mut profiles {
+            if let Some(ceiling) = profile.readable_fields_ceiling.take() {
+                profile.readable_fields = ceiling.select(
+                    entity
+                        .fields
+                        .iter()
+                        .map(|field| (&field.id, field.classification)),
+                );
+            }
+            for grant in &mut profile.read_paths {
+                let Some(ceiling) = grant.readable_fields_ceiling.take() else {
+                    continue;
+                };
+                let target = entity
+                    .read_paths
+                    .iter()
+                    .rfind(|path| path.id == grant.path)
+                    .and_then(|path| entities.get(&path.to));
+                // Existing path validation reports an unknown path or target.
+                if let Some(target) = target {
+                    grant.readable_fields = ceiling.select(
+                        target
+                            .fields
+                            .iter()
+                            .map(|field| (&field.id, field.classification)),
+                    );
+                }
+            }
+        }
+        entities.get_mut(&id).unwrap().access_profiles = profiles;
     }
 }
 

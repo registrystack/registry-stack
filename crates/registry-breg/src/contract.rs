@@ -19,7 +19,10 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use crate::diagnostics::{CompileFailure, Diagnostic};
 pub use crate::unique_set::UniqueSet;
 
-pub(crate) mod sentinel;
+pub(crate) mod readable_fields;
+mod sentinel;
+
+pub use readable_fields::{ExternalReadableFields, ReadableFields, ReadableFieldsCeiling};
 
 /// Serialize a union read by `tagged_union!` in its authored form: one
 /// mapping whose `tag` member names the variant. `external` is the variant as
@@ -5437,6 +5440,8 @@ pub struct AccessProfileSource {
     pub operations: UniqueSet<Operation>,
     #[serde(default)]
     pub readable_fields: UniqueSet<String>,
+    #[serde(skip)]
+    pub(crate) readable_fields_ceiling: Option<ReadableFieldsCeiling>,
     /// Record attachment slots the profile may download. Requires `get`.
     #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
     pub readable_attachments: UniqueSet<String>,
@@ -5921,7 +5926,8 @@ pub struct PermissionsSource {
     #[serde(default)]
     pub datasets: Vec<DatasetPermissionSource>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub external_views: Vec<crate::external_views::ExternalViewPermissionSource>,
+    pub external_views:
+        Vec<crate::external_views::ExternalViewPermissionSource<ExternalReadableFields>>,
     #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
     pub refresh_external_projections: UniqueSet<LocalId>,
 }
@@ -5999,6 +6005,7 @@ pub struct CompiledTaskGrantPermissionSource {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(
     try_from = "sentinel::AuthoredEntityPermission",
+    into = "sentinel::AuthoredEntityPermission",
     rename_all = "camelCase"
 )]
 pub struct EntityPermissionSource {
@@ -6006,6 +6013,8 @@ pub struct EntityPermissionSource {
     pub entity: String,
     pub operations: UniqueSet<Operation>,
     pub readable_fields: UniqueSet<String>,
+    #[serde(skip)]
+    pub(crate) readable_fields_ceiling: Option<ReadableFieldsCeiling>,
     /// Record attachment slots the profile may download. Requires `get`.
     #[serde(skip_serializing_if = "UniqueSet::is_empty")]
     pub readable_attachments: UniqueSet<String>,
@@ -6096,10 +6105,13 @@ pub enum LookupValueOrigin {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ReadPathPermissionSource {
+pub struct ReadPathPermissionSource<Fields: Default = UniqueSet<String>> {
     pub path: String,
     #[serde(default)]
-    pub readable_fields: UniqueSet<String>,
+    #[cfg_attr(feature = "schema", schemars(extend("default" = [])))]
+    pub readable_fields: Fields,
+    #[serde(skip)]
+    pub(crate) readable_fields_ceiling: Option<ReadableFieldsCeiling>,
     #[serde(default)]
     pub filterable_fields: UniqueSet<String>,
     #[serde(default)]

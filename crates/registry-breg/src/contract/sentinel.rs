@@ -22,7 +22,7 @@ use super::{
     AccessProfileSource, AccessRequirementsSource, ActorKindSource, CompiledTaskGrantSource,
     ConsentRequirementSource, EntityPermissionSource, LookupPermissionSource,
     MembershipBoundarySource, Operation, PermissionsSource, ProvenanceFieldSource,
-    ReadPathPermissionSource, RequiredFilterSource, RowBoundarySource,
+    ReadPathPermissionSource, ReadableFields, RequiredFilterSource, RowBoundarySource,
     SpatialQueryPermissionSource, UniqueSet,
 };
 
@@ -491,7 +491,7 @@ pub(super) struct AuthoredModuleProfile {
     require_access_reason: bool,
     operations: UniqueSet<Operation>,
     #[serde(default)]
-    readable_fields: UniqueSet<String>,
+    readable_fields: ReadableFields,
     /// Record attachment slots the profile may download. Requires `get`.
     #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
     readable_attachments: UniqueSet<String>,
@@ -531,7 +531,7 @@ pub(super) struct AuthoredModuleProfile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     lookups: Vec<LookupPermissionSource>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    read_paths: Vec<ReadPathPermissionSource>,
+    read_paths: Vec<ReadPathPermissionSource<ReadableFields>>,
     #[serde(default, skip_serializing_if = "super::is_false")]
     allow_count: bool,
     #[serde(default)]
@@ -552,6 +552,7 @@ pub(super) struct AuthoredModuleProfile {
 
 impl From<AuthoredModuleProfile> for AccessProfileSource {
     fn from(authored: AuthoredModuleProfile) -> Self {
+        let (readable_fields, readable_fields_ceiling) = authored.readable_fields.into_parts();
         Self {
             id: authored.id,
             display: authored.display,
@@ -564,7 +565,8 @@ impl From<AuthoredModuleProfile> for AccessProfileSource {
             required_purposes: authored.required_purposes,
             require_access_reason: authored.require_access_reason,
             operations: authored.operations,
-            readable_fields: authored.readable_fields,
+            readable_fields,
+            readable_fields_ceiling,
             readable_attachments: authored.readable_attachments,
             writable_fields: authored.writable_fields,
             filterable_fields: authored.filterable_fields,
@@ -575,7 +577,7 @@ impl From<AuthoredModuleProfile> for AccessProfileSource {
             membership_boundaries: authored.membership_boundaries,
             require_consent: authored.require_consent,
             lookups: authored.lookups,
-            read_paths: authored.read_paths,
+            read_paths: authored.read_paths.into_iter().map(Into::into).collect(),
             allow_count: authored.allow_count,
             revision_access: authored.revision_access,
             provenance_fields: authored.provenance_fields,
@@ -598,7 +600,10 @@ impl From<AccessProfileSource> for AuthoredModuleProfile {
             required_purposes: profile.required_purposes,
             require_access_reason: profile.require_access_reason,
             operations: profile.operations,
-            readable_fields: profile.readable_fields,
+            readable_fields: ReadableFields::from_parts(
+                profile.readable_fields,
+                profile.readable_fields_ceiling,
+            ),
             readable_attachments: profile.readable_attachments,
             writable_fields: profile.writable_fields,
             filterable_fields: profile.filterable_fields,
@@ -609,7 +614,7 @@ impl From<AccessProfileSource> for AuthoredModuleProfile {
             membership_boundaries: profile.membership_boundaries,
             require_consent: profile.require_consent,
             lookups: profile.lookups,
-            read_paths: profile.read_paths,
+            read_paths: profile.read_paths.into_iter().map(Into::into).collect(),
             allow_count: profile.allow_count,
             revision_access: profile.revision_access,
             provenance_fields: profile.provenance_fields,
@@ -688,14 +693,14 @@ pub(super) fn permissions<'de, D: Deserializer<'de>>(
 /// What a profile may do with one entity.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename = "EntityPermissionSource"))]
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct AuthoredEntityPermission {
     #[serde(rename = "recordType")]
     entity: String,
     operations: UniqueSet<Operation>,
     #[serde(default)]
-    readable_fields: UniqueSet<String>,
+    readable_fields: ReadableFields,
     /// Record attachment slots the profile may download. Requires `get`.
     #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
     readable_attachments: UniqueSet<String>,
@@ -721,33 +726,55 @@ pub(super) struct AuthoredEntityPermission {
     required_filters: Vec<RequiredFilterSource>,
     #[serde(default)]
     sortable_fields: UniqueSet<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     spatial_queries: Option<SpatialQueryPermissionSource>,
     /// Row reach: `unrestricted`, or a list of at least one row boundary.
+    #[serde(serialize_with = "serialize_entity_rows")]
     #[cfg_attr(feature = "schema", schemars(with = "RowBoundaries"))]
     row_boundaries: Option<RowBoundaries>,
     /// Current active membership required for each stored reference key.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(extend("default" = [])))]
     membership_boundaries: Vec<MembershipBoundarySource>,
     /// Current subject-issued consent required for each row, ANDed.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(extend("default" = [])))]
     require_consent: Vec<ConsentRequirementSource>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(extend("default" = [])))]
     lookups: Vec<LookupPermissionSource>,
-    #[serde(default)]
-    read_paths: Vec<ReadPathPermissionSource>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(extend("default" = [])))]
+    read_paths: Vec<ReadPathPermissionSource<ReadableFields>>,
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    #[cfg_attr(feature = "schema", schemars(extend("default" = false)))]
     allow_count: bool,
     #[serde(default)]
     revision_access: bool,
-    #[serde(default, deserialize_with = "super::unique_items")]
+    #[serde(
+        default,
+        deserialize_with = "super::unique_items",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     #[cfg_attr(
         feature = "schema",
-        schemars(with = "UniqueSet<ProvenanceFieldSource>")
+        schemars(with = "UniqueSet<ProvenanceFieldSource>", extend("default" = []))
     )]
     provenance_fields: Vec<ProvenanceFieldSource>,
     #[serde(default)]
     allow_data_export: bool,
+}
+
+fn serialize_entity_rows<S: Serializer>(
+    rows: &Option<RowBoundaries>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match rows {
+        Some(RowBoundaries::Unrestricted(_)) => serializer.serialize_str(UNRESTRICTED),
+        Some(RowBoundaries::Listed(Listed(rows, _))) => rows.serialize(serializer),
+        Some(RowBoundaries::Reference(_)) => Err(serde::ser::Error::custom(UNRESOLVED_REFERENCE)),
+        None => serializer.serialize_none(),
+    }
 }
 
 impl TryFrom<AuthoredEntityPermission> for EntityPermissionSource {
@@ -760,10 +787,12 @@ impl TryFrom<AuthoredEntityPermission> for EntityPermissionSource {
                 "Declare rowBoundaries on the permission: list the row boundaries that bind rows to the caller's claims, or write unrestricted to reach every row.",
             ));
         };
+        let (readable_fields, readable_fields_ceiling) = authored.readable_fields.into_parts();
         Ok(Self {
             entity: authored.entity,
             operations: authored.operations,
-            readable_fields: authored.readable_fields,
+            readable_fields,
+            readable_fields_ceiling,
             readable_attachments: authored.readable_attachments,
             writable_fields: authored.writable_fields,
             filterable_fields: authored.filterable_fields,
@@ -774,11 +803,44 @@ impl TryFrom<AuthoredEntityPermission> for EntityPermissionSource {
             membership_boundaries: authored.membership_boundaries,
             require_consent: authored.require_consent,
             lookups: authored.lookups,
-            read_paths: authored.read_paths,
+            read_paths: authored.read_paths.into_iter().map(Into::into).collect(),
             allow_count: authored.allow_count,
             revision_access: authored.revision_access,
             provenance_fields: authored.provenance_fields,
             allow_data_export: authored.allow_data_export,
         })
+    }
+}
+
+impl From<EntityPermissionSource> for AuthoredEntityPermission {
+    fn from(source: EntityPermissionSource) -> Self {
+        let rows = if source.row_boundaries.is_empty() {
+            RowBoundaries::Unrestricted(Unrestricted(PhantomData))
+        } else {
+            RowBoundaries::Listed(Listed(source.row_boundaries, PhantomData))
+        };
+        Self {
+            entity: source.entity,
+            operations: source.operations,
+            readable_fields: ReadableFields::from_parts(
+                source.readable_fields,
+                source.readable_fields_ceiling,
+            ),
+            readable_attachments: source.readable_attachments,
+            writable_fields: source.writable_fields,
+            filterable_fields: source.filterable_fields,
+            required_filters: source.required_filters,
+            sortable_fields: source.sortable_fields,
+            spatial_queries: source.spatial_queries,
+            row_boundaries: Some(rows),
+            membership_boundaries: source.membership_boundaries,
+            require_consent: source.require_consent,
+            lookups: source.lookups,
+            read_paths: source.read_paths.into_iter().map(Into::into).collect(),
+            allow_count: source.allow_count,
+            revision_access: source.revision_access,
+            provenance_fields: source.provenance_fields,
+            allow_data_export: source.allow_data_export,
+        }
     }
 }

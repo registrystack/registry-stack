@@ -1890,6 +1890,34 @@ fn derived_fields_selectors_and_read_paths_compile_to_route_specific_inventories
     assert!(path.allow_count);
     assert!(path.processing_fields.contains(&"household".to_owned()));
     assert!(path.processing_fields.contains(&"person".to_owned()));
+
+    let compile = |source: &Value| {
+        compile_json_with_assets(
+            &serde_json::to_vec(source).unwrap(),
+            vec![derived_sql_asset("sql/household-demographics.sql", sql)],
+        )
+    };
+    let mut source: Value = serde_json::from_slice(project).unwrap();
+    source["recordTypes"]["household"]["derived"][0]["fields"][0]["classification"] =
+        json!("internal");
+    let grant = &mut source["accessProfiles"]["operator"]["permissions"]["records"][0];
+    grant["readableFields"] = json!([
+        "household-code",
+        "administrative-area",
+        "local-household-number"
+    ]);
+    grant["filterableFields"] = json!([]);
+    grant["sortableFields"] = json!([]);
+    let explicit = compile(&source).expect("the explicit stored fields compile");
+    let grant = &mut source["accessProfiles"]["operator"]["permissions"]["records"][0];
+    grant["readableFields"] = json!({"upToClassification": "internal"});
+    grant["readPaths"][0]["readableFields"] = json!({"upToClassification": "internal"});
+    let ceiling = compile(&source).expect("the classification ceiling compiles");
+    assert_eq!(explicit.revision(), ceiling.revision());
+    assert_eq!(explicit.artifacts(), ceiling.artifacts());
+    assert!(!ceiling.entities()["household"].access_profiles["operator"]
+        .readable_fields
+        .contains("child-count"));
 }
 
 #[test]
