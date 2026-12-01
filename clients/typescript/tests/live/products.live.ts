@@ -337,11 +337,11 @@ export function registerServerLiveMatrix(
     })
     assert.equal(receipt.data.id, submitted.data.id)
 
-    const fetched = await client.call('getMessage', { path: { message_id: submitted.data.id } })
+    const fetched = await client.call('getMessage', { path: { messageId: submitted.data.id } })
     assert.equal(fetched.data.id, submitted.data.id)
 
     const anon = new MessagingClient(new Transport({ baseUrl: manifest.products.messaging, token: () => undefined }))
-    await expectUnauthorized(anon.call('getMessage', { path: { message_id: submitted.data.id } }))
+    await expectUnauthorized(anon.call('getMessage', { path: { messageId: submitted.data.id } }))
   })
 
   register(`${tag} Scheduling: read offerings and availability, task-grant refusal on keyed hold, and 401 refusal`, async () => {

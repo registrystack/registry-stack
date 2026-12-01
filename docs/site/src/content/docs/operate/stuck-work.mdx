@@ -204,7 +204,7 @@ No gauge counts failed messages, so alert on `transient` attempts and list them 
 - The state-changing commands take `--apply`.
 - `messagingctl retention erase-expired` erases expired data on demand.
 
-Over HTTP, `POST /v1/messages/{message_id}/cancel` cancels a message with an operator or owner profile.
+Over HTTP, `POST /v1/messages/{messageId}/cancel` cancels a message with an operator or owner profile.
 It works only before dispatch has leased the message.
 Otherwise the service answers that dispatch has started or the message is already terminal.
 

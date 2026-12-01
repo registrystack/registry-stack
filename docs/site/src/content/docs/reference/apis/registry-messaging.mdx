@@ -187,7 +187,7 @@ is checked against the template version's JSON Schema before anything renders. A
 
 ## Message status
 
-`GET /v1/messages/{message_id}` answers two facts separately, and one status derived from them:
+`GET /v1/messages/{messageId}` answers two facts separately, and one status derived from them:
 
 - `dispatch` is what the worker did with the message: `queued`, `sending`, `submitted`, `failed`,
   `unknown`, `cancelled`, or `expired`. `submitted` means the provider accepted the message, never
@@ -216,7 +216,7 @@ the reference itself.
 {/* Evidence: crates/registry-messaging/src/messages.rs, MASKED_CONTACT;
     crates/registry-messaging-core/src/wire.rs, AttemptOutcome and AttemptSummary. */}
 
-`POST /v1/messages/{message_id}/cancel` cancels a message that is still queued, including one
+`POST /v1/messages/{messageId}/cancel` cancels a message that is still queued, including one
 waiting for a retry. Once dispatch started it answers `409 message.dispatch-started`, and once the
 message reached a final state it answers `409 message.terminal`.
 
@@ -224,9 +224,9 @@ message reached a final state it answers `409 message.terminal`.
 
 ## Provider callbacks
 
-A provider that reports delivery calls `POST /v1/provider-callbacks/{provider_id}` when the runtime
+A provider that reports delivery calls `POST /v1/provider-callbacks/{providerId}` when the runtime
 configuration gives it an `hmac-sha1-url-form` or `hmac-sha256-body` callback verifier, or
-`POST /v1/provider-callbacks/{provider_id}/{token}` when it gives it a `path-token` verifier. These
+`POST /v1/provider-callbacks/{providerId}/{token}` when it gives it a `path-token` verifier. These
 routes take no bearer token: the verifier authenticates each callback, and the provider package's
 receipt script reads it.
 
@@ -275,11 +275,11 @@ HTTP status listed beside it. `request.not-found` answers a path the contract do
 | `GET /ready` | None | `200` when the database carries every expected migration and its package ledger names the package this process serves active, `503 service.unavailable` otherwise |
 | `POST /v1/messages` | Bearer, sender | Submit one message |
 | `POST /v1/messages/receipt` | Bearer, the exact original submitting principal | Observe a retained success receipt using the original key and request |
-| `GET /v1/messages/{message_id}` | Bearer, the submitting principal or an operator | Read one message's status and attempts |
-| `POST /v1/messages/{message_id}/cancel` | Bearer, the submitting principal or an operator | Cancel a queued message |
-| `POST /v1/templates/{template_id}/versions/{version}/preview` | Bearer, sender | Render a listed template version with given data, persisting nothing |
-| `POST /v1/provider-callbacks/{provider_id}` | The provider's callback verifier | Take one delivery callback |
-| `POST /v1/provider-callbacks/{provider_id}/{token}` | A `path-token` verifier | Take one delivery callback |
+| `GET /v1/messages/{messageId}` | Bearer, the submitting principal or an operator | Read one message's status and attempts |
+| `POST /v1/messages/{messageId}/cancel` | Bearer, the submitting principal or an operator | Cancel a queued message |
+| `POST /v1/templates/{templateId}/versions/{templateVersion}/preview` | Bearer, sender | Render a listed template version with given data, persisting nothing |
+| `POST /v1/provider-callbacks/{providerId}` | The provider's callback verifier | Take one delivery callback |
+| `POST /v1/provider-callbacks/{providerId}/{token}` | A `path-token` verifier | Take one delivery callback |
 
 {/* Evidence: crates/registry-messaging/src/http.rs, router();
     products/messaging/generated/registry-messaging.openapi.json. */}

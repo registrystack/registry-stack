@@ -6714,7 +6714,7 @@
       "description": "Registry Messaging project, template, and HTTP provider authoring JSON Schema.",
       "source": {
         "path": "crates/registry-messaging/src/schema.rs",
-        "sha256": "1df2a5f382e51b89db085119b28d86900ebc4c35446bc3767a7b0989497c606d"
+        "sha256": "5e58191869e1be749bd5d07aa9236975835ff0430cafa999d1306da92b4b8900"
       },
       "artifact": {
         "path": "products/messaging/generated/authoring/project.schema.json",
@@ -6732,7 +6732,7 @@
       "description": "Registry Messaging project, template, and HTTP provider authoring JSON Schema.",
       "source": {
         "path": "crates/registry-messaging/src/schema.rs",
-        "sha256": "1df2a5f382e51b89db085119b28d86900ebc4c35446bc3767a7b0989497c606d"
+        "sha256": "5e58191869e1be749bd5d07aa9236975835ff0430cafa999d1306da92b4b8900"
       },
       "artifact": {
         "path": "products/messaging/generated/authoring/provider.schema.json",
@@ -6750,7 +6750,7 @@
       "description": "Registry Messaging runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-messaging/src/schema.rs",
-        "sha256": "1df2a5f382e51b89db085119b28d86900ebc4c35446bc3767a7b0989497c606d"
+        "sha256": "5e58191869e1be749bd5d07aa9236975835ff0430cafa999d1306da92b4b8900"
       },
       "artifact": {
         "path": "products/messaging/generated/runtime/runtime.schema.json",
@@ -6768,7 +6768,7 @@
       "description": "Registry Messaging project, template, and HTTP provider authoring JSON Schema.",
       "source": {
         "path": "crates/registry-messaging/src/schema.rs",
-        "sha256": "1df2a5f382e51b89db085119b28d86900ebc4c35446bc3767a7b0989497c606d"
+        "sha256": "5e58191869e1be749bd5d07aa9236975835ff0430cafa999d1306da92b4b8900"
       },
       "artifact": {
         "path": "products/messaging/generated/authoring/template.schema.json",
