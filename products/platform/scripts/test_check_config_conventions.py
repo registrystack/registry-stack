@@ -69,6 +69,24 @@ CONVENTION_TEXT = """\
 
 **CFG-ENV-5 (SHOULD). Files are named after the format.**
 
+**Retired spellings.** Refused in format files outside migration notes.
+
+| Retired spelling | Replacement | Retired by |
+|---|---|---|
+| `requestTimeoutSeconds` | `requestTimeoutMilliseconds` | CFG-NAME-5 |
+| `attemptTimeoutSeconds` | `attemptTimeoutMilliseconds` | CFG-NAME-5 |
+| `maxAttempts` | `maximumAttempts` | CFG-NAME-5 |
+| `retainDays` | `retentionDays` | CFG-NAME-5 |
+| `bregctl dev` | `rstack dev` | Platform |
+| `authentication.policies` | `accessProfiles` | CFG-NAME-5 |
+
+**Not refused.**
+
+| Spelling | Why it is not refused |
+|---|---|
+| `timeoutMilliseconds` | A member of other contracts. |
+| `maxSize` | A pool bound. |
+
 ## Exceptions
 
 | Class | Meaning | Resolution |
@@ -964,6 +982,9 @@ class NameTests(ConventionsTestCase):
             CONVENTION_TEXT.replace(
                 "| Cache | `cacheTtlSeconds` | |",
                 "| Cache | `cacheTtlSeconds` | |\n| Window | `deliveryWindowMinutes` | `deliveryWindowHours` |",
+            ).replace(
+                "| `bregctl dev` | `rstack dev` | Platform |",
+                "| `bregctl dev` | `rstack dev` | Platform |\n| `deliveryWindowHours` | `deliveryWindowMinutes` | CFG-NAME-5 |",
             ),
         )
         self.assertFinding(
@@ -1000,6 +1021,95 @@ class NameTests(ConventionsTestCase):
     def test_cfg_name_5_refuses_to_run_without_the_table(self) -> None:
         self.repo.write(CONVENTION, CONVENTION_TEXT.replace("Refused spellings (lint)", "Refused"))
         self.assertError(self.repo.run(), "CFG-NAME-5 table")
+
+
+class RetiredSpellingTests(ConventionsTestCase):
+    def retired_errors(self) -> list[str]:
+        return [error for error in self.repo.run().errors if "retired spelling" in error]
+
+    def test_cfg_change_2_refuses_a_retired_spelling_in_a_format_file(self) -> None:
+        self.repo.write("products/casework/examples/demo/queue.yaml", "queue:\n  maxAttempts: 3\n")
+        self.repo.write("products/casework/fixtures/run.json", '{"command": "bregctl dev start demo"}\n')
+        report = self.repo.run()
+        self.assertError(report, "products/casework/examples/demo/queue.yaml#/queue/maxAttempts: retired spelling "
+                         "maxAttempts; write maximumAttempts")
+        self.assertError(report, "products/casework/fixtures/run.json#/command: retired spelling bregctl dev")
+        self.assertTrue(report.failed)
+
+    def test_cfg_change_2_refuses_a_retired_key_whatever_its_comment_or_siblings_say(self) -> None:
+        self.repo.write(
+            "products/casework/examples/demo/audit.yaml",
+            "audit:\n  retainDays: 30   # rotated files are removed after this\n",
+        )
+        self.repo.write(
+            "products/casework/fixtures/minified.json",
+            '{"queue":{"maxAttempts":3},"expect":{"error":"an unknown key is refused"}}',
+        )
+        self.repo.write(
+            "products/casework/examples/demo/auth.yaml",
+            "authentication:\n  policies: {}\n",
+        )
+        errors = self.retired_errors()
+        self.assertEqual(len(errors), 3, errors)
+        self.assertIn("products/casework/examples/demo/audit.yaml#/audit/retainDays:", " ".join(errors))
+        self.assertIn("products/casework/fixtures/minified.json#/queue/maxAttempts:", " ".join(errors))
+        self.assertIn("products/casework/examples/demo/auth.yaml#/authentication/policies:", " ".join(errors))
+
+    def test_cfg_change_2_refuses_teaching_prose_that_only_mentions_a_migration_word(self) -> None:
+        self.repo.write(
+            "products/casework/fixtures/prose.json",
+            '{"a": "Requests that run past `requestTimeoutSeconds` are refused with 504.", '
+            '"b": "`bregctl dev start` replaces any running stack.", '
+            '"c": "Set `retainDays: 30`, older audit files are removed at rotation.", '
+            '"d": "Set `maxAttempts` before maximumAttempts is read."}\n',
+        )
+        self.assertEqual(len(self.retired_errors()), 4)
+
+    def test_cfg_change_2_matches_whole_spellings_only(self) -> None:
+        self.repo.write(
+            "products/casework/examples/demo/queue.yaml",
+            "queue:\n  maxAttemptsTotal: 3\n  command: bregctl dev-state\n  other: rstack dev\n",
+        )
+        self.assertEqual(self.retired_errors(), [])
+
+    def test_cfg_change_2_accepts_a_migration_note_in_a_string(self) -> None:
+        self.repo.write(
+            "products/casework/fixtures/refusals.json",
+            '{"a": "The renamed maxAttempts is now maximumAttempts", '
+            '"b": "write `maximumAttempts` in place of maxAttempts", '
+            '"c": "Replace retainDays with `retentionDays`"}\n',
+        )
+        self.assertEqual(self.retired_errors(), [])
+
+    def test_cfg_change_2_scans_the_lines_of_a_file_that_does_not_parse(self) -> None:
+        self.repo.write("products/casework/fixtures/broken.yaml", "queue: [\n  maxAttempts: 3\n")
+        self.assertEqual(
+            self.retired_errors(),
+            ["products/casework/fixtures/broken.yaml:2: retired spelling maxAttempts; write maximumAttempts "
+             "(CFG-CHANGE-2, Retired spellings in products/platform/CONFIG-CONVENTIONS.md)"],
+        )
+
+    def test_cfg_change_2_skips_schemas_and_openapi_documents(self) -> None:
+        self.repo.write("products/casework/generated/old.schema.json", '{"maxAttempts": 1}\n')
+        self.repo.write("products/casework/generated/casework.openapi.json", '{"maxAttempts": 1}\n')
+        self.assertEqual(self.retired_errors(), [])
+
+    def test_cfg_change_2_needs_each_refused_key_in_one_table(self) -> None:
+        self.repo.write(CONVENTION, CONVENTION_TEXT.replace("| `retainDays` | `retentionDays` | CFG-NAME-5 |\n", ""))
+        self.assertError(self.repo.run(), "refused key retainDays is in neither")
+        self.repo.write(
+            CONVENTION,
+            CONVENTION_TEXT.replace("| `maxSize` | A pool bound. |", "| `maxSize` | A pool bound. |\n| `maxAttempts` | No. |"),
+        )
+        self.assertError(self.repo.run(), "maxAttempts is both retired and not refused")
+
+    def test_cfg_change_2_refuses_to_run_without_the_tables(self) -> None:
+        self.repo.write(CONVENTION, CONVENTION_TEXT.replace("**Not refused.**", "**Kept.**"))
+        self.assertError(self.repo.run(), "Retired spellings and Not refused tables")
+
+    def test_cfg_change_2_docs_check_uses_the_same_migration_words(self) -> None:
+        script = SCRIPT.parents[3] / "docs/site/scripts/check-stale-config-vocabulary.sh"
+        self.assertIn(f"/{lint.MIGRATION_WORDS}/", script.read_text(encoding="utf-8"))
 
 
 class IdentifierTests(ConventionsTestCase):

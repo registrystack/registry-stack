@@ -1041,6 +1041,56 @@ the migration guide; it stays until the format's next stable version. A format
 with no stable version yet may drop or rename a key with only the CHANGELOG
 entry CFG-CHANGE-3 requires, and the old key is then refused as unknown.
 
+**Retired spellings.** A retired spelling stays out of every format file and
+every docs page once its product refuses it, so no example, fixture, journey
+or page teaches it again. The table is the one list both checks read: the
+convention lint sweeps the YAML and JSON files under `products/` (generated
+schemas, OpenAPI documents, the format registry and the exceptions register
+excepted), and `check:config-vocabulary` in `docs/site` sweeps the docs pages.
+A line or string value may still name a retired spelling as a migration note:
+it names the replacement in code marks, or says renamed, removed, retired or
+replaced before the spelling. A retired spelling used as a key is refused
+outright. Changelogs, decision records and approved specifications are not
+swept. Each exact key in the CFG-NAME-5 refused column
+appears here or in the list after the table.
+
+| Retired spelling | Replacement | Retired by |
+|---|---|---|
+| `requestTimeoutSeconds` | `requestTimeoutMilliseconds` | CFG-NAME-5 |
+| `retrySeconds` | `retryDelaySeconds` | CFG-NAME-5 |
+| `maxAttempts` | `maximumAttempts` | CFG-NAME-5 |
+| `shutdownTimeoutSeconds` | `shutdownGraceMilliseconds` | CFG-NAME-5 |
+| `maxTokenLifetimeSeconds` | `maximumTokenLifetimeSeconds` | CFG-NAME-5 |
+| `retainDays` | `retentionDays` | CFG-NAME-5 |
+| `attemptReceiptRetentionDays` | `receiptRetentionDays` | CFG-NAME-5 |
+| `submissionReceiptRetentionDays` | `receiptRetentionDays` | CFG-NAME-5 |
+| `eventDestinations` | `destinations.hooks` | CFG-NAME-5 |
+| `selectorProfiles` | `lookups` | CFG-NAME-5 |
+| `selectorProfile` | `lookup` | CFG-NAME-5 |
+| `authentication.policies` | `accessProfiles` | CFG-NAME-5 |
+| `recordIdentifier` | `recordId` | CFG-NAME-5 |
+| `recordIdentifiers` | `recordIds` | CFG-NAME-5 |
+| `--selector-profile` | `--lookup` | BReg, v0.49.0 |
+| `loopback-development-http` | `loopback-http` | BReg, v0.49.0 |
+| `databaseInitializationEnvironment` | none: delete the key | BReg, v0.49.0 |
+| `Registry-Casework-Profile` | `accessProfile` | Casework, v0.49.0 |
+| `Registry-Review-Profile` | `accessProfile` | Casework, v0.49.0 |
+| `humanIdentity` | `actorKind` | Casework, v0.49.0 |
+| `bregctl dev` | `rstack dev` | Platform, v0.49.0 |
+| `messagingctl dev` | `rstack dev` | Platform, v0.49.0 |
+
+**Not refused.** These spellings look retired but are not, so neither check
+refuses them. Do not add them to the table.
+
+| Spelling | Why it is not refused |
+|---|---|
+| `title` | A CFG-NAME-5 refused key, but the word is ordinary prose and a member of other contracts. Review enforces `label`. |
+| `timeoutMilliseconds` | A CFG-NAME-5 refused key only outside its recorded Adapter pack exception, and a member of client and pack contracts. |
+| `attemptTimeoutSeconds` | A member of client contracts: the Coordinator operations catalog `limits`, the `registry-platform-httputil` exchange configuration, and `attempt_timeout_seconds` in the BReg, Casework, Scheduling, Coordinator, Evidence, Messaging and Discovery Python clients. Messaging still refuses it under `providers`. |
+| `development-loopback` | A live `tlsTermination` value in Casework, Documents, Messaging, the Adapter job host and Session, distinct from `loopback-plaintext`. |
+| `$skiptoken` | A live BReg collection read parameter (OData), with `$top`. |
+| `publicService` | The single member of the service preview `service.yaml`, a different format from the Manifest's `publicServices`. |
+
 **CFG-CHANGE-3 (MUST). Before 1.0, an alpha format may change in place.**
 Each breaking change ships in one change with: a `BREAKING:` entry and exact
 migration steps in the product CHANGELOG and the stack release note; updated
@@ -1098,6 +1148,8 @@ format.
 | CFG-VAL-6 | Scheduling `admissionHash` | Released API member. |
 | CFG-VAL-6 | platform-audit `prevHash` and `recordHash` | Members of the audit record whose bytes are hashed in sequence; renaming changes the record. |
 | CFG-VAL-6 | BReg `schemaFingerprint` | A fingerprint of a schema, named for what it identifies rather than as a digest. |
+| CFG-NAME-5 | `attemptTimeoutSeconds` in `products/coordinator/generated/operations/catalog.json` limits, the `registry-platform-httputil` exchange configuration, and `attempt_timeout_seconds` in the BReg, Casework, Scheduling, Coordinator, Evidence, Messaging and Discovery Python clients | Released client and catalog API. Renaming it breaks every binding. Rename or record at the 1.0 wire cut (#2104, v0.52.0). |
+| CFG-NAME-3; CFG-NAME-5 | `max<Thing>Bytes` client options: TypeScript `maxMetadataBytes`, Python `max_metadata_bytes` | Released client API that callers set. Rename or record at the 1.0 wire cut (#2104, v0.52.0). |
 
 ## Enforcement summary
 
@@ -1105,7 +1157,7 @@ Each MUST rule appears once; SHOULD rules are in the last row.
 
 | Rules | Gate |
 |---|---|
-| CFG-ENV-1, 4; CFG-YAML-2 to 8; CFG-VAL-1 to 3; CFG-EMPTY-1; CFG-SEC-2, 3; CFG-DIAG-1, 2, 5; CFG-CHANGE-2 | reader unit tests named with the rule ID; the conformance corpus; for CFG-ENV-1 also the convention lint (`const` envelope) |
+| CFG-ENV-1, 4; CFG-YAML-2 to 8; CFG-VAL-1 to 3; CFG-EMPTY-1; CFG-SEC-2, 3; CFG-DIAG-1, 2, 5; CFG-CHANGE-2 | reader unit tests named with the rule ID; the conformance corpus; for CFG-ENV-1 also the convention lint (`const` envelope); for CFG-CHANGE-2 also the convention lint's retired-spelling sweep and `check:config-vocabulary` in `docs/site` |
 | CFG-VAL-11 | shared reader and comparison-helper unit tests; generated product schemas; product check tests for structured warnings and `--deny-warnings` |
 | CFG-DIAG-7 | shared acceptance parser, matcher, schema drift, and file-boundary tests; consuming product check tests for exact matching, refusal preservation, and `--deny-warnings` |
 | CFG-YAML-1 | `disallowed-methods` in every `clippy.toml` in the repository, with `check-yaml-reader-boundary.sh`; the conformance corpus |

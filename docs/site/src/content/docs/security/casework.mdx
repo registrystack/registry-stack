@@ -163,8 +163,9 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
   is decided as without the pair, by the primary bearer, profile and ordinary authorisation.
   Before looking up the target's policy, Casework refuses malformed source bearers and repeated
   authorisation or source profile headers. It also refuses a source bearer without a valid
-  `Registry-Source-Profile` and requests from a requester. Casework refuses either retired header,
-  `Registry-Casework-Profile` or `Registry-Review-Profile`, even if it appears only once.
+  `Registry-Source-Profile` and requests from a requester.
+  Casework refuses the retired `Registry-Casework-Profile` and `Registry-Review-Profile` headers,
+  even if one appears only once.
   A repeated `accessProfile` query parameter or an invalid selector value is a separate refusal.
   Both selector checks return `400` `request.invalid`.
   Source-free routes still reject the source header.
