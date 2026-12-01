@@ -955,11 +955,20 @@ printf '{"authentication":{"oidc":{"issuers":{"fixture":{}}}},"audit":{"path":"%
     "$scratch" >"$scratch/runtime.json"
 : >"$scratch/audit.jsonl"
 : >"$scratch/audit.schedulingctl.jsonl"
-init_command() { INIT_COMMAND=(true); }
+write_starter() { mkdir -p "$1"; : >"$1/dev.yaml"; }
+init_command() { INIT_COMMAND=(write_starter "$2"); }
 add_contact_hook() { :; }
 add_documents_hooks() { :; }
+start_evidence_source() { :; }
+stop_evidence_source() { :; }
+measure_reader_action() {
+    if [[ "$delivered" == first-hour ]]; then
+        journey_step "$1" -- true
+    fi
+}
 start_run() {
     local result=passed
+    measure_reader_action "$1"
     [[ "$1" != keep ]] || result=skipped
     RUN=$1-run
     START_FILE=$scratch/$1.json
@@ -973,7 +982,7 @@ start_run() {
     LIVE_RUNS+="$RUN"$'\n'
 }
 run_url() { printf '%s\n' 'http://127.0.0.1:49192'; }
-issue_token() { :; }
+issue_token() { measure_reader_action "$1"; }
 write_keep() {
     KEEP_PERSON=$PERSON
     KEEP_PATH=/retained
@@ -1054,7 +1063,25 @@ journey_http() {
         esac
     fi
     case "$1" in
-    call) printf '%s\n' '{}' >"$JOURNEY_STEP_STDOUT" ;;
+    call)
+        measure_reader_action "$1"
+        JOURNEY_STEP_STDOUT=$scratch/response.json
+        if [[ "$CELL" == messaging ]]; then
+            case "${@: -2:1} ${!#}" in
+            'POST http://127.0.0.1:49192/v1/messages')
+                message_id=message-1
+                printf '%s\n' 'submit message' >>"$trace"
+                ;;
+            'GET http://127.0.0.1:49192/v1/messages/message-1')
+                printf '%s\n' 'read submitted message' >>"$trace"
+                ;;
+            *) return 1 ;;
+            esac
+            printf '%s\n' '{"id":"message-1"}' >"$JOURNEY_STEP_STDOUT"
+        else
+            printf '%s\n' '{}' >"$JOURNEY_STEP_STDOUT"
+        fi
+        ;;
     hook)
         [[ "${!#}" == http://127.0.0.1:49191/received ]]
         printf '%s\n' 'read sink' >>"$trace"
@@ -1079,12 +1106,20 @@ attach_database() { journey_pass attach; }
 run_containers() { printf '%s\n' 'fake-container'; }
 journey_check_absent() { :; }
 
-journey_init rstack-dev -- --product "$product" --out "$scratch/run"
+options=()
+[[ "$delivered" != first-hour ]] || options+=(--timed)
+journey_init rstack-dev -- --product "$product" --out "$scratch/run" "${options[@]}"
+JOURNEY_BIN_DIR=$scratch
+printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$scratch/evidence"
+chmod +x "$scratch/evidence"
 if [[ "$delivered" == terminal-step ]]; then
     journey_cell_begin "$product"
     journey_unexercised stop
 else
     walk_product "$product"
+fi
+if [[ "$delivered" == first-hour ]]; then
+    jq -r '.toT1.steps' "$scratch/run/$product/cell.json" >>"$trace"
 fi
 journey_finish
 """
@@ -1101,6 +1136,25 @@ journey_finish
             trace_file = scratch / "trace"
             trace = trace_file.read_text(encoding="utf-8").splitlines() if trace_file.exists() else []
             return result, outcomes, trace
+
+    def test_starter_first_read_uses_four_reader_commands(self):
+        result, outcomes, trace = self.walk("scheduling", "first-hour")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(trace[-1], "4")
+        self.assertIn(("plan", "pass"), outcomes)
+        self.assertIn(("issuer", "pass"), outcomes)
+
+    def test_messaging_reads_the_submitted_message_before_restart(self):
+        result, _, trace = self.walk("messaging", "first-hour")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(trace[:2], ["submit message", "read submitted message"])
+        self.assertEqual(trace[-1], "5")
+
+    def test_evidence_first_read_uses_the_checked_start(self):
+        result, outcomes, trace = self.walk("evidence", "first-hour")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(trace[-1], "4")
+        self.assertIn(("issuer", "pass"), outcomes)
 
     def test_scheduling_reports_unexercised_and_keeps_walking(self):
         result, outcomes, trace = self.walk("scheduling", "no")

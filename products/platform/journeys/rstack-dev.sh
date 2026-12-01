@@ -488,7 +488,7 @@ unexpected_answer() {
 walk_product() {
 	# shellcheck disable=SC2034 # token and token2 are set by name through issue_token
 	local product=$1 work project tier plan_capable status=0 url message_id='' token='' token2='' workflow_revision='' uses_postgres
-	local first_read=0 documents_receipt=''
+	local first_read=0 documents_receipt='' standalone_plan_check=0
 	journey_product_field "$product" tier tier
 	journey_product_field "$product" rstackDevPlan plan_capable
 	journey_product_field "$product" usesPostgres uses_postgres
@@ -512,23 +512,25 @@ walk_product() {
 	fi
 	journey_pass init
 
-	# plan: `rstack dev check` on the project init wrote. A product that init
-	# gave no plan for, and that the plan format cannot name, is given the plan
-	# a reader would write first.
+	# A generated plan is validated by start. Products without a supported
+	# starter still need a separate check to report what stops the reader.
 	if [[ ! -f "$project/dev.yaml" && "$plan_capable" != true ]]; then
 		write_probe_plan "$product" "$project"
 	fi
-	journey_step plan --concepts development-plan --typed "rstack dev check $project" -- rstack_dev check "$project" || status=$?
-	if [[ $status -ne 0 ]]; then
-		if [[ ! -f "$project/dev.yaml" ]]; then
-			journey_needs plan hand-written-plan
-		else
-			fail_with_product_code plan "$JOURNEY_STEP_STDOUT" "$JOURNEY_STEP_STDERR"
+	if [[ ! -f "$project/dev.yaml" || "$plan_capable" != true ]]; then
+		standalone_plan_check=1
+		journey_step plan --concepts development-plan --typed "rstack dev check $project" -- rstack_dev check "$project" || status=$?
+		if [[ $status -ne 0 ]]; then
+			if [[ ! -f "$project/dev.yaml" ]]; then
+				journey_needs plan hand-written-plan
+			else
+				fail_with_product_code plan "$JOURNEY_STEP_STDOUT" "$JOURNEY_STEP_STDERR"
+			fi
+			journey_cell_end
+			return 0
 		fi
-		journey_cell_end
-		return 0
+		journey_pass plan
 	fi
-	journey_pass plan
 
 	# start: one command, after supplying the optional fixture endpoints.
 	case "$product" in
@@ -552,27 +554,28 @@ walk_product() {
 	if ! jq -e 'all(.scenarios[]; .result == "passed")' "$START_FILE" >/dev/null; then
 		journey_harness_failure "the start report of $product holds a journey that did not pass; see $START_FILE"
 	fi
+	[[ $standalone_plan_check -eq 1 ]] || journey_pass plan
 	journey_pass start
 	local run=$RUN
 	url=$(run_url "$product")
 	recipe "$product"
 
-	# issuer: the issuer the run gave the product, read from the runtime file
-	# the report names.
+	# Check the issuer the runner generated before sending the request. The
+	# reader uses the header file from `dev token` directly.
 	local runtime_file
 	runtime_file=$(jq -er --arg product "$product" '.runtimeConfigs[$product]' "$START_FILE") ||
 		journey_harness_failure "the start report names no runtime file for $product"
 	if [[ "$product" == evidence ]]; then
-		journey_step issuer --concepts issuer-url,jwks-uri,audience,allowed-clients,scope-claim -- \
-			"$JOURNEY_BIN_DIR/evidence" check --posture development --runtime-config "$runtime_file" --format json
+		# Start already checks the Evidence target, activates its authority and
+		# runs the authenticated scenario against the generated YAML configuration.
+		[[ -s "$runtime_file" ]] || journey_harness_failure "the checked Evidence runtime file is missing or empty"
 	elif [[ "$product" == discovery ]]; then
 		printf '%s\n' "Discovery's public index has no issuer."
 	else
-		journey_step issuer --concepts issuer-url,jwks-uri,audience,allowed-clients,scope-claim \
-			--typed "jq read issuer settings $runtime_file" -- \
-			jq -e '(.authentication.oidc // .deployment.authentication // .oidc).issuers
+		jq -e '(.authentication.oidc // .deployment.authentication // .oidc).issuers
 				| select(type == "object" and length > 0)
-				| map_values({issuer, audience, allowedClients, scopeClaim, jwksSource: .jwksSource.type})' "$runtime_file" ||
+				| map_values({issuer, audience, allowedClients, scopeClaim, jwksSource: .jwksSource.type})' \
+			"$runtime_file" >"$work/issuer.json" ||
 			journey_harness_failure "cannot read the issuer of $product from $runtime_file"
 	fi
 	journey_pass issuer
@@ -606,8 +609,13 @@ walk_product() {
 	if [[ $status -ne 0 ]]; then
 		unexpected_answer call
 	fi
+	if [[ "$product" == messaging ]]; then
+		journey_http call --expect-status 200 --bearer token GET "$url/v1/messages/$message_id" || unexpected_answer call
+		jq -e --arg id "$message_id" '.id == $id' "$JOURNEY_STEP_STDOUT" >/dev/null ||
+			journey_harness_failure "the message read did not return the submitted message"
+	fi
 	journey_pass call
-	if [[ "$CALL_METHOD" == GET && -n "$PERSON" ]]; then
+	if [[ "$product" == messaging || ("$CALL_METHOD" == GET && -n "$PERSON") ]]; then
 		journey_reached t1
 		first_read=1
 	fi
