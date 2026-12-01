@@ -284,6 +284,80 @@ impl SecretProvidersConfig {
     }
 }
 
+/// The secret providers of an operator-local file read outside any runtime,
+/// such as a saved CLI connection or a task connection. It enables the same
+/// providers as [`SecretProvidersConfig`] but has no `mountPolicy`: nothing
+/// reports an explicit production setting for these files, so the strict
+/// file rule always applies and the member is refused as unknown.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(
+    feature = "schema",
+    schemars(extend("anyOf" = [
+        {"required": ["file"], "properties": {"file": {"$ref": "#/$defs/StrictFileSecretProviderConfig"}}},
+        {"required": ["environment"], "properties": {"environment": {"$ref": "#/$defs/EnvironmentSecretProviderConfig"}}}
+    ]))
+)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StrictSecretProvidersConfig {
+    /// Enables `secret:file/name` references, read from files under `root`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "StrictFileSecretProviderConfig"))]
+    pub file: Option<StrictFileSecretProviderConfig>,
+    /// Enables `secret:env/NAME` references, read from the process
+    /// environment. Declared as an empty mapping: `environment: {}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "EnvironmentSecretProviderConfig"))]
+    pub environment: Option<EnvironmentSecretProviderConfig>,
+}
+
+/// The file secret provider of an operator-local file.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StrictFileSecretProviderConfig {
+    /// Absolute directory holding one file per secret. A name may be a
+    /// relative link that stays below this directory, through at most 8 links.
+    /// The file it reaches must be a regular file with one hard link, owned by
+    /// the user running the tool with mode 0400 or 0600, or owned by root with
+    /// no access beyond group read (0440 or 0640) when that user is not root.
+    #[cfg_attr(feature = "schema", schemars(extend("pattern" = "^/")))]
+    pub root: PathBuf,
+}
+
+impl StrictSecretProvidersConfig {
+    /// The same providers as a runtime block with no `mountPolicy`, which is
+    /// how every check and the resolver read them.
+    #[must_use]
+    pub fn as_runtime_block(&self) -> SecretProvidersConfig {
+        SecretProvidersConfig {
+            file: self
+                .file
+                .as_ref()
+                .map(|file| FileSecretProviderConfig::new(file.root.clone())),
+            environment: self.environment.clone(),
+        }
+    }
+
+    /// See [`SecretProvidersConfig::check`].
+    pub fn check(&self) -> Result<(), ConfigBlockError> {
+        self.as_runtime_block().check()
+    }
+
+    /// See [`SecretProvidersConfig::check_reference`].
+    pub fn check_reference(&self, field: &str, raw: &str) -> Result<(), ConfigBlockError> {
+        self.as_runtime_block().check_reference(field, raw)
+    }
+
+    /// A resolver with the strict file rule. See [`SecretProvidersConfig::resolver`].
+    pub fn resolver(
+        &self,
+        witness: Option<&DevelopmentWitness>,
+    ) -> Result<SecretResolver, SecretError> {
+        self.as_runtime_block().resolver(witness)
+    }
+}
+
 /// Explain one refused secret reference without disclosing what it protects.
 ///
 /// The reference is operator-authored text read from a configuration file, so
