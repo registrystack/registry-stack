@@ -6325,11 +6325,11 @@
       "description": "Evidence OID4VCI delivery runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-evidence-oid4vci/src/schema.rs",
-        "sha256": "4765ede33c3ad60e6defd1fd4f7fb59180dd0f9ab04280e8d83a0e5f25081a5d"
+        "sha256": "1e8069df07d75e21d6d15dfcbe92e45d2fd2fed29d8c6d162953bdb679c3f0cd"
       },
       "artifact": {
         "path": "products/evidence/generated/oid4vci-runtime/oid4vci-runtime.schema.json",
-        "sha256": "39cf28ae80e6eee04ace9474c6652d52659167d847073d54ff01e72a322150ab",
+        "sha256": "27a3505caef33020b803fd9dd67bec9d0569a8eaba86dafef6c0232166e2c098",
         "mediaType": "application/schema+json"
       }
     },
@@ -6343,11 +6343,11 @@
       "description": "Evidence OpenID4VP verifier runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-evidence-oid4vp/src/schema.rs",
-        "sha256": "dce7ef9451a6324883cc24cab52f6107603fd4089976abe56d0952d14f0d2bf2"
+        "sha256": "aa27124852e5186e3604be21886c994fe1ceb3b512495fcb56aab9925fccc114"
       },
       "artifact": {
         "path": "products/evidence/generated/oid4vp-runtime/oid4vp-runtime.schema.json",
-        "sha256": "b228e4e511c6c6afc2b5ac12edd322a9ee1f977f59f7907586bd81fde567a01b",
+        "sha256": "eefcd80bf783e37968ed22da6eb80891d82f901e5fd0549e10ce2aabcea3c65f",
         "mediaType": "application/schema+json"
       }
     },
@@ -6667,7 +6667,7 @@
       "description": "Report of the shared `provision` command that creates a product's PostgreSQL roles, database, schemas and extensions.",
       "source": {
         "path": "crates/registry-platform-provision/src/cli.rs",
-        "sha256": "d5c59e2cdb955f33a5806c825ae9be6204a11797adf0afb05865e807827293c2"
+        "sha256": "69249d1cd4b43379aa5f4a7c15bddfe443650f49bdb7477c9f068a5468f4f22f"
       },
       "artifact": {
         "path": "crates/registry-platform-provision/schema/provision-report.schema.json",
