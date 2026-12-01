@@ -500,6 +500,10 @@ walk_product() {
 	input_outcome "$product" outcome
 	if [[ "$outcome" != finished ]]; then
 		if [[ "$outcome" == fixture-only ]]; then
+			# An explicitly kept fixture still needs cleanup when no cell can use it.
+			if [[ -f "$FROM/kept" ]]; then
+				take_over_input
+			fi
 			printf 'promote: the %s input for %s is scoped to its own-provider fixture\n' "$INPUT_JOURNEY" "$product" >&2
 		else
 			printf 'promote: the %s journey did not finish for %s (cell outcome %s); nothing to promote\n' "$INPUT_JOURNEY" "$product" "$outcome" >&2
