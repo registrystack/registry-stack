@@ -565,13 +565,15 @@ fn refuse_unissuable_claim(
     )))
 }
 
-/// Write `facts` to a new file. An existing file is never replaced.
-pub(crate) fn write(facts: &IdentityFacts, output: &Path) -> Result<(), FactsError> {
+/// Write `facts` to a new file and return the exact YAML written.
+/// An existing file is never replaced.
+pub(crate) fn write(facts: &IdentityFacts, output: &Path) -> Result<String, FactsError> {
     let yaml = facts.to_yaml().map_err(|_| FactsError::Encode)?;
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(output)
         .map_err(FactsError::Write)?;
-    file.write_all(yaml.as_bytes()).map_err(FactsError::Write)
+    file.write_all(yaml.as_bytes()).map_err(FactsError::Write)?;
+    Ok(yaml)
 }
