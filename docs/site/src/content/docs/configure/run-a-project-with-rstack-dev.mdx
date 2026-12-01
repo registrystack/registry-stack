@@ -68,6 +68,27 @@ origin policy and provide no authentication of local processes.
 The separate function listener requires a private handoff from the gateway and
 returns 401 to an anonymous function request.
 
+To show several identities at once, replace `actor` and `breg` with `actors`. Each actor is a
+declared person with a BReg grant, and lists the BReg, Casework and Coordinator paths it may
+reach, with a grant for each of those products. The run serves the same built page to each
+actor on its own loopback gateway origin, with that actor's own credential and profile for each
+product, and reports the origins under `previewActors`. One origin per actor is a development
+substitution for one origin with real sign-in, listed under `substitutions` in the report.
+Casework and the Coordinator are reachable only through `actors`, by their service product ID
+under `/registry/`, and the Coordinator path takes no query.
+
+```yaml
+preview:
+  page: /
+  functions: [assess-permit]
+  actors:
+    applicant:
+      breg: {post: [/v1/actions/submit-application]}
+      coordinator: {get: [/v1/workflows/permit-flow, "/v1/runs/{runId}"], post: [/v1/runs]}
+    officer:
+      casework: {get: [/v1/review-tasks], post: ["/v1/review-tasks/{taskId}/decisions"]}
+```
+
 A Coordinator `service-function` connection calls a preview function directly. The run
 reserves the function listener's loopback port before products start and writes one
 owner-only host key for the run, which the Coordinator presents as its bearer. The function

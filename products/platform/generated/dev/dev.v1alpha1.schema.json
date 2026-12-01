@@ -1,5 +1,21 @@
 {
   "$defs": {
+    "ActorRoutes": {
+      "additionalProperties": false,
+      "description": "The product paths one preview actor may reach, grouped by product and\nmethod.",
+      "properties": {
+        "breg": {
+          "$ref": "#/$defs/Routes"
+        },
+        "casework": {
+          "$ref": "#/$defs/Routes"
+        },
+        "coordinator": {
+          "$ref": "#/$defs/Routes"
+        }
+      },
+      "type": "object"
+    },
     "ApplicationPlan": {
       "additionalProperties": false,
       "description": "A generic Node application and its configuration command. All artifact paths are relative to the supplied built root.",
@@ -513,11 +529,21 @@
       "properties": {
         "actor": {
           "$ref": "#/$defs/LocalId",
-          "description": "Synthetic development identity whose checked BReg grant is used on the server."
+          "description": "Synthetic development identity whose checked BReg grant is used on the server. Use with `breg`, or use `actors` instead."
+        },
+        "actors": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ActorRoutes"
+          },
+          "description": "One to eight synthetic identities, each served on its own loopback gateway origin over the same page, with the product paths it may reach. Use instead of `actor` and `breg`. Every actor needs a BReg grant, and a grant for each other product it reaches.",
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
         },
         "breg": {
           "$ref": "#/$defs/Routes",
-          "description": "BReg paths exposed to the page, grouped by method."
+          "description": "BReg paths exposed to the page of the single `actor`, grouped by method."
         },
         "functions": {
           "description": "Declared functions to expose on the loopback preview origin.",
@@ -533,9 +559,7 @@
         }
       },
       "required": [
-        "actor",
         "page",
-        "breg",
         "functions"
       ],
       "type": "object"

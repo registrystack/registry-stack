@@ -120,8 +120,10 @@ pub(super) struct ApplicationLaunch {
     pub(super) workdir: PathBuf,
     pub(super) environment: BTreeMap<String, String>,
     pub(super) reservation: TcpListener,
-    /// The preview's private function host port, held until the host starts.
-    pub(super) function_host: Option<TcpListener>,
+    /// Further loopback ports the application binds, such as the preview's
+    /// private function host and each further actor's gateway, held until
+    /// it starts.
+    pub(super) held: Vec<TcpListener>,
     pub(super) health_path: String,
 }
 
@@ -138,6 +140,8 @@ struct FunctionHost {
 
 pub(super) struct PreparedApplication {
     pub(super) launch: ApplicationLaunch,
+    /// Each preview actor and the loopback origin its gateway serves.
+    pub(super) actors: Vec<(String, String)>,
     pub(super) client: Option<BrowserClient>,
 }
 
@@ -703,7 +707,7 @@ impl<'a> ProductRunner<'a> {
         let log = open_log(self.root, "application-runtime")?;
         command.stdout(log.try_clone()?).stderr(log);
         drop(launch.reservation);
-        drop(launch.function_host);
+        drop(launch.held);
         let child = command
             .spawn()
             .context("cannot start application")
@@ -751,7 +755,7 @@ impl<'a> ProductRunner<'a> {
     pub(super) fn prepare_application(
         &self,
         urls: &BTreeMap<Product, String>,
-        preview_artifact: Option<(&Path, &Path)>,
+        preview_artifact: Option<(&Path, &super::preview::PreviewAuthorization)>,
     ) -> Result<PreparedApplication> {
         self.ensure_active()?;
         let preview = self.input.preview.as_ref();
@@ -787,12 +791,71 @@ impl<'a> ProductRunner<'a> {
             .map_err(operational)?;
         let address = reservation.local_addr()?;
         let origin = format!("http://{address}");
-        let (run, client) = if let Some((_, authorization_file)) = preview_artifact {
+        let mut held = Vec::new();
+        let mut actor_origins = Vec::new();
+        let (run, client) = if let Some((_, authorization)) = preview_artifact {
             let build = &preview.context("missing captured preview build")?.plan;
             ensure!(
                 bounded_version(node, Some(&prepare))? == super::preview::VERSION,
                 "The built preview helper version does not match this Stack version."
             );
+            let mut run_preview = json!({
+                "productId": build.product.id,
+                "profile": build.product.profile,
+                "declarationDigest": build.declaration_digest,
+                "functionHost": self.function_host_input()?,
+            });
+            if let Some(file) = &authorization.single {
+                run_preview["authorizationFile"] = json!(file);
+            } else {
+                // One gateway origin per actor: the first takes the run's
+                // reserved address, every further actor its own.
+                let mut actors = Vec::new();
+                for (index, (name, files)) in authorization.actors.iter().enumerate() {
+                    let (actor_origin, port) = if index == 0 {
+                        (origin.clone(), address.port())
+                    } else {
+                        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                            .context("reserve preview actor loopback listener")
+                            .map_err(operational)?;
+                        let address = listener.local_addr()?;
+                        held.push(listener);
+                        (format!("http://{address}"), address.port())
+                    };
+                    let person = &self.input.plan.people[name];
+                    let mut products = serde_json::Map::new();
+                    for (product, file) in files {
+                        let id = if *product == Product::Breg {
+                            build.product.id.as_str().to_owned()
+                        } else {
+                            build
+                                .route_products
+                                .iter()
+                                .find(|route| route.kind == product.name())
+                                .context("missing preview route product")?
+                                .id
+                                .as_str()
+                                .to_owned()
+                        };
+                        let profile = (*product != Product::Coordinator)
+                            .then(|| person.grants[product].profile.clone());
+                        products.insert(
+                            id,
+                            json!({
+                                "baseUrl": urls[product],
+                                "audience": self.input.plan.product(*product).audience,
+                                "profile": profile,
+                                "authorizationFile": file,
+                            }),
+                        );
+                    }
+                    actor_origins.push((name.clone(), actor_origin.clone()));
+                    actors.push(json!({
+                        "name": name, "origin": actor_origin, "port": port, "products": products,
+                    }));
+                }
+                run_preview["actors"] = json!(actors);
+            }
             (
                 json!({
                     "schema": plan.config_schema,
@@ -804,13 +867,7 @@ impl<'a> ProductRunner<'a> {
                         "baseUrl": urls[&Product::Breg],
                         "audience": self.input.plan.product(Product::Breg).audience,
                     },
-                    "preview": {
-                        "productId": build.product.id,
-                        "profile": build.product.profile,
-                        "declarationDigest": build.declaration_digest,
-                        "authorizationFile": authorization_file,
-                        "functionHost": self.function_host_input()?,
-                    },
+                    "preview": run_preview,
                 }),
                 None,
             )
@@ -888,14 +945,19 @@ impl<'a> ProductRunner<'a> {
                 workdir: root.to_owned(),
                 environment,
                 reservation,
-                function_host: preview_artifact.and_then(|_| {
-                    self.function_host
-                        .as_ref()
-                        .and_then(|host| host.listener.borrow_mut().take())
-                }),
+                held: preview_artifact
+                    .and_then(|_| {
+                        self.function_host
+                            .as_ref()
+                            .and_then(|host| host.listener.borrow_mut().take())
+                    })
+                    .into_iter()
+                    .chain(held)
+                    .collect(),
                 health_path: plan.health_path.clone(),
             },
             client,
+            actors: actor_origins,
         })
     }
 
@@ -6036,7 +6098,7 @@ mod tests {
                 workdir: root.to_path_buf(),
                 environment,
                 reservation,
-                function_host: None,
+                held: Vec::new(),
                 health_path: "/health".to_owned(),
             },
             port,

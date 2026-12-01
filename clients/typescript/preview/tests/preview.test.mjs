@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { createServer, request } from 'node:http'
 import { test } from 'node:test'
 import { coordinatorBearer, functionHostAuthorizer, startFunctionHost } from '../host.mjs'
-import { collectStaticFiles, previewPolicy, startPreviewGateway } from '../gateway.mjs'
+import { collectStaticFiles, compileRoutes, previewPolicy, startPreviewGateway } from '../gateway.mjs'
 import { configure, prepareRuntimeConfig, readHostKey } from '../config.mjs'
 import { buildPreview } from '../build.mjs'
 import { createHash } from 'node:crypto'
@@ -286,5 +286,140 @@ test('the run host key file must be owner-only, in the run directory, and well f
     await writeFile(keyFile, malformed, { mode: 0o600 })
     await assert.rejects(readHostKey(keyFile), /host key/u)
     await rm(keyFile)
+  }
+})
+
+test('an actors policy compiles per-product routes and is exclusive with the single-actor form', () => {
+  const actors = {
+    applicant: { breg: { post: ['/v1/actions/submit-application'] }, coordinator: { get: ['/v1/runs/{runId}'], post: ['/v1/runs'] } },
+    officer: { casework: { get: ['/v1/review-tasks'], post: ['/v1/review-tasks/{taskId}/decisions'] } },
+  }
+  const policy = previewPolicy({ page: '/', functions: ['assess-permit'], actors })
+  assert.deepEqual([...policy.actors.keys()], ['applicant', 'officer'])
+  const run = '00000000-0000-4000-8000-000000000001'
+  assert.equal(policy.actors.get('applicant').coordinator('GET', '/v1/runs/' + run), true)
+  assert.equal(policy.actors.get('applicant').coordinator('GET', '/v1/runs/not-a-uuid'), false)
+  assert.equal(policy.actors.get('officer').casework('POST', '/v1/review-tasks/' + run + '/decisions'), true)
+  assert.equal(policy.actors.get('officer').breg, undefined)
+  assert.equal(policy.allowsBreg('GET', '/v1/records/licenses'), false)
+  for (const invalid of [
+    { page: '/', functions: [], actors, breg: {} },
+    { page: '/', functions: [] },
+    { page: '/', functions: [], actors: {} },
+    { page: '/', functions: [], actors: { Applicant: {} } },
+    { page: '/', functions: [], actors: { applicant: { messaging: {} } } },
+    { page: '/', functions: [], actors: { applicant: { coordinator: { get: ['/v1/runs/{runId}/{taskId}'] } } } },
+  ]) {
+    assert.throws(() => previewPolicy(invalid), JSON.stringify(invalid))
+  }
+  assert.equal(compileRoutes({ get: ['/v1/review-tasks/{taskId}'] })('GET', '/v1/review-tasks/' + run), true)
+})
+
+test('a gateway relays each product with its own credential, profile and routes', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-products-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Page</p>')
+  const seen = []
+  const upstream = createServer((request, response) => {
+    seen.push([request.headers.host.split(':')[1], request.url, request.headers.authorization])
+    response.writeHead(200, { 'content-type': 'application/json' }).end('{}')
+  })
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => upstream.close(resolve)))
+  const other = createServer((request, response) => {
+    seen.push(['other', request.url, request.headers.authorization])
+    response.writeHead(403, { 'content-type': 'application/json' }).end('{"code":"profile.not-authorized"}')
+  })
+  await new Promise(resolve => other.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => other.close(resolve)))
+  const origin = server => 'http://127.0.0.1:' + server.address().port
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, application: 'http://127.0.0.1:1', publicDirectory: root,
+    preview: { page: '/', functions: ['assess-permit'], actors: { applicant: {} } },
+    functionAuthorization: () => 'Bearer applicant.breg',
+    products: {
+      'permit-flow': { origin: origin(upstream), profile: null, authorization: () => 'Bearer applicant.coordinator',
+        allows: compileRoutes({ post: ['/v1/runs'] }) },
+      'permit-review': { origin: origin(other), profile: 'permit-requester', authorization: () => 'Bearer applicant.casework',
+        allows: compileRoutes({ post: ['/v1/review-tasks/{taskId}/decisions'] }) },
+    },
+  })
+  t.after(() => gateway.close())
+  const headers = { origin: gateway.origin, 'registry-client': 'page', 'content-type': 'application/json' }
+  const post = path => fetch(gateway.origin + path, { method: 'POST', headers, body: '{}' })
+  assert.equal((await post('/registry/permit-flow/v1/runs')).status, 200)
+  assert.equal((await post('/registry/permit-flow/v1/runs?accessProfile=x')).status, 404)
+  assert.equal((await post('/registry/permit-flow/v1/other')).status, 404)
+  const task = '00000000-0000-4000-8000-000000000002'
+  const refused = await post('/registry/permit-review/v1/review-tasks/' + task + '/decisions')
+  // The owning product's own refusal reaches the page unchanged.
+  assert.equal(refused.status, 403)
+  assert.equal((await refused.json()).code, 'profile.not-authorized')
+  assert.equal((await post('/registry/permit-review/v1/review-tasks/' + task + '/decisions?accessProfile=permit-officer')).status, 403)
+  assert.equal((await post('/registry/unknown/v1/runs')).status, 404)
+  assert.deepEqual(seen.map(([, url, authorization]) => [url, authorization]), [
+    ['/v1/runs', 'Bearer applicant.coordinator'],
+    ['/v1/review-tasks/' + task + '/decisions?accessProfile=permit-requester', 'Bearer applicant.casework'],
+  ])
+})
+
+test('prepare checks each actor origin, product, profile and credential against the plan', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-actors-'))
+  t.after(() => rm(root, { recursive: true }))
+  const deployment = join(root, 'service.yaml')
+  await writeFile(deployment, 'service declaration')
+  const declarationDigest = createHash('sha256').update('service declaration').digest('hex')
+  const artifact = {
+    declarationDigest,
+    product: { id: 'permits', member: 'permits', audience: 'urn:permits', profile: 'permit-applicant' },
+    routeProducts: [
+      { id: 'casework', kind: 'casework', audience: 'urn:review' },
+      { id: 'permit-flow', kind: 'coordinator', audience: 'urn:flow' },
+    ],
+    preview: { page: '/', functions: ['assess-permit'], actors: {
+      applicant: { breg: { post: ['/v1/actions/submit-application'] }, coordinator: { post: ['/v1/runs'] } },
+      officer: { casework: { get: ['/v1/review-tasks'] } },
+    } },
+  }
+  const file = name => join(root, name)
+  const run = {
+    schema: 'registry-stack.local-service-preview/v1',
+    runId: 'fixture-run', origin: 'http://127.0.0.1:23456', port: 23456, insecureLocal: true,
+    breg: { baseUrl: 'http://127.0.0.1:34567', audience: 'urn:permits' },
+    preview: {
+      productId: 'permits', profile: 'permit-applicant', declarationDigest,
+      functionHost: { port: 45678, keyFile: file('key') },
+      actors: [
+        { name: 'applicant', origin: 'http://127.0.0.1:23456', port: 23456, products: {
+          permits: { baseUrl: 'http://127.0.0.1:34567', audience: 'urn:permits', profile: 'permit-applicant', authorizationFile: file('a-breg') },
+          'permit-flow': { baseUrl: 'http://127.0.0.1:34568', audience: 'urn:flow', profile: null, authorizationFile: file('a-flow') },
+        } },
+        { name: 'officer', origin: 'http://127.0.0.1:23457', port: 23457, products: {
+          permits: { baseUrl: 'http://127.0.0.1:34567', audience: 'urn:permits', profile: 'permit-reader', authorizationFile: file('o-breg') },
+          casework: { baseUrl: 'http://127.0.0.1:34569', audience: 'urn:review', profile: 'permit-officer', authorizationFile: file('o-casework') },
+        } },
+      ],
+    },
+  }
+  const valid = await prepareRuntimeConfig({ artifact, deployment, run })
+  assert.equal(valid.preview.actors.length, 2)
+  const changed = change => {
+    const copy = structuredClone(run)
+    change(copy.preview.actors)
+    return copy
+  }
+  for (const invalid of [
+    changed(actors => actors.reverse()),
+    changed(actors => { actors[1].port = 23456; actors[1].origin = 'http://127.0.0.1:23456' }),
+    changed(actors => { actors[1].port = 45678; actors[1].origin = 'http://127.0.0.1:45678' }),
+    changed(actors => { delete actors[1].products.casework }),
+    changed(actors => { actors[0].products['permit-flow'].profile = 'permit-starter' }),
+    changed(actors => { actors[1].products.casework.profile = null }),
+    changed(actors => { actors[1].products.casework.audience = 'urn:other' }),
+    changed(actors => { actors[1].products.casework.authorizationFile = 'relative' }),
+    changed(actors => { actors[1].products.unknown = actors[1].products.casework }),
+    { ...run, preview: { ...run.preview, authorizationFile: file('single') } },
+  ]) {
+    await assert.rejects(prepareRuntimeConfig({ artifact, deployment, run: invalid }), JSON.stringify(invalid.preview.actors?.map(actor => actor.name)))
   }
 })

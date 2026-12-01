@@ -12,7 +12,6 @@ const segment = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu
 const revision = /^[1-9][0-9]{0,18}$/u
 const maximumRevision = '9223372036854775807'
-const recordParameter = part => part === '{recordId}' || part === '{record_id}'
 const contentTypes = new Map([
   ['.css', 'text/css; charset=utf-8'],
   ['.html', 'text/html; charset=utf-8'],
@@ -31,16 +30,37 @@ class RequestError extends Error {
   }
 }
 
+// A route segment that stands for one product-assigned UUID. `{revision}`
+// stands for one Record revision number.
+const placeholders = new Set(['{recordId}', '{record_id}', '{taskId}', '{runId}'])
+
 function compilePaths(paths = []) {
   if (!Array.isArray(paths)) throw new Error('Expected a list of preview routes per method.')
   return paths.map((path) => {
     const parts = typeof path === 'string' && path.length <= 256 && path.startsWith('/v1/') ? path.slice(1).split('/') : []
-    if (parts.length < 2 || parts.filter(recordParameter).length > 1 || parts.filter(part => part === '{revision}').length > 1
-      || !parts.every(part => segment.test(part) || recordParameter(part) || part === '{revision}')) {
-      throw new Error('Expected an exact /v1/ preview route with distinct Record ID and revision parameters.')
+    if (parts.length < 2 || parts.filter(part => placeholders.has(part)).length > 1
+      || parts.filter(part => part === '{revision}').length > 1
+      || !parts.every(part => segment.test(part) || placeholders.has(part) || part === '{revision}')) {
+      throw new Error('Expected an exact /v1/ preview route with at most one {recordId}, {taskId} or {runId} and at most one {revision}.')
     }
     return parts
   })
+}
+
+// The exact GET and POST routes one actor may reach on one product.
+export function compileRoutes(routes = {}) {
+  const compiled = new Map([['GET', compilePaths(routes.get)], ['POST', compilePaths(routes.post)]])
+  return (method, path) => {
+    const parts = path.slice(1).split('/')
+    return Boolean(compiled.get(method)?.some(route =>
+      route.length === parts.length && route.every((part, index) => {
+        const value = parts[index]
+        if (placeholders.has(part)) return uuid.test(value)
+        if (part === '{revision}') return revision.test(value) && (value.length < maximumRevision.length || value <= maximumRevision)
+        return part === value
+      }),
+    ))
+  }
 }
 
 export function previewPolicy(preview) {
@@ -52,24 +72,27 @@ export function previewPolicy(preview) {
     || new Set(preview.functions).size !== preview.functions.length) {
     throw new Error('Expected distinct preview function IDs.')
   }
-  const routes = new Map([
-    ['GET', compilePaths(preview.breg.get)],
-    ['POST', compilePaths(preview.breg.post)],
-  ])
+  if ((preview.actors === undefined) === (preview.breg === undefined)) {
+    throw new Error('Expected either one actor with BReg routes or an actors map.')
+  }
+  const actors = new Map()
+  if (preview.actors !== undefined) {
+    const entries = typeof preview.actors === 'object' && preview.actors !== null ? Object.entries(preview.actors) : []
+    if (entries.length < 1 || entries.length > 8 || entries.some(([name, routes]) => !localId.test(name)
+      || typeof routes !== 'object' || routes === null
+      || Object.keys(routes).some(kind => !['breg', 'casework', 'coordinator'].includes(kind)))) {
+      throw new Error('Expected one to eight preview actors with breg, casework or coordinator routes.')
+    }
+    for (const [name, routes] of entries) {
+      actors.set(name, Object.fromEntries(Object.entries(routes).map(([kind, set]) => [kind, compileRoutes(set)])))
+    }
+  }
+  const allowsBreg = preview.breg === undefined ? () => false : compileRoutes(preview.breg)
   return {
     page,
     functions: new Set(preview.functions),
-    allowsBreg(method, path) {
-      const parts = path.slice(1).split('/')
-      return routes.get(method)?.some(route =>
-        route.length === parts.length && route.every((part, index) => {
-          const value = parts[index]
-          if (recordParameter(part)) return uuid.test(value)
-          if (part === '{revision}') return revision.test(value) && (value.length < maximumRevision.length || value <= maximumRevision)
-          return part === value
-        }),
-      )
-    },
+    actors,
+    allowsBreg,
   }
 }
 
@@ -142,28 +165,51 @@ function sendError(response, status, message) {
   response.end(JSON.stringify({ message }))
 }
 
+// The products one gateway reaches, keyed by service product ID. Each carries
+// its loopback origin, the access profile the gateway pins (or null for a
+// product that selects no profile by query), the routes the actor may use,
+// and the actor's own credential for that product.
+function gatewayProducts({ productId, profile, breg, authorization, preview, products }) {
+  if (products !== undefined) {
+    const entries = Object.entries(products)
+    if (!entries.length || entries.some(([id, product]) => !localId.test(id)
+      || typeof product.allows !== 'function' || typeof product.authorization !== 'function'
+      || !(product.profile === null || typeof product.profile === 'string'))) {
+      throw new Error('Expected preview products with routes, a profile and a credential.')
+    }
+    return new Map(entries.map(([id, product]) => [id, { ...product, origin: loopbackOrigin(product.origin) }]))
+  }
+  if (!localId.test(productId)) throw new Error('The preview needs a local product ID.')
+  return new Map([[productId, {
+    origin: loopbackOrigin(breg), profile, authorization, allows: compileRoutes(preview.breg),
+  }]])
+}
+
 export async function startPreviewGateway({
   origin: initialOrigin,
   port,
   productId,
   profile,
   breg,
+  products: declaredProducts,
   application,
   authorization,
+  functionAuthorization = authorization,
   publicDirectory,
   preview,
   functionKey,
 }) {
-  if (!localId.test(productId)) throw new Error('The preview needs a local product ID.')
-  const bregOrigin = loopbackOrigin(breg)
+  const products = gatewayProducts({ productId, profile, breg, authorization, preview, products: declaredProducts })
   const applicationOrigin = loopbackOrigin(application)
   const policy = previewPolicy(preview)
+  if (typeof functionAuthorization !== 'function' && functionAuthorization !== null) {
+    throw new Error('The preview needs the actor credential for its functions, or null to serve none.')
+  }
   const files = await collectStaticFiles(publicDirectory)
   if (!files.has(policy.page)) throw new Error('The preview output is missing the configured HTML page.')
-  const registryPrefix = '/registry/' + productId
   let origin = initialOrigin
 
-  async function relay(request, response, target, privateFunction = false) {
+  async function relay(request, response, target, authorization, privateFunction = false) {
     const headers = new Headers({ authorization: await authorization() })
     if (privateFunction && functionKey) headers.set('x-registry-preview-function', functionKey)
     for (const name of ['accept', 'content-type', 'if-match', 'idempotency-key']) {
@@ -224,23 +270,29 @@ export async function startPreviewGateway({
       || (method === 'POST' && headers.origin !== origin)) {
       throw new RequestError(403, 'Open the service page to make this request')
     }
-    if (method === 'POST' && rawPath.startsWith('/api/functions/') && !url.search) {
+    if (functionAuthorization && method === 'POST' && rawPath.startsWith('/api/functions/') && !url.search) {
       const name = rawPath.slice('/api/functions/'.length)
       if (policy.functions.has(name)) {
-        await relay(request, response, applicationOrigin + '/functions/' + name, true)
+        await relay(request, response, applicationOrigin + '/functions/' + name, functionAuthorization, true)
         return
       }
     }
-    if (rawPath.startsWith(registryPrefix + '/')) {
-      const bregPath = rawPath.slice(registryPrefix.length)
-      if (policy.allowsBreg(method, bregPath)) {
-        const requestedProfiles = url.searchParams.getAll('accessProfile')
-        if (requestedProfiles.length > 1 || requestedProfiles.some(value => value !== profile)) {
-          throw new RequestError(403, 'The request selects another access profile')
-
+    const [, prefix, id, ...rest] = rawPath.split('/')
+    const product = prefix === 'registry' ? products.get(id) : undefined
+    if (product && rest.length) {
+      const productPath = '/' + rest.join('/')
+      if (product.allows(method, productPath)) {
+        if (product.profile === null) {
+          // A product that selects no profile by query takes no query at all.
+          if (url.search) throw new RequestError(404, 'Unknown preview route')
+        } else {
+          const requestedProfiles = url.searchParams.getAll('accessProfile')
+          if (requestedProfiles.length > 1 || requestedProfiles.some(value => value !== product.profile)) {
+            throw new RequestError(403, 'The request selects another access profile')
+          }
+          url.searchParams.set('accessProfile', product.profile)
         }
-        url.searchParams.set('accessProfile', profile)
-        await relay(request, response, bregOrigin + bregPath + url.search)
+        await relay(request, response, product.origin + productPath + url.search, product.authorization)
         return
       }
     }

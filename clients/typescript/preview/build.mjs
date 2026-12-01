@@ -197,6 +197,7 @@ export async function buildPreview(plan, directory) {
     version: versionLine,
     declarationDigest: plan.declarationDigest,
     product: plan.product,
+    routeProducts: plan.routeProducts ?? [],
     preview: plan.preview,
     functions: entries.map(([name]) => name),
     staticOutput: relative(directory, staticOutput),

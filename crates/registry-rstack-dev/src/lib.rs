@@ -1541,6 +1541,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         .as_ref()
         .map(|_| root.join("application-preview"));
     let mut preview_signer = None;
+    let mut preview_actors = None;
     let prepared = catch_startup(|| {
         products.capture_preview_project()?;
         products.check()?;
@@ -1718,6 +1719,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                 preview::authorization(root, &input, &issuer, clock()? + input.ttl_seconds)?;
             let prepared =
                 products.prepare_application(&urls, Some((artifact, &authorization_file)))?;
+            let actors = prepared.actors.clone();
             let origin = products.start_application(prepared.launch)?;
             let page = &input
                 .plan
@@ -1726,6 +1728,12 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                 .context("missing preview page")?
                 .page;
             application_url = Some(format!("{origin}{page}"));
+            preview_actors = (!actors.is_empty()).then(|| {
+                actors
+                    .iter()
+                    .map(|(name, origin)| (name.clone(), format!("{origin}{page}")))
+                    .collect::<BTreeMap<_, _>>()
+            });
             preview_signer = Some(issuer);
         }
         let expires_at = clock()? + input.ttl_seconds;
@@ -1780,6 +1788,12 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             (url, issuer)
         });
         add_run_addresses(&mut report, &input.plan, application);
+        if let Some(actors) = &preview_actors {
+            // A development substitution: one gateway origin per actor, over
+            // the same page bytes, stands in for one origin with sign-in.
+            report["previewActors"] = json!(actors);
+            report["substitutions"] = json!(["one preview gateway origin per actor"]);
+        }
 
         if let (Some(state), Some(key)) = (&project_state, &input.project_key) {
             write_private(&state.join(format!("run-{}", input.run_id)), key.as_bytes())?;
@@ -2774,11 +2788,20 @@ fn remove_run_dir(root: &Path) -> Result<()> {
         }
         _ => {}
     }
-    match fs::remove_file(root.join(preview::AUTHORIZATION_FILE)) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            return Err(error).context("cannot remove the run's preview authorization");
+    for entry in fs::read_dir(root).context("cannot read the run directory")? {
+        let entry = entry.context("cannot read the run directory")?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(preview::AUTHORIZATION_FILE))
+        {
+            match fs::remove_file(entry.path()) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(error).context("cannot remove the run's preview authorization");
+                }
+                _ => {}
+            }
         }
-        _ => {}
     }
     match fs::remove_file(root.join(products::FUNCTION_HOST_KEY)) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
