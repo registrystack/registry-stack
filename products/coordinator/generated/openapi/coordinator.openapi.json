@@ -1768,14 +1768,14 @@
         "summary": "Report deployment readiness and run state"
       }
     },
-    "/v1/events/{workflow}/{trigger}": {
+    "/v1/events/{workflowId}/{triggerId}": {
       "post": {
         "description": "Accept at most 1048576 canonical JSON bytes in a HookEnvelope, then hold the admitted event to the 131072-byte structured value profile. Standard Webhooks signs the webhook ID, Unix timestamp and exact body using the key for the trigger in the URL. The signed timestamp must be within 300 seconds in either direction. The webhook ID must equal the envelope ID, and the envelope must match the configured producer URI and authored event type and data schema. The source URI, event ID and trigger bind admission across retries. Every downstream call uses its own product authorization.",
         "operationId": "admitEvent",
         "parameters": [
           {
             "in": "path",
-            "name": "workflow",
+            "name": "workflowId",
             "required": true,
             "schema": {
               "maxLength": 64,
@@ -1785,7 +1785,7 @@
           },
           {
             "in": "path",
-            "name": "trigger",
+            "name": "triggerId",
             "required": true,
             "schema": {
               "maxLength": 64,
@@ -3824,13 +3824,13 @@
         "summary": "Start a run of a served workflow"
       }
     },
-    "/v1/runs/{run}": {
+    "/v1/runs/{runId}": {
       "get": {
         "operationId": "runStatus",
         "parameters": [
           {
             "in": "path",
-            "name": "run",
+            "name": "runId",
             "required": true,
             "schema": {
               "format": "uuid",
@@ -4038,14 +4038,14 @@
         "summary": "Read one run's status"
       }
     },
-    "/v1/runs/{run}/cancel": {
+    "/v1/runs/{runId}/cancel": {
       "post": {
         "description": "An authorized cancellation of a parked review wait with onCancel records durable intent and takes that authored path. A leased result read settles or expires before cleanup advances. Repeating cancellation preserves cleanup, reported by authoredCancelRequested. Other cancellation stops future calls where possible; it never reverses an accepted product effect.",
         "operationId": "cancelRun",
         "parameters": [
           {
             "in": "path",
-            "name": "run",
+            "name": "runId",
             "required": true,
             "schema": {
               "format": "uuid",
@@ -4333,13 +4333,13 @@
         "summary": "Cancel a run"
       }
     },
-    "/v1/runs/{run}/check": {
+    "/v1/runs/{runId}/check": {
       "post": {
         "operationId": "checkNow",
         "parameters": [
           {
             "in": "path",
-            "name": "run",
+            "name": "runId",
             "required": true,
             "schema": {
               "format": "uuid",
@@ -4626,13 +4626,13 @@
         "summary": "Read a waiting step's product now"
       }
     },
-    "/v1/runs/{run}/inspect": {
+    "/v1/runs/{runId}/inspect": {
       "get": {
         "operationId": "inspectRun",
         "parameters": [
           {
             "in": "path",
-            "name": "run",
+            "name": "runId",
             "required": true,
             "schema": {
               "format": "uuid",
@@ -4865,13 +4865,13 @@
         "summary": "Inspect a run's steps and recovery options"
       }
     },
-    "/v1/runs/{run}/reconcile": {
+    "/v1/runs/{runId}/reconcile": {
       "post": {
         "operationId": "reconcileRun",
         "parameters": [
           {
             "in": "path",
-            "name": "run",
+            "name": "runId",
             "required": true,
             "schema": {
               "format": "uuid",
@@ -5165,13 +5165,13 @@
         "summary": "Reconcile an uncertain step against its receipt"
       }
     },
-    "/v1/runs/{run}/retry-same": {
+    "/v1/runs/{runId}/retry-same": {
       "post": {
         "operationId": "retrySame",
         "parameters": [
           {
             "in": "path",
-            "name": "run",
+            "name": "runId",
             "required": true,
             "schema": {
               "format": "uuid",
@@ -5466,13 +5466,13 @@
         "summary": "Retry a held step with the same command"
       }
     },
-    "/v1/workflows/{workflow}": {
+    "/v1/workflows/{workflowId}": {
       "get": {
         "operationId": "workflowContract",
         "parameters": [
           {
             "in": "path",
-            "name": "workflow",
+            "name": "workflowId",
             "required": true,
             "schema": {
               "maxLength": 64,
