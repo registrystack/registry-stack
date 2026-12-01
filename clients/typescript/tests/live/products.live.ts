@@ -296,7 +296,7 @@ export function registerServerLiveMatrix(
     assert.ok(created.data.reference.length > 0)
 
     const status = await client.call('readSessionStatus', {
-      path: { reference: created.data.reference },
+      path: { sessionReference: created.data.reference },
     })
     assert.equal(status.status, 200)
     assert.equal(status.data.status, 'pending')

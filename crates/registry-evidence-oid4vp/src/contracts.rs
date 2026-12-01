@@ -30,6 +30,11 @@ const FAILURE_CATEGORIES: [&str; 6] = [
     "other",
 ];
 
+fn contract_path(path: &str) -> String {
+    path.replace("{reference}", "{sessionReference}")
+        .replace("{request_id}", "{requestId}")
+}
+
 /// Generate the committed HTTP contract from the same route constants the
 /// runtime registers.
 #[must_use]
@@ -65,14 +70,14 @@ pub fn openapi_document() -> Value {
         }),
     );
     paths.insert(
-        SESSION_PATH.to_owned(),
+        contract_path(SESSION_PATH),
         json!({
             "get": {
                 "operationId": "readSessionStatus",
                 "summary": "Read the state of a session the applicant created",
                 "security": [{"applicantBearer": []}],
                 "parameters": [{
-                    "name": "reference", "in": "path", "required": true,
+                    "name": "sessionReference", "in": "path", "required": true,
                     "schema": {"type": "string"}
                 }],
                 "responses": {
@@ -87,14 +92,14 @@ pub fn openapi_document() -> Value {
         }),
     );
     paths.insert(
-        REQUEST_PATH.to_owned(),
+        contract_path(REQUEST_PATH),
         json!({
             "get": {
                 "operationId": "fetchRequestObject",
                 "summary": "Serve the signed OpenID4VP request object to the wallet",
                 "description": "Anonymous; the request identifier is a bearer capability. The object is a JWT signed under the policy's client identifier.",
                 "parameters": [{
-                    "name": "request_id", "in": "path", "required": true,
+                    "name": "requestId", "in": "path", "required": true,
                     "schema": {"type": "string"}
                 }],
                 "responses": {
@@ -113,14 +118,14 @@ pub fn openapi_document() -> Value {
         }),
     );
     paths.insert(
-        RESPONSE_PATH.to_owned(),
+        contract_path(RESPONSE_PATH),
         json!({
             "post": {
                 "operationId": "receiveWalletResponse",
                 "summary": "Receive the wallet's direct_post.jwt response",
                 "description": "Anonymous; the request identifier is a bearer capability. The form carries one encrypted `response` JWE, or a plain OAuth `error`. Answers use the OAuth error shape and never carry a description.",
                 "parameters": [{
-                    "name": "request_id", "in": "path", "required": true,
+                    "name": "requestId", "in": "path", "required": true,
                     "schema": {"type": "string"}
                 }],
                 "requestBody": {
@@ -514,16 +519,53 @@ mod tests {
             .as_object()
             .expect("paths are an object")
             .keys()
-            .map(String::as_str)
+            .cloned()
             .collect::<BTreeSet<_>>();
-        assert_eq!(actual, ROUTES.into_iter().collect::<BTreeSet<_>>());
+        let expected = ROUTES
+            .into_iter()
+            .map(contract_path)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn path_arguments_identify_the_session_and_wallet_request() {
+        let document = openapi_document();
+        for (path, method, parameter, operation) in [
+            (
+                "/v1/sessions/{sessionReference}",
+                "get",
+                "sessionReference",
+                "readSessionStatus",
+            ),
+            (
+                "/v1/requests/{requestId}",
+                "get",
+                "requestId",
+                "fetchRequestObject",
+            ),
+            (
+                "/v1/responses/{requestId}",
+                "post",
+                "requestId",
+                "receiveWalletResponse",
+            ),
+        ] {
+            let published = &document["paths"][path][method];
+            assert_eq!(published["operationId"], operation);
+            assert_eq!(published["parameters"][0]["in"], "path");
+            assert_eq!(published["parameters"][0]["name"], parameter);
+            assert_eq!(published["parameters"][0]["required"], true);
+        }
     }
 
     #[test]
     fn every_route_publishes_one_operation_with_the_deadline_refusal() {
         let document = openapi_document();
         for path in ROUTES {
-            let operations = document["paths"][path].as_object().expect("a route");
+            let operations = document["paths"][contract_path(path)]
+                .as_object()
+                .expect("a route");
             assert_eq!(operations.len(), 1, "{path}");
             let operation = operations.values().next().unwrap();
             assert!(operation["responses"].get("408").is_some(), "{path}");
@@ -534,7 +576,7 @@ mod tests {
     fn every_response_publishes_the_traceparent_header() {
         let document = openapi_document();
         for path in ROUTES {
-            let operation = document["paths"][path]
+            let operation = document["paths"][contract_path(path)]
                 .as_object()
                 .expect("a route")
                 .values()
@@ -559,13 +601,14 @@ mod tests {
             (SESSION_PATH, "get"),
             (READ_PATH, "post"),
         ] {
+            let path = contract_path(path);
             assert_eq!(
-                document["paths"][path][method]["responses"]["401"]["headers"]["WWW-Authenticate"]
+                document["paths"][&path][method]["responses"]["401"]["headers"]["WWW-Authenticate"]
                     ["schema"]["const"],
                 "Bearer",
                 "{path}"
             );
-            let forbidden = &document["paths"][path][method]["responses"]["403"];
+            let forbidden = &document["paths"][&path][method]["responses"]["403"];
             assert!(forbidden.is_object(), "{path} publishes 403");
             assert!(
                 forbidden["headers"].get("WWW-Authenticate").is_none(),
@@ -579,7 +622,7 @@ mod tests {
         let document = openapi_document();
         for path in [SESSIONS_PATH, READ_PATH, RESPONSE_PATH] {
             assert!(
-                document["paths"][path]["post"]["responses"]
+                document["paths"][contract_path(path)]["post"]["responses"]
                     .get("413")
                     .is_some(),
                 "{path}"
@@ -610,7 +653,8 @@ mod tests {
     fn the_budget_refusal_is_published_on_the_wallet_route() {
         let document = openapi_document();
         assert!(
-            document["paths"][RESPONSE_PATH]["post"]["responses"]["503"]["description"]
+            document["paths"][contract_path(RESPONSE_PATH)]["post"]["responses"]["503"]
+                ["description"]
                 .as_str()
                 .unwrap()
                 .contains("byte budget")
