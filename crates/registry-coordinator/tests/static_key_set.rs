@@ -30,7 +30,7 @@ async fn build(document: &Value) -> Result<(), registry_coordinator::Coordinator
     fs::write(&file, document.to_string()).unwrap();
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     let secrets = SecretProvidersConfig {
-        file: Some(FileSecretProviderConfig { root: root_path }),
+        file: Some(FileSecretProviderConfig::new(root_path)),
         environment: None,
     };
     let envelope = RuntimeEnvelope {

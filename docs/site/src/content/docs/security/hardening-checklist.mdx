@@ -93,6 +93,11 @@ A file the runtime user owns with any group access is refused. Group read is acc
 file root owns. Give that file's group to the runtime user alone, because every member of the group
 can read the secret. On a plain host that is every member of the group in `/etc/group`.
 
+Two inputs widen only the read checks. The explicit `secretProviders.file.mountPolicy: compose-native`
+setting also accepts a root-owned file at mode exactly `0444`, the Docker Compose secret shape. A
+[public document](#public-configuration-files), such as a static JWKS or a CA bundle, may be read by
+group and others with no setting.
+
 Registry Evidence and both wallet adapters require a real secret root directory owned by root or
 the runtime account. The runtime must be able to open and search it. Clear group and other write
 bits in both postures, even on a read-only mount. `evidencectl doctor` checks the same root rule.
@@ -123,11 +128,19 @@ refusal holds in development. Production refuses all of them.
   on a memory-backed volume.
 - **The Helm chart.** The chart stages each secret into a memory volume owned by the runtime user
   at mode `0400`, which the rule accepts. It does not use `fsGroup`. See the chart's README.
-- **Docker Compose.** Set ownership and mode on the host. Compose ignores `uid`, `gid`, and
-  `mode` for [file-backed service secrets](https://docs.docker.com/reference/compose-file/container-spec/#secrets).
-  Mount the directory read-only and verify the numeric IDs and permissions inside the container.
-  Follow the [Messaging Compose setup](../../operate/messaging/#mount-secret-files-with-docker-compose)
-  for a directory bind and replacement procedure.
+- **Docker Compose.** Compose ignores `uid`, `gid`, and `mode` for
+  [file-backed service secrets](https://docs.docker.com/reference/compose-file/container-spec/#secrets),
+  and on some hosts presents each file root-owned at mode `0444`, which the default rule refuses.
+  Either set ownership and mode on the host, mount the directory read-only and verify the numeric
+  IDs and permissions inside the container, or write
+  `secretProviders.file.mountPolicy: compose-native`. That setting admits only a root-owned
+  regular file with one link and mode exactly `0444` under the declared root. Every user in the
+  container can read such a file, so use it in a container that runs one service under one
+  runtime identity. Startup and the production check report the setting as
+  `platform.posture.compose-native-secret-mount`. Writable files, other owners, extra links and
+  paths outside the root stay refused. The
+  [Messaging Compose setup](../../operate/messaging/#mount-secret-files-with-docker-compose)
+  shows both routes.
 
 {/* Evidence: crates/registry-evidence/src/bundle.rs, validate_secret_root;
     deploy/helm/registry-stack/templates/evidence-deployment.yaml, stage-evidence-inputs;
@@ -138,9 +151,12 @@ refusal holds in development. Production refuses all of them.
 Protect who can replace public trust material. Replacing an issuer's static JWKS or a CA bundle
 changes which keys or certificates your deployment trusts.
 
-- If an input such as `jwksSource.documentRef` or `database.caBundleRef` references
-  `secret:file/<name>`, stage it with the same owner, mode and link rules as the other files under
-  `secretProviders.file.root`.
+- A static JWKS or a CA bundle is a public document, not a secret. An input such as
+  `jwksSource.documentRef` or `database.caBundleRef` may reference `secret:file/<name>`. The
+  runtime then reads it under `secretProviders.file.root` with the walk, owner and link rules of a
+  secret, but group and other may read it. A root-owned Compose mount at mode `0444` needs no
+  setting. Group or other write access, an execute bit, another owner or a second link is still
+  refused. The runtime still parses the JWKS or PEM before use.
 - If a runtime checks its configuration path with the shared trusted path rule, give it an absolute,
   normalised path without symbolic links. In production, root or the runtime user must own the file
   and its ancestors. Clear group and other write access. The rule permits a root-owned sticky
@@ -151,7 +167,7 @@ changes which keys or certificates your deployment trusts.
 
 {/* Evidence: crates/registry-platform-config/src/blocks.rs, JwksSource, DatabaseConfig;
     crates/registry-platform-config/src/loader.rs, require_trusted_runtime_path;
-    crates/registry-platform-config/src/secrets.rs, SecretResolver, open_secret_file. */}
+    crates/registry-platform-config/src/secrets.rs, SecretResolver, resolve_public_document, open_secret_file. */}
 
 ## Check BReg and Casework authority
 

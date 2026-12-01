@@ -583,13 +583,14 @@ impl ResourceServerConfig {
                 }
                 JwksSource::Static { document_ref } | JwksSource::TestIssuer { document_ref } => {
                     let field = format!("{base}.jwksSource.documentRef");
-                    let secret = secrets.resolve(document_ref).map_err(|error| {
-                        IssuerBuildError::Secret {
-                            field: field.clone(),
-                            reference: document_ref.clone(),
-                            error,
-                        }
-                    })?;
+                    let secret =
+                        secrets
+                            .resolve_public_document(document_ref)
+                            .map_err(|error| IssuerBuildError::Secret {
+                                field: field.clone(),
+                                reference: document_ref.clone(),
+                                error,
+                            })?;
                     let keys = parse_static_jwks(secret.expose_secret()).map_err(|error| {
                         IssuerBuildError::StaticKeySet {
                             field: field.clone(),

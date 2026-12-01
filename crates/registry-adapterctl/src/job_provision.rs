@@ -80,7 +80,13 @@ pub(crate) fn load(
         )
     })?;
     let resolve = |member: &str, reference: &SecretReference| {
-        resolver.resolve(reference.as_str()).map_err(|error| {
+        // The CA bundle is a public document; the URLs are secrets.
+        let read = if member == "caBundleRef" {
+            resolver.resolve_public_document(reference.as_str())
+        } else {
+            resolver.resolve(reference.as_str())
+        };
+        read.map_err(|error| {
             refuse(
                 &format!("/store/{member}"),
                 describe_secret_failure(&format!("store.{member}"), reference.as_str(), &error),

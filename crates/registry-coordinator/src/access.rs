@@ -717,7 +717,7 @@ impl IssuerConfig {
                 let value = secrets
                     .resolver(development)
                     .map_err(|_| refused())?
-                    .resolve(document_ref)
+                    .resolve_public_document(document_ref)
                     .map_err(|_| refused())?;
                 Arc::new(JwksFetcher::new_static(
                     parse_static_jwks(value.expose_secret()).map_err(|error| match error {

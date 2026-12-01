@@ -277,7 +277,7 @@ async fn issuer_keys(
         ),
         JwksSource::Static { document_ref } | JwksSource::TestIssuer { document_ref } => {
             let document = resolver
-                .resolve(document_ref)
+                .resolve_public_document(document_ref)
                 .map_err(|_| invalid("the static key document could not be resolved"))?;
             let jwks = parse_static_jwks(document.expose_secret()).map_err(|error| {
                 match error {
@@ -425,7 +425,7 @@ fn tls_connector(
     }
     if let Some(reference) = &config.ca_bundle_ref {
         let certificate = resolver
-            .resolve(reference)
+            .resolve_public_document(reference)
             .map_err(|_| invalid("the trusted root could not be resolved"))?;
         let mut roots = rustls::RootCertStore::empty();
         use rustls::pki_types::pem::PemObject as _;

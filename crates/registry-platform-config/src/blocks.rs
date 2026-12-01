@@ -138,9 +138,52 @@ pub struct FileSecretProviderConfig {
     /// the runtime user with mode 0400 or 0600, or owned by root with no
     /// access beyond group read (0440 or 0640) when the runtime is not root.
     /// A process that declared development loads a file with looser read or
-    /// mode bits and logs a warning.
+    /// mode bits and logs a warning. A public document, such as a static JWKS
+    /// or a CA bundle, may also be readable by group and others.
     #[cfg_attr(feature = "schema", schemars(extend("pattern" = "^/")))]
     pub root: PathBuf,
+    /// `compose-native` also accepts a root-owned regular file with one hard
+    /// link and mode exactly 0444, the shape of a Docker Compose secret mount.
+    /// Every user in the container can read such a file. Startup and `check`
+    /// report this explicit production setting. Absent, the stricter rule
+    /// above applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Stated<SecretMountPolicy>"))]
+    mount_policy: Option<Stated<SecretMountPolicy>>,
+}
+
+impl FileSecretProviderConfig {
+    /// The standard file provider, with the strict production permission policy.
+    #[must_use]
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            mount_policy: None,
+        }
+    }
+}
+
+static COMPOSE_NATIVE_SECRET_MOUNT: ExplicitProductionSetting = ExplicitProductionSetting {
+    code: "platform.posture.compose-native-secret-mount",
+    key: "mountPolicy",
+    summary: "The file secret provider accepts root-owned, mode 0444 Compose mounts",
+};
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum SecretMountPolicy {
+    ComposeNative,
+}
+
+impl ExplicitClass for SecretMountPolicy {
+    const SETTINGS: &'static [&'static ExplicitProductionSetting] = &[&COMPOSE_NATIVE_SECRET_MOUNT];
+
+    fn explicit_setting(&self) -> Option<&'static ExplicitProductionSetting> {
+        match self {
+            Self::ComposeNative => Some(&COMPOSE_NATIVE_SECRET_MOUNT),
+        }
+    }
 }
 
 /// The environment secret provider. It takes no settings.
@@ -218,7 +261,18 @@ impl SecretProvidersConfig {
                 .as_ref()
                 .map_or_else(|| Path::new(""), |file| file.root.as_path()),
         )
-        .map(|resolver| resolver.in_development(witness))
+        .map(|resolver| {
+            let resolver = resolver.in_development(witness);
+            if self.file.as_ref().is_some_and(|file| {
+                file.mount_policy
+                    .as_ref()
+                    .is_some_and(|policy| *policy.get() == SecretMountPolicy::ComposeNative)
+            }) {
+                resolver.with_compose_native_mounts()
+            } else {
+                resolver
+            }
+        })
     }
 }
 

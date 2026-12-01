@@ -221,7 +221,7 @@ impl TokenAuthenticator {
             }
             JwksSource::Static { document_ref } | JwksSource::TestIssuer { document_ref } => {
                 let document = secrets
-                    .resolve(document_ref)
+                    .resolve_public_document(document_ref)
                     .map_err(|_| AuthSetupError::StaticKeySecret)?;
                 let jwks = parse_static_jwks(document.expose_secret())
                     .map_err(|error| AuthSetupError::StaticKeySet(error.to_string()))?;

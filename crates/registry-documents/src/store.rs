@@ -385,13 +385,15 @@ fn tls_connector(
         return Err(StoreError::Configuration);
     }
     if let Some(reference) = &config.ca_bundle_ref {
-        let certificate = secrets.resolve(reference).map_err(|error| {
-            StoreError::SecretConfiguration(describe_secret_failure(
-                "database.caBundleRef",
-                reference,
-                &error,
-            ))
-        })?;
+        let certificate = secrets
+            .resolve_public_document(reference)
+            .map_err(|error| {
+                StoreError::SecretConfiguration(describe_secret_failure(
+                    "database.caBundleRef",
+                    reference,
+                    &error,
+                ))
+            })?;
         let mut roots = rustls::RootCertStore::empty();
         use rustls::pki_types::pem::PemObject as _;
         let mut count = 0usize;

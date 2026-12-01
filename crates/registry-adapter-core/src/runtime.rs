@@ -807,9 +807,9 @@ mod tests {
             id: LocalId::new("case-deployment").expect("id"),
             endpoints: UniqueIdList::new(vec![binding()]).expect("unique"),
             secret_providers: Some(SecretProvidersConfig {
-                file: Some(registry_platform_config::FileSecretProviderConfig {
-                    root: "/run/secrets/adapter".into(),
-                }),
+                file: Some(registry_platform_config::FileSecretProviderConfig::new(
+                    "/run/secrets/adapter".into(),
+                )),
                 environment: None,
             }),
             outbound_tls: Some(OutboundTls {

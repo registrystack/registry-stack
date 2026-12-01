@@ -93,7 +93,13 @@ pub(crate) fn load(
         .secret_resolver()
         .map_err(|error| runtime_file_refused(&absolute, &error))?;
     let resolve = |member: &str, reference| {
-        secrets.resolve_reference(reference).map_err(|_| {
+        // The CA bundle is a public document; the URLs are secrets.
+        let read = if member == "caBundleRef" {
+            secrets.resolve_public_document_reference(reference)
+        } else {
+            secrets.resolve_reference(reference)
+        };
+        read.map_err(|_| {
             refused(
                 "config.refused",
                 &format!("/database/{member}"),

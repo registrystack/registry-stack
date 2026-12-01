@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The file secret provider accepts `mountPolicy: compose-native`, an explicit
+  production setting that also admits a root-owned, single-link regular file
+  with mode exactly `0444`, the Docker Compose secret mount shape, under the
+  declared root. Startup and `check` report
+  `platform.posture.compose-native-secret-mount`. The default rule still
+  refuses that shape, and writable files, other owners, extra links and paths
+  outside the root stay refused in every case.
+- Every runtime reads a static JWKS (`jwksSource.documentRef`) and every CA
+  bundle (`caBundleRef`, Messaging `tlsTrustProfiles.*.bundleRef`) as a public
+  document: group and other may read the file, with no setting. Owner, link,
+  write and walk checks still apply, and the document is still parsed before
+  use.
 - Numbered releases ship `registry-session` for Linux amd64, Linux arm64 and
   macOS arm64. It is a standalone release asset: `rstack` does not install it,
   and it has no installer or container image. Upgrade: `rstack update` from

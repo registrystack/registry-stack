@@ -745,7 +745,7 @@ fn tls_connector(
             .map_err(|_| invalid("no platform root certificate could be loaded"));
     };
     let protected = resolver
-        .resolve(reference.as_str())
+        .resolve_public_document(reference.as_str())
         .map_err(|error| store_secret_error("caBundleRef", reference.as_str(), &error))?;
     postgres_tls_from_pem(protected.expose_secret()).map_err(|_| {
         StoreError::Pool("store.caBundleRef: put a usable PEM CA bundle in the secret".to_owned())

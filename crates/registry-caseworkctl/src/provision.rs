@@ -78,7 +78,7 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
         .as_deref()
         .map(|reference| {
             secrets
-                .resolve(reference)
+                .resolve_public_document(reference)
                 .map(|secret| secret.expose_secret().to_vec())
                 .map_err(|error| {
                     vec![*secret_diagnostic(
