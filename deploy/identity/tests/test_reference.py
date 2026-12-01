@@ -89,8 +89,14 @@ class ReferenceIdentityContract(unittest.TestCase):
         self.assertIn("secret:env/APP_KIT_CLIENT_SECRET", deployment)
         self.assertIn("id: qualification-officer", deployment)
         self.assertIn("secret:env/QUALIFICATION_OFFICER_PASSWORD", deployment)
-        self.assertIn("accessProfiles: [directory-editor]", deployment)
-        self.assertIn("registry_purpose: directory-administration", deployment)
+        service = (ROOT / "service.yaml").read_text()
+        for role in ("directory-edit-service", "directory-editor"):
+            self.assertIn(f"roles: [{role}]", deployment)
+            self.assertIn(f"  {role}:", service)
+        self.assertEqual(service.count("breg: [directory-editor]"), 2)
+        self.assertEqual(deployment.count("roles: [directory-editor]"), 2)
+        self.assertNotIn("grants:", deployment)
+        self.assertNotIn("registry_purpose:", deployment)
         self.assertIn("jurisdiction: zone-a", deployment)
         for attribute in (
             "registry_principal",

@@ -22,7 +22,7 @@
   },
   "inputs": {
     "deployment": {
-      "digest": "sha256:67db6a75c857ea3eaa000e97b5412a46b9266e5909fc6aabbc70cef2b4e6144a"
+      "digest": "sha256:3725928a984dae5fa4f3ff216edf384cb28060983244f96e95f24fa0601bad79"
     },
     "facts": {
       "breg": {
@@ -42,6 +42,9 @@
       "task-agent": {
         "digest": "sha256:4111f520c086ca61e62f8ddf8a769e1c8ac83f555e4690a462e302983373486a"
       }
+    },
+    "service": {
+      "digest": "sha256:e154c75881fa7feb6d76711449d37ab820e6c557cdc30b0253016b34f707657e"
     }
   },
   "issuer": "https://id.registry.example",

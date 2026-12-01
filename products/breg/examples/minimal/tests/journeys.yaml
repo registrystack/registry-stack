@@ -5,6 +5,7 @@ journeys:
   - id: directory-contact
     steps:
       - id: create-contact
+        actor: editor
         recordType: contact
         accessProfile: directory-editor
         claims:
@@ -21,6 +22,7 @@ journeys:
           fields: {name: Example contact, email: contact@example.test, jurisdiction: zone-a}
         capture: contact
       - id: read-contact
+        actor: editor
         recordType: contact
         accessProfile: directory-editor
         claims:
@@ -34,6 +36,7 @@ journeys:
           status: 200
           fields: {name: Example contact, email: contact@example.test, jurisdiction: zone-a}
       - id: conceal-contact-outside-jurisdiction
+        actor: foreign-editor
         recordType: contact
         accessProfile: directory-editor
         claims:
@@ -47,6 +50,7 @@ journeys:
           status: 404
           problemCode: resource.not-found
       - id: obtain-email-condition
+        actor: editor
         action: update-contact-email
         accessProfile: directory-editor
         claims:
@@ -60,6 +64,7 @@ journeys:
         expect: {outcome: success, status: 200}
         capture: email-condition
       - id: update-contact-email
+        actor: editor
         action: update-contact-email
         accessProfile: directory-editor
         claims:
@@ -76,6 +81,7 @@ journeys:
         expect: {outcome: success, status: 200}
         captureResults: {contact-email: updated-contact}
       - id: read-updated-contact
+        actor: editor
         recordType: contact
         accessProfile: directory-editor
         claims:
@@ -89,6 +95,7 @@ journeys:
           status: 200
           fields: {name: Example contact, email: updated@example.test, jurisdiction: zone-a}
       - id: start-registration
+        actor: editor
         action: register-contact
         accessProfile: directory-editor
         claims:
@@ -103,6 +110,7 @@ journeys:
         expect: {outcome: success, status: 201, fields: {state: draft}}
         capture: registration-draft
       - id: submit-registration
+        actor: editor
         action: register-contact
         accessProfile: directory-editor
         claims:

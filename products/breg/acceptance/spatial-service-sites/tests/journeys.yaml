@@ -7,6 +7,7 @@
       "steps": [
         {
           "id": "create-central-service-site",
+          "actor": "operator",
           "accessProfile": "service-site-admin",
           "claims": {
             "principal": "synthetic-service-site-admin",
@@ -55,6 +56,7 @@
         },
         {
           "id": "create-null-geometry-service-site",
+          "actor": "operator",
           "accessProfile": "service-site-admin",
           "claims": {
             "principal": "synthetic-service-site-admin",
@@ -89,6 +91,7 @@
         },
         {
           "id": "create-edge-service-site",
+          "actor": "operator",
           "accessProfile": "service-site-admin",
           "claims": {
             "principal": "synthetic-service-site-admin",
@@ -135,6 +138,7 @@
         },
         {
           "id": "create-intersecting-service-area",
+          "actor": "operator",
           "accessProfile": "service-site-admin",
           "claims": {
             "principal": "synthetic-service-site-admin",
@@ -209,6 +213,7 @@
         },
         {
           "id": "create-envelope-only-service-area",
+          "actor": "operator",
           "accessProfile": "service-site-admin",
           "claims": {
             "principal": "synthetic-service-site-admin",
@@ -343,6 +348,7 @@
         },
         {
           "id": "area-map-reader-bbox-uses-geometry-intersection",
+          "actor": "public-area-map-reader",
           "accessProfile": "area-map-reader",
           "claims": {
             "principal": "synthetic-public-area-map",
@@ -377,6 +383,7 @@
         },
         {
           "id": "public-map-reader-lists-public-point-fields",
+          "actor": "public-map-reader",
           "accessProfile": "map-reader",
           "claims": {
             "principal": "synthetic-public-map",
@@ -407,6 +414,7 @@
         },
         {
           "id": "public-map-reader-bbox-finds-central-site",
+          "actor": "public-map-reader",
           "accessProfile": "map-reader",
           "claims": {
             "principal": "synthetic-public-map",
@@ -443,6 +451,7 @@
         },
         {
           "id": "directory-reader-lists-without-geometry",
+          "actor": "public-directory-reader",
           "accessProfile": "directory-reader",
           "claims": {
             "principal": "synthetic-public-directory",
@@ -472,6 +481,7 @@
         },
         {
           "id": "directory-reader-bbox-is-refused",
+          "actor": "public-directory-reader",
           "accessProfile": "directory-reader",
           "claims": {
             "principal": "synthetic-public-directory",
@@ -505,6 +515,7 @@
         },
         {
           "id": "installation-client-sees-own-central-row",
+          "actor": "installation-map-reader",
           "accessProfile": "installation-map-reader",
           "claims": {
             "principal": "synthetic-qgis-installation",
@@ -532,6 +543,7 @@
         },
         {
           "id": "installation-client-cannot-see-other-installation-row",
+          "actor": "installation-map-reader",
           "accessProfile": "installation-map-reader",
           "claims": {
             "principal": "synthetic-qgis-installation",
@@ -556,6 +568,7 @@
         },
         {
           "id": "hidden-geometry-profile-gets-directory-fields",
+          "actor": "hidden-geometry-reader",
           "accessProfile": "hidden-geometry-reader",
           "claims": {
             "principal": "synthetic-directory-reader",
@@ -580,6 +593,7 @@
         },
         {
           "id": "get-only-profile-gets-site",
+          "actor": "get-only-map-reader",
           "accessProfile": "get-only-map-reader",
           "claims": {
             "principal": "synthetic-site-reader",
@@ -610,6 +624,7 @@
         },
         {
           "id": "admin-refuses-coordinate-outside-authored-bounds",
+          "actor": "operator",
           "accessProfile": "service-site-admin",
           "claims": {
             "principal": "synthetic-service-site-admin",

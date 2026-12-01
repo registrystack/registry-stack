@@ -9,16 +9,12 @@ organizationUnit:
 clients:
   - id: case-portal
     publicJwksFile: keys/case-portal.jwks.json
-    grants:
-      - product: breg
-        accessProfiles: [case-read]
+    roles: [case-read]
     claims:
       registry_actor_kind: service
   - id: field-agent
     publicJwksFile: keys/field-agent.jwks.json
-    grants:
-      - product: evidence
-        accessProfiles: [invoke]
+    roles: [invoke]
 browserApps:
   - id: staff-portal
     clientSecretRef: secret:env/STAFF_PORTAL_CLIENT_SECRET
@@ -26,9 +22,7 @@ browserApps:
     redirectUris: [https://staff.registry.example/auth/callback]
     product: breg
     tokenAttributes: [registry_actor_kind]
-    grants:
-      - product: breg
-        accessProfiles: [case-read]
+    roles: [case-read]
 users:
   - id: officer-one
     username: officer-one
@@ -36,9 +30,7 @@ users:
     passwordRef: secret:env/OFFICER_ONE_PASSWORD
     claims:
       registry_actor_kind: human
-    grants:
-      - product: breg
-        accessProfiles: [case-read]
+    roles: [case-read]
 ";
 
 fn read_text(text: &str) -> Result<(IdentityDeployment, Document), ToolingError> {
@@ -68,7 +60,7 @@ fn a_complete_deployment_reads() {
         "keys/case-portal.jwks.json"
     );
     assert_eq!(deployment.browser_apps[0].product, "breg");
-    assert_eq!(deployment.users[0].grants[0].access_profiles, ["case-read"]);
+    assert_eq!(deployment.users[0].roles, ["case-read"]);
     assert_eq!(
         deployment.jwks_files(),
         ["keys/case-portal.jwks.json", "keys/field-agent.jwks.json"]
@@ -117,11 +109,8 @@ fn key_files_are_relative_paths_inside_the_deployment_directory() {
 fn identities_are_unique_and_every_principal_is_granted_something() {
     let duplicate = DEPLOYMENT.replace("id: field-agent", "id: case-portal");
     assert!(codes(&duplicate).contains(&"identity.deployment.duplicate-client".to_owned()));
-    let ungranted = DEPLOYMENT.replace(
-        "    grants:\n      - product: evidence\n        accessProfiles: [invoke]\n",
-        "    grants: []\n",
-    );
-    assert!(codes(&ungranted).contains(&"identity.deployment.no-grants".to_owned()));
+    let ungranted = DEPLOYMENT.replace("    roles: [invoke]\n", "    roles: []\n");
+    assert!(codes(&ungranted).contains(&"identity.deployment.no-roles".to_owned()));
     let reused = DEPLOYMENT.replace("id: staff-portal", "id: case-portal");
     assert!(codes(&reused).contains(&"identity.deployment.duplicate-client".to_owned()));
 }
@@ -197,9 +186,9 @@ fn every_set_list_refuses_a_repeat_at_the_repeat() {
     read_text(&sets).expect("reads");
     for (from, to, at) in [
         (
-            "        accessProfiles: [invoke]\n",
-            "        accessProfiles: [invoke, invoke]\n",
-            "/clients/1/grants/0/accessProfiles/1",
+            "    roles: [invoke]\n",
+            "    roles: [invoke, invoke]\n",
+            "/clients/1/roles/1",
         ),
         (
             "redirectUris: [https://staff.registry.example/auth/callback]",
@@ -407,9 +396,7 @@ const SESSION_APP: &str = "sessionApps:
     postLogoutRedirectUris: [https://pages.registry.example/signed-out]
     products: [breg, evidence]
     tokenAttributes: [registry_actor_kind]
-    grants:
-      - product: breg
-        accessProfiles: [case-read]
+    roles: [case-read]
 ";
 
 fn with_session_app() -> String {
@@ -513,5 +500,30 @@ fn the_deployment_file_cannot_turn_registration_on() {
             &format!("    products: [breg, evidence]\n    {member}: true\n"),
         );
         assert_eq!(codes(&session), unknown, "session application {member}");
+    }
+}
+
+#[test]
+fn legacy_principal_grants_name_the_role_replacement() {
+    for (group, fields) in [
+        (
+            "clients",
+            "    publicJwksFile: keys/case-portal.jwks.json\n",
+        ),
+        ("browserApps", "    product: breg\n"),
+        ("sessionApps", "    products: [breg]\n"),
+        ("users", "    username: officer-one\n"),
+    ] {
+        let source = format!("apiVersion: {API_VERSION}\nkind: {KIND}\norganizationUnit: {{handle: registry, name: Registry}}\n{group}:\n  - id: principal\n{fields}    grants: []\n");
+        let error = read("identity-deployment.yaml", source.as_bytes()).unwrap_err();
+        let report = error.report().unwrap();
+        let refused = report
+            .diagnostics()
+            .iter()
+            .find(|diagnostic| diagnostic.code == "config.removed-key")
+            .expect("a retired key is diagnosed at the key");
+        assert_eq!(refused.path, format!("/{group}/0/grants"));
+        assert!(refused.suggested_action.contains("roles"));
+        assert!(refused.suggested_action.contains("service.yaml"));
     }
 }

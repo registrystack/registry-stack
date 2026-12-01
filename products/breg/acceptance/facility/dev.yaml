@@ -44,13 +44,4 @@ people:
         profile: statistics-reader
         scopes: ["registry:facility:statistics:read"]
         claims: {registry_actor_kind: human, registry_purpose: facility-registry}
-# Both operators match the facility-operator profile, so each schema-test step names its person.
-schemaTestPeople:
-  bounded-facility-and-batch-validation:
-    create-north-district-facility: facility-operator
-    get-north-district-facility: facility-operator
-    rename-north-district-facility: facility-operator
-    list-north-district-facilities: facility-operator
-    south-district-claim-cannot-see-north-record: facility-south-operator
-    batch-refuses-out-of-bounds-installation: facility-operator
 journeyFile: dev-journeys.yaml

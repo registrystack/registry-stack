@@ -8,13 +8,9 @@ organizationUnit:
 clients:
   - id: qualification-client
     publicJwksFile: keys/qualification-client.jwks.json
-    grants:
-      - product: breg
-        accessProfiles: [directory-editor]
+    roles: [directory-edit-service]
     claims:
-      registry_actor_kind: service
       registry_principal: qualification-client
-      registry_purpose: directory-administration
       jurisdiction: zone-a
 browserApps:
   - id: app-kit
@@ -28,19 +24,13 @@ browserApps:
       - registry_purpose
       - registry_actor_kind
       - jurisdiction
-    grants:
-      - product: breg
-        accessProfiles: [directory-editor]
+    roles: [directory-editor]
 users:
   - id: qualification-officer
     username: qualification-officer
     email: qualification-officer@example.invalid
     passwordRef: secret:env/QUALIFICATION_OFFICER_PASSWORD
     claims:
-      registry_actor_kind: human
       registry_principal: qualification-officer
-      registry_purpose: directory-administration
       jurisdiction: zone-a
-    grants:
-      - product: breg
-        accessProfiles: [directory-editor]
+    roles: [directory-editor]

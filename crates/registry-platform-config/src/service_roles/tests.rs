@@ -1,0 +1,149 @@
+use super::*;
+use crate::identity_facts::Admission;
+
+const HEADER: &str =
+    "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\n";
+
+fn roles(body: &str) -> Result<ServiceRoles, Report> {
+    decode_service_roles("service.yaml", format!("{HEADER}{body}").as_bytes())
+}
+
+#[test]
+fn rejects_empty_duplicate_and_authority_bearing_role_members() {
+    for body in [
+        "roles: {}\n",
+        "roles: {reader: {actorKind: human, accessProfiles: {breg: [read, read]}}}\n",
+        "roles: {reader: {actorKind: human, scopes: [read], accessProfiles: {breg: [read]}}}\n",
+        "roles: {reader: {actorKind: human, claims: [registry_purpose], accessProfiles: {breg: [read]}}}\n",
+    ] {
+        assert!(roles(body).is_err(), "{body}");
+    }
+}
+
+#[test]
+fn derives_only_the_union_of_the_named_admitted_profiles() {
+    let roles =
+        roles("roles: {reader: {actorKind: human, accessProfiles: {breg: [a, b]}}}\n").unwrap();
+    let mut facts = IdentityFacts::new(
+        "breg",
+        "https://issuer.example",
+        "urn:breg",
+        Admission::Unrestricted,
+    );
+    for (id, scope, purpose) in [
+        ("a", "read", "work"),
+        ("b", "list", "work"),
+        ("c", "write", "other"),
+    ] {
+        facts.access_profiles.push(
+            serde_json::from_value(serde_json::json!({
+                "id": id, "scopes": [scope], "purposes": [purpose], "requesterClients": ["worker"]
+            }))
+            .unwrap(),
+        );
+    }
+    let derive = |facts: &IdentityFacts, client| {
+        derive_roles(
+            &roles,
+            &["reader".to_owned()],
+            client,
+            &BTreeMap::new(),
+            |product| (product == facts.product).then_some(facts),
+        )
+    };
+    let authority = derive(&facts, "worker").unwrap();
+    assert_eq!(authority.products["breg"].scopes, ["list", "read"]);
+    assert_eq!(authority.products["breg"].purposes, ["work"]);
+    assert!(derive(&facts, "other-client").is_err());
+    facts.access_profiles.retain(|profile| profile.id != "b");
+    assert!(derive(&facts, "worker").is_err());
+}
+
+#[test]
+fn holder_claims_cannot_select_an_unassigned_profile_or_supply_extra_scope() {
+    let roles = roles(
+        "roles: {reader: {actorKind: human, claims: [custom_scope], accessProfiles: {breg: [read]}}}\n",
+    )
+    .unwrap();
+    let mut facts = IdentityFacts::new(
+        "breg",
+        "https://issuer.example",
+        "urn:breg",
+        Admission::Unrestricted,
+    );
+    facts
+        .claims
+        .insert("custom_scope".into(), ClaimType::StringArray);
+    for id in ["read", "second"] {
+        facts.access_profiles.push(
+            serde_json::from_value(serde_json::json!({
+                "id": id, "scopes": ["read"], "selectedBy": {"custom_scope": ["read"]}
+            }))
+            .unwrap(),
+        );
+    }
+    let derive = |facts: &IdentityFacts, value| {
+        derive_roles(
+            &roles,
+            &["reader".to_owned()],
+            "worker",
+            &BTreeMap::from([("custom_scope".to_owned(), value)]),
+            |_| Some(facts),
+        )
+    };
+    assert!(derive(&facts, serde_json::json!(["read"])).is_err());
+    facts.access_profiles.pop();
+    assert!(derive(&facts, serde_json::json!(["read"])).is_ok());
+    assert!(derive(&facts, serde_json::json!(["read", "write"])).is_err());
+    assert!(derive(&facts, serde_json::json!(["read", null])).is_err());
+}
+
+#[test]
+fn profiles_and_claims_stay_with_their_own_products() {
+    let roles = roles(
+        "roles: {reader: {actorKind: human, claims: [district], accessProfiles: {breg: [read], casework: [read]}}}\n",
+    )
+    .unwrap();
+    let mut breg = IdentityFacts::new(
+        "breg",
+        "https://issuer.example",
+        "urn:breg",
+        Admission::Unrestricted,
+    );
+    let mut casework = IdentityFacts::new(
+        "casework",
+        "https://issuer.example",
+        "urn:casework",
+        Admission::Unrestricted,
+    );
+    breg.claims.insert("district".to_owned(), ClaimType::String);
+    breg.access_profiles.push(
+        serde_json::from_value(serde_json::json!({
+            "id": "read", "scopes": ["registry:read"], "requiredClaims": ["district"]
+        }))
+        .unwrap(),
+    );
+    casework.access_profiles.push(
+        serde_json::from_value(serde_json::json!({
+            "id": "read", "scopes": ["casework:review"]
+        }))
+        .unwrap(),
+    );
+    let claims = BTreeMap::from([("district".to_owned(), Value::String("fixture".to_owned()))]);
+    let authority = derive_roles(&roles, &["reader".to_owned()], "worker", &claims, |id| {
+        [&breg, &casework]
+            .into_iter()
+            .find(|facts| facts.product == id)
+    })
+    .unwrap();
+    assert_eq!(authority.products["breg"].scopes, ["registry:read"]);
+    assert_eq!(authority.products["breg"].claims, claims);
+    assert_eq!(authority.products["casework"].scopes, ["casework:review"]);
+    assert!(authority.products["casework"].claims.is_empty());
+    assert!(
+        derive_roles(&roles, &["reader".to_owned()], "worker", &claims, |_| Some(
+            &breg
+        ))
+        .is_err()
+    );
+}

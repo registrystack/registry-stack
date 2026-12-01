@@ -5,6 +5,7 @@ journeys:
   - id: every-reference-needs-authority
     steps:
       - id: create-north-authority
+        actor: reference-loader
         recordType: public-authority
         accessProfile: reference-loader
         claims:
@@ -17,6 +18,7 @@ journeys:
         expect: {outcome: success, status: 201}
         capture: north-authority
       - id: create-south-authority
+        actor: reference-loader
         recordType: public-authority
         accessProfile: reference-loader
         claims:
@@ -29,6 +31,7 @@ journeys:
         expect: {outcome: success, status: 201}
         capture: south-authority
       - id: register-transfer-with-both-authorities-allowed
+        actor: transfer-clerk
         action: register-authority-transfer
         accessProfile: transfer-clerk
         claims:
@@ -47,6 +50,7 @@ journeys:
         expect: {outcome: success, status: 200}
         captureResults: {transfer: permitted-transfer}
       - id: refuse-one-reference-outside-claim
+        actor: north-only-transfer-clerk
         action: register-authority-transfer
         accessProfile: transfer-clerk
         claims:
@@ -64,6 +68,7 @@ journeys:
             transferReference: TRANSFER-002
         expect: {outcome: refusal, status: 412, problemCode: precondition.failed}
       - id: refuse-source-reference-outside-claim
+        actor: south-only-transfer-clerk
         action: register-authority-transfer
         accessProfile: transfer-clerk
         claims:
@@ -81,6 +86,7 @@ journeys:
             transferReference: TRANSFER-003
         expect: {outcome: refusal, status: 412, problemCode: precondition.failed}
       - id: refuse-missing-array-claim
+        actor: transfer-clerk-without-claim
         action: register-authority-transfer
         accessProfile: transfer-clerk
         claims:

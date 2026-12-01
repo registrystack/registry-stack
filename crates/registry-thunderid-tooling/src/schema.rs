@@ -323,8 +323,8 @@ fn install_deployment_constraints(schema: &mut Value) {
     for definition in ["Client", "BrowserApp", "SessionApp", "User"] {
         install_bounds(
             schema,
-            &format!("/$defs/{definition}/properties/grants"),
-            json!({"minItems": 1, "maxItems": deployment::MAXIMUM_GRANTS}),
+            &format!("/$defs/{definition}/properties/roles"),
+            json!({"minItems": 1, "maxItems": deployment::MAXIMUM_ROLES, "uniqueItems": true}),
         );
     }
     for pointer in [
@@ -355,7 +355,6 @@ fn install_deployment_constraints(schema: &mut Value) {
         json!({"minItems": 1, "maxItems": 8}),
     );
     for pointer in [
-        "/$defs/Grant/properties/accessProfiles",
         "/$defs/BrowserApp/properties/redirectUris",
         "/$defs/BrowserApp/properties/tokenAttributes",
         "/$defs/BrowserApp/properties/userTypes",
@@ -776,17 +775,18 @@ mod tests {
     }
 
     #[test]
-    fn grants_are_judged_alike_by_schema_and_reader() {
-        let grant = json!({"product": "breg", "accessProfiles": ["case-read"]});
-        let many: Vec<Value> = (0..=crate::identity_deployment::MAXIMUM_GRANTS)
-            .map(|index| json!({"product": format!("product-{index}"), "accessProfiles": ["a"]}))
+    fn roles_are_judged_alike_by_schema_and_reader() {
+        let many: Vec<Value> = (0..=crate::identity_deployment::MAXIMUM_ROLES)
+            .map(|index| json!(format!("job-{index}")))
             .collect();
-        for (grants, accepted) in [
-            (json!([grant]), true),
+        for (roles, accepted) in [
+            (json!(["case-reader"]), true),
+            (json!(["case-reader", "case-reader"]), false),
+            (json!(["Case Reader"]), false),
             (json!([]), false),
             (Value::Array(many), false),
         ] {
-            deployment_judged("/clients/0/grants", grants, accepted);
+            deployment_judged("/clients/0/roles", roles, accepted);
         }
     }
 

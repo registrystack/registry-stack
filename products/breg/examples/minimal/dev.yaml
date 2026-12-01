@@ -31,14 +31,4 @@ people:
           registry_purpose: directory-administration
           jurisdiction: zone-b
 # Both people match the editor profile, so each schema-test step names its person.
-schemaTestPeople:
-  directory-contact:
-    create-contact: editor
-    read-contact: editor
-    conceal-contact-outside-jurisdiction: foreign-editor
-    obtain-email-condition: editor
-    update-contact-email: editor
-    read-updated-contact: editor
-    start-registration: editor
-    submit-registration: editor
 journeyFile: dev-journeys.yaml

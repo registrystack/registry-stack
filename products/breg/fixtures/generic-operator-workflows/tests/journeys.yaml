@@ -13,6 +13,7 @@ journeys:
       # `capture` names the created record so later steps can refer to it, by
       # `recordCapture` for a target and by `{recordCapture: ...}` for a reference value.
       - id: create-record-group
+        actor: operator
         recordType: record-group
         accessProfile: operator
         claims:
@@ -28,6 +29,7 @@ journeys:
           fields: {code: group-a, label: Example group}
         capture: example-group
       - id: create-record
+        actor: operator
         recordType: record
         accessProfile: operator
         claims:
@@ -47,6 +49,7 @@ journeys:
           fields: {code: example, label: Example record, status: active}
         capture: example-record
       - id: get-record
+        actor: operator
         recordType: record
         accessProfile: operator
         claims:
@@ -62,6 +65,7 @@ journeys:
       # caller's own claim names the status it may read, and this record carries
       # it.
       - id: read-record-within-the-claim
+        actor: reader
         recordType: record
         accessProfile: record-reader
         claims:
@@ -81,6 +85,7 @@ journeys:
       # `etagCapture` sends the captured record's ETag as `If-Match`, so a patch
       # fails rather than overwriting a concurrent change.
       - id: retire-record
+        actor: operator
         recordType: record
         accessProfile: operator
         claims:
@@ -100,6 +105,7 @@ journeys:
       # The same request from the same reader now returns nothing: the record
       # moved outside the rows its claim allows.
       - id: read-record-outside-the-claim
+        actor: reader
         recordType: record
         accessProfile: record-reader
         claims:
@@ -111,6 +117,7 @@ journeys:
         request: {type: list}
         expect: {outcome: success, status: 200, count: 0, members: {}}
       - id: list-records
+        actor: operator
         recordType: record
         accessProfile: operator
         claims:

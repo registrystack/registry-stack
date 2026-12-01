@@ -4,6 +4,7 @@ journeys:
   - id: issuer-portability-package
     steps:
       - id: list-empty-registry
+        actor: clerk-service
         recordType: record
         accessProfile: clerk
         claims:

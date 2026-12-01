@@ -90,7 +90,10 @@ with the exact HTTPS issuer, its resource audience, and
 `allowedClients: [app-kit, qualification-client]`. The example deployment uses
 the `directory-editor` profile from `products/breg/examples/minimal`:
 `registry:directory:write`, purpose `directory-administration`, and the literal
-`jurisdiction` row claim.
+`jurisdiction` row claim. The sibling `service.yaml` defines the roles used by
+`identity-deployment.yaml`. The profile gives each role its scopes and purpose.
+The deployment holds each principal’s `registry_principal` and `jurisdiction`
+values.
 
 Run the same-release generator. The output directory must not exist.
 
