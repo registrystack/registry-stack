@@ -1006,7 +1006,7 @@ unrecognized_subcommand() {
 # prepare: the product's starter, its package and its runtime file, with the
 # paths and ports of this machine.
 step_prepare() {
-	local product=$1 package=$WORK/package digest workflow block
+	local product=$1 package=$WORK/package digest workflow block starter_deployment
 	case "$product" in
 	breg)
 		reader_command prepare --concepts project -- "$TOOL_BIN" init "$PROJECT"
@@ -1103,7 +1103,12 @@ step_prepare() {
 		block=$(fill_template "$PROJECTS_DIR/coordinator/deployment.yaml" \
 			"PACKAGE=$package" "DIGEST=$digest" "PORT=$PORT" "SUBJECT=$COORDINATOR_SUBJECT" \
 			"WORKFLOW=$workflow" "WORK=$WORK")
-		edit "$RUNTIME_FILE" $'\nconnections:\n' $'\n'"$block"$'\nconnections:\n' \
+		starter_deployment=$(perl -0777 -ne '
+			my @blocks = /^(deployment:\n(?:^ +[^\n]*\n)+)/mg;
+			die "expected exactly one starter deployment block\n" unless @blocks == 1;
+			print $blocks[0];' -- "$RUNTIME_FILE") ||
+			journey_harness_failure "cannot locate the Coordinator starter deployment"
+		edit "$RUNTIME_FILE" "$starter_deployment" "$block" \
 			package,listener-bind,tls-termination,audience,scope-claim,access-profile,required-scopes,database-role
 		;;
 	adapter)

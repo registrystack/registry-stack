@@ -1,5 +1,5 @@
-# The deployment block the own-provider journey adds by hand to the runtime
-# file `coordinatorctl init` writes, which has none: the package it serves, the
+# The deployment block the own-provider journey writes in place of the starter
+# deployment from `coordinatorctl init`: the package it serves, the
 # listener, the reader's own issuer and one caller policy, the audit file and
 # the three keys. The block follows the Coordinator operate page.
 # own-provider.sh replaces each @NAME@ with a value of the run (the package

@@ -643,6 +643,49 @@ class ThunderIdExpectedFailures(unittest.TestCase):
                 self.assertTrue(str(row.get("observedOn", "")).strip(), cell(row))
 
 
+class CoordinatorJourneyDeployment(unittest.TestCase):
+    def test_prepare_replaces_the_starter_deployment(self):
+        script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        starter = REPO / "products/coordinator/examples/delayed-follow-up"
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            runtime = project / "runtime.yaml"
+            original = (starter / "runtime.yaml").read_text(encoding="utf-8")
+            runtime.write_text(original.replace(
+                "/run/registry-coordinator/secrets", f"{project}/.coordinator/secrets"
+            ), encoding="utf-8")
+            (project / "workflow.yaml").write_bytes((starter / "workflow.yaml").read_bytes())
+            (project / "report.json").write_text('{"packageDigest":"sha256:example"}', encoding="utf-8")
+            helpers = "\n".join(
+                re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.S | re.M).group()
+                for name in ("fill_template", "harness_edit", "step_prepare")
+            )
+            shell = helpers + """
+            reader_command() { :; }
+            field() { printf '%s\n' true; }
+            harness_places_secrets() { return 1; }
+            journey_pass() { :; }
+            journey_harness_failure() { printf '%s\n' "$*" >&2; exit 1; }
+            edit() { harness_edit "$1" "$2" "$3"; }
+            PROJECT=$1 PROJECTS_DIR=$2 CELL_OVER=0 TOOL_BIN=unused
+            SECRETS=$PROJECT/secrets WORK=$PROJECT
+            JOURNEY_STEP_STDOUT=$PROJECT/report.json PORT=48108 COORDINATOR_SUBJECT=service-account
+            step_prepare coordinator
+            """
+            subprocess.run(
+                ["bash", "-eu", "-c", shell, "bash", str(project), str(TABLES / "projects")],
+                check=True,
+            )
+            document = runtime.read_text(encoding="utf-8")
+            keys = [key.value for key, _ in yaml.compose(document).value]
+            self.assertEqual(keys.count("deployment"), 1)
+            actual = yaml.safe_load(document)
+            self.assertEqual(actual["connections"], yaml.safe_load(original)["connections"])
+            auth = actual["deployment"]["authentication"]
+            self.assertEqual(auth["issuers"]["main"]["allowedClients"], "from-access-profiles")
+            self.assertEqual(auth["accessProfiles"]["coordinator-producer"]["subjects"], ["service-account"])
+
+
 class ThunderIdRecipe(unittest.TestCase):
     @staticmethod
     def recipe_function() -> str:
