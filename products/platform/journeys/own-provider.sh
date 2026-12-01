@@ -2198,31 +2198,6 @@ step_call() {
 	CELL_OVER=1
 }
 
-# assert_signed_hook_acceptance LOG_FILE EXPECTED_PATH EXPECTED_TYPE: verify
-# the hook receiver logged one value-free acceptance record proving Standard
-# Webhooks HMAC-SHA256 receiver authority without inbound credential headers.
-assert_signed_hook_acceptance() {
-	local log_file=$1 expected_path=$2 expected_type=$3
-	# shellcheck disable=SC2016 # jq binds its own variables
-	jq -e -s --arg path "$expected_path" --arg type "$expected_type" '
-		length == 1
-		and (.[0] |
-			.event == "signed-hook-accepted"
-			and .path == $path
-			and .eventType == $type
-			and .signatureVerified == true
-			and .receiverAuthority == "standard-webhooks-hmac-sha256"
-			and .inboundCredentialHeaders == false
-			and (.headerNames | type == "array")
-			and (.headerNames | index("webhook-signature") != null)
-			and (.headerNames | index("authorization") == null)
-			and (.headerNames | index("registry-source-authorization") == null)
-			and (.headerNames | index("proxy-authorization") == null)
-			and (.headerNames | index("cookie") == null)
-		)
-	' "$log_file" >/dev/null
-}
-
 # assert_wrong_agent_grant_refused ISSUER_BIN TID_ROOT TASK_CONN CLIENT GRANT_ID:
 # run `journey-issuer grant` for an unintended agent and succeed only when it
 # exits non-zero, emits no stdout or header file, and reports the exact

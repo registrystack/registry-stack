@@ -21,13 +21,29 @@
 # Run it from anywhere:
 #   products/platform/journeys/rstack-dev.sh --bin-dir DIR [--product ID]...
 #     [--out DIR] [--expected FILE [--strict]] [--keep]
+#   Use --product breg --attachments compose for the sibling receiver and
+#   unpublished private PostgreSQL attachment proof.
 
 set -euo pipefail
 
 # shellcheck disable=SC1091 # lib.sh is checked on its own
 source "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 
-journey_init rstack-dev -- "$@"
+journey_init rstack-dev --value-option attachments -- "$@"
+journey_option_value attachments RSTACK_ATTACHMENTS
+RSTACK_ATTACHMENTS=${RSTACK_ATTACHMENTS:-loopback}
+case "$RSTACK_ATTACHMENTS" in
+loopback) ;;
+compose)
+	[[ "${JOURNEY_PRODUCTS[*]}" == breg && "$JOURNEY_KEEP" == 0 ]] ||
+		journey_usage_error "--attachments compose requires --product breg and no --keep"
+	docker compose version >/dev/null || journey_usage_error "--attachments compose requires Docker Compose"
+	# shellcheck source=/dev/null # The opt-in fixture shares this runner's lifecycle.
+	source "$JOURNEY_LIB_DIR/projects/rstack-attachments.sh"
+	journey_at_cleanup stop_compose_attachments
+	;;
+*) journey_usage_error "--attachments $RSTACK_ATTACHMENTS: choose loopback or compose" ;;
+esac
 journey_require_docker
 
 # The tools every selected product's init needs, and rstack itself.
@@ -539,7 +555,10 @@ walk_product() {
 
 	# start: one command, after supplying the optional fixture endpoints.
 	case "$product" in
-	breg) add_contact_hook "$project" ;;
+	breg)
+		add_contact_hook "$project"
+		[[ "$RSTACK_ATTACHMENTS" != compose ]] || prepare_compose_attachments "$project" "$work"
+		;;
 	documents) add_documents_hooks "$project" ;;
 	casework)
 		# Use the generated test person's issuer for the starter's
@@ -633,12 +652,16 @@ walk_product() {
 	breg)
 		local sink
 		write_keep "$product" "$work" "$project" "$url" "$run"
-		sink=$(jq -er '.bregHookSink.receivedUrl' "$START_FILE")
-		journey_poll 30 -- hook_received "$sink" "$KEEP_EXPECT" ||
-			journey_harness_failure "the BReg hook sink did not receive the retained contact's creation event"
-		journey_http hook GET "$sink" || unexpected_answer hook
-		breg_hook_matches "$KEEP_EXPECT" "$JOURNEY_STEP_STDOUT" ||
-			journey_harness_failure "the BReg hook receipt does not contain the retained contact's creation event"
+		if [[ "$RSTACK_ATTACHMENTS" == compose ]]; then
+			verify_sibling_hook "$KEEP_EXPECT" managed
+		else
+			sink=$(jq -er '.bregHookSink.receivedUrl' "$START_FILE")
+			journey_poll 30 -- hook_received "$sink" "$KEEP_EXPECT" ||
+				journey_harness_failure "the BReg hook sink did not receive the retained contact's creation event"
+			journey_http hook GET "$sink" || unexpected_answer hook
+			breg_hook_matches "$KEEP_EXPECT" "$JOURNEY_STEP_STDOUT" ||
+				journey_harness_failure "the BReg hook receipt does not contain the retained contact's creation event"
+		fi
 		journey_pass hook
 		;;
 	documents)
@@ -733,7 +756,11 @@ walk_product() {
 
 	# attach: only products with a database accept a PostgreSQL server.
 	if [[ "$uses_postgres" == true ]]; then
-		attach_database "$project" || status=$?
+		if [[ "$RSTACK_ATTACHMENTS" == compose ]]; then
+			attach_compose_database "$project" "$work" || status=$?
+		else
+			attach_database "$project" || status=$?
+		fi
 		if [[ $status -ne 0 ]]; then
 			stop_live_runs
 			journey_cell_end
@@ -752,6 +779,7 @@ walk_product() {
 	journey_poll 30 -- state_is_empty || journey_harness_failure "the state of run $last did not go after its stop"
 	journey_check_absent "$(run_containers "$last" | head -n 1)" "$(run_containers "$last" | tail -n 1)" ||
 		journey_harness_failure "a container of run $last remains after its stop"
+	[[ "$RSTACK_ATTACHMENTS" != compose ]] || verify_compose_services_running
 	journey_pass stop
 	[[ "$product" != evidence ]] || stop_evidence_source
 	journey_cell_end

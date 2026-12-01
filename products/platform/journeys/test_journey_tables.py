@@ -1004,6 +1004,8 @@ source "$1/lib.sh"
 scratch=$2 product=$3 delivered=$4
 trace=$scratch/trace
 LIVE_RUNS=''
+RSTACK_ATTACHMENTS=loopback
+[[ "$delivered" != sibling-attachments ]] || RSTACK_ATTACHMENTS=compose
 printf '{"authentication":{"oidc":{"issuers":{"fixture":{}}}},"audit":{"path":"%s/audit.jsonl"}}\n' \
     "$scratch" >"$scratch/runtime.json"
 : >"$scratch/audit.jsonl"
@@ -1012,6 +1014,9 @@ write_starter() { mkdir -p "$1"; : >"$1/dev.yaml"; }
 init_command() { INIT_COMMAND=(write_starter "$2"); }
 add_contact_hook() { :; }
 add_documents_hooks() { :; }
+prepare_compose_attachments() { printf '%s\n' 'prepare Compose attachments' >>"$trace"; }
+verify_sibling_hook() { printf 'check sibling hook %s\n' "$1" >>"$trace"; }
+verify_compose_services_running() { printf '%s\n' 'Compose services outlive rstack' >>"$trace"; }
 start_evidence_source() { :; }
 stop_evidence_source() { :; }
 measure_reader_action() {
@@ -1160,6 +1165,7 @@ state_is_empty() { :; }
 edit_for_restart() { :; }
 audit_was_appended() { :; }
 attach_database() { journey_pass attach; }
+attach_compose_database() { printf '%s\n' 'attach private Compose database' >>"$trace"; journey_pass attach; }
 run_containers() { printf '%s\n' 'fake-container'; }
 journey_check_absent() { :; }
 
@@ -1200,6 +1206,15 @@ journey_finish
         self.assertEqual(trace[-1], "4")
         self.assertIn(("plan", "pass"), outcomes)
         self.assertIn(("issuer", "pass"), outcomes)
+
+    def test_breg_compose_attachments_requires_the_sibling_hook_and_private_database(self):
+        result, outcomes, trace = self.walk("breg", "sibling-attachments")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(("hook", "pass"), outcomes)
+        self.assertIn(("attach", "pass"), outcomes)
+        self.assertEqual(trace, ["prepare Compose attachments", "write breg", "check sibling hook retained-id",
+                                 "read retained record", "attach private Compose database",
+                                 "Compose services outlive rstack"])
 
     def test_messaging_reads_the_starter_receipt_in_four_reader_commands(self):
         result, _, trace = self.walk("messaging", "first-hour")
@@ -1274,6 +1289,43 @@ journey_finish
                     self.assertEqual(trace, [])
 
 
+class DevelopmentAttachments(unittest.TestCase):
+    def test_compose_keeps_postgres_unpublished_and_receiver_loopback_only(self):
+        fixture = yaml.safe_load((TABLES / "projects/rstack-attachments.compose.yaml").read_text())
+        database = fixture["services"]["db"]
+        receiver = fixture["services"]["receiver"]
+        self.assertNotIn("ports", database)
+        self.assertNotIn("network_mode", database)
+        self.assertNotIn("network_mode", receiver)
+        self.assertEqual(receiver["ports"], ["127.0.0.1::8109"])
+        self.assertEqual(database["secrets"], ["db-password"])
+        self.assertEqual(receiver["secrets"], ["hook-key"])
+        for service in (database, receiver):
+            self.assertRegex(service["image"], r"@sha256:[0-9a-f]{64}$")
+            self.assertEqual(service["pull_policy"], "never")
+
+    def test_private_postgres_check_requires_the_exact_endpoint_for_both_roles(self):
+        script = TABLES / "projects/check-private-postgres.py"
+        address = "172.20.0.4"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "runtime.json"
+            for role in ("runtime", "migration"):
+                (root / role).write_text(f"postgresql://test:test@{address}:5432/fixture?sslmode=disable")
+            config.write_text(json.dumps({
+                "secretProviders": {"file": {"root": str(root)}},
+                "database": {"transport": "private-network-plaintext", "runtimeUrlRef": "secret:file/runtime",
+                             "migrationUrlRef": "secret:file/migration"},
+            }))
+            command = ["python3", str(script), str(config), address]
+            accepted = subprocess.run(command, check=True, capture_output=True, text=True)
+            self.assertEqual(json.loads(accepted.stdout)["rolesPinned"], ["runtime", "migration"])
+            (root / "migration").write_text("postgresql://test:test@172.20.0.5:5432/fixture?sslmode=disable")
+            refused = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertNotIn("postgresql://", refused.stderr)
+
+
 class HookReceiverAndAdapterSource(unittest.TestCase):
     def test_hook_receiver_signature_verification(self):
         spec = importlib.util.spec_from_file_location(
@@ -1312,9 +1364,9 @@ class HookReceiverAndAdapterSource(unittest.TestCase):
         self.assertEqual(wrong_key_status, 403)
 
     def test_assert_signed_hook_acceptance_validates_value_free_record(self):
-        script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        script = (TABLES / "lib.sh").read_text(encoding="utf-8")
         match = re.search(r"^assert_signed_hook_acceptance\(\) \{\n.*?^\}\n", script, re.S | re.M)
-        self.assertIsNotNone(match, "own-provider must define assert_signed_hook_acceptance")
+        self.assertIsNotNone(match, "lib must define assert_signed_hook_acceptance")
         good = {
             "event": "signed-hook-accepted",
             "path": "/scheduling-events",
