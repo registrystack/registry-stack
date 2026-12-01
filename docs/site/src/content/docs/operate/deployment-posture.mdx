@@ -71,7 +71,8 @@ Examples include non-loopback plain HTTP issuers (`allowInsecureHttp: true`),
 field-encryption key custody, disabled document content verification, and Registry Evidence
 `assuranceProfile: local`.
 
-Each development-only setting carries a stable `<owner>.posture.<setting>` code:
+Each development-only setting carries a stable `<owner>.posture.<setting>` code. Look up a code in
+[Posture diagnostic codes](../../reference/posture-diagnostics/).
 
 - In `production`, `check` and startup refuse every development-only setting as an error diagnostic.
   Each diagnostic names the configuration pointer and the production replacement.

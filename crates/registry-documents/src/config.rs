@@ -436,7 +436,7 @@ registry_platform_yaml::tagged_union!(ContentVerificationConfig);
 static DOCUMENTS_CONTENT_VERIFICATION_DISABLED: DevelopmentSetting = DevelopmentSetting {
     code: "documents.posture.content-verification-disabled",
     key: "contentVerification",
-    summary: "Finalized document versions are approved without content verification.",
+    summary: "Finalized document versions are approved without content verification",
     production: "Configure an HTTP content verifier.",
 };
 

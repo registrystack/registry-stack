@@ -1,23 +1,41 @@
 ---
-import { diagnostics } from '../data/posture-diagnostics.json';
+import { diagnostics, explicit } from '../data/posture-diagnostics.json';
+
+interface Props {
+  /** `development` lists the settings production refuses; `explicit` lists the ones it accepts. */
+  kind?: 'development' | 'explicit';
+  /** Only rows declared by these crates. */
+  only?: string[];
+  /** Leave out rows declared only by these crates. */
+  except?: string[];
+}
+
+const { kind = 'development', only, except = [] } = Astro.props;
+const rows = (kind === 'explicit' ? explicit : diagnostics).filter(({ crates }) =>
+  only ? crates.some((crate) => only.includes(crate)) : crates.some((crate) => !except.includes(crate)),
+);
+// Declarations write the condition as a message fragment; show it as a sentence.
+const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 ---
 
 <table>
   <thead>
     <tr>
       <th scope="col">Code</th>
-      <th scope="col">Configuration key</th>
+      <th scope="col">Setting</th>
       <th scope="col">Condition</th>
-      <th scope="col">Production remedy</th>
+      {kind === 'development' && <th scope="col">Production remedy</th>}
+      <th scope="col">Where</th>
     </tr>
   </thead>
   <tbody>
-    {diagnostics.map(({ code, key, condition, remedy }) => (
+    {rows.map((row) => (
       <tr>
-        <td><code>{code}</code></td>
-        <td><code>{key}</code></td>
-        <td>{condition}</td>
-        <td>{remedy}</td>
+        <td><code>{row.code}</code></td>
+        <td><code>{row.key}</code></td>
+        <td>{sentence(row.condition)}</td>
+        {kind === 'development' && <td>{'remedy' in row ? row.remedy : ''}</td>}
+        <td>{row.crates.map((crate, index) => <>{index > 0 && ', '}<code>{crate}</code></>)}</td>
       </tr>
     ))}
   </tbody>
