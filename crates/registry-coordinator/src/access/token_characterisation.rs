@@ -15,8 +15,8 @@ use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
 use registry_platform_oidc::ActorKind;
 use registry_platform_testing::{
     assert_token_refusal, golden_with_request_trace, request_token_route, Binding, ClaimValue,
-    Configuration, FixtureCase, FixtureClass, Observation, Outcome, Stage, TokenCorpus,
-    TokenFixture, TokenSigner,
+    Configuration, FixtureCase, FixtureClass, Observation, Outcome, RowConfiguration, Stage,
+    TokenCorpus, TokenFixture, TokenSigner,
 };
 use serde_json::json;
 use serde_json::Value;
@@ -394,6 +394,27 @@ async fn caller_authentication_matches_the_token_corpus() {
             )
             .await
             .expect("the corpus runs");
+        for (fixture, stage) in [
+            ("thunderid-id-token", Stage::Audience),
+            ("keycloak-id-token", Stage::Audience),
+            ("supabase-id-token", Stage::Audience),
+            ("entra-id-token", Stage::TokenType),
+        ] {
+            let row = report
+                .rows
+                .iter()
+                .find(|row| {
+                    row.fixture == fixture
+                        && row.against == registry_platform_testing::Against::PlainRead
+                        && row.configuration == RowConfiguration::JwtAccepted
+                })
+                .expect("each ID-token refusal has a JWT-accepted row");
+            assert_eq!(
+                row.observed,
+                Some(Outcome::Refused(stage)),
+                "{posture:?} / {fixture}"
+            );
+        }
         report.print_counts(posture);
         reports.push(report);
     }
