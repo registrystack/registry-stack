@@ -3,6 +3,7 @@
 
 use anyhow::{ensure, Context, Result};
 use registry_platform_config::{SecretProvider, SecretReference};
+use registry_platform_crypto::PrivateJwk;
 use registry_platform_yaml::{BoundedU32, LocalId, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -73,6 +74,33 @@ pub(super) struct TaskGrant {
 }
 
 impl TaskGrant {
+    pub(super) fn require_distinct_status(&self, other: &Self, root: &Path) -> SemanticResult<()> {
+        require(
+            self.status_client != other.status_client,
+            "/externalScheduling/taskGrant/statusClient",
+            "Scheduling and BReg must use different task status clients.",
+            "Register a separate Scheduling task status client.",
+        )?;
+        let canonical = root.canonicalize().ok();
+        let thumbprint = |reference| {
+            let key = private_fixture(canonical.as_deref()?, reference).ok()?;
+            PrivateJwk::parse(std::str::from_utf8(&key).ok()?)
+                .ok()?
+                .public()
+                .jkt()
+                .ok()
+        };
+        let distinct = thumbprint(&self.status_key_ref)
+            .zip(thumbprint(&other.status_key_ref))
+            .is_some_and(|(scheduling, breg)| scheduling != breg);
+        require(
+            distinct,
+            "/externalScheduling/taskGrant/statusKeyRef",
+            "Scheduling and BReg need valid, distinct private JWKs for task status.",
+            "Use a separate owner-only key for each task status client.",
+        )
+    }
+
     pub(super) fn validate_for_scheduling(
         &self,
         root: &Path,
@@ -387,7 +415,72 @@ fn require_loopback_endpoint(field: &str, value: &str) -> SemanticResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
     use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn scheduling_and_breg_status_clients_and_signing_keys_are_separate() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("fixture")).unwrap();
+        let key = generate_private_jwk(GeneratedKeyAlgorithm::Ed25519).unwrap();
+        let mut same_key = key.clone();
+        same_key.kid = Some("renamed-key".to_owned());
+        let different_key = generate_private_jwk(GeneratedKeyAlgorithm::Ed25519).unwrap();
+        for (path, key) in [
+            ("breg-key", key),
+            ("same-key", same_key),
+            ("scheduling-key", different_key),
+        ] {
+            #[derive(Serialize)]
+            struct FixtureKey<'a> {
+                kty: &'a str,
+                kid: &'a str,
+                alg: &'a str,
+                crv: &'a str,
+                x: &'a str,
+                d: &'a str,
+            }
+            let fixture = FixtureKey {
+                kty: &key.kty,
+                kid: key.kid.as_deref().unwrap(),
+                alg: key.alg.as_deref().unwrap(),
+                crv: key.crv.as_deref().unwrap(),
+                x: key.x.as_deref().unwrap(),
+                d: key.d.as_deref().unwrap(),
+            };
+            let bytes = Zeroizing::new(serde_json::to_vec(&fixture).unwrap());
+            crate::write_private(&root.join("fixture").join(path), &bytes).unwrap();
+        }
+        let grant = |client, name| -> TaskGrant {
+            serde_json::from_value(json!({
+                "sourceIssuer": "https://casework.journey.example",
+                "assertionClient": "task-agent",
+                "statusUrl": "http://127.0.0.1:41001",
+                "tokenEndpoint": "http://127.0.0.1:41000/oauth2/token",
+                "statusClient": client,
+                "statusKeyRef": format!("secret:file/{name}"),
+                "statusResource": "urn:example:journey:casework"
+            }))
+            .unwrap()
+        };
+        let breg = grant("breg-status", "breg-key");
+        for (client, file, field) in [
+            ("breg-status", "scheduling-key", "statusClient"),
+            ("scheduling-status", "breg-key", "statusKeyRef"),
+            ("scheduling-status", "same-key", "statusKeyRef"),
+        ] {
+            let refusal = grant(client, file)
+                .require_distinct_status(&breg, &root)
+                .unwrap_err();
+            assert!(refusal
+                .to_string()
+                .starts_with(&format!("dev.yaml /externalScheduling/taskGrant/{field}:")));
+        }
+        grant("scheduling-status", "scheduling-key")
+            .require_distinct_status(&breg, &root)
+            .unwrap();
+    }
 
     #[test]
     fn fixture_keys_refuse_group_access_symlinks_and_paths_outside_the_project() {

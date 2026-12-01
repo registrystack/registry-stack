@@ -1381,6 +1381,15 @@ impl<Person> Plan<Person> {
                 self,
                 &scheduling.expect("validated Scheduling product").audience,
             )?;
+            if let Some(breg_grant) = self
+                .external_breg
+                .as_ref()
+                .and_then(|breg| breg.task_grant.as_ref())
+            {
+                binding
+                    .task_grant
+                    .require_distinct_status(breg_grant, root)?;
+            }
         }
         require(
             (self.issuer != "run"
