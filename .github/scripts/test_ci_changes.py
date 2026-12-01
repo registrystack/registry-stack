@@ -608,8 +608,14 @@ class RustGateInventoryTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "Affected package clippy"):
             self.assert_inventory(self.workflow)
 
-    def test_manifest_validation_requires_the_profiles_working_directory(self) -> None:
-        self.step("manifest")["working-directory"] = "."
+    def test_manifest_validation_requires_the_profile_command_and_directory(self) -> None:
+        step = self.step("manifest")
+        original_command = step["run"]
+        step["run"] = "cargo run --locked -p registry-manifest-cli -- skip-profile-validation"
+        with self.assertRaisesRegex(AssertionError, "Manifest profile validation"):
+            self.assert_inventory(self.workflow)
+        step["run"] = original_command
+        step["working-directory"] = "."
         with self.assertRaisesRegex(AssertionError, "Manifest profile validation"):
             self.assert_inventory(self.workflow)
 
