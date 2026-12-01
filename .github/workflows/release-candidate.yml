@@ -1579,31 +1579,53 @@ jobs:
           smoke="${RUNNER_TEMP}/web-client-smoke"
           mkdir -p "${smoke}"
           smoke_packages=("${destination}/${web_package}")
-          yaml_pin="$(node -e 'const d = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).dependencies ?? {}; process.stdout.write(typeof d.yaml === "string" ? d.yaml : "");' "${client_dir}/package.json")"
-          if [[ -n "${yaml_pin}" ]]; then
-            yaml_installed="$(node -e 'process.stdout.write(String(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).version ?? ""));' "${client_dir}/node_modules/yaml/package.json")"
-            if [[ "${yaml_installed}" != "${yaml_pin}" ]]; then
-              printf 'installed yaml version %s does not match declared pin %s\n' "${yaml_installed}" "${yaml_pin}" >&2
-              exit 1
-            fi
+          runtime_dirs="$(node - "${client_dir}" <<'NODE'
+          const { existsSync, readFileSync } = require('node:fs')
+          const { join } = require('node:path')
+          const root = process.argv[2]
+          const read = (file) => JSON.parse(readFileSync(file, 'utf8'))
+          const { dependencies = {} } = read(join(root, 'package.json'))
+          const { packages } = read(join(root, 'package-lock.json'))
+          const modules = join(root, 'node_modules')
+          const installed = new Map(Object.entries(dependencies))
+          if (installed.has('esbuild')) {
+            const { optionalDependencies } = read(join(modules, 'esbuild/package.json'))
+            const platform = Object.entries(optionalDependencies).filter(([name]) =>
+              existsSync(join(modules, name, 'package.json')))
+            if (platform.length !== 1) throw new Error('Expected exactly one installed esbuild platform package')
+            installed.set(...platform[0])
+          }
+          const paths = []
+          for (const [name, version] of installed) {
+            const directory = join(modules, name)
+            if (packages['node_modules/' + name]?.version !== version ||
+                read(join(directory, 'package.json')).version !== version) {
+              throw new Error('Installed package does not match the exact lock: ' + name)
+            }
+            paths.push(directory)
+          }
+          process.stdout.write(paths.join('\n'))
+          NODE
+          )"
+          if [[ -n "${runtime_dirs}" ]]; then
             smoke_deps="$(mktemp -d "${RUNNER_TEMP}/web-client-smoke-deps.XXXXXX")"
-            yaml_tarball="$(npm pack "${client_dir}/node_modules/yaml" --offline --ignore-scripts --pack-destination "${smoke_deps}" | tail -n 1)"
-            if [[ -z "${yaml_tarball}" || ! -f "${smoke_deps}/${yaml_tarball}" ]]; then
-              printf 'failed to pack offline yaml tarball for pin %s\n' "${yaml_pin}" >&2
-              exit 1
-            fi
-            smoke_packages+=("${smoke_deps}/${yaml_tarball}")
+            while IFS= read -r directory; do
+              tarball="$(npm pack "${directory}" --offline --ignore-scripts --silent --pack-destination "${smoke_deps}")"
+              if [[ -z "${tarball}" || ! -f "${smoke_deps}/${tarball}" ]]; then
+                printf 'failed to pack an exact locked web client dependency\n' >&2
+                exit 1
+              fi
+              smoke_packages+=("${smoke_deps}/${tarball}")
+            done <<< "${runtime_dirs}"
           fi
           npm --prefix "${smoke}" install --offline --ignore-scripts --no-audit --no-fund \
             "${smoke_packages[@]}"
-          if [[ -n "${yaml_pin}" ]]; then
-            smoke_yaml="$(node -e 'process.stdout.write(String(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).version ?? ""));' "${smoke}/node_modules/yaml/package.json")"
-            if [[ "${smoke_yaml}" != "${yaml_pin}" ]]; then
-              printf 'smoke-installed yaml version %s does not match declared pin %s\n' "${smoke_yaml}" "${yaml_pin}" >&2
-              exit 1
-            fi
-          fi
           "${smoke}/node_modules/.bin/registry-generate" --help
+          if [[ -x "${smoke}/node_modules/.bin/registry-preview" ]]; then
+            [[ "$("${smoke}/node_modules/.bin/registry-preview" --version)" == "registry-preview ${CLIENT_VERSION}" ]]
+            node -e 'const {transformSync}=require(process.argv[1]); transformSync("let x: number = 1", {loader:"ts"});' \
+              "${smoke}/node_modules/esbuild"
+          fi
 
       - name: Upload native client packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
