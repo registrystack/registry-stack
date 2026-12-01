@@ -264,3 +264,68 @@ pub(super) fn proposal_project() -> Value {
     }
     project
 }
+
+/// The write fixture with an organisation steward: a `stewardship` leaf only
+/// the registrar (`steward` here, the unrestricted writer) writes, an
+/// `organisation-steward` profile bounded by it, and the two Actions through
+/// which that profile changes members.
+pub(super) fn steward_project() -> Value {
+    let mut project = project();
+    let mut stewardship = project["recordTypes"]["membership"].clone();
+    stewardship["route"] = json!("stewardships");
+    stewardship["indexes"][0]["id"] = json!("stewardship-principal-key");
+    project["recordTypes"]["stewardship"] = stewardship;
+    project["accessProfiles"]["steward"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "recordType":"stewardship","rowBoundaries":"unrestricted",
+            "operations":["create","get","patch","tombstone"],
+            "readableFields":["organization","principal","active"],
+            "writableFields":["organization","principal","active"]
+        }));
+    project["actions"]["appoint-member"] = json!({
+        "execution":{"mode":"immediate"},
+        "inputs":[
+            {"id":"organization","type":"reference","target":"organization","required":true,
+             "classification":"internal"},
+            {"id":"principal","type":"string","maximumLength":80,"required":true,
+             "classification":"restricted"}
+        ],
+        "plan":{"type":"fixed","effects":[{
+            "id":"membership","target":{"recordType":"membership"},"operation":"create",
+            "set":{"organization":{"fromInput":"organization"},
+                   "principal":{"fromInput":"principal"},"active":{"value":true}}
+        }]}
+    });
+    project["actions"]["remove-member"] = json!({
+        "execution":{"mode":"immediate"},
+        "inputs":[{"id":"membership","type":"reference","target":"membership","required":true,
+                   "classification":"internal"}],
+        "commitGuards":{"targets":[{"input":"membership","revision":"unchanged"}]},
+        "plan":{"type":"fixed","effects":[{
+            "id":"membership","target":{"fromInput":"membership"},"operation":"tombstone"
+        }]}
+    });
+    let bounded = json!([{"field":"organization","membership":"stewardship"}]);
+    let own = json!([{"field":"id","membership":"stewardship"}]);
+    project["accessProfiles"]["organisation-steward"] = json!({
+        "principalClaim":"sub","actorKind":"human","requiredScopes":["stewardship:manage"],
+        "permissions":{
+            "records":[
+                {"recordType":"organization","rowBoundaries":own.clone(),
+                 "operations":["get","list"],"readableFields":["name"]},
+                {"recordType":"membership","rowBoundaries":bounded.clone(),
+                 "operations":["get","list"],"readableFields":["organization","principal","active"]}
+            ],
+            "actions":[
+                {"action":"appoint-member","operations":["invoke"],"results":["membership"],
+                 "targets":[{"recordType":"membership","rowBoundaries":bounded.clone()},
+                            {"recordType":"organization","rowBoundaries":own}]},
+                {"action":"remove-member","operations":["invoke"],"results":["membership"],
+                 "targets":[{"recordType":"membership","rowBoundaries":bounded}]}
+            ]
+        }
+    });
+    project
+}

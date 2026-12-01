@@ -3879,3 +3879,296 @@ async fn membership_diagnostics_count_only_observed_denials() {
     }
     fixture.database.cleanup().await;
 }
+
+// ---- Organisation steward ----
+//
+// A steward manages who belongs to the organisations a live stewardship record
+// names for them, through two bounded Actions, and nothing else.
+
+const ORGANISATION_STEWARD: &str = "organisation-steward";
+const STEWARD_OF_ALLOWED: &str = "steward-of-allowed";
+
+async fn steward_fixture() -> Fixture {
+    Fixture::configured(
+        Duration::from_secs(2),
+        membership_write_project::steward_project(),
+        Vec::new(),
+        |service| service,
+    )
+    .await
+}
+
+impl Fixture {
+    fn organisation_steward(&self, principal: &str) -> String {
+        mint(&self.idp, principal, "stewardship:manage", &[])
+    }
+
+    /// The registrar names `principal` a steward of `organization`.
+    async fn stewardship(&self, organization: &str, principal: &str) -> Reply {
+        request(
+            &self.app,
+            &self.steward(),
+            Method::POST,
+            "/v1/records/stewardships",
+            MEMBERSHIP_WRITER,
+            json!({"data":{"organization":organization,"principal":principal,"active":true}}),
+            None,
+        )
+        .await
+        .success(StatusCode::CREATED)
+    }
+}
+
+async fn appoint(fixture: &Fixture, token: &str, organization: &str, principal: &str) -> Reply {
+    action(
+        &fixture.app,
+        token,
+        "appoint-member",
+        ORGANISATION_STEWARD,
+        json!({"organization":organization,"principal":principal}),
+    )
+    .await
+}
+
+async fn remove(fixture: &Fixture, token: &str, membership: &str) -> Reply {
+    action(
+        &fixture.app,
+        token,
+        "remove-member",
+        ORGANISATION_STEWARD,
+        json!({"membership":membership}),
+    )
+    .await
+}
+
+/// A refusal for a record the caller does not reach must look like the
+/// answer for a record that does not exist.
+fn assert_concealed(outside: &Reply, missing: &Reply) {
+    assert!(outside.status.is_client_error(), "{}", outside.body);
+    assert_eq!(
+        (outside.status, &outside.body["code"]),
+        (missing.status, &missing.body["code"]),
+        "outside: {}\nmissing: {}",
+        outside.body,
+        missing.body
+    );
+}
+
+async fn facilities_seen_by(fixture: &Fixture, principal: &str) -> String {
+    request(
+        &fixture.app,
+        &mint(&fixture.idp, principal, "", &[]),
+        Method::GET,
+        RECORDS,
+        MEMBER,
+        Value::Null,
+        None,
+    )
+    .await
+    .success(StatusCode::OK)
+    .body
+    .to_string()
+}
+
+#[tokio::test]
+async fn a_steward_appoints_and_removes_members_only_in_their_organisation() {
+    let fixture = steward_fixture().await;
+    fixture
+        .stewardship(&fixture.keys.allowed, STEWARD_OF_ALLOWED)
+        .await;
+    let steward = fixture.organisation_steward(STEWARD_OF_ALLOWED);
+    fixture
+        .seed(Some(&fixture.keys.allowed), "steward-facility")
+        .await;
+
+    let appointed = appoint(
+        &fixture,
+        &steward,
+        &fixture.keys.allowed,
+        "appointed-member",
+    )
+    .await
+    .success(StatusCode::OK);
+    let membership = appointed.body["results"]["membership"]["recordId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(facilities_seen_by(&fixture, "appointed-member")
+        .await
+        .contains("steward-facility"));
+
+    remove(&fixture, &steward, &membership)
+        .await
+        .success(StatusCode::OK);
+    assert!(!facilities_seen_by(&fixture, "appointed-member")
+        .await
+        .contains("steward-facility"));
+
+    let missing = Uuid::new_v4().to_string();
+    assert_concealed(
+        &appoint(&fixture, &steward, &fixture.keys.foreign, "outsider").await,
+        &appoint(&fixture, &steward, &missing, "outsider").await,
+    );
+    assert_concealed(
+        &remove(&fixture, &steward, &fixture.keys.second_membership).await,
+        &remove(&fixture, &steward, &missing).await,
+    );
+}
+
+#[tokio::test]
+async fn a_deactivated_steward_is_refused_on_the_next_request() {
+    let fixture = steward_fixture().await;
+    let stewardship = fixture
+        .stewardship(&fixture.keys.allowed, STEWARD_OF_ALLOWED)
+        .await;
+    let steward = fixture.organisation_steward(STEWARD_OF_ALLOWED);
+    appoint(&fixture, &steward, &fixture.keys.allowed, "first-member")
+        .await
+        .success(StatusCode::OK);
+
+    request(
+        &fixture.app,
+        &fixture.steward(),
+        Method::PATCH,
+        &format!("/v1/records/stewardships/{}", stewardship.record_id()),
+        MEMBERSHIP_WRITER,
+        patch("active", false),
+        Some(stewardship.etag()),
+    )
+    .await
+    .success(StatusCode::OK);
+
+    assert_concealed(
+        &appoint(&fixture, &steward, &fixture.keys.allowed, "late-member").await,
+        &appoint(
+            &fixture,
+            &steward,
+            &Uuid::new_v4().to_string(),
+            "late-member",
+        )
+        .await,
+    );
+}
+
+#[tokio::test]
+async fn a_steward_writes_members_only_through_the_two_actions() {
+    let fixture = steward_fixture().await;
+    fixture
+        .stewardship(&fixture.keys.allowed, STEWARD_OF_ALLOWED)
+        .await;
+    let steward = fixture.organisation_steward(STEWARD_OF_ALLOWED);
+    for (path, data) in [
+        (
+            "/v1/records/memberships",
+            json!({"organization":fixture.keys.allowed,"principal":"direct","active":true}),
+        ),
+        (
+            "/v1/records/stewardships",
+            json!({"organization":fixture.keys.allowed,"principal":"self-promoted","active":true}),
+        ),
+    ] {
+        request(
+            &fixture.app,
+            &steward,
+            Method::POST,
+            path,
+            ORGANISATION_STEWARD,
+            json!({"data":data}),
+            None,
+        )
+        .await
+        .problem(StatusCode::FORBIDDEN, "profile.not-authorized");
+    }
+}
+
+#[tokio::test]
+async fn a_member_read_still_works_beside_the_steward_policy_on_membership() {
+    // The nested probe: the member's facility read evaluates the membership
+    // source, which now carries the steward's own membership policy.
+    let fixture = steward_fixture().await;
+    fixture
+        .stewardship(&fixture.keys.allowed, STEWARD_OF_ALLOWED)
+        .await;
+    fixture
+        .seed(Some(&fixture.keys.allowed), "member-visible")
+        .await;
+    fixture
+        .seed(Some(&fixture.keys.foreign), "member-hidden")
+        .await;
+    let seen = facilities_seen_by(&fixture, MEMBER).await;
+    assert!(seen.contains("member-visible"), "{seen}");
+    assert!(!seen.contains("member-hidden"), "{seen}");
+
+    let members = request(
+        &fixture.app,
+        &fixture.organisation_steward(STEWARD_OF_ALLOWED),
+        Method::GET,
+        "/v1/records/memberships",
+        ORGANISATION_STEWARD,
+        Value::Null,
+        None,
+    )
+    .await
+    .success(StatusCode::OK)
+    .body
+    .to_string();
+    assert!(members.contains(&fixture.keys.allowed), "{members}");
+    assert!(!members.contains(&fixture.keys.second), "{members}");
+    // The member's own facility read is unchanged after the steward's read.
+    assert_eq!(facilities_seen_by(&fixture, MEMBER).await, seen);
+}
+
+#[tokio::test]
+async fn a_steward_of_two_organisations_reaches_both_and_no_third() {
+    let fixture = steward_fixture().await;
+    for organization in [&fixture.keys.allowed, &fixture.keys.second] {
+        fixture.stewardship(organization, STEWARD_OF_ALLOWED).await;
+    }
+    let steward = fixture.organisation_steward(STEWARD_OF_ALLOWED);
+    for organization in [&fixture.keys.allowed, &fixture.keys.second] {
+        appoint(&fixture, &steward, organization, "shared-member")
+            .await
+            .success(StatusCode::OK);
+    }
+    assert_concealed(
+        &appoint(&fixture, &steward, &fixture.keys.foreign, "shared-member").await,
+        &appoint(
+            &fixture,
+            &steward,
+            &Uuid::new_v4().to_string(),
+            "shared-member",
+        )
+        .await,
+    );
+}
+
+#[tokio::test]
+async fn a_steward_reads_their_organisation_by_its_identifier_and_no_other() {
+    let fixture = steward_fixture().await;
+    fixture
+        .stewardship(&fixture.keys.allowed, STEWARD_OF_ALLOWED)
+        .await;
+    let steward = fixture.organisation_steward(STEWARD_OF_ALLOWED);
+    let read = |id: String| {
+        let steward = steward.clone();
+        let app = fixture.app.clone();
+        async move {
+            request(
+                &app,
+                &steward,
+                Method::GET,
+                &format!("/v1/records/organizations/{id}"),
+                ORGANISATION_STEWARD,
+                Value::Null,
+                None,
+            )
+            .await
+        }
+    };
+    read(fixture.keys.allowed.clone())
+        .await
+        .success(StatusCode::OK);
+    let outside = read(fixture.keys.foreign.clone()).await;
+    assert_eq!(outside.status, StatusCode::NOT_FOUND, "{}", outside.body);
+    assert_concealed(&outside, &read(Uuid::new_v4().to_string()).await);
+}
