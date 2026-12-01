@@ -2,9 +2,11 @@
 
 #[cfg(feature = "schema")]
 use registry_platform_config::service_roles::ServiceRole;
-pub use registry_platform_config::service_roles::API_VERSION as SERVICE_API_VERSION;
+pub use registry_platform_config::service_roles::{
+    API_VERSION as SERVICE_API_VERSION, FORMAT as SERVICE_FORMAT,
+};
 use registry_platform_config::{
-    service_roles::{roles_from_document, ServiceRoles, KIND},
+    service_roles::{roles_from_document, ServiceRoles},
     AuthoredExpressions,
 };
 use registry_platform_yaml::{
@@ -20,15 +22,6 @@ use std::path::{Component, Path, PathBuf};
 
 /// Version of the JSON returned by `rstack service plan`.
 pub const SERVICE_PLAN_VERSION: &str = "v1alpha1";
-
-pub const SERVICE_FORMAT: FormatSpec = FormatSpec {
-    kind: KIND,
-    envelope: EnvelopeRule::ApiVersionKind {
-        api_versions: &[ApiVersion::current(SERVICE_API_VERSION)],
-        retired_api_versions: &[],
-    },
-    removed_keys: &[],
-};
 
 const DEV_FORMAT: FormatSpec = FormatSpec {
     kind: "RStackDev",
@@ -134,15 +127,7 @@ pub struct UiReference {
 
 #[cfg(feature = "schema")]
 pub fn service_schema() -> schemars::Schema {
-    let mut schema = schemars::schema_for!(ServiceFile);
-    schema.insert(
-        "anyOf".to_owned(),
-        json!([
-            {"required": ["products"]},
-            {"required": ["roles"]}
-        ]),
-    );
-    schema
+    schemars::schema_for!(ServiceFile)
 }
 
 #[cfg(feature = "schema")]
@@ -348,15 +333,6 @@ fn read_service(file: &Path, workspace: Option<&Path>) -> Result<ServiceDocument
     } else {
         ServiceRoles::new()
     };
-    if decoded.value.products.is_none() && roles.is_empty() {
-        return Err(problem(
-            &decoded.document,
-            "rstack.service.projects",
-            "/products",
-            "The service needs a product project or a role declaration.",
-            "Declare products or roles in service.yaml.",
-        ));
-    }
     Ok(ServiceDocument {
         file,
         workspace,

@@ -21,6 +21,32 @@ fn rejects_empty_duplicate_and_authority_bearing_role_members() {
 }
 
 #[test]
+fn repeated_role_members_point_to_the_repeated_item() {
+    for (body, repeated, pointer) in [
+        (
+            "roles: {reader: {actorKind: human, claims: [district, district], accessProfiles: {breg: [read]}}}\n",
+            "district",
+            "/roles/reader/claims/1",
+        ),
+        (
+            "roles: {reader: {actorKind: human, accessProfiles: {breg: [read, read]}}}\n",
+            "read",
+            "/roles/reader/accessProfiles/breg/1",
+        ),
+    ] {
+        let report = roles(body).unwrap_err();
+        let [diagnostic] = report.diagnostics() else {
+            panic!("expected exactly one diagnostic: {report}");
+        };
+        assert_eq!(diagnostic.code, "config.duplicate-item");
+        assert_eq!(diagnostic.path, pointer);
+        let source = diagnostic.source.as_ref().unwrap();
+        assert_eq!(source.line, Some(3));
+        assert_eq!(source.column, Some(body.rfind(repeated).unwrap() + 1));
+    }
+}
+
+#[test]
 fn derives_only_the_union_of_the_named_admitted_profiles() {
     let roles =
         roles("roles: {reader: {actorKind: human, accessProfiles: {breg: [a, b]}}}\n").unwrap();

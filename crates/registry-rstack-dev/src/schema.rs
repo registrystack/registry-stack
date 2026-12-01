@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Generated JSON Schemas for authored service, development plan, and journey files.
+//! Generated JSON Schemas for the development plan, journey and service files the
+//! runner reads.
 //!
 //! Each schema is derived from the types the plan reader decodes and
 //! published with the header the reader checks before decoding them. The
@@ -9,6 +10,7 @@
 
 use std::collections::BTreeMap;
 
+use registry_platform_config::service_roles;
 use registry_platform_yaml::{EnvelopeRule, FormatSpec, VersionStatus};
 use serde_json::{json, Map, Value};
 
@@ -47,7 +49,7 @@ fn formats() -> [DevFormat; 3] {
             namespace: "rstack",
             format: "service",
             title: "Registry Stack service",
-            spec: registry_rstack_service::SERVICE_FORMAT,
+            spec: service_roles::FORMAT,
             members: registry_rstack_service::service_schema,
         },
     ]

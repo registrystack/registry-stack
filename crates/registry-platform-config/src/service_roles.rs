@@ -12,12 +12,12 @@ use registry_platform_yaml::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::identity_facts::{ActorKind, ClaimType, IdentityFacts, ACTOR_KIND_CLAIM};
+use crate::identity_facts::{self, ActorKind, ClaimType, IdentityFacts, ACTOR_KIND_CLAIM};
 
 pub const API_VERSION: &str = "id.registrystack.org/formats/rstack/service/v1alpha1";
 pub const KIND: &str = "RStackService";
 
-const FORMAT: FormatSpec<'static> = FormatSpec {
+pub const FORMAT: FormatSpec<'static> = FormatSpec {
     kind: KIND,
     envelope: EnvelopeRule::ApiVersionKind {
         api_versions: &[ApiVersion::current(API_VERSION)],
@@ -33,9 +33,14 @@ pub type ServiceRoles = BTreeMap<String, ServiceRole>;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ServiceRole {
     pub actor_kind: ActorKind,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "identity_facts::set"
+    )]
     pub claims: Vec<String>,
     #[cfg_attr(feature = "schema", schemars(schema_with = "access_profiles_schema"))]
+    #[serde(deserialize_with = "identity_facts::sets_by_name")]
     pub access_profiles: BTreeMap<String, Vec<String>>,
 }
 
@@ -111,12 +116,11 @@ pub fn roles_from_document(document: &Document) -> Result<ServiceRoles, Report> 
                 "Use a lowercase local identifier.",
             ));
         }
-        let claims: BTreeSet<_> = role.claims.iter().collect();
-        if claims.len() != role.claims.len() || claims.iter().any(|name| !holder_claim_name(name)) {
+        if role.claims.iter().any(|name| !holder_claim_name(name)) {
             return Err(invalid(
                 &format!("{field}/claims"),
-                "Role claim names must be distinct holder claims.",
-                "List distinct holder claim names. Actor kind, scopes and purpose are derived.",
+                "Role claim names must be holder claims.",
+                "List holder claim names. Actor kind, scopes and purpose are derived.",
             ));
         }
         if role.access_profiles.is_empty()
@@ -126,12 +130,11 @@ pub fn roles_from_document(document: &Document) -> Result<ServiceRoles, Report> 
                     || profiles
                         .iter()
                         .any(|profile| LocalId::new(profile).is_err())
-                    || profiles.iter().collect::<BTreeSet<_>>().len() != profiles.len()
             })
         {
             return Err(invalid(
                 &format!("{field}/accessProfiles"),
-                "Each role must list distinct profiles under their product ids.",
+                "Each role must list profiles under their product ids.",
                 "Use local identifiers for products and profiles.",
             ));
         }
