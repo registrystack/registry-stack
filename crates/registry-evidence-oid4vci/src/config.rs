@@ -1416,6 +1416,14 @@ impl DeliveryDocument {
     }
 
     fn secret_findings(&self, findings: &mut Vec<Finding>) {
+        if self.secret_providers.compose_native_mounts() {
+            findings.push(Finding::error(
+                "evidence.oid4vci.secret-providers",
+                "/secretProviders/file/mountPolicy",
+                "the wallet delivery service keeps the Evidence Version 1 secret file rule, so it does not accept mountPolicy",
+                "Remove mountPolicy. Stage each secret file owned by the runtime user with mode 0400 or 0600, or owned by root with no bits outside 0640.",
+            ));
+        }
         if let Err(error) = self.secret_providers.check() {
             findings.push(match error.kind() {
                 ConfigBlockErrorKind::RelativePath => Finding::error(
