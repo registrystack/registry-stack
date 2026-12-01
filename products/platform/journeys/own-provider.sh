@@ -1957,8 +1957,7 @@ step_call() {
 		fi
 		check_wrong_kind
 		journey_pass call
-		# Adapter's authenticated create is a write. It supplies no T1 read measurement.
-		[[ "$CELL" == adapter ]] || journey_reached t1
+		[[ "$CALL_METHOD" != GET ]] || journey_reached t1
 		return 0
 	fi
 	[[ "$JOURNEY_HTTP_STATUS" != 000 ]] ||
@@ -1997,7 +1996,7 @@ step_call() {
 		status=0
 		call_request || status=$?
 		if [[ $status -eq 0 ]]; then
-			[[ "$CELL" == adapter ]] || journey_reached t1
+			[[ "$CALL_METHOD" != GET ]] || journey_reached t1
 			return 0
 		fi
 		# The refusal of this call is logged after the response is written, and

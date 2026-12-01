@@ -479,6 +479,7 @@ unexpected_answer() {
 walk_product() {
 	# shellcheck disable=SC2034 # token and token2 are set by name through issue_token
 	local product=$1 work project tier plan_capable status=0 url message_id='' token='' token2='' workflow_revision='' uses_postgres
+	local first_read=0
 	journey_product_field "$product" tier tier
 	journey_product_field "$product" rstackDevPlan plan_capable
 	journey_product_field "$product" usesPostgres uses_postgres
@@ -596,7 +597,10 @@ walk_product() {
 		unexpected_answer call
 	fi
 	journey_pass call
-	journey_reached t1
+	if [[ "$CALL_METHOD" == GET && -n "$PERSON" ]]; then
+		journey_reached t1
+		first_read=1
+	fi
 
 	# hook: BReg's keep write also triggers its local sink.
 	if [[ "$product" == breg ]]; then
@@ -663,10 +667,17 @@ walk_product() {
 		fi
 		jq -e --arg expected "$KEEP_EXPECT" '[.. | strings] | index($expected) != null' "$JOURNEY_STEP_STDOUT" >/dev/null ||
 			journey_harness_failure "the retained $product response did not contain the written record"
-		journey_reached t2
+		if [[ "$method" == GET && $first_read -eq 0 ]]; then
+			journey_reached t1
+		fi
 		if [[ -n "$audit" ]]; then
 			journey_step keep -- audit_was_appended "$work/audit-before-restart.jsonl" "$audit"
 		fi
+		# These paths have written and read back a record across a restart.
+		# BReg also delivered its observer hook before the restart.
+		case "$product" in
+		breg | coordinator | messaging) journey_reached t2 ;;
+		esac
 	else
 		printf '%s\n' "$product has no PostgreSQL state to retain."
 	fi

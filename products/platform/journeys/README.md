@@ -160,6 +160,12 @@ lists the outcome, verdict, and each counter's value, threshold, direction,
 and status. An unrecorded planted-error measurement is missing. A recorded
 zero is compared against the minimum.
 
+T1 is captured at the first successful authenticated read. If the local
+journey's first operation is a write, its authenticated readback can provide
+T1. T2 is captured after the runner has verified the write across a restart
+and checked delivery for paths that exercise a hook. The current local T2
+receipts cover BReg, Coordinator, and Messaging.
+
 Threshold outcomes are report-only in CI. The functional ratchet controls
 journey acceptance, and comparison code errors fail the harness. Promote
 uses its functional ratchet. Its `productionRefusals` field counts distinct
