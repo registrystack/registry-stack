@@ -939,8 +939,8 @@ formats:
       generator: cargo run -p registry-rstack-dev --features schema --example dev-schema -- --output products/platform/generated/dev
       driftCheck: products/platform/scripts/check-dev-schemas.sh
     reader:
-      crate: registry-rstack-service
-      file: crates/registry-rstack-service/src/lib.rs
+      crate: registry-platform-config
+      file: crates/registry-platform-config/src/service_compiler.rs
       function: read_service
       type: ServiceFile
     check: rstack service check {file}

@@ -50,7 +50,7 @@ fn formats() -> [DevFormat; 3] {
             format: "service",
             title: "Registry Stack service",
             spec: service_roles::FORMAT,
-            members: registry_rstack_service::service_schema,
+            members: registry_platform_config::service_compiler::service_schema,
         },
     ]
 }

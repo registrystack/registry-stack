@@ -27,7 +27,6 @@ schema = [
     "dep:schemars",
     "registry-platform-config/schema",
     "registry-platform-yaml/schema",
-    "registry-rstack-service/schema",
 ]
 
 [dependencies]
@@ -46,7 +45,6 @@ registry-platform-httputil.workspace = true
 registry-platform-postgres.workspace = true
 registry-platform-provision.workspace = true
 registry-platform-yaml.workspace = true
-registry-rstack-service.workspace = true
 reqwest.workspace = true
 rustix.workspace = true
 rustls.workspace = true

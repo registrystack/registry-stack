@@ -2,8 +2,8 @@
 
 use super::{clock, issuer, plan, write_private, Issuer, Product, RunInput};
 use anyhow::{ensure, Context, Result};
+use registry_platform_config::service_compiler::{self as service, UiReference};
 use registry_platform_yaml::{LocalId, UniqueList};
-use registry_rstack_service::{self as service, UiReference};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;

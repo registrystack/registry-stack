@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use registry_platform_config::contains_environment_expression;
+use registry_platform_config::service_compiler::DevelopmentSources;
 use registry_platform_httputil::{valid_resource_uri, valid_scope_token};
 use registry_platform_yaml::{
     escape_pointer_segment, ApiVersion, BoundedU32, Document, EnvelopeRule, Expect, FormatSpec,
@@ -11,7 +12,6 @@ use registry_platform_yaml::{
 };
 #[cfg(feature = "schema")]
 use registry_platform_yaml::{ExternalId, Url as PlatformUrl};
-use registry_rstack_service::DevelopmentSources;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -1076,7 +1076,7 @@ fn decode_authored_plan(
             digest,
         ));
     }
-    let projection = registry_rstack_service::development_plan(root, &document)?;
+    let projection = registry_platform_config::service_compiler::development_plan(root, &document)?;
     let bytes = serde_json::to_vec(&projection.native)?;
     let decoded = Reader::new(&name)
         .decode::<Plan<super::roles::AuthoredPerson>>(&bytes, &Expect::one(&FORMAT))
