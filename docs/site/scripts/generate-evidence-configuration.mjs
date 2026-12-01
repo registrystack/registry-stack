@@ -112,6 +112,13 @@ export const CONTRACTS = [
     reference: AUTHORING_REFERENCE,
   },
   {
+    id: 'store-provision',
+    file: 'crates/registry-evidencectl/schemas/authoring/store-provision.schema.json',
+    title: 'store-provision.yaml',
+    status: 'tooling',
+    reference: 'products/evidence/OPERATOR-CONTRACT.md',
+  },
+  {
     id: 'oid4vci-runtime',
     file: 'products/evidence/generated/oid4vci-runtime/oid4vci-runtime.schema.json',
     title: 'evidence-oid4vci runtime configuration',

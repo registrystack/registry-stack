@@ -660,6 +660,8 @@ test('every published schema declares whether it is frozen or adopter tooling', 
   assert.equal(byId.get('authoring-project').status, 'tooling');
   assert.equal(byId.get('authoring-target').status, 'tooling');
   assert.equal(byId.get('authoring-target-authority').status, 'tooling');
+  assert.equal(byId.get('store-provision').status, 'tooling');
+  assert.equal(byId.get('store-provision').reference, 'products/evidence/OPERATOR-CONTRACT.md');
   assert.equal(byId.get('oid4vci-runtime').status, 'beta');
   assert.equal(byId.get('oid4vp-runtime').status, 'beta');
 });
