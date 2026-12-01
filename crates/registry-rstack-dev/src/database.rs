@@ -1429,7 +1429,9 @@ fn admin_config_with_resolver(
             )
             .map_err(|_| {
                 if lookup_failed.get() {
-                    anyhow!("could not resolve the PostgreSQL admin host for private-network-plaintext")
+                    super::operational(anyhow!(
+                        "could not resolve the PostgreSQL admin host for private-network-plaintext"
+                    ))
                 } else {
                     anyhow!("the PostgreSQL admin URL with private-network-plaintext must resolve only to permitted private or loopback addresses")
                 }
@@ -2124,17 +2126,28 @@ mod tests {
             Err(std::io::Error::other("synthetic-private-dns-error"))
         })
         .err()
-        .unwrap()
-        .to_string();
-        assert!(failure.contains("could not resolve"), "{failure}");
-        assert!(!failure.contains("synthetic"), "{failure}");
+        .unwrap();
         let refusal =
             admin_config_with_resolver(&url, &|_| Ok(vec!["203.0.113.1".parse().unwrap()]))
                 .err()
                 .unwrap();
-        assert!(refusal
-            .to_string()
-            .contains("permitted private or loopback addresses"));
+        for (error, code, class, message) in [
+            (failure, 3, "operational", "could not resolve the PostgreSQL admin host for private-network-plaintext"),
+            (refusal, 1, "domain", "the PostgreSQL admin URL with private-network-plaintext must resolve only to permitted private or loopback addresses"),
+        ] {
+            let mut wire = Vec::new();
+            crate::reply(&mut wire, &crate::WorkerReply::failed(&error)).unwrap();
+            let crate::WorkerReply::Failed { error, operational } = serde_json::from_slice(&wire).unwrap() else {
+                panic!("a refused lookup must produce a worker failure");
+            };
+            let (report, exit_code) = crate::error_report(&crate::restore_failure(error, operational));
+            assert_eq!(exit_code, code);
+            assert_eq!(report, serde_json::json!({
+                "schema_version": "registry.rstack.error.v1",
+                "status": "refused",
+                "error": {"class": class, "message": message},
+            }));
+        }
     }
 
     #[test]
