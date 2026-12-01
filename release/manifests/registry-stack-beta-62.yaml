@@ -70,4 +70,4 @@ external:
 warnings:
   - code: development-service-roles
     classification: breaking-change
-    detail: Move authored development people from grants to explicit roles declared in service.yaml before starting existing projects. See release/notes/v0.50.0.md.
+    detail: Replace authored development and hosted identity grants with explicit roles declared in service.yaml before starting affected projects or regenerating hosted identity configuration. See release/notes/v0.50.0.md.
