@@ -786,7 +786,9 @@ class CiChangesTest(unittest.TestCase):
             for name, job in self.workflow_jobs.items()
             if self.normalized_needs(job) == ("changes", "rust-policy")
         }
-        self.assertEqual(set(selectors), deferred)
+        # The scheduled client job has an event selector and requires a
+        # successful Rust policy job. ScheduledVerificationTest checks it.
+        self.assertEqual(set(selectors) | {"typescript-live"}, deferred)
 
         # An explicit status-check function bypasses GitHub's implicit
         # success() dependency guard. Requiring a successful classifier keeps
@@ -904,6 +906,7 @@ class CiChangesTest(unittest.TestCase):
             "docs-archives",
             "client-bindings",
             "typescript-clients",
+            "typescript-live",
             "release-linux-node-clients",
             "deployment",
             "ci-result",
@@ -985,6 +988,7 @@ class CiChangesTest(unittest.TestCase):
                 "docs",
                 "client-bindings",
                 "typescript-clients",
+                "typescript-live",
                 "release-linux-node-clients",
                 "deployment",
             ),
@@ -1034,9 +1038,9 @@ class CiChangesTest(unittest.TestCase):
         }
         self.assertEqual(
             final_needs,
-            previous_final_needs.difference({"rust-result"}).union(rust_needs),
+            previous_final_needs.difference({"rust-result"}).union(rust_needs, {"typescript-live"}),
         )
-        self.assertEqual(46, len(final_needs))
+        self.assertEqual(47, len(final_needs))
         # Platform line coverage publishes from main and the nightly sweep;
         # it does not hold the merge queue.
         self.assertNotIn("platform-coverage", final_needs)
@@ -5304,6 +5308,74 @@ class LockfileSelectionTest(unittest.TestCase):
 
     def test_lock_without_an_analysis_stays_full(self) -> None:
         self.assert_full(classify(self.workspace, ("Cargo.lock",)))
+
+class ScheduledVerificationTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.root = Path(__file__).resolve().parents[2]
+        cls.jobs = yaml.safe_load(
+            (cls.root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        )["jobs"]
+
+    def test_typescript_live_requires_a_scheduled_or_explicit_full_run(self) -> None:
+        selection = (
+            "github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' "
+            "&& needs.changes.outputs.full_sweep == 'true')"
+        )
+        live = self.jobs["typescript-live"]
+        result = self.jobs["ci-result"]
+        self.assertEqual(
+            "${{ !cancelled() && needs.changes.result == 'success' "
+            "&& needs.rust-policy.result == 'success' && (" + selection + ") }}",
+            live["if"],
+        )
+        self.assertIn("typescript-live", result["needs"])
+        self.assertEqual(result["env"]["TYPESCRIPT_LIVE_REQUIRED"], "${{ " + selection + " }}")
+        self.assertTrue(any("run test:live -- --require-deno" in step.get("run", "")
+                            for step in live["steps"]))
+
+        # A selected job must pass. An ordinary PR or push can skip the job.
+        script = result["steps"][0]["run"]
+        for required, expected_status in (("true", 1), ("false", 0)):
+            with self.subTest(required=required):
+                environment = {
+                    "CI_JOB_RESULTS": json.dumps({"changes": {"result": "success"},
+                                                  "typescript-live": {"result": "skipped"}}),
+                    "TYPESCRIPT_LIVE_REQUIRED": required,
+                }
+                completed = subprocess.run(
+                    ("bash", "-c", script), env=environment, capture_output=True, text=True,
+                )
+                self.assertEqual(completed.returncode, expected_status, completed.stderr)
+
+    def test_opt_in_evidence_and_journey_verification_are_wired(self) -> None:
+        self.assertTrue(any(
+            step.get("run") == "bash products/platform/journeys/test_lib.sh"
+            for step in self.jobs["changes"]["steps"]
+        ))
+        steps = self.jobs["evidence-tutorials"]["steps"]
+        index = next(i for i, step in enumerate(steps)
+                     if step.get("name") == "Test opt-in Evidence authoring cases")
+        step = steps[index]
+        self.assertEqual(step["env"]["EVIDENCE_BIN"], "${{ github.workspace }}/target/debug/evidence")
+        self.assertTrue(any("cargo build --locked" in earlier.get("run", "")
+                            and "-p registry-evidence " in earlier["run"] for earlier in steps[:index]))
+        for suite, case in (
+            ("scaffold", "the_generated_openapi_starter_passes_check_and_test"),
+            ("source_recipes", "source_review_commands_accept_a_local_target_only_under_development"),
+            ("production_handoff", "production_package_accepts_the_real_package_check_digest"),
+            ("production_handoff", "offline_production_check_closes_without_target_host_mounts"),
+            ("production_handoff", "explain_refuses_unknown_source_members_without_disclosing_values"),
+            ("production_handoff", "offline_check_makes_private_staging_under_umask_022"),
+            ("production_handoff", "explicit_evidence_grade_target_applies_its_own_strict_source_rules"),
+        ):
+            with self.subTest(suite=suite, case=case):
+                self.assertIn(f"{suite} {case}", step["run"])
+                source = (self.root / f"crates/registry-evidencectl/tests/{suite}.rs").read_text()
+                self.assertRegex(source, rf"#\[ignore[^\n]*\]\nfn {case}\(")
+        self.assertIn("-- --ignored --exact", step["run"])
+        self.assertIn("1 passed; 0 failed", step["run"])
+
 
 class EventScopedSelectionTest(unittest.TestCase):
     """Broad assurance and heavy integration wait for the merge queue."""

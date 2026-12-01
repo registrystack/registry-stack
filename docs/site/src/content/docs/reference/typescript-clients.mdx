@@ -107,6 +107,8 @@ It also needs Docker, Python 3, Node 24, Deno and Playwright's Chromium.
 After installing the client dependencies and building the browser bundle, run
 `npm --prefix clients/typescript run test:live -- --require-deno` from the repository root.
 The TypeScript CI job runs the Node and Deno package tests for relevant changes and during the nightly sweep.
+The live CI job is scheduled for 22:37 UTC each night and runs on a manual full sweep.
+It builds the product binaries from source and runs the full Node, Deno and Chromium matrix.
 
 {/* Evidence: clients/typescript/package.json scripts; clients/typescript/tests/live/run.ts runLiveSuite;
     clients/typescript/tests/live/harness.ts resolveBinaries, startLiveEnvironment;
