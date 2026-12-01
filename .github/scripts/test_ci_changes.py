@@ -514,7 +514,11 @@ class RustGateInventoryTest(unittest.TestCase):
                 and step_condition.endswith("}}")
             ):
                 step_condition = step_condition[3:-2].strip()
-            if step_condition != condition or step.get("continue-on-error", False) is not False:
+            if (
+                not isinstance(step_condition, str)
+                or self.condition_tokens(step_condition) != self.condition_tokens(condition)
+                or step.get("continue-on-error", False) is not False
+            ):
                 continue
             directory = step.get("working-directory", defaults.get("working-directory", "."))
             if PurePosixPath(directory) != PurePosixPath(working_directory):
@@ -541,6 +545,11 @@ class RustGateInventoryTest(unittest.TestCase):
                 return steps, index
         self.fail(f"{job_id}: missing {description} with its required inputs")
 
+    @staticmethod
+    def condition_tokens(condition: str) -> list[str]:
+        # Preserve whitespace inside GitHub's single-quoted string literals.
+        return re.findall(r"'(?:''|[^'])*'|[\w.-]+|==|!=|&&|\|\||\S", condition)
+
     def step(self, gate: str) -> dict[str, Any]:
         steps, index = self.gates[gate]
         return steps[index]
@@ -561,8 +570,24 @@ class RustGateInventoryTest(unittest.TestCase):
         ):
             step = self.step(gate)
             step.update(yaml.safe_load(f"run: >-\n  {folded}\nname: Renamed {gate}"))
+        self.step("manifest")["if"] = "${{ matrix.name  ==  'manifest' }}"
+        self.step("build")["if"] = (
+            "${{ matrix.name=='developer-tools' && contains( matrix.packages , 'registry-rstack' ) }}"
+        )
         self.step("build").pop("name", None)
         self.assert_inventory(self.workflow)
+
+    def test_spacing_inside_a_shard_literal_or_a_different_host_changes_the_guard(self) -> None:
+        for gate, predicate in (
+            ("manifest", "matrix.name == 'mani fest'"),
+            ("build", "matrix.name == 'developer-tools' && contains(matrix.packages, 'registry-evidence')"),
+        ):
+            with self.subTest(gate=gate):
+                workflow = deepcopy(self.live_workflow)
+                step, index = self.assert_inventory(workflow)[gate]
+                step[index]["if"] = predicate
+                with self.assertRaisesRegex(AssertionError, "missing "):
+                    self.assert_inventory(workflow)
 
     def test_literals_in_another_job_do_not_supply_the_step(self) -> None:
         steps, index = self.gates["format"]

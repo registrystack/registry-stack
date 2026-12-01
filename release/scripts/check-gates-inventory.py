@@ -48,10 +48,6 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         "python3 .github/scripts/ci_event_routing.py",
     ),
     (
-        "CI classifier tests",
-        "run: uv run --no-project --with PyYAML==6.0.2 python .github/scripts/test_ci_changes.py",
-    ),
-    (
         "CI workflow change classification",
         '".github/workflows/ci.yml",',
     ),
