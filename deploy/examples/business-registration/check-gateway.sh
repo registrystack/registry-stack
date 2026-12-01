@@ -1,10 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 
-session=(/opt/native/registry-session --runtime-config /run/reference/session.yaml)
-"${session[@]}" check --posture production --deny-warnings --identity-receipt /run/reference/identity-receipt.json
-candidate=$(mktemp /run/gateway/envoy.XXXXXX)
-trap 'rm -f -- "$candidate"' EXIT
-cp -- /run/gateway-input/envoy.yaml "$candidate"
-"${session[@]}" gateway envoy --posture production --verify-assembled "$candidate"
-mv -f -- "$candidate" /run/gateway/envoy.yaml
+reference=$2
+input=$3
+output=$4
+session=("$1" --runtime-config "$reference/session.yaml")
+"${session[@]}" check --posture production --deny-warnings --identity-receipt "$reference/identity-receipt.json"
+
+staging=$(mktemp -d "$output/.check.XXXXXX")
+candidate="$staging/envoy.json"
+inventory="$staging/route-inventory.json"
+trap 'rm -f -- "$candidate" "$inventory"; rmdir -- "$staging"' EXIT
+cp -- "$input" "$candidate"
+"${session[@]}" gateway envoy --posture production --verify-assembled "$candidate" \
+  --route-inventory-out "$inventory" --checked-route businesses
+if [[ ! -s "$inventory" ]]; then
+  printf 'Session did not produce the checked route inventory.\n' >&2
+  exit 1
+fi
+mv -fT -- "$candidate" "$output/envoy.json"

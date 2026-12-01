@@ -69,7 +69,7 @@ package receipt.
 | `thunderid/bootstrap-secrets/` | `DB_CONFIG_PASSWORD` and `ADMIN_PASSWORD` for the one-shot setup |
 | `thunderid/secrets/` | `DB_CONFIG_PASSWORD`, `REGISTRAR_CLIENT_SECRET`, and `REGISTRAR_PASSWORD` for serving |
 | `thunderid/resources/`, `thunderid/front-gateway/`, `thunderid/identity-receipt.json` | Output of identity generation |
-| `gateway/envoy.yaml` | Reviewed complete Envoy configuration from the matching Session CLI |
+| `gateway/envoy.json` | Reviewed complete Envoy configuration from the matching Session CLI |
 | `gateway-checked/`, `relay/`, `breg/audit/`, `session/audit/` | Empty private directories owned by the instance UID |
 
 The Session client secret equals `REGISTRAR_CLIENT_SECRET`. Both ThunderID
@@ -93,8 +93,8 @@ file, retaining the supplied `server`, `jwt`, `crypto` and `database` blocks.
 The generated issuer, application registration, subject claims and registrar
 scope must agree with the BReg and Session files.
 
-For checked browser route export, use the matching Lane 2 Session CLI with the
-checked-route flags. Generate the complete Envoy file over [session.yaml](session.yaml).
+Use a matching Session CLI that supports standalone TLS assembly and checked
+route export. Generate the complete Envoy file from [session.yaml](session.yaml).
 The gateway itself terminates app TLS at `127.0.0.1:8443`. Use
 `/run/tls/app.crt` and `/run/tls/app.key` as its TLS paths and these three
 distinct private first hops.
@@ -108,19 +108,20 @@ distinct private first hops.
 ```bash
 session=("$REFERENCE_ARTIFACTS/registry-session" --runtime-config "$RECIPE/session.yaml")
 "${session[@]}" gateway envoy --posture production \
-  --standalone-out "$REFERENCE_CONFIG/gateway/envoy.yaml" --listen 127.0.0.1:8443 \
+  --standalone-out "$REFERENCE_CONFIG/gateway/envoy.json" --listen 127.0.0.1:8443 \
   --upstream registry=127.0.0.1:8100 --upstream pages=127.0.0.1:8200 \
   --upstream functions=127.0.0.1:8300 \
   --tls-certificate /run/tls/app.crt --tls-key /run/tls/app.key
 "${session[@]}" gateway envoy --posture production \
-  --verify-assembled "$REFERENCE_CONFIG/gateway/envoy.yaml" \
+  --verify-assembled "$REFERENCE_CONFIG/gateway/envoy.json" \
   --route-inventory-out "$REFERENCE_CONFIG/gateway/route-inventory.json" --checked-route businesses
 ```
 
 Only the `businesses` module supplies the browser's product-client route
-inventory. The Compose startup verifies the supplied Envoy file against Session
-and installs exactly the verified bytes before Envoy starts. The application
-and BReg share the upstream namespace. Session's check listener is in the
+inventory. At startup, Compose runs the strict export for `businesses` against
+a staged copy of the supplied Envoy file. It installs those exact bytes after
+the export succeeds. The startup inventory is temporary. The application and
+BReg share the upstream namespace. Session's check listener is in the
 separate gateway namespace. The two Envoy relays connect these namespaces over
 three private owner-only Unix sockets. The host app port passes TLS through to
 the Session-checked gateway.

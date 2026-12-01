@@ -52,6 +52,10 @@ class ComposeReference(unittest.TestCase):
     def test_checked_snapshot_and_bundle_are_read_only_in_consumers(self):
         gateway = self.services["gateway"]
         self.assertEqual(gateway["depends_on"]["gateway-check"]["condition"], "service_completed_successfully")
+        self.assertEqual(gateway["command"], ["-c", "/run/gateway/envoy.json"])
+        self.assertEqual(self.services["gateway-check"]["command"][-2:], [
+            "/run/gateway-input/envoy.json", "/run/gateway",
+        ])
         self.assertEqual(self.services["gateway-check"]["network_mode"], "none")
         checked = next(mount for mount in gateway["volumes"] if mount["target"] == "/run/gateway")
         self.assertEqual(checked["source"], "/reference/config/gateway-checked")
