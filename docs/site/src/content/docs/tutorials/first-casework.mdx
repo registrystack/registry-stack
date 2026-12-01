@@ -110,47 +110,13 @@ Casework keeps the snapshot the producer sends and refuses each listed case.
 
 ## Describe the local run
 
-`rstack dev` runs the project on your machine from a plan file. First tell Casework which issuer
-and subject the producer's tokens carry. The template trusts a fixed local address, and a run signs
-its test tokens under an HTTPS issuer name of your choosing:
+`rstack dev` uses the generated `dev.yaml`. The plan issues test tokens under the requester's
+issuer and subject in `casework.yaml`.
 
-```diff test-edit title="casework.yaml"
- trustedProducers:
-   requester:
-     profile: requester
--    issuer: http://127.0.0.1:8093
--    subject: b75315b2-5854-70f3-8867-511dd771a6da
-+    issuer: https://identity.standalone.example.test
-+    subject: requester
-```
+{/* Evidence: crates/registry-caseworkctl/src/project.rs, STANDALONE_YAML, development_plan. */}
 
-Replace the generated plan with the following plan. It lists the product, test people and the roles they hold. It names a journey file, which
-runs when the run starts:
-
-```yaml title="dev.yaml" test-file
-apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
-kind: RStackDev
-issuer: https://identity.standalone.example.test
-products:
-  - {product: casework, project: ., audience: "urn:example:standalone-decision"}
-people:
-  administrator:
-    subject: administrator
-    client: standalone-workbench
-    roles: [administrator]
-  staff:
-    subject: staff
-    client: standalone-workbench
-    roles: [staff]
-  requester:
-    subject: requester
-    client: standalone-requester
-    roles: [requester]
-journeyFile: dev-journeys.yaml
-```
-
-A new Casework directory has no staff. The journey has the administrator seat one team on the
-`decisions` queue and put the person `staff` in it:
+A new Casework directory has no staff. Replace `dev-journeys.yaml` to have the administrator
+seat one team on the `decisions` queue and put the person `staff` in it:
 
 ```yaml title="dev-journeys.yaml" test-file
 apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
@@ -166,7 +132,7 @@ journeys:
         headers: {If-Match: '"0"', Idempotency-Key: staff-the-queue}
         body:
           teamId: decisions-team
-          staff: [{issuer: https://identity.standalone.example.test, subject: staff}]
+          staff: [{issuer: https://identity.casework.example.test, subject: staff}]
           supervisors: []
           queueId: decisions
         expect: {status: 200}
@@ -293,7 +259,7 @@ claimed_revision="$(jq -r .revision claimed.json)"
 ```json test-excerpt
 {
   "revision": 2,
-  "state": {"held": {"holder": {"issuer": "https://identity.standalone.example.test", "subject": "staff"}}}
+  "state": {"held": {"holder": {"issuer": "https://identity.casework.example.test", "subject": "staff"}}}
 }
 ```
 
