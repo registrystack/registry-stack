@@ -41,6 +41,10 @@ pub(super) fn template_files(template: &str) -> Option<Vec<(&'static str, &'stat
                 "fixtures/named-intervals.yaml",
                 example!("resource-reservations", "fixtures/named-intervals.yaml"),
             ),
+            (
+                "service.yaml",
+                example!("resource-reservations", "service.yaml"),
+            ),
             ("dev.yaml", example!("resource-reservations", "dev.yaml")),
             (
                 "dev-journeys.yaml",
@@ -67,6 +71,10 @@ pub(super) fn template_files(template: &str) -> Option<Vec<(&'static str, &'stat
             (
                 "fixtures/fold-day-rebooking.yaml",
                 example!("standalone-exact-time", "fixtures/fold-day-rebooking.yaml"),
+            ),
+            (
+                "service.yaml",
+                example!("standalone-exact-time", "service.yaml"),
             ),
             ("dev.yaml", example!("standalone-exact-time", "dev.yaml")),
             (
@@ -100,6 +108,10 @@ pub(super) fn template_files(template: &str) -> Option<Vec<(&'static str, &'stat
                     "standalone-arrival-window",
                     "fixtures/household-afternoon.yaml"
                 ),
+            ),
+            (
+                "service.yaml",
+                example!("standalone-arrival-window", "service.yaml"),
             ),
             (
                 "dev.yaml",
@@ -162,6 +174,7 @@ mod tests {
                     "scheduling.yaml" => ("scheduling", "project"),
                     "records.yaml" => ("scheduling", "records"),
                     "runtime.example.yaml" => ("scheduling", "runtime"),
+                    "service.yaml" => ("rstack", "service"),
                     "dev.yaml" => ("rstack", "dev"),
                     "dev-journeys.yaml" => ("rstack", "journeys"),
                     _ if relative.starts_with("fixtures/") => ("scheduling", "fixture"),
@@ -344,6 +357,7 @@ mod tests {
                 "records.yaml",
                 "fixtures/counter-stations.yaml",
                 "fixtures/fold-day-rebooking.yaml",
+                "service.yaml",
                 "dev.yaml",
                 "dev-journeys.yaml",
             ]

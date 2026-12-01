@@ -32,3 +32,33 @@ connections:
       signingKeyRef: secret:file/client-key
       resource: urn:example:messaging
       scopes: [messaging:send]
+# The Coordinator owns the inbound profile used by the local service role.
+deployment:
+  databaseId: coordinator-demo
+  runtimeRole: coordinator_runtime
+  packages:
+    - root: /opt/registry-coordinator/package
+      expectedDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  listener:
+    bind: 127.0.0.1:8108
+    tlsTermination: operator-controlled-upstream
+  authentication:
+    issuers:
+      main:
+        issuer: https://identity.starter.example.test
+        audience: urn:example:coordinator
+        allowedClients: from-access-profiles
+    accessProfiles:
+      starter-reader:
+        requesterClients: [starter-reader]
+        subjects: [starter-reader]
+        requiredScopes: [coordinator:start]
+        workflows: [delayed-follow-up]
+        actions: [status, start]
+  auditFile: /var/lib/registry-coordinator/audit.jsonl
+  auditKeyRef: secret:file/audit-key
+  activeStateKey: 1
+  stateKeys:
+    "1":
+      keyRef: secret:file/state-key-1
+  admissionKeyRef: secret:file/admission-key

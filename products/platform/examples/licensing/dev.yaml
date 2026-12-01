@@ -9,33 +9,19 @@ people:
   applicant:
     subject: applicant
     client: applicant-portal
-    grants:
-      breg:
-        profile: applicant
-        scopes: ["licensing:apply"]
-        claims: {application_reference: application-001, registry_actor_kind: human}
+    roles: [applicant]
+    claims:
+      breg: {application_reference: application-001}
   intake:
     subject: intake
     client: licensing-intake
-    grants:
-      casework:
-        profile: intake
-        scopes: ["casework:intake"]
-        claims: {registry_actor_kind: service}
+    roles: [intake]
   administrator:
     subject: administrator
     client: licensing-workbench
-    grants:
-      casework:
-        profile: administrator
-        scopes: ["casework:admin"]
-        claims: {registry_actor_kind: human}
+    roles: [administrator]
   reviewer:
     subject: reviewer
     client: licensing-workbench
-    grants:
-      casework:
-        profile: reviewer
-        scopes: ["casework:review"]
-        claims: {registry_actor_kind: human}
+    roles: [reviewer]
 journeyFile: dev-journeys.yaml

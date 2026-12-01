@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// Every file of the starter, by its path relative to the new directory.
-pub(crate) const FILES: [(&str, &str); 4] = [
+pub(crate) const FILES: [(&str, &str); 5] = [
     (
         "documents.yaml",
         include_str!("../../../products/documents/examples/development-starter/documents.yaml"),
@@ -19,6 +19,10 @@ pub(crate) const FILES: [(&str, &str); 4] = [
         include_str!(
             "../../../products/documents/examples/development-starter/runtime.example.yaml"
         ),
+    ),
+    (
+        "service.yaml",
+        include_str!("../../../products/documents/examples/development-starter/service.yaml"),
     ),
     (
         "dev.yaml",
@@ -124,6 +128,7 @@ mod tests {
             [
                 "documents.yaml",
                 "runtime.example.yaml",
+                "service.yaml",
                 "dev.yaml",
                 "dev-journeys.yaml"
             ]

@@ -65,7 +65,7 @@ created: tutorial-work/notices
 next: Run messagingctl check --project DIRECTORY, then rstack dev start DIRECTORY to run it locally against PostgreSQL and Mailpit containers.
 ```
 
-The package holds `dev.yaml`, the development plan, beside `messaging.yaml`. The starter declares two sender profiles: `transactional` sends email through an SMTP provider, and
+The project places `dev.yaml` and `service.yaml` beside `messaging.yaml`. The starter declares two sender profiles: `transactional` sends email through an SMTP provider, and
 `reminders-sms` sends SMS through an HTTP gateway. One access profile lets the caller
 `case-system` send an appointment reminder through either.
 
@@ -86,18 +86,11 @@ people:
   case-system:
     subject: case-system
     client: case-system
-    grants:
-      messaging:
-        profile: case-notices
-        scopes: ["messaging:send"]
-        claims: {registry_actor_kind: service}
+    roles: [case-notices]
   operator:
     subject: operator
     client: operations-console
-    grants:
-      messaging:
-        profile: operations
-        scopes: ["messaging:operate"]
+    roles: [operations]
 journeyFile: dev-journeys.yaml
 ```
 

@@ -119,7 +119,7 @@ accessProfiles:
 
 `rstack dev` runs the project on your machine from a development plan. The plan lists the products
 to run and the synthetic people who call them, with the claims each person's test token carries.
-`rstack breg init` wrote a starter `dev.yaml` and `dev-journeys.yaml`. Replace `dev.yaml` with this
+`rstack breg init` wrote a starter `service.yaml`, `dev.yaml` and `dev-journeys.yaml`. Replace `dev.yaml` with this
 plan, which gives the test caller `editor` the claim `zone-a` and `foreign-editor` the claim
 `zone-b`:
 
@@ -133,25 +133,15 @@ people:
   editor:
     subject: synthetic-directory-editor
     client: directory-editor
-    grants:
-      breg:
-        profile: directory-editor
-        scopes: ["registry:directory:write"]
-        claims:
-          registry_actor_kind: human
-          registry_purpose: directory-administration
-          jurisdiction: zone-a
+    roles: [directory-editor]
+    claims:
+      breg: {jurisdiction: zone-a}
   foreign-editor:
     subject: synthetic-foreign-editor
     client: directory-editor
-    grants:
-      breg:
-        profile: directory-editor
-        scopes: ["registry:directory:write"]
-        claims:
-          registry_actor_kind: human
-          registry_purpose: directory-administration
-          jurisdiction: zone-b
+    roles: [directory-editor]
+    claims:
+      breg: {jurisdiction: zone-b}
 # Both people match the profile, so each journey step names its person.
 schemaTestPeople:
   directory-contact:

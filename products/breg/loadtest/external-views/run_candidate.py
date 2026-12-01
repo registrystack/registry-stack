@@ -263,12 +263,12 @@ def seed(origin, token):
 
 
 def stage_project(source, work):
-    paths = ("registry.yaml", "dev.yaml", "dev-journeys.yaml", "tests/journeys.yaml")
+    paths = ("registry.yaml", "service.yaml", "dev.yaml", "dev-journeys.yaml", "tests/journeys.yaml")
     contents = {}
     for name in paths:
         path = source / name
         expect(not path.is_symlink() and not path.parent.is_symlink() and path.is_file(),
-               "the saved native fixture must contain registry, development plan, scenarios and rehearsal files")
+               "the saved native fixture must contain registry, service, development plan, scenarios and rehearsal files")
         with path.open("rb") as stream:
             data = stream.read(1_048_577)
         expect(0 < len(data) <= 1_048_576, "a saved native fixture file is empty or too large")

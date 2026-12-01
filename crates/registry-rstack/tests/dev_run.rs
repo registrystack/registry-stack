@@ -326,6 +326,7 @@ fn product_starters_write_plans_that_pass_dev_check() {
             assert_eq!(report["command"], "init");
         }
         assert!(target.join("dev.yaml").is_file(), "{product}");
+        assert!(target.join("service.yaml").is_file(), "{product}");
         let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
             .arg("--install-root")
             .arg(scratch.path().join("install"))
@@ -494,6 +495,16 @@ fn hidden_guard_dispatch_reaps_workload_when_controller_closes(host: &std::path:
     fixture.workload = None;
 }
 
+fn service(root: &std::path::Path, roles: &str) {
+    fs::write(
+        root.join("service.yaml"),
+        format!(
+            "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\nroles:\n{roles}"
+        ),
+    )
+    .unwrap();
+}
+
 fn project(root: &std::path::Path, extra: &str) {
     fs::write(
         root.join("registry.yaml"),
@@ -502,6 +513,10 @@ fn project(root: &std::path::Path, extra: &str) {
         ),
     )
     .unwrap();
+    service(
+        root,
+        "  operator: {actorKind: service, accessProfiles: {breg: [operator]}}\n",
+    );
     fs::write(
         root.join("dev.yaml"),
         format!(
@@ -510,7 +525,7 @@ apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1\n\
 kind: RStackDev\n\
 issuer: https://issuer.example.invalid\n\
 products:\n  - {{product: breg, project: ., audience: registry}}\n\
-people:\n  operator:\n    subject: operator\n    client: operator-client\n    grants:\n      breg: {{profile: operator, scopes: []}}\n\
+people:\n  operator:\n    subject: operator\n    client: operator-client\n    roles: [operator]\n\
 journeyFile: dev-journeys.yaml\n\
 {extra}"
         ),
@@ -1002,8 +1017,19 @@ fn recover_needs_no_database_url_for_managed_runs() {
     assert_eq!(left, [theirs]);
 }
 
-fn semantic_project(root: &std::path::Path, grant: &str, step_extra: &str) {
-    fs::write(root.join("registry.yaml"), "fixture\n").unwrap();
+fn semantic_project(root: &std::path::Path, product: &str, step_extra: &str) {
+    project(root, "");
+    let profile = if product == "breg" {
+        "operator"
+    } else {
+        "private-profile-marker"
+    };
+    service(
+        root,
+        &format!(
+            "  operator: {{actorKind: service, accessProfiles: {{{product}: [{profile}]}}}}\n"
+        ),
+    );
     fs::write(
         root.join("dev.yaml"),
         format!(
@@ -1011,7 +1037,7 @@ fn semantic_project(root: &std::path::Path, grant: &str, step_extra: &str) {
 kind: RStackDev\n\
 issuer: https://issuer.example.invalid\n\
 products:\n  - {{product: breg, project: ., audience: private-audience-marker}}\n\
-people:\n  operator:\n    subject: private-subject-marker\n    client: private-client-marker\n    grants:\n      {grant}: {{profile: private-profile-marker, scopes: []}}\n\
+people:\n  operator:\n    subject: private-subject-marker\n    client: private-client-marker\n    roles: [operator]\n\
 journeyFile: dev-journeys.yaml\n"
         ),
     )
@@ -1114,6 +1140,35 @@ fn start_with_casework_tool(
         .unwrap()
 }
 
+// The synthetic Casework helper projects the known reviewer profile and
+// echoes the issuer and audience in the runner's facts-only input.
+const CASEWORK_FACTS_COMMAND: &str = concat!(
+    r#"if [[ $3 == generate ]]; then"#,
+    "\n",
+    r#"  [[ $# -eq 9 && $4 == identity-facts && -f $5/casework.yaml && $6 == --runtime-config && $8 == --output ]]"#,
+    "\n",
+    r#"  input=$(<"$7")"#,
+    "\n",
+    r#"  issuer_pattern='"issuer":"([^"]+)"'"#,
+    "\n",
+    r#"  audience_pattern='"audience":"([^"]+)"'"#,
+    "\n",
+    r#"  [[ $input =~ $issuer_pattern ]]"#,
+    "\n",
+    r#"  issuer=${BASH_REMATCH[1]}"#,
+    "\n",
+    r#"  [[ $input =~ $audience_pattern ]]"#,
+    "\n",
+    r#"  audience=${BASH_REMATCH[1]}"#,
+    "\n",
+    r#"  printf '{"apiVersion":"id.registrystack.org/formats/platform/identity-facts/v1","kind":"PlatformIdentityFacts","product":"casework","issuer":"%s","audience":"%s","allowedClients":"unrestricted","claims":{"registry_actor_kind":"string"},"accessProfiles":[{"id":"reviewer","scopes":["casework:review"],"actorKind":"human"}]}\n' "$issuer" "$audience" >"$9""#,
+    "\n",
+    r#"  printf '%s\n' '{"ok":true}'"#,
+    "\n",
+    "  exit 0\n",
+    "fi\n",
+);
+
 fn fake_casework_tool(root: &std::path::Path) -> std::path::PathBuf {
     fake_casework_tool_with_status_profile(root, "operator")
 }
@@ -1128,9 +1183,7 @@ fn fake_casework_tool_with_status_profile(
     let tool = root.join("caseworkctl");
     fs::write(
         &tool,
-        concat!(
-            "#!/usr/bin/env bash\n",
-            "set -euo pipefail\n",
+        format!("#!/usr/bin/env bash\nset -euo pipefail\n{CASEWORK_FACTS_COMMAND}") + concat!(
             "[[ $1 == --format && $2 == json && -f $4/casework.yaml ]]\n",
             "if [[ $3 == check ]]; then\n",
             "  [[ $# -eq 6 && $5 == --runtime-config && -f $6 ]]\n",
@@ -1160,7 +1213,6 @@ fn fake_casework_tool_with_status_profile(
             "\"contextProviders\":[{\"id\":\"proposal-context\",",
             "\"serviceProfiles\":{\"service-status\":\"",
         )
-        .to_owned()
             + status_profile
             + "\"}}]}'\n",
     )
@@ -1183,6 +1235,12 @@ fn casework_reference_project(
         ),
     )
     .unwrap();
+    service(
+        root,
+        &format!(
+            "  operator: {{actorKind: service, accessProfiles: {{breg: [operator]}}}}\n  reviewer: {{actorKind: human, accessProfiles: {{casework: [{casework_profile}]}}}}\n"
+        ),
+    );
     fs::create_dir(root.join("casework")).unwrap();
     fs::write(root.join("casework/casework.yaml"), "fixture\n").unwrap();
     fs::create_dir(root.join("tests")).unwrap();
@@ -1210,7 +1268,7 @@ fn casework_reference_project(
 kind: RStackDev\n\
 issuer: https://issuer.example.invalid\n\
 products:\n  - {{product: breg, project: ., audience: \"urn:example:registry\"}}\n  - {{product: casework, project: casework, audience: \"urn:example:review\"}}\n\
-people:\n  operator:\n    subject: operator\n    client: operator-client\n    grants:\n      breg: {{profile: operator, scopes: [registry:read]}}\n  reviewer:\n    subject: reviewer\n    client: reviewer-client\n    grants:\n      casework: {{profile: {casework_profile}, scopes: [casework:review]}}\n\
+people:\n  operator:\n    subject: operator\n    client: operator-client\n    roles: [operator]\n  reviewer:\n    subject: reviewer\n    client: reviewer-client\n    roles: [reviewer]\n\
 journeyFile: dev-journeys.yaml\n\
 {bindings}"
         ),
@@ -1571,10 +1629,20 @@ fn implicit_fixture_person_refusals_keep_the_intended_assignment_pointer() {
         let plan = if ambiguous {
             plan.replace(
                 "journeyFile:",
-                "  second:\n    subject: second\n    client: second-client\n    grants:\n      breg: {profile: operator, scopes: []}\njourneyFile:",
+                "  second:\n    subject: second\n    client: second-client\n    roles: [operator]\njourneyFile:",
             )
         } else {
-            plan.replace("profile: operator", "profile: other")
+            let fixture = scratch.path().join("tests/journeys.yaml");
+            let original = fs::read_to_string(&fixture).unwrap();
+            fs::write(
+                &fixture,
+                original.replace(
+                    "claims: {principal: fixture-operator}",
+                    "claims: {principal: fixture-operator, scopes: [registry:other]}",
+                ),
+            )
+            .unwrap();
+            plan
         };
         fs::write(scratch.path().join("dev.yaml"), plan).unwrap();
 
@@ -1788,7 +1856,7 @@ fn check_refuses_a_breg_project_directory_that_resolves_outside_the_project() {
     assert_eq!(diagnostic["path"], "/products/0/project");
     assert_eq!(
         diagnostic["message"],
-        "The BReg fixture journeys file must be a readable regular file inside the BReg product project."
+        "The product project resolves outside the development project."
     );
     assert!(!state.exists());
 }
@@ -1806,6 +1874,36 @@ fn check_refuses_an_unknown_plan_field_without_allocating_run_state() {
     assert_eq!(report["status"], "domain-refusal");
     assert_eq!(report["diagnostics"][0]["code"], "config.unknown-key");
     assert_eq!(report["diagnostics"][0]["path"], "/unexpected");
+    assert!(!state.exists());
+}
+
+#[test]
+fn legacy_authored_grants_point_to_roles_and_the_service_file() {
+    let scratch = tempfile::tempdir().unwrap();
+    let state = scratch.path().join("state");
+    project(scratch.path(), "");
+    let dev = scratch.path().join("dev.yaml");
+    let authored = fs::read_to_string(&dev).unwrap();
+    fs::write(
+        &dev,
+        authored.replace(
+            "roles: [operator]",
+            "grants: {breg: {profile: legacy-profile-canary, scopes: []}}",
+        ),
+    )
+    .unwrap();
+    let output = check(scratch.path(), &state, true);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "config.removed-key");
+    assert_eq!(diagnostic["path"], "/people/operator/grants");
+    let remedy = diagnostic["suggestedAction"].as_str().unwrap();
+    assert!(
+        remedy.contains("roles") && remedy.contains("service.yaml"),
+        "{diagnostic}"
+    );
+    assert!(!diagnostic.to_string().contains("legacy-profile-canary"));
     assert!(!state.exists());
 }
 
@@ -1844,7 +1942,7 @@ fn check_renders_both_locations_of_a_duplicate_key() {
     assert!(result.stdout.is_empty());
     let human = String::from_utf8(result.stderr).unwrap();
     assert!(human.starts_with("error[yaml.duplicate-key] "), "{human}");
-    assert!(human.contains("dev.yaml:14:1 /issuer"), "{human}");
+    assert!(human.contains("dev.yaml:13:1 /issuer"), "{human}");
     assert!(human.contains("dev.yaml:4:1 /issuer"), "{human}");
     assert!(
         human.contains("next: Keep one definition of the key."),
@@ -1950,7 +2048,7 @@ fn semantic_diagnostic_escapes_authored_mapping_keys_only_in_its_pointer() {
 }
 
 #[test]
-fn start_reports_an_actionable_value_free_unstarted_grant() {
+fn start_reports_an_actionable_value_free_role_for_an_unstarted_product() {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
     semantic_project(scratch.path(), "casework", "");
@@ -1961,16 +2059,15 @@ fn start_reports_an_actionable_value_free_unstarted_grant() {
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_error_envelope(&report, "domain");
     let error = report["error"]["message"].as_str().unwrap();
+    assert!(error.contains("/people"), "{error}");
     assert!(
-        error.contains("/people/operator/grants/casework"),
+        error.contains("A profile in service.yaml has no product identity facts."),
         "{error}"
     );
     assert!(
-        error.contains("The grant names a product that is not started."),
-        "{error}"
-    );
-    assert!(
-        error.contains("Add the grant's product to products, or remove this grant."),
+        error.contains(
+            "Check the person's roles against service.yaml and the product's identity facts."
+        ),
         "{error}"
     );
     for supplied in [
@@ -1985,7 +2082,7 @@ fn start_reports_an_actionable_value_free_unstarted_grant() {
 }
 
 #[test]
-fn start_rejects_a_dangling_breg_grant_profile_before_allocating_state() {
+fn start_rejects_a_role_with_no_breg_profile_facts_before_allocating_state() {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
     fs::write(
@@ -1999,13 +2096,20 @@ fn start_rejects_a_dangling_breg_grant_profile_before_allocating_state() {
         include_str!("../../../products/breg/examples/minimal/tests/journeys.yaml"),
     )
     .unwrap();
+    service(
+        scratch.path(),
+        concat!(
+            "  editor: {actorKind: human, claims: [jurisdiction], accessProfiles: {breg: [directory-editor]}}\n",
+            "  unused: {actorKind: service, accessProfiles: {breg: [private-profile-marker]}}\n",
+        ),
+    );
     fs::write(
         scratch.path().join("dev.yaml"),
         "apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1\n\
 kind: RStackDev\n\
 issuer: https://issuer.example.invalid\n\
 products:\n  - {product: breg, project: ., audience: registry}\n\
-people:\n  editor:\n    subject: editor\n    client: editor-client\n    grants:\n      breg:\n        profile: directory-editor\n        scopes: [registry:directory:write]\n        claims: {registry_purpose: directory-administration}\n  unused:\n    subject: unused\n    client: unused-client\n    grants:\n      breg: {profile: private-profile-marker, scopes: []}\n\
+people:\n  editor:\n    subject: editor\n    client: editor-client\n    roles: [editor]\n    claims: {breg: {jurisdiction: zone-a}}\n  unused:\n    subject: unused\n    client: unused-client\n    roles: [unused]\n\
 journeyFile: dev-journeys.yaml\n",
     )
     .unwrap();
@@ -2021,14 +2125,14 @@ journeyFile: dev-journeys.yaml\n",
     let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
     assert_eq!(report["status"], "domain-refusal");
     let diagnostic = &report["diagnostics"][0];
-    assert_eq!(diagnostic["path"], "/people/unused/grants/breg/profile");
+    assert_eq!(diagnostic["path"], "/people");
     assert_eq!(
         diagnostic["message"],
-        "The BReg grant profile does not name an access profile in the BReg project."
+        "A profile in service.yaml has no product identity facts."
     );
     assert_eq!(
         diagnostic["suggestedAction"],
-        "Set profile to an access profile defined by the BReg project."
+        "Check the person's roles against service.yaml and the product's identity facts."
     );
     assert!(!checked
         .stdout
@@ -2042,18 +2146,15 @@ journeyFile: dev-journeys.yaml\n",
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_error_envelope(&report, "domain");
     let error = report["error"]["message"].as_str().unwrap();
+    assert!(error.contains("/people"), "{error}");
     assert!(
-        error.contains("/people/unused/grants/breg/profile"),
+        error.contains("A profile in service.yaml has no product identity facts."),
         "{error}"
     );
     assert!(
         error.contains(
-            "The BReg grant profile does not name an access profile in the BReg project."
+            "Check the person's roles against service.yaml and the product's identity facts."
         ),
-        "{error}"
-    );
-    assert!(
-        error.contains("Set profile to an access profile defined by the BReg project."),
         "{error}"
     );
     assert!(!error.contains("private-profile-marker"), "{error}");
@@ -2066,9 +2167,9 @@ fn check_and_start_resolve_casework_profiles_and_bindings_with_the_owning_report
         (
             "private-profile-marker",
             "",
-            "/people/reviewer/grants/casework/profile",
-            "The Casework grant profile does not name an access profile in the Casework project.",
-            "Set profile to an access profile defined by the Casework project.",
+            "/people",
+            "A profile in service.yaml has no product identity facts.",
+            "Check the person's roles against service.yaml and the product's identity facts.",
             "private-profile-marker",
         ),
         (
@@ -2171,10 +2272,10 @@ fn check_refuses_binding_configuration_the_products_would_refuse_at_the_plan_fie
     for (plan_edit, from, to, path, message) in [
         (
             "scope",
-            "casework: {profile: reviewer, scopes: [casework:review]}",
-            "casework: {profile: reviewer, scopes: ['casework:\"quoted\"']}",
-            "/people/reviewer/grants/casework/scopes",
-            "scope-token",
+            "    roles: [reviewer]",
+            "    roles: [reviewer]\n    tokenFixtures: {casework: {scopes: ['casework:\"quoted\"']}}",
+            "/people/reviewer/roles",
+            "may only narrow derived scopes",
         ),
         (
             "audience",
@@ -2328,21 +2429,26 @@ fn check_distinguishes_an_unavailable_casework_helper_from_an_invalid_project() 
     assert_eq!(report["status"], "operational-failure");
     let diagnostic = &report["diagnostics"][0];
     assert_eq!(diagnostic["path"], "/products/1/project");
-    assert_eq!(
-        diagnostic["message"],
-        "The Casework project cannot be inspected because its owning tool is unavailable."
+    assert_eq!(diagnostic["code"], "rstack.dev.check-unavailable");
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("identity facts"),
+        "{diagnostic}"
     );
-    assert_eq!(
-        diagnostic["suggestedAction"],
-        "Install the matching Casework tools or provide RSTACK_CASEWORKCTL_BIN, then run the check again."
+    assert!(
+        diagnostic["suggestedAction"]
+            .as_str()
+            .unwrap()
+            .contains("RSTACK_CASEWORKCTL_BIN"),
+        "{diagnostic}"
     );
     assert!(!state.exists());
 
     fs::write(
         &tool,
-        concat!(
-            "#!/usr/bin/env bash\n",
-            "set -euo pipefail\n",
+        format!("#!/usr/bin/env bash\nset -euo pipefail\n{CASEWORK_FACTS_COMMAND}") + concat!(
             "printf '%s\\n' '",
             "{\"ok\":false,\"command\":\"explain\",\"status\":\"operational-failure\",",
             "\"apiVersion\":\"id.registrystack.org/formats/casework/report/v1alpha2\",",
@@ -2361,26 +2467,29 @@ fn check_distinguishes_an_unavailable_casework_helper_from_an_invalid_project() 
     assert_eq!(report["status"], "operational-failure");
     let diagnostic = &report["diagnostics"][0];
     assert_eq!(diagnostic["path"], "/products/1/project");
-    assert_eq!(
-        diagnostic["message"],
-        "The selected `caseworkctl` helper could not inspect the Casework project: caseworkctl explain did not complete successfully."
+    assert_eq!(diagnostic["code"], "rstack.dev.check-unavailable");
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("caseworkctl.operational-failure"),
+        "{diagnostic}"
     );
     assert!(!state.exists());
 
     fs::write(
         &tool,
-        concat!(
-            "#!/usr/bin/env bash\n",
-            "set -euo pipefail\n",
-            "printf '%s\\n' '",
-            "{\"ok\":false,\"command\":\"explain\",\"status\":\"domain-refusal\",",
-            "\"apiVersion\":\"id.registrystack.org/formats/casework/report/v1alpha2\",",
-            "\"kind\":\"CaseworkReport\",\"version\":\"0.46.1-dev\",",
-            "\"diagnostics\":[{\"severity\":\"error\",\"code\":\"casework.project.invalid\",",
-            "\"path\":\"/reviewPolicies\",\"message\":\"The authored project was refused.\",",
-            "\"suggestedAction\":\"Correct the Casework project.\"}]}'\n",
-            "exit 1\n",
-        ),
+        format!("#!/usr/bin/env bash\nset -euo pipefail\n{CASEWORK_FACTS_COMMAND}")
+            + concat!(
+                "printf '%s\\n' '",
+                "{\"ok\":false,\"command\":\"explain\",\"status\":\"domain-refusal\",",
+                "\"apiVersion\":\"id.registrystack.org/formats/casework/report/v1alpha2\",",
+                "\"kind\":\"CaseworkReport\",\"version\":\"0.46.1-dev\",",
+                "\"diagnostics\":[{\"severity\":\"error\",\"code\":\"casework.project.invalid\",",
+                "\"path\":\"/reviewPolicies\",\"message\":\"The authored project was refused.\",",
+                "\"suggestedAction\":\"Correct the Casework project.\"}]}'\n",
+                "exit 1\n",
+            ),
     )
     .unwrap();
     let invalid = check_with_casework_tool(scratch.path(), &state, &tool);
@@ -2392,11 +2501,11 @@ fn check_distinguishes_an_unavailable_casework_helper_from_an_invalid_project() 
     assert_eq!(diagnostic["path"], "/products/1/project");
     assert_eq!(
         diagnostic["message"],
-        "The Casework project did not pass validation by its owning tool: /reviewPolicies: The authored project was refused."
+        "The owning casework tool refused this project's identity facts (casework.project.invalid)."
     );
     assert_eq!(
         diagnostic["suggestedAction"],
-        "Correct the Casework project where the diagnostics point."
+        "Run the owning product check on this project and inspect its identity-facts diagnostics."
     );
     assert!(!state.exists());
 }
@@ -2449,19 +2558,19 @@ fn system_binary(name: &str) -> std::path::PathBuf {
         .unwrap()
 }
 
-/// A `bregctl` stand-in that answers `explain access` and `explain model` for
-/// the fixture project and does nothing else.
-fn explain_only_tool(directory: &std::path::Path) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
+/// A BReg test tool that supplies the real owning access/model explanations
+/// before the supervisor encounters the configured worker-side check result.
+fn explain_only_tool(directory: &std::path::Path, fail_check: bool) -> std::path::PathBuf {
     let path = directory.join("bregctl-explain-only");
+    let command = if fail_check {
+        r#"printf '%s\n' '{"ok":false,"command":"check","diagnostics":[{"code":"fixture.worker-check-refusal"}]}'; exit 3"#
+    } else {
+        r#"printf '%s\n' '{"ok":true,"command":"check"}'"#
+    };
     fs::write(
         &path,
-        concat!(
-            "#!/usr/bin/env bash\nset -euo pipefail\n",
-            "case \"$*\" in\n",
-            "  *explain\\ access*) printf '%s' '{\"ok\":true,\"explanation\":{\"claimContract\":{\"principalClaims\":[],\"purposeRequired\":false,\"requesterClients\":[\"operator-client\"]},\"consent\":null}}' ;;\n",
-            "  *explain\\ model*) printf '%s' '{\"ok\":true,\"explanation\":{\"recordTypes\":[],\"requiresPostgis\":false,\"accessProfiles\":[{\"id\":\"operator\"}],\"actions\":[],\"reviewAuthorities\":[]}}' ;;\n",
-            "esac\n"
+        format!(
+            "#!/usr/bin/env bash\nset -euo pipefail\ncase \"$*\" in\n  *explain*) exec \"$RSTACK_TEST_REAL_BREGCTL_BIN\" \"$@\" ;;\n  *check*) {command} ;;\n  *) exit 1 ;;\nesac\n"
         ),
     )
     .unwrap();
@@ -2494,6 +2603,7 @@ fn start_with_breg_binaries(
         .env("RSTACK_DEV_DATABASE_URL", database_url)
         .env_remove("RSTACK_DEV_DATABASE_CA")
         .env("RSTACK_BREGCTL_BIN", tool)
+        .env("RSTACK_TEST_REAL_BREGCTL_BIN", host("bregctl"))
         .env("RSTACK_BREG_BIN", runtime)
         .output()
         .unwrap()
@@ -2531,7 +2641,7 @@ fn worker_restores_a_valid_plan_whose_captured_input_exceeds_512_kib() {
         "products": [{"product": "breg", "project": ".", "audience": "registry"}],
         "people": {"operator": {
             "subject": "operator", "client": "operator-client",
-            "grants": {"breg": {"profile": "operator", "scopes": []}}
+            "roles": ["operator"]
         }},
         "journeyFile": "dev-journeys.yaml"
     });
@@ -2571,17 +2681,14 @@ fn worker_restores_a_valid_plan_whose_captured_input_exceeds_512_kib() {
     let result = start_with_breg_binaries(
         &project_root,
         &state,
-        (&false_binary, &false_binary),
+        (&explain_only_tool(scratch.path(), true), &false_binary),
         &format!("postgresql://127.0.0.1:{}/postgres", closed_loopback_port()),
     );
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_error_envelope(&report, "operational");
     assert_eq!(result.status.code(), Some(3), "{report}");
     let error = report["error"]["message"].as_str().unwrap();
-    assert!(
-        error.contains("`bregctl` helper could not inspect the BReg project"),
-        "{error}"
-    );
+    assert!(error.contains("fixture.worker-check-refusal"), "{error}");
     assert!(!error.contains("cannot restore the captured development plan"));
     assert_eq!(live_runs(&state), Vec::<String>::new());
 }
@@ -2596,7 +2703,10 @@ fn start_reports_an_unreachable_postgresql_server_as_operational() {
     let result = start_with_breg_binaries(
         scratch.path(),
         &state,
-        (&explain_only_tool(scratch.path()), &system_binary("false")),
+        (
+            &explain_only_tool(scratch.path(), false),
+            &system_binary("false"),
+        ),
         &format!(
             "postgresql://admin:{canary}@127.0.0.1:{}/postgres",
             closed_loopback_port()
@@ -2650,7 +2760,8 @@ fn start_managed(
         .env("RSTACK_DEV_STATE_DIR", state)
         .env_remove("RSTACK_DEV_DATABASE_URL")
         .env_remove("RSTACK_DEV_DATABASE_CA")
-        .env("RSTACK_BREGCTL_BIN", explain_only_tool(root))
+        .env("RSTACK_BREGCTL_BIN", explain_only_tool(root, false))
+        .env("RSTACK_TEST_REAL_BREGCTL_BIN", host("bregctl"))
         .env("RSTACK_BREG_BIN", system_binary("false"))
         .env("PATH", path)
         .env_remove("FAKE_DOCKER_STATE");
@@ -2760,6 +2871,10 @@ fn casework_only_project(root: &std::path::Path) {
         include_str!("../../../products/casework/examples/standalone-decision/casework.yaml"),
     )
     .unwrap();
+    service(
+        root,
+        "  staff: {actorKind: human, accessProfiles: {casework: [staff]}}\n",
+    );
     fs::write(
         root.join("dev.yaml"),
         concat!(
@@ -2772,8 +2887,7 @@ fn casework_only_project(root: &std::path::Path) {
             "  staff:\n",
             "    subject: staff\n",
             "    client: staff-client\n",
-            "    grants:\n",
-            "      casework: {profile: staff, scopes: [\"casework:staff\"], claims: {registry_actor_kind: human}}\n",
+            "    roles: [staff]\n",
             "journeyFile: dev-journeys.yaml\n",
         ),
     )

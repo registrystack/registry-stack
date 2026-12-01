@@ -10,8 +10,7 @@ people:
   operator:
     subject: operator
     client: operator-client
-    grants:
-      breg:
-        profile: operator
-        scopes: [registry:read]
+    roles: [operator]
+    tokenFixtures:
+      breg: {omitClaims: [registry_actor_kind]}
 journeyFile: dev-journeys.yaml

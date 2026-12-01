@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  operator:
+    actorKind: service
+    accessProfiles:
+      breg: [operator]
+  evidence-source:
+    actorKind: service
+    accessProfiles:
+      breg: [evidence-source]

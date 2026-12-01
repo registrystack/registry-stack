@@ -210,7 +210,7 @@ impl Issuer {
                 .entry(principal.to_owned())
                 .or_insert_with(|| json!(subject));
         }
-        if product == Product::Evidence {
+        if product == Product::Evidence && input.authored_digests.is_none() {
             claims.insert("evidence_tags".to_owned(), json!([grant.profile]));
             claims
                 .entry("registry_actor_kind".to_owned())
@@ -353,7 +353,7 @@ impl Issuer {
                 claims.insert(principal.clone(), json!(person.subject));
             }
         }
-        if product == Product::Evidence {
+        if product == Product::Evidence && input.authored_digests.is_none() {
             claims.insert("evidence_tags".to_owned(), json!([grant.profile]));
             // Evidence requires every token to name its kind of caller. A test
             // person is a service caller unless the grant's claims say otherwise.
@@ -473,6 +473,29 @@ mod tests {
     }
 
     #[test]
+    fn legacy_evidence_snapshots_keep_the_profile_tag_selected_by_the_signer() {
+        let scratch = tempfile::tempdir().unwrap();
+        let issuer = Issuer::create(scratch.path()).unwrap();
+        let mut input = browser_input();
+        input.plan.products[0].product = Product::Evidence;
+        let person = input.plan.people.get_mut("person").unwrap();
+        let mut grant = person.grants.remove(&Product::Breg).unwrap();
+        grant
+            .claims
+            .insert("evidence_tags".to_owned(), json!(["other"]));
+        person.grants.insert(Product::Evidence, grant);
+        let token = issuer
+            .token(
+                &input,
+                &input.plan.people["person"],
+                Product::Evidence,
+                clock().unwrap() + 300,
+            )
+            .unwrap();
+        assert_eq!(payload(&token)["evidence_tags"], json!(["viewer"]));
+    }
+
+    #[test]
     fn startup_tokens_fit_even_the_shortest_run() {
         let root = tempfile::tempdir().unwrap();
         let issuer = Issuer::create(root.path()).unwrap();
@@ -584,6 +607,7 @@ mod tests {
             input.plan.people.get_mut("person").unwrap().grants.insert(
                 Product::Casework,
                 plan::Grant {
+                    additional_profiles: Vec::new(),
                     profile: "viewer".to_owned(),
                     scopes: vec!["casework.read".to_owned()],
                     claims: serde_json::Map::new(),
@@ -714,6 +738,7 @@ mod tests {
         input.plan.people.get_mut("person").unwrap().grants.insert(
             Product::Casework,
             plan::Grant {
+                additional_profiles: Vec::new(),
                 profile: "viewer".to_owned(),
                 scopes: vec!["casework.read".to_owned()],
                 claims: serde_json::Map::new(),
@@ -741,6 +766,7 @@ mod tests {
         input.plan.people.get_mut("person").unwrap().grants.insert(
             Product::Casework,
             plan::Grant {
+                additional_profiles: Vec::new(),
                 profile: "viewer".to_owned(),
                 scopes: vec!["casework.read".to_owned()],
                 claims: serde_json::Map::new(),
@@ -786,6 +812,7 @@ mod tests {
         input.plan.people.get_mut("person").unwrap().grants.insert(
             Product::Casework,
             plan::Grant {
+                additional_profiles: Vec::new(),
                 profile: "staff".to_owned(),
                 scopes: vec!["casework:staff".to_owned()],
                 claims: serde_json::Map::new(),

@@ -94,11 +94,16 @@ pub fn init(path: &Path, id: Option<&str>) -> Result<Vec<&'static str>> {
         &format!("\n  id: {}\n", yaml_scalar(project_id.as_str())),
         1,
     );
-    let runtime = RUNTIME.replacen(
-        "root: /run/registry-coordinator/secrets\n",
-        &format!("root: {}\n", yaml_scalar(secrets)),
-        1,
-    );
+    let runtime = RUNTIME
+        .replacen(
+            "root: /run/registry-coordinator/secrets\n",
+            &format!("root: {}\n", yaml_scalar(secrets)),
+            1,
+        )
+        .replace(
+            "workflows: [delayed-follow-up]",
+            &format!("workflows: [{}]", yaml_scalar(project_id.as_str())),
+        );
     let occupied = |message| {
         CoordinatorError::new("project.init", message)
             .at(path, "/")
@@ -125,6 +130,10 @@ pub fn init(path: &Path, id: Option<&str>) -> Result<Vec<&'static str>> {
                 &format!("/v1/workflows/{}", project_id.as_str()),
             );
     let mut files = vec![
+        (
+            "service.yaml",
+            include_str!("../../../products/coordinator/examples/delayed-follow-up/service.yaml"),
+        ),
         (
             "dev.yaml",
             include_str!("../../../products/coordinator/examples/delayed-follow-up/dev.yaml"),

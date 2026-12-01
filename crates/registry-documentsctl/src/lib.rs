@@ -1622,6 +1622,7 @@ mod tests {
             json!([
                 "documents.yaml",
                 "runtime.example.yaml",
+                "service.yaml",
                 "dev.yaml",
                 "dev-journeys.yaml"
             ])

@@ -309,7 +309,8 @@ class EvidenceHarnessTests(unittest.TestCase):
             self.assertIn("kind: RStackDev", dev_plan)
             self.assertIn("issuer: run", dev_plan)
             self.assertIn("journeyFile: dev-journeys.yaml", dev_plan)
-            self.assertEqual(dev_plan.count("profile: standalone-service"), 3)
+            self.assertEqual(dev_plan.count("roles: [standalone-service]"), 3)
+            self.assertEqual((project / "service.yaml").read_bytes(), (canonical / "service.yaml").read_bytes())
             for client in ("loadtest-001", "loadtest-002", "loadtest-003"):
                 self.assertIn(f"  {client}:\n", dev_plan)
             self.assertNotIn("loadtest-004", dev_plan)

@@ -13,19 +13,16 @@ people:
   caller:
     subject: "urn:registrystack:evidence:local:client:fhir-client"
     client: fhir-client
-    grants:
-      evidence:
-        # The requester tag dev-authority.yaml admits.
-        profile: fhir-service
-        scopes: ["evidence:request"]
-        claims: {evidence_audience: "urn:example:audience:fhir-record-evidence"}
+    roles: [fhir-service]
+    claims:
+      evidence: {evidence_audience: 'urn:example:audience:fhir-record-evidence'}
   stranger:
     subject: "urn:registrystack:evidence:local:client:stranger"
     client: stranger
-    grants:
-      evidence:
-        # A tag no access profile admits, so every request is refused.
-        profile: unlisted-service
-        scopes: ["evidence:request"]
-        claims: {evidence_audience: "urn:example:audience:fhir-record-evidence"}
+    roles: [fhir-service]
+    claims:
+      evidence: {evidence_audience: 'urn:example:audience:fhir-record-evidence'}
+    tokenFixtures:
+      # Preserve the expected denial for an unknown requester tag.
+      evidence: {evidenceRequesterTag: unlisted-service}
 journeyFile: dev-journeys.yaml

@@ -70,7 +70,7 @@ fn test_actor<'a>(
         person
             .grants
             .get(&Product::Breg)
-            .is_some_and(|authority| authority.profile == profile),
+            .is_some_and(|authority| authority.holds(profile)),
         "The journey actor does not hold the BReg profile named by the step."
     );
     Ok(person)
@@ -155,7 +155,7 @@ impl BregRun {
             person
                 .grants
                 .get(&Product::Breg)
-                .is_some_and(|grant| grant.profile == profile)
+                .is_some_and(|grant| grant.holds(profile))
         };
         let person = if let Some(person) = self.input.plan.people.get(client) {
             ensure!(
@@ -195,19 +195,18 @@ impl BregRun {
         self.input.plan.jwks_uri().is_none()
     }
 
-    /// Compare new authoring with the plan captured before starting the run.
-    pub fn plan_matches(&self, authored: &Value) -> Result<bool> {
-        let mut body = authored.clone();
-        let object = body
-            .as_object_mut()
-            .context("The development plan must be a mapping.")?;
-        object.remove("apiVersion");
-        object.remove("kind");
-        if object.get("issuer").is_some_and(|value| value == "run") {
-            object.insert("issuer".to_owned(), Value::String(self.issuer.clone()));
-        }
-        let plan: super::plan::Plan = serde_json::from_value(body)?;
-        Ok(serde_json::to_value(plan)? == serde_json::to_value(&self.input.plan)?)
+    /// Check the exact authored sources captured when this development run started.
+    pub fn plan_matches(&self, authored: &[u8], service: &[u8]) -> Result<bool> {
+        let digests = self
+            .input
+            .authored_digests
+            .as_ref()
+            .context("Start a role-authored development run before preparing a source.")?;
+        Ok(
+            digests.dev == registry_platform_config::sha256_uri(authored)
+                && digests.service.as_deref()
+                    == Some(&registry_platform_config::sha256_uri(service)),
+        )
     }
 }
 

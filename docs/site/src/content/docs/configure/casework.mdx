@@ -652,26 +652,18 @@ The canonical project gives each role its own scope.
 
 For local development, give the plan one person bound to the Administrator profile, whose authority seeds the directory through a journey step that calls `POST /v1/directory/bootstrap`.
 Use a separate Staff person for claims and decisions, and list that person under `staff` in the bootstrap body for the review queue's team.
-The plan's `people` entries show the Casework scopes, as in the standalone decision plan:
+In the standalone decision plan, `people` entries refer to roles in the sibling `service.yaml`.
 
 ```yaml title="products/casework/examples/standalone-decision/dev.yaml"
 people:
   administrator:
     subject: administrator
     client: standalone-workbench
-    grants:
-      casework:
-        profile: administrator
-        scopes: ["casework:admin"]
-        claims: {registry_actor_kind: human}
+    roles: [administrator]
   staff:
     subject: staff
     client: standalone-workbench
-    grants:
-      casework:
-        profile: staff
-        scopes: ["casework:staff"]
-        claims: {registry_actor_kind: human}
+    roles: [staff]
 ```
 
 {/* Evidence: products/casework/examples/standalone-decision/dev.yaml administrator, staff;
@@ -949,7 +941,7 @@ A domain refusal exits 1, invalid usage exits 2, and unavailable local or remote
 ### Prepare a synthetic browser run
 
 For an explicitly declared synthetic browser run, `rstack dev` binds the run issuer; Casework has no separate source-preparation command.
-A closed `runIssuerBinding` in `dev.yaml` selects one existing producer and asserts its exact old issuer, profile and subject, matched to the plan's person and Casework grant.
+A closed `runIssuerBinding` in `dev.yaml` selects one existing producer and asserts its exact old issuer, profile and subject, matched to the plan's person and Casework role.
 The runner refuses a binding that does not match, at its `dev.yaml` pointer, before any product starts.
 
 - It never edits the source project: the run works on a private copy taken at start.

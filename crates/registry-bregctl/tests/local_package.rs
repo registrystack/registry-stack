@@ -23,9 +23,16 @@ apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1\n\
 kind: RStackDev\n\
 issuer: https://issuer.example.invalid\n\
 products:\n  - {{product: breg, project: ., audience: registry}}\n\
-people:\n  operator:\n    subject: operator\n    client: operator-client\n    grants:\n      breg: {{profile: operator, scopes: []}}\n\
+people:\n  operator:\n    subject: operator\n    client: operator-client\n    roles: [operator]\n\
 journeyFile: dev-journeys.yaml\n\
 {extra}"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("service.yaml"),
+        include_str!(
+            "../../../products/platform/conformance/projects/breg-project-dev/service.yaml"
         ),
     )
     .unwrap();

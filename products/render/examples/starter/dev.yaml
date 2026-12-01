@@ -8,6 +8,7 @@ people:
   reader:
     subject: starter-reader
     client: starter-client
-    grants:
-      render: {profile: reader, scopes: ["render:render"]}
+    roles: [reader]
+    tokenFixtures:
+      render: {omitClaims: [registry_actor_kind]}
 journeyFile: dev-journeys.yaml
