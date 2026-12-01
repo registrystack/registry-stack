@@ -753,6 +753,54 @@ Each request that carried its credential was refused at send time with `egress.r
 Now the runtime check refuses both and the deployment does not start.
 To migrate, serve the source over https, or reach it on loopback through a sidecar.
 
+### Reach an HTTP-only source through a TLS tunnel
+
+{/* Evidence: crates/registry-adapter-core/src/checks.rs plain_http_origin_admitted */}
+{/* Evidence: products/adapter/scripts/test-source-tls-tunnel.py run */}
+
+Put a fixed-target TLS client beside the Adapter and a TLS listener beside the source.
+In this example, both plaintext legs stay on loopback. The TLS listener is the only service the Adapter host needs to reach on the source host.
+
+```text
+Adapter → HTTP on 127.0.0.1:8081 → stunnel client
+    → TLS to source.example.invalid:8443 → stunnel server
+    → HTTP on 127.0.0.1:8080 → source
+```
+
+On the source host, bind the HTTP source to loopback. Issue a server certificate with the source listener’s DNS name in its subject alternative name. Give the stunnel server the certificate chain and private key. Set the TLS listener's address to a source-host interface reachable by the Adapter host. Restrict its port to the Adapter hosts with network policy. This example verifies the server's identity. If the source also needs to authenticate callers, keep its application authentication or configure client-certificate verification on the tunnel server.
+
+```ini
+[source]
+accept = SOURCE_PRIVATE_IP:8443
+connect = 127.0.0.1:8080
+cert = /etc/stunnel/source-chain.pem
+key = /etc/stunnel/source-key.pem
+```
+
+On the Adapter host, configure the stunnel client to listen only on loopback and connect to the one source listener. Replace the example hostname in all three settings with the source listener's DNS name. Give the client a CA bundle that trusts the issuer of the source server certificate. `verifyChain` checks the certificate chain and `checkHost` checks the peer name. `sni` sends the name during the handshake.
+
+```ini
+[source]
+client = yes
+accept = 127.0.0.1:8081
+connect = source.example.invalid:8443
+CAfile = /etc/stunnel/source-ca.pem
+verifyChain = yes
+checkHost = source.example.invalid
+sni = source.example.invalid
+```
+
+Start both tunnels. In the Adapter runtime configuration, set the source binding's `baseUrl` to `http://127.0.0.1:8081` and keep the credential required by the pack. The Adapter and its tunnel client must share a network namespace. Keep other workloads out of that namespace so they cannot reach the local tunnel port. The tunnel forwards the HTTP exchange unchanged, including the `Host` header. The source must accept the loopback authority that the Adapter sends.
+
+Run the live probe against a reviewed read binding whose request can be derived from constants.
+
+```sh
+adapterctl --format=json verify --live /path/to/project.yaml \
+  --runtime /path/to/runtime.yaml
+```
+
+Look for a complete report with a driven binding and confirm the request in the source's access log. If the report contains `adapterctl.verify.transport`, check the tunnel logs for the failed connection or certificate check. Restore the correct CA or peer name before retrying. If a binding points directly at a private HTTP address, the runtime reports `adapter.runtime.insecure-origin` at that binding's `baseUrl`. Restore the loopback binding to use the tunnel.
+
 ### Upstream authentication
 
 {/* Evidence: crates/registry-adapter-core/src/auth.rs EndpointAuthentication */}
