@@ -95,6 +95,14 @@ outputs privately. The runner starts no services and proves:
   version, refused fact rules, its 10 fixtures, and Evidence's refusal of the
   same definition over the ordinary export.
 
+For the served synthetic licence check, give the same runner matching released
+v0.49.0 binaries for all five options, including `--breg` and `--rstack`. It
+starts a disposable BReg and Evidence run with Docker, compares two native
+exports to the pinned inventory in `public-check/bregctl-v0.49.0.SHA256SUMS`,
+and calls the public route on loopback. The run exercises a valid licence, a
+missing request member, a wrong code, a record issued without a code, and an
+absent record. Use `--work-dir` to retain the generated authoring artifacts.
+
 The offline runner does not establish successful retained-session attachment,
 HTTP authorization, live signing or service operation. Those need the separate
 native local lifecycle journey. Value changes need no new export; changes to a
