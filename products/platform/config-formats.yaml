@@ -900,6 +900,8 @@ formats:
         whenOmitted: refused
       - pointer: /bindings/coordinatorReviewProducer/completionDestination
         whenOmitted: refused
+      - pointer: /bindings/coordinatorBregClient
+        whenOmitted: closed
       - pointer: /preview
         whenOmitted: closed
       - pointer: /preview/actor

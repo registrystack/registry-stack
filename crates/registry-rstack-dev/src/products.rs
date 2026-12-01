@@ -1692,6 +1692,7 @@ impl<'a> ProductRunner<'a> {
                 {
                     checked_coordinator_review_runtime(&self.input.plan, &casework.root, &runtime)?;
                 }
+                checked_coordinator_breg_runtime(&self.input.plan, &runtime)?;
                 let mut coordinator = json!({
                     "apiVersion": config["apiVersion"],
                     "kind": "CoordinatorRuntimeConfig",
@@ -2839,6 +2840,9 @@ pub(super) fn inspect_with(
     let breg_authority = breg_authority(root, plan, terminate, &tool)?;
     let casework_principals =
         casework_principals(root, plan, breg_authority.as_ref(), terminate, &tool)?;
+    if let Some(coordinator) = product_root(root, plan, Product::Coordinator)? {
+        checked_coordinator_breg_client(plan, &coordinator.root)?;
+    }
     Ok(ProductInspection {
         breg_authority,
         casework_principals,
@@ -4197,6 +4201,53 @@ fn checked_coordinator_review_runtime(plan: &Plan, casework: &Path, runtime: &Va
     Ok(())
 }
 
+/// Refuses, at the dev.yaml pointer, a Coordinator BReg client binding whose
+/// connection is not a `breg` connection without task authority, using the
+/// identity's BReg grant profile. `check` runs this before any product starts
+/// and `start` again before rendering the Coordinator.
+fn checked_coordinator_breg_client(plan: &Plan, coordinator: &Path) -> Result<()> {
+    if plan.bindings.coordinator_breg_client.is_none() {
+        return Ok(());
+    }
+    let runtime = authored_document(&coordinator.join("runtime.yaml"))?;
+    checked_coordinator_breg_runtime(plan, &runtime)
+}
+
+/// The same check over a Coordinator runtime document already read, so
+/// `start` checks exactly the document it renders.
+fn checked_coordinator_breg_runtime(plan: &Plan, runtime: &Value) -> Result<()> {
+    const CONNECTION: &str = "/bindings/coordinatorBregClient/connection";
+    let Some(binding) = &plan.bindings.coordinator_breg_client else {
+        return Ok(());
+    };
+    let refuse = |message: &str, action: &str| {
+        Err(anyhow::Error::from(plan::SemanticRefusal::new(
+            CONNECTION, message, action,
+        )))
+    };
+    let connection = &runtime["connections"][&binding.connection];
+    if connection["type"] != "breg" {
+        return refuse(
+            "The Coordinator runtime.yaml has no breg connection with this name.",
+            "Set connection to the Coordinator connection that invokes BReg Actions.",
+        );
+    }
+    if !connection["authorization"]["taskAuthority"].is_null() {
+        return refuse(
+            "The connection delegates to task authority, which this binding never supplies.",
+            "Remove taskAuthority from the bound connection.",
+        );
+    }
+    let grant = &plan.people[&binding.identity].grants[&Product::Breg];
+    if connection["profile"].as_str() != Some(grant.profile.as_str()) {
+        return refuse(
+            "The connection's profile is not the identity's BReg grant profile.",
+            "Set the connection's profile to the identity's BReg grant profile.",
+        );
+    }
+    Ok(())
+}
+
 /// Only a reserved loopback run URL is bound, never a remote issuer.
 pub(super) fn is_loopback_run_issuer(issuer: &str) -> bool {
     issuer
@@ -4544,6 +4595,7 @@ mod tests {
                 action: "review-action".to_owned(),
             }),
             coordinator_review_producer: None,
+            coordinator_breg_client: None,
         }
     }
 
@@ -4838,6 +4890,77 @@ mod tests {
             ),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_coordinator_breg_client_refuses_each_mismatch_at_its_connection() {
+        const CONNECTION: &str = "/bindings/coordinatorBregClient/connection";
+        let plan: Plan = serde_json::from_value(json!({
+            "issuer": "http://127.0.0.1:41000/",
+            "products": [
+                {"product": "breg", "project": "breg", "audience": "registry"},
+                {"product": "coordinator", "project": "coordinator", "audience": "urn:coordinator"}
+            ],
+            "people": {"coordinator": {
+                "subject": "coordinator-service", "client": "coordinator-client",
+                "grants": {"breg": {"profile": "permit-coordinator", "scopes": ["registry:actions:invoke"]}}
+            }},
+            "journeyFile": "dev-journeys.yaml",
+            "bindings": {"coordinatorBregClient": {"connection": "registry", "identity": "coordinator"}}
+        }))
+        .unwrap();
+        let connection = json!({
+            "type": "breg", "baseUrl": "http://127.0.0.1:1", "profile": "permit-coordinator"
+        });
+        type Break = fn(&mut Value);
+        let cases: [(&str, Break); 4] = [
+            ("the connection is missing", |runtime| {
+                runtime["connections"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("registry");
+            }),
+            ("the connection is of another type", |runtime| {
+                runtime["connections"]["registry"]["type"] = json!("messaging");
+            }),
+            ("the connection names another profile", |runtime| {
+                runtime["connections"]["registry"]["profile"] = json!("permit-reader");
+            }),
+            ("the connection delegates to task authority", |runtime| {
+                runtime["connections"]["registry"]["authorization"] =
+                    json!({"taskAuthority": {"issuer": "https://casework.example"}});
+            }),
+        ];
+        let root = tempfile::tempdir().unwrap();
+        for (index, (name, break_it)) in cases.into_iter().enumerate() {
+            let mut runtime = json!({"connections": {"registry": connection.clone()}});
+            break_it(&mut runtime);
+            let project = root.path().join(index.to_string());
+            fs::create_dir(&project).unwrap();
+            fs::write(
+                project.join("runtime.yaml"),
+                serde_norway::to_string(&runtime).unwrap(),
+            )
+            .unwrap();
+            let error = checked_coordinator_breg_client(&plan, &project).unwrap_err();
+            let refusal = error
+                .downcast_ref::<plan::SemanticRefusal>()
+                .unwrap_or_else(|| panic!("{name}: not a semantic refusal: {error}"));
+            assert!(
+                refusal
+                    .to_string()
+                    .starts_with(&format!("dev.yaml {CONNECTION}: ")),
+                "{name}: {refusal}"
+            );
+        }
+        let project = root.path().join("accepted");
+        fs::create_dir(&project).unwrap();
+        fs::write(
+            project.join("runtime.yaml"),
+            serde_norway::to_string(&json!({"connections": {"registry": connection}})).unwrap(),
+        )
+        .unwrap();
+        checked_coordinator_breg_client(&plan, &project).unwrap();
     }
 
     #[test]

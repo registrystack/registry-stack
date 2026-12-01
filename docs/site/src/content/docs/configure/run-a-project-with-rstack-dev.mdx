@@ -1077,6 +1077,34 @@ each start. Let a waiting Coordinator run finish, or start with `--clean`, befor
     a_coordinator_review_producer_refuses_each_mismatch_at_its_pointer,
     a_coordinator_casework_producer_without_its_binding_is_refused. */}
 
+### Give the Coordinator a BReg identity
+
+A development plan with the Coordinator and BReg may give one Coordinator `breg` connection
+a machine identity on the run-local token endpoint:
+
+```yaml
+bindings:
+  coordinatorBregClient:
+    connection: registry
+    identity: coordinator-service
+```
+
+The identity's BReg grant is the only source of the connection's profile and scopes.
+`start` replaces the connection's `baseUrl` with the run's BReg origin and its whole
+`authorization` with the run-local client, so no authored scope, resource or task authority
+remains. BReg's own access profile and Action rules decide every call.
+`check` refuses, at `/bindings/coordinatorBregClient/connection`, a connection that is not a
+`breg` connection, delegates to task authority, or names a profile other than the identity's
+BReg grant profile. Like every Coordinator binding, it is refused in any posture but
+development.
+
+{/* Evidence: crates/registry-rstack-dev/src/bindings.rs coordinatorBregClient,
+    the_coordinator_breg_client_takes_profile_and_scopes_from_the_grant_only,
+    the_coordinator_obtains_a_breg_token_for_its_bound_identity,
+    coordinator_bindings_are_refused_outside_development;
+    crates/registry-rstack-dev/src/products.rs checked_coordinator_breg_client,
+    a_coordinator_breg_client_refuses_each_mismatch_at_its_connection. */}
+
 ### Explicit browser roles with separate human source credentials
 
 A paired BReg and Casework built application may declare `application.caseworkSourceCredentialRoles` as 1 through 32 distinct existing role identifiers.
