@@ -984,6 +984,7 @@ test('project generator: packed installed package runs generator with yaml and k
     const refused = spawnSync(bin, [option!, value!, '--output', sessionOutput], { encoding: 'utf8' })
     assert.equal(refused.status, 1)
     assert.match(refused.stderr, /Checked Session route generation is unavailable.*--route-prefix/u)
+    assert.ok(refused.stderr.includes('https://github.com/registrystack/registry-stack/issues/2870'))
     assert.ok(!existsSync(sessionOutput))
   }
 

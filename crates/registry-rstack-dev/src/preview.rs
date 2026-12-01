@@ -74,7 +74,7 @@ impl Preview {
             plan::refuse(
             "/preview",
             "A browser preview requires one named BReg, a UI, declared functions, issuer run, and a composed plan.",
-            "Set audiences by product ID and remove any explicit application, external issuer, or Session from this preview.",
+            "Set audiences by product ID and remove any explicit application or external issuer from this preview.",
         )
         };
         if !composed
@@ -104,11 +104,18 @@ impl Preview {
                 ..Default::default()
             },
         )?;
+        if service.session.is_some() {
+            return plan::refuse(
+                "/preview",
+                "Checked Session routes are unsupported in local browser previews.",
+                "Use a preview service without Session. Follow https://github.com/registrystack/registry-stack/issues/2870 for checked Session route generation.",
+            )
+            .map_err(Into::into);
+        }
         let Some(ui) = service.ui else {
             return refusal().map_err(Into::into);
         };
         if service.file != service_file
-            || service.session.is_some()
             || service.functions.is_empty()
             || service.products.len() != 1
             || service.products[0].product != "breg"
