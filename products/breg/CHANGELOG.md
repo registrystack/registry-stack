@@ -35,6 +35,13 @@
   `bregctl plan` and the reviewed `bregctl apply`, then serve the successor
   with the matching v0.51 runtime.
 
+- BREAKING: A generated artifact that was changed and then resealed with
+  matching digests now reports `breg.package.generated-artifacts-refused`
+  instead of `breg.package.integrity-refused`. Update alerts for that refusal.
+  Strict checks use the same code for historical Action Plan spelling, even
+  when the generated artifacts match. A predecessor may use one spelling
+  per source file.
+
 ## 0.49.0 - 2026-12-01
 
 - BREAKING: `bregctl data export` JSONL uses `recordId` and `revisionId` in place of v0.48.0's `recordIdentifier` and `revisionIdentifier`. Migration: Update export file consumers for both keys. Finish an in-progress export with the matching v0.48.0 `bregctl`, serving runtime, and compiled package before upgrading, or start a fresh output and checkpoint pair after upgrading. Convert archived exports on a separate copy to preserve any checkpoint digest.

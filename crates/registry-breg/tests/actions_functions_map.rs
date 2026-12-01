@@ -5,10 +5,9 @@
 //! refused with the mapping named, a repeated key is refused at the repeating
 //! key, and entries are held in id order whatever order the file writes them in.
 
-use registry_breg::compiler::module_digest;
-use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
-use registry_platform_canonical_json::canonicalize_json;
-use sha2::{Digest, Sha256};
+use registry_breg::compiler::module_digest_with_assets;
+use registry_breg::contract::{parse_module_yaml, parse_project_yaml, ModuleAssetSource};
+use serde_json::json;
 
 const PROJECT_HEAD: &str = "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
 kind: BRegProject
@@ -107,30 +106,33 @@ fn retired_action_plan_spellings_name_their_replacements() {
 
 #[test]
 fn a_scripted_action_keeps_the_historical_module_digest() {
-    let written = module(&format!(
-        "actionPlans:\n{}actions:\n{}",
-        action_plan("go"),
-        action("go"),
-    ));
-    let module = parse_module_yaml(written.as_bytes()).expect("the module reads");
-    let mut historical = serde_json::to_value(&module).expect("the module serializes");
-    let root = historical.as_object_mut().expect("module members");
-    let plan_assets = root.remove("actionPlans").expect("current authored key");
-    root.insert("functions".into(), plan_assets);
-    let plan = root.get_mut("actions").unwrap()["go"]["plan"]
-        .as_object_mut()
-        .unwrap();
-    plan.insert("type".into(), "function".into());
-    let action_plan = plan
-        .remove("actionPlan")
-        .expect("current Action Plan reference");
-    plan.insert("function".into(), action_plan);
-    let bytes = canonicalize_json(&historical).expect("historical module canonicalizes");
-    let expected = Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    assert_eq!(module_digest(&module), format!("sha256:{expected}"));
+    let project = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(include_bytes!(
+            "../../../products/coordinator/examples/applications-registry/registry.yaml"
+        ))
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    let source = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/module/v1alpha1",
+        "kind": "BRegModule",
+        "id": "extension",
+        "version": "0.1.0",
+        "actionPlans": project["actionPlans"],
+        "actions": project["actions"],
+    });
+    let module = parse_module_yaml(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let asset = ModuleAssetSource {
+        module: Some("extension".into()),
+        path: "scripts/request-information.rhai".into(),
+        bytes: include_bytes!("../../../products/coordinator/examples/applications-registry/scripts/request-information.rhai").to_vec(),
+    };
+    // Recorded by the released v0.49 `bregctl project lock` on the same
+    // module and asset with the historical authored spellings.
+    assert_eq!(
+        module_digest_with_assets(&module, &[asset]),
+        "sha256:75aa99f59952a8d9e964a0aaeef37adfc07cea9c69640152eed6bbe870e4281b"
+    );
 }
 
 #[test]

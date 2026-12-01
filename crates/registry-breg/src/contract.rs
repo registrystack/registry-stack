@@ -6693,23 +6693,23 @@ const SEALED_MODULE_FORMAT: FormatSpec<'static> = FormatSpec {
 /// column, and the action that fixes it (CFG-DIAG-1), and none repeats a
 /// value from the file.
 pub fn read_project_yaml(file: &str, bytes: &[u8]) -> Result<Decoded<RegistryProject>, Report> {
-    read_project(file, bytes, false)
+    read_project(file, bytes, false).map(|(decoded, _)| decoded)
 }
 
 fn read_project(
     file: &str,
     bytes: &[u8],
     sealed: bool,
-) -> Result<Decoded<RegistryProject>, Report> {
+) -> Result<(Decoded<RegistryProject>, bool), Report> {
     let format = if sealed {
         &SEALED_PROJECT_FORMAT
     } else {
         &PROJECT_FORMAT
     };
-    let mut decoded = read_with_value_types(file, bytes, format, sealed)?;
+    let (mut decoded, translated) = read_with_value_types(file, bytes, format, sealed)?;
     let errors = crate::authoring_integrity::project_diagnostics(&mut decoded);
     if errors.is_empty() {
-        Ok(decoded)
+        Ok((decoded, translated))
     } else {
         Err(decoded.document.report_with(errors))
     }
@@ -6721,6 +6721,7 @@ fn normalize_sealed_action_plans(value: &mut Value, document: &Document) -> Resu
     let Some(root) = value.as_object_mut() else {
         return Ok(false);
     };
+    let mut current = root.contains_key("actionPlans");
     let mut translated = rename_sealed_plan_key(root, "functions", "actionPlans", "", document)?;
     if let Some(actions) = root.get_mut("actions").and_then(Value::as_object_mut) {
         for (id, action) in actions {
@@ -6731,18 +6732,26 @@ fn normalize_sealed_action_plans(value: &mut Value, document: &Document) -> Resu
             let legacy_reference = plan.contains_key("function");
             let current_reference = plan.contains_key("actionPlan");
             let legacy_plan = plan_type == Some("function") && legacy_reference;
+            let current_plan = plan_type == Some("scripted") && current_reference;
             let duplicate_reference = legacy_reference && current_reference;
-            if !legacy_plan && !duplicate_reference {
+            if !legacy_plan && !current_plan && !duplicate_reference {
                 continue;
             }
             let id = id.replace('~', "~0").replace('/', "~1");
-            if rename_sealed_plan_key(
-                plan,
-                "function",
-                "actionPlan",
-                &format!("/actions/{id}/plan"),
-                document,
-            )? {
+            let pointer = format!("/actions/{id}/plan");
+            if !duplicate_reference && ((legacy_plan && current) || (current_plan && translated)) {
+                return Err(document.report_with([document.diagnostic_at_value(
+                    Severity::Error,
+                    "breg.action-plan.mixed-spelling",
+                    &format!("{pointer}/type"),
+                    "The sealed source mixes historical and current Action Plan spellings.",
+                    "Use a package whose source uses one Action Plan spelling per file.",
+                )]));
+            }
+            current |= current_plan;
+            if (legacy_plan || duplicate_reference)
+                && rename_sealed_plan_key(plan, "function", "actionPlan", &pointer, document)?
+            {
                 plan.insert("type".to_owned(), Value::String("scripted".to_owned()));
                 translated = true;
             }
@@ -6779,7 +6788,7 @@ fn read_with_value_types<T: DeserializeOwned>(
     bytes: &[u8],
     format: &FormatSpec<'_>,
     sealed: bool,
-) -> Result<Decoded<T>, Report> {
+) -> Result<(Decoded<T>, bool), Report> {
     let Decoded {
         mut value,
         document,
@@ -6834,7 +6843,9 @@ fn read_with_value_types<T: DeserializeOwned>(
         )])
     })?;
     if !translated && !has_value_types && !resolved_sets && !has_row_boundary_sets {
-        return document.decode().map(|value| Decoded { value, document });
+        return document
+            .decode()
+            .map(|value| (Decoded { value, document }, false));
     }
     // Every reference is expanded, so the read file holds the boundaries
     // inline and no set: it serializes to source that reads back the same.
@@ -6855,10 +6866,13 @@ fn read_with_value_types<T: DeserializeOwned>(
     }
     let normalized = serde_json::to_vec(&value).expect("normalized authoring value serializes");
     match read_authored::<T>(file, &normalized, format) {
-        Ok(decoded) => Ok(Decoded {
-            value: decoded.value,
-            document,
-        }),
+        Ok(decoded) => Ok((
+            Decoded {
+                value: decoded.value,
+                document,
+            },
+            translated,
+        )),
         Err(report) => {
             let diagnostics = report
                 .into_diagnostics()
@@ -7000,19 +7014,23 @@ fn field_option_diagnostics(
 /// Read an authored module through the shared reader, as
 /// [`read_project_yaml`] reads a project.
 pub fn read_module_yaml(file: &str, bytes: &[u8]) -> Result<Decoded<RegistryModule>, Report> {
-    read_module(file, bytes, false)
+    read_module(file, bytes, false).map(|(decoded, _)| decoded)
 }
 
-fn read_module(file: &str, bytes: &[u8], sealed: bool) -> Result<Decoded<RegistryModule>, Report> {
+fn read_module(
+    file: &str,
+    bytes: &[u8],
+    sealed: bool,
+) -> Result<(Decoded<RegistryModule>, bool), Report> {
     let format = if sealed {
         &SEALED_MODULE_FORMAT
     } else {
         &MODULE_FORMAT
     };
-    let mut decoded = read_with_value_types(file, bytes, format, sealed)?;
+    let (mut decoded, translated) = read_with_value_types(file, bytes, format, sealed)?;
     let errors = crate::authoring_integrity::module_diagnostics(&mut decoded);
     if errors.is_empty() {
-        Ok(decoded)
+        Ok((decoded, translated))
     } else {
         Err(decoded.document.report_with(errors))
     }
@@ -7042,16 +7060,20 @@ pub fn parse_module_yaml(bytes: &[u8]) -> Result<RegistryModule, CompileFailure>
 }
 
 #[cfg(feature = "runtime")]
-pub(crate) fn parse_sealed_project_yaml(bytes: &[u8]) -> Result<RegistryProject, CompileFailure> {
+pub(crate) fn parse_sealed_project_yaml(
+    bytes: &[u8],
+) -> Result<(RegistryProject, bool), CompileFailure> {
     read_project(PROJECT_FILE, bytes, true)
-        .map(|decoded| decoded.value)
+        .map(|(decoded, translated)| (decoded.value, translated))
         .map_err(|report| compile_failure_from_report("project", &report))
 }
 
 #[cfg(feature = "runtime")]
-pub(crate) fn parse_sealed_module_yaml(bytes: &[u8]) -> Result<RegistryModule, CompileFailure> {
+pub(crate) fn parse_sealed_module_yaml(
+    bytes: &[u8],
+) -> Result<(RegistryModule, bool), CompileFailure> {
     read_module(MODULE_FILE, bytes, true)
-        .map(|decoded| decoded.value)
+        .map(|(decoded, translated)| (decoded.value, translated))
         .map_err(|report| compile_failure_from_report("module", &report))
 }
 

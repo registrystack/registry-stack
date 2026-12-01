@@ -1045,11 +1045,11 @@ fn sealed_package_sources_decode_historical_action_plan_spelling() {
     let module = serde_json::to_vec(&module).unwrap();
     assert_eq!(
         parse_sealed_project_yaml(old_project.as_bytes()).unwrap(),
-        parse_project_yaml(&project).unwrap()
+        (parse_project_yaml(&project).unwrap(), true)
     );
     assert_eq!(
         parse_sealed_module_yaml(old_module.as_bytes()).unwrap(),
-        parse_module_yaml(&module).unwrap()
+        (parse_module_yaml(&module).unwrap(), true)
     );
 }
 
@@ -1085,6 +1085,48 @@ fn sealed_package_sources_refuse_conflicting_action_plan_spellings() {
     plan.insert("actionPlan".to_owned(), action_plan);
     plan.insert("type".to_owned(), json!("function"));
     assert!(parse_sealed_project_yaml(&serde_json::to_vec(&project).unwrap()).is_err());
+}
+
+#[test]
+fn sealed_package_sources_require_one_action_plan_spelling_per_file() {
+    let mut project = proposal_handler_evidence_source();
+    let root = project.as_object_mut().unwrap();
+    let plans = root.remove("actionPlans").unwrap();
+    root.insert("functions".into(), plans);
+    let error = parse_sealed_project_yaml(&serde_json::to_vec(&project).unwrap())
+        .expect_err("historical root keys and current Action plans cannot share a file");
+    assert_eq!(
+        error.diagnostics()[0].code,
+        "breg.action-plan.mixed-spelling"
+    );
+    assert_eq!(
+        error.diagnostics()[0].path,
+        "project.actions.rename-item.plan.type"
+    );
+
+    let current_action = project["actions"]["rename-item"].clone();
+    let mut legacy_action = current_action.clone();
+    let plan = legacy_action["plan"].as_object_mut().unwrap();
+    let reference = plan.remove("actionPlan").unwrap();
+    plan.insert("function".into(), reference);
+    plan.insert("type".into(), json!("function"));
+    let module = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/module/v1alpha1",
+        "kind": "BRegModule",
+        "id": "test-module",
+        "version": "1",
+        "actions": {"first": legacy_action, "second": current_action},
+    });
+    let error = parse_sealed_module_yaml(&serde_json::to_vec(&module).unwrap())
+        .expect_err("historical and current Action plans cannot share a file");
+    assert_eq!(
+        error.diagnostics()[0].code,
+        "breg.action-plan.mixed-spelling"
+    );
+    assert_eq!(
+        error.diagnostics()[0].path,
+        "module.actions.second.plan.type"
+    );
 }
 
 fn commit_evidence_source() -> Value {

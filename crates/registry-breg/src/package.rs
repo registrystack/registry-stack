@@ -795,7 +795,7 @@ pub enum PackageError {
     Binding,
     #[error("the package compiler derivation failed")]
     Derivation,
-    #[error("the sealed generated artifacts differ from this release's compiler output")]
+    #[error("the sealed sources use historical Action Plan spelling or the generated artifacts differ from this release's compiler output")]
     GeneratedArtifactsMismatch,
     /// A package whose generated files name a Record type `entityId`, as
     /// releases up to v0.41.0 wrote them.
@@ -4349,7 +4349,8 @@ pub fn load_predecessor_rehearsal_baseline_with_verified_envelope(
     shared: &SharedVerifiedPackage,
 ) -> Result<(VerifiedPredecessorPackage, CompiledRegistry)> {
     let (package, loaded) = load_predecessor_closure(root, context, shared)?;
-    let (registry, _) = compile_package_sources(&package.manifest, &loaded)?;
+    let (registry, _) =
+        compile_package_sources(&package.manifest, &loaded, PackageSourceMode::Predecessor)?;
     Ok((package, registry))
 }
 
@@ -4362,7 +4363,7 @@ fn load_predecessor_closure(
     let (manifest, loaded) = load_verified_closure(root, shared, production)?;
     validate_engine_features(&manifest)?;
     validate_source_inventory(&manifest)?;
-    parse_package_sources(&manifest, &loaded)?;
+    parse_package_sources(&manifest, &loaded, PackageSourceMode::Predecessor)?;
     let governed = package_predecessor_governed_model(&manifest, &loaded)?;
     validate_predecessor_registry_bindings(&manifest, &governed)?;
     let package_digest = shared.digest().to_owned();
@@ -4861,18 +4862,33 @@ fn source_refusal(failure: &CompileFailure) -> PackageError {
     PackageError::PreviousReleaseSources(detail)
 }
 
-/// Parse the stored sources of one verified package closure. Historical Action
-/// Plan keys are translated here. Other unreadable sources produce the same
-/// refusal when a reader selects the closure as a predecessor.
+#[derive(Clone, Copy)]
+enum PackageSourceMode {
+    Strict,
+    Predecessor,
+}
+
+impl PackageSourceMode {
+    fn accept<T>(self, parsed: std::result::Result<(T, bool), CompileFailure>) -> Result<T> {
+        let (source, translated) = parsed.map_err(|failure| source_refusal(&failure))?;
+        if translated && matches!(self, Self::Strict) {
+            return Err(PackageError::GeneratedArtifactsMismatch);
+        }
+        Ok(source)
+    }
+}
+
+/// Parse verified source bytes. Only predecessor planning and rehearsal can
+/// use translated historical Action Plan keys.
 fn parse_package_sources(
     manifest: &PackageManifest,
     loaded: &BTreeMap<String, Vec<u8>>,
+    mode: PackageSourceMode,
 ) -> Result<(RegistryProject, Vec<RegistryModule>)> {
     let project_bytes = loaded
         .get(&manifest.sources.project)
         .ok_or(PackageError::Derivation)?;
-    let project =
-        parse_sealed_project_yaml(project_bytes).map_err(|failure| source_refusal(&failure))?;
+    let project = mode.accept(parse_sealed_project_yaml(project_bytes))?;
     let modules = manifest
         .sources
         .modules
@@ -4881,9 +4897,7 @@ fn parse_package_sources(
             loaded
                 .get(&source.path)
                 .ok_or(PackageError::Derivation)
-                .and_then(|bytes| {
-                    parse_sealed_module_yaml(bytes).map_err(|failure| source_refusal(&failure))
-                })
+                .and_then(|bytes| mode.accept(parse_sealed_module_yaml(bytes)))
         })
         .collect::<Result<Vec<RegistryModule>>>()?;
     Ok((project, modules))
@@ -4894,6 +4908,7 @@ fn parse_package_sources(
 fn compile_package_sources(
     manifest: &PackageManifest,
     loaded: &BTreeMap<String, Vec<u8>>,
+    mode: PackageSourceMode,
 ) -> Result<(CompiledRegistry, bool)> {
     validate_source_inventory(manifest)?;
     let fixture_journeys = loaded
@@ -4903,7 +4918,7 @@ fn compile_package_sources(
     {
         return Err(PackageError::Derivation);
     }
-    let (project, modules) = parse_package_sources(manifest, loaded)?;
+    let (project, modules) = parse_package_sources(manifest, loaded, mode)?;
     let module_assets = captured_compiler_assets(manifest, loaded)?;
     let project_assets = module_assets
         .iter()
@@ -4958,7 +4973,8 @@ fn rederive(
     bool,
 )> {
     validate_engine_features(manifest)?;
-    let (compiled, placeholder_identity) = compile_package_sources(manifest, loaded)?;
+    let (compiled, placeholder_identity) =
+        compile_package_sources(manifest, loaded, PackageSourceMode::Strict)?;
     let expected_artifacts = expected_artifact_bytes(manifest, &compiled)?;
     let packaged_artifacts = manifest
         .files

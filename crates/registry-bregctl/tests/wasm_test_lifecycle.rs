@@ -143,7 +143,10 @@ fn public_bregctl_rehearses_and_packages_a_successor_over_historical_action_plan
     };
     let predecessor = initial_build.join("package");
     assert_command_succeeded(&check_package(&predecessor));
+    let openapi = predecessor.join("openapi/openapi.json");
+    let current_openapi = fs::read(&openapi).unwrap();
     seal_historical_vocabulary(&predecessor);
+    assert_eq!(fs::read(openapi).unwrap(), current_openapi);
     let strict = check_package(&predecessor);
     assert_eq!(strict.status.code(), Some(1), "{strict:?}");
     let refusal: Value = serde_json::from_slice(&strict.stdout).unwrap();
@@ -171,37 +174,27 @@ fn public_bregctl_rehearses_and_packages_a_successor_over_historical_action_plan
 fn seal_historical_vocabulary(root: &Path) {
     let manifest = root.join("package.json");
     let mut envelope: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
-    for (relative, renames) in [
-        (
-            "source/registry.yaml",
-            &[
-                ("actionPlans:", "functions:"),
-                ("type: scripted", "type: function"),
-                ("actionPlan:", "function:"),
-            ][..],
-        ),
-        (
-            "openapi/openapi.json",
-            &[("\"limit\"", "\"$top\""), ("\"cursor\"", "\"$skiptoken\"")][..],
-        ),
+    let relative = "source/registry.yaml";
+    let file = root.join(relative);
+    let mut text = fs::read_to_string(&file).unwrap();
+    for (current, historical) in [
+        ("actionPlans:", "functions:"),
+        ("type: scripted", "type: function"),
+        ("actionPlan:", "function:"),
     ] {
-        let file = root.join(relative);
-        let mut text = fs::read_to_string(&file).unwrap();
-        for &(current, historical) in renames {
-            assert!(text.contains(current), "{relative} lacks {current}");
-            text = text.replace(current, historical);
-        }
-        set_private(&file);
-        fs::write(file, &text).unwrap();
-        let entry = envelope["manifest"]["files"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|entry| entry["path"] == relative)
-            .unwrap();
-        entry["sha256"] = json!(sha256_uri(text.as_bytes()));
-        entry["size"] = json!(text.len());
+        assert!(text.contains(current), "{relative} lacks {current}");
+        text = text.replace(current, historical);
     }
+    set_private(&file);
+    fs::write(file, &text).unwrap();
+    let entry = envelope["manifest"]["files"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry["path"] == relative)
+        .unwrap();
+    entry["sha256"] = json!(sha256_uri(text.as_bytes()));
+    entry["size"] = json!(text.len());
     set_private(&manifest);
     fs::write(manifest, canonicalize_json(&envelope).unwrap()).unwrap();
     fs::remove_file(root.join("SHA256SUMS")).unwrap();
