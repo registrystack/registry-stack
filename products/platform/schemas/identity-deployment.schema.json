@@ -12,14 +12,6 @@
             }
           ]
         },
-        "grants": {
-          "items": {
-            "$ref": "#/$defs/Grant"
-          },
-          "maxItems": 16,
-          "minItems": 1,
-          "type": "array"
-        },
         "id": {
           "$ref": "#/$defs/LocalId",
           "description": "The OAuth client id."
@@ -49,6 +41,16 @@
           "type": "array",
           "uniqueItems": true
         },
+        "roles": {
+          "description": "Job IDs defined under `roles` in the sibling `service.yaml`.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
         "tokenAttributes": {
           "description": "Claims the application's tokens carry from the signed-in user.",
           "items": {
@@ -73,7 +75,7 @@
         "redirectUris",
         "product",
         "tokenAttributes",
-        "grants"
+        "roles"
       ],
       "type": "object"
     },
@@ -131,14 +133,6 @@
           },
           "type": "object"
         },
-        "grants": {
-          "items": {
-            "$ref": "#/$defs/Grant"
-          },
-          "maxItems": 16,
-          "minItems": 1,
-          "type": "array"
-        },
         "id": {
           "$ref": "#/$defs/LocalId",
           "description": "The OAuth client id."
@@ -146,6 +140,16 @@
         "publicJwksFile": {
           "description": "A JWKS file holding public keys only, relative to this file.",
           "type": "string"
+        },
+        "roles": {
+          "description": "Job IDs defined under `roles` in the sibling `service.yaml`.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
         },
         "side": {
           "anyOf": [
@@ -162,7 +166,7 @@
       "required": [
         "id",
         "publicJwksFile",
-        "grants"
+        "roles"
       ],
       "type": "object"
     },
@@ -172,29 +176,6 @@
       "minLength": 1,
       "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
       "type": "string"
-    },
-    "Grant": {
-      "additionalProperties": false,
-      "description": "Access profiles of one product, granted to one principal.",
-      "properties": {
-        "accessProfiles": {
-          "description": "Ids of that product's access profiles.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array",
-          "uniqueItems": true
-        },
-        "product": {
-          "description": "The `product` of a facts document.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "product",
-        "accessProfiles"
-      ],
-      "type": "object"
     },
     "LocalId": {
       "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
@@ -248,14 +229,6 @@
             }
           ]
         },
-        "grants": {
-          "items": {
-            "$ref": "#/$defs/Grant"
-          },
-          "maxItems": 16,
-          "minItems": 1,
-          "type": "array"
-        },
         "id": {
           "$ref": "#/$defs/LocalId",
           "description": "The OAuth client id."
@@ -301,6 +274,16 @@
           "type": "array",
           "uniqueItems": true
         },
+        "roles": {
+          "description": "Job IDs defined under `roles` in the sibling `service.yaml`.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
         "tokenAttributes": {
           "description": "Claims the application's tokens carry from the signed-in user.",
           "items": {
@@ -326,7 +309,7 @@
         "postLogoutRedirectUris",
         "products",
         "tokenAttributes",
-        "grants"
+        "roles"
       ],
       "type": "object"
     },
@@ -373,14 +356,6 @@
         "email": {
           "type": "string"
         },
-        "grants": {
-          "items": {
-            "$ref": "#/$defs/Grant"
-          },
-          "maxItems": 16,
-          "minItems": 1,
-          "type": "array"
-        },
         "id": {
           "$ref": "#/$defs/LocalId"
         },
@@ -391,6 +366,16 @@
               "pattern": "^secret:env/[A-Z][A-Z0-9_]{0,127}$"
             }
           ]
+        },
+        "roles": {
+          "description": "Job IDs defined under `roles` in the sibling `service.yaml`.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
         },
         "userType": {
           "description": "An extension user type (id of `userTypes`); omitted is `RegistryPerson`.",
@@ -408,7 +393,7 @@
         "username",
         "email",
         "passwordRef",
-        "grants"
+        "roles"
       ],
       "type": "object"
     },

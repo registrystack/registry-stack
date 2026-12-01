@@ -12,7 +12,7 @@
 
 mod bindings;
 mod breg_run;
-pub use breg_run::BregRun;
+pub use breg_run::{breg_test_actor_token, BregRun};
 mod browser;
 mod database;
 mod docker;

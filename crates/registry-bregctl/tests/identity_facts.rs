@@ -709,11 +709,8 @@ organizationUnit:
 clients:
   - id: generic-registry-client
     publicJwksFile: keys/client.jwks.json
-    grants:
-      - product: breg
-        accessProfiles: [record-reader]
+    roles: [reader]
     claims:
-      registry_actor_kind: service
       registry_principal: reader-one
       registry_record_status: open
       registry_scopes: {scopes}
@@ -741,6 +738,19 @@ fn run_generator(
             deployment: registry_thunderid_tooling::identity_generate::Source {
                 label: "deployment.yaml",
                 bytes: deployment.as_bytes(),
+            },
+            service: registry_thunderid_tooling::identity_generate::Source {
+                label: "service.yaml",
+                bytes: b"\
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  reader:
+    actorKind: service
+    claims: [registry_principal, registry_record_status]
+    accessProfiles:
+      breg: [record-reader]
+",
             },
             facts: &sources,
             public_jwks: &jwks,

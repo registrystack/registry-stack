@@ -5,6 +5,7 @@ journeys:
   - id: fixture-record-custody
     steps:
       - id: create-licence
+        actor: fixture-editor
         recordType: licence
         accessProfile: fixture-editor
         claims:

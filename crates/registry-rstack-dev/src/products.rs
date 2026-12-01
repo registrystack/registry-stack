@@ -884,17 +884,26 @@ impl<'a> ProductRunner<'a> {
             &empty_package,
             rehearsal,
         )?;
-        let credentials = self.schema_credentials(issuer)?;
         let receipt = self.root.join("schema-test-receipt.json");
         let mut test_args = vec![
             project.as_os_str(),
             "--runtime-config".as_ref(),
             config.as_os_str(),
-            "--credentials".as_ref(),
-            credentials.as_os_str(),
             "--output".as_ref(),
             receipt.as_os_str(),
         ];
+        let credentials;
+        if self.input.plan.jwks_uri().is_none()
+            && self.input.schema_people.iter().all(|actor| actor.named)
+        {
+            test_args.extend([
+                std::ffi::OsStr::new("--dev-run"),
+                std::ffi::OsStr::new(&self.input.run_id),
+            ]);
+        } else {
+            credentials = self.schema_credentials(issuer)?;
+            test_args.extend(["--credentials".as_ref(), credentials.as_os_str()]);
+        }
         let mut package_args = breg_package_arguments(project, &receipt, &build).to_vec();
         if let Some(baseline) = &baseline {
             for args in [&mut test_args, &mut package_args] {
@@ -3254,6 +3263,8 @@ pub(super) struct SchemaPerson {
     journey: String,
     step: String,
     person: String,
+    #[serde(default)]
+    named: bool,
 }
 
 fn breg_entry(plan: &Plan) -> Option<(usize, &plan::ProductPlan)> {
@@ -3292,6 +3303,7 @@ fn fixture_file_refusal<T>(plan: &Plan, field: &str) -> plan::SemanticResult<T> 
 struct JourneyStep {
     journey_id: String,
     step_id: String,
+    actor: Option<String>,
     access_profile: String,
     /// The step's `claims.scopes`, or `None` when it writes no `scopes`.
     scopes: Option<Vec<String>>,
@@ -3338,6 +3350,7 @@ fn journey_steps(path: &Path, bytes: &[u8]) -> Result<Vec<JourneyStep>> {
             steps.push(JourneyStep {
                 journey_id: text(journey, "id")?,
                 step_id: text(step, "id")?,
+                actor: step["actor"].as_str().map(str::to_owned),
                 access_profile: text(step, "accessProfile")?,
                 scopes,
                 purpose: step["claims"]["purpose"].as_str().map(str::to_owned),
@@ -3454,10 +3467,21 @@ pub(super) fn schema_people(
                     })
             })
         };
-        let explicit = plan
+        let authored = plan
             .schema_test_people
             .get(&step.journey_id)
             .and_then(|steps| steps.get(&step.step_id));
+        if authored
+            .zip(step.actor.as_ref())
+            .is_some_and(|(first, second)| first != second)
+        {
+            return plan::refuse(
+                &schema_assignment_pointer(&step.journey_id, &step.step_id),
+                "The BReg journey actor differs from the development plan's assignment.",
+                "Choose the same actor in both places, or remove the development plan's assignment.",
+            );
+        }
+        let explicit = step.actor.as_ref().or(authored);
         let aliases: Vec<_> = plan
             .people
             .iter()
@@ -3477,6 +3501,7 @@ pub(super) fn schema_people(
         bindings.push(SchemaPerson {
             journey: step.journey_id,
             step: step.step_id,
+            named: step.actor.is_some(),
             person: (*person).clone(),
         });
     }

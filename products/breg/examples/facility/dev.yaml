@@ -109,18 +109,4 @@ people:
           jurisdiction: zone-a
 # Two people share the facility-reader profile and two share the correction
 # author profile, so each of those schema-test steps names its person.
-schemaTestPeople:
-  register-facility:
-    read-facility: reader
-    read-assignment: reader
-    conceal-foreign-facility: foreign-reader
-    read-inactive-facility: reader
-    start-deactivation: author
-    conceal-other-author-proposal: other-author
-    edit-deactivation: author
-    stale-deactivation-submit: author
-    submit-deactivation: author
-    recover-deactivation-submit: author
-    start-cancelled-deactivation: author
-    cancel-deactivation: author
 journeyFile: dev-journeys.yaml

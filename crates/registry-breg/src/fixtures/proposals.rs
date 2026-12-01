@@ -247,6 +247,7 @@ pub(super) fn validate_step(
     )?;
     Ok(ValidatedStep {
         id: step.id,
+        actor: step.actor,
         entity: None,
         action_id: Some(action.id.clone()),
         access_profile: step.access_profile,

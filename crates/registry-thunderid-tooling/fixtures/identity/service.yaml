@@ -1,0 +1,26 @@
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  case-reader-service:
+    actorKind: service
+    accessProfiles:
+      breg: [case-read]
+  field-evidence-requester:
+    actorKind: service
+    claims: [evidence_audience, evidence_tags]
+    accessProfiles:
+      evidence: [invoke]
+  task-evidence-requester:
+    actorKind: agent
+    accessProfiles:
+      evidence: [task-invoke]
+  case-officer:
+    actorKind: human
+    claims: [registry_role]
+    accessProfiles:
+      breg: [case-read, case-write]
+  case-reader:
+    actorKind: human
+    claims: [registry_role]
+    accessProfiles:
+      breg: [case-read]

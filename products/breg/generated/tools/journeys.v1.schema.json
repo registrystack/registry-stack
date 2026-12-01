@@ -567,6 +567,10 @@
         "action": {
           "type": "string"
         },
+        "actor": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Named person in the development plan used to issue this step's bearer."
+        },
         "capture": {
           "$ref": "#/$defs/LocalId",
           "description": "Local capture alias for this step's result. Capture aliases must be unique\nthroughout the journey, including aliases in captureResults; the reader\nchecks this semantic rule."
