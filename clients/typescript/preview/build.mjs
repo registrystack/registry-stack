@@ -1,0 +1,191 @@
+import { execFile } from 'node:child_process'
+import { copyFile, cp, lstat, mkdir, realpath, symlink, writeFile } from 'node:fs/promises'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { promisify } from 'node:util'
+import { build } from 'esbuild'
+import ts from 'typescript'
+import { artifactDirectory, digest, localId, versionLine } from './config.mjs'
+import { collectStaticFiles, previewPolicy } from './gateway.mjs'
+
+const runFile = promisify(execFile)
+const clientPackage = dirname(artifactDirectory)
+
+function inside(root, file) {
+  const local = relative(root, file)
+  return local && local !== '..' && !local.startsWith('..' + sep) && !isAbsolute(local)
+}
+
+async function checkedSource(root, path) {
+  if (!isAbsolute(path) || path !== await realpath(path) || !inside(root, path)) {
+    throw new Error('A preview source resolves outside the checked project.')
+  }
+  return path
+}
+
+async function copySource(path, target, exclude) {
+  await cp(path, target, {
+    recursive: true,
+    async filter(source) {
+      if (source === exclude) return false
+      if (source !== path) {
+        const name = relative(dirname(source), source)
+        if (name.startsWith('.') || name === 'node_modules') return false
+      }
+      const metadata = await lstat(source)
+      if (!metadata.isDirectory() && !metadata.isFile()) {
+        throw new Error('Preview sources must be regular files and directories.')
+      }
+      return true
+    },
+  })
+}
+
+async function runGenerator(plan, staged) {
+  const { id, member, project } = plan.product
+  try {
+    await runFile(process.execPath, [
+      join(clientPackage, 'registry-generate.js'),
+      '--register', member + '=' + project,
+      '--route-prefix', member + '=/registry/' + id,
+      '--preview', ...plan.preview.functions.flatMap(name => ['--preview-function', name]),
+      '--output', join(staged, 'generated', 'service.ts'),
+    ], { cwd: staged, timeout: 90_000, maxBuffer: 1024 * 1024 })
+  } catch {
+    throw new Error('Preview client generation failed. Check the native project and install matching BReg tools.')
+  }
+}
+
+function typecheck(entries, staged) {
+  const program = ts.createProgram(entries, {
+    noEmit: true,
+    strict: true,
+    allowImportingTsExtensions: true,
+    target: ts.ScriptTarget.ES2023,
+    module: ts.ModuleKind.NodeNext,
+    lib: ['lib.es2023.d.ts', 'lib.dom.d.ts', 'lib.dom.iterable.d.ts'],
+    skipLibCheck: true,
+  })
+  const errors = ts.getPreEmitDiagnostics(program)
+  if (errors.length > 0) {
+    const details = errors.slice(0, 10).map(({ file, start, code }) => {
+      if (!file || start === undefined || !inside(staged, file.fileName)) return 'TS' + code
+      const { line, character } = file.getLineAndCharacterOfPosition(start)
+      return `${relative(staged, file.fileName)}:${line + 1}:${character + 1} TS${code}`
+    })
+    throw new Error('Preview TypeScript check failed.\n' + details.join('\n'))
+  }
+}
+
+async function bundle(options) {
+  try {
+    return await build({ ...options, bundle: true, logLevel: 'silent' })
+  } catch {
+    throw new Error('Preview bundle failed. Check the page and function imports.')
+  }
+}
+
+async function stagePreview(plan, directory) {
+  const workspace = await realpath(plan.workspaceRoot)
+  const serviceFile = await checkedSource(workspace, plan.file)
+  const project = dirname(serviceFile)
+  const ui = await checkedSource(project, plan.ui.project)
+  const output = plan.ui.output
+  if (output !== resolve(output) || !inside(ui, output)) {
+    throw new Error('The preview output must resolve below the UI project.')
+  }
+  const policy = previewPolicy(plan.preview)
+  const entries = Object.entries(plan.functions)
+  if (!entries.length || entries.some(([name]) => !localId.test(name)) ||
+    [...policy.functions].some(name => !Object.hasOwn(plan.functions, name))) {
+    throw new Error('Declare each preview function in the service inventory.')
+  }
+  for (const [name, path] of entries) {
+    if (path !== join(project, 'functions', name, 'index.ts')) {
+      throw new Error('Preview function paths must match their declared entries.')
+    }
+    await checkedSource(project, path)
+  }
+  if (await digest(serviceFile) !== plan.declarationDigest) {
+    throw new Error('The service declaration changed after it was checked. Start again.')
+  }
+
+  await mkdir(directory, { mode: 0o700 })
+  await copyFile(serviceFile, join(directory, 'service.yaml'))
+  const staged = join(directory, 'project')
+  const staticOutput = join(staged, relative(project, output))
+  const stagedUi = join(staged, relative(project, ui))
+  await mkdir(staged, { mode: 0o700 })
+  await copySource(ui, stagedUi, output)
+  await copySource(join(project, 'functions'), join(staged, 'functions'))
+  await writeFile(join(staged, 'package.json'), '{"type":"module"}\n', { flag: 'wx' })
+
+  const installedModules = join(project, 'node_modules')
+  const installedClient = join(installedModules, '@registrystack', 'client')
+  if (await realpath(installedClient).catch(error => {
+    if (error.code !== 'ENOENT') throw error
+    return undefined
+  }) === clientPackage) {
+    // Use the dependencies already installed from the service lockfile.
+    await symlink(installedModules, join(staged, 'node_modules'), 'dir')
+  } else {
+    // Also allow building from the Registry Stack source package itself.
+    const stagedModules = join(staged, 'node_modules', '@registrystack')
+    await mkdir(stagedModules, { recursive: true })
+    await symlink(clientPackage, join(stagedModules, 'client'), 'dir')
+  }
+  return {
+    entries: entries.map(([name, path]) => [name, join(staged, relative(project, path))]),
+    pageEntry: join(stagedUi, 'src', 'page.ts'), publicInput: join(stagedUi, 'public'),
+    staged, staticOutput, policy,
+  }
+}
+
+export async function buildPreview(plan, directory) {
+  if (!isAbsolute(directory) || !localId.test(plan.product?.id) || typeof plan.product.profile !== 'string') {
+    throw new Error('The preview build needs a checked plan and absolute artifact directory.')
+  }
+  const workspace = await realpath(plan.workspaceRoot)
+  if (plan.product.project !== workspace) await checkedSource(workspace, plan.product.project)
+  const { entries, pageEntry, publicInput, staged, staticOutput, policy } = await stagePreview(plan, directory)
+  await runGenerator(plan, staged)
+  typecheck([pageEntry, ...entries.map(([, path]) => path)], staged)
+  await copySource(publicInput, staticOutput)
+
+  const browser = await bundle({
+    absWorkingDir: staged,
+    entryPoints: [pageEntry],
+    outfile: join(staticOutput, 'app.js'),
+    format: 'iife',
+    platform: 'browser',
+    target: 'es2022',
+    metafile: true,
+    write: false,
+  })
+  if (Object.keys(browser.metafile.inputs).some(path => path === 'generated/server.ts' || path.startsWith('functions/'))) {
+    throw new Error('The preview page can import generated/service.ts and generated/routes.ts. Keep function code server-side.')
+  }
+  await writeFile(join(staticOutput, 'app.js'), browser.outputFiles[0].contents, { flag: 'wx' })
+  if (!(await collectStaticFiles(staticOutput)).has(policy.page)) {
+    throw new Error('The preview output is missing the configured HTML page.')
+  }
+  await bundle({
+    entryPoints: {
+      run: join(artifactDirectory, 'run.mjs'),
+      configure: join(artifactDirectory, 'configure.mjs'),
+      ...Object.fromEntries(entries.map(([name, path]) => ['functions/' + name, path])),
+    },
+    outdir: directory,
+    outExtension: { '.js': '.mjs' },
+    format: 'esm',
+    platform: 'node',
+    target: 'node24',
+  })
+  await writeFile(join(directory, 'manifest.json'), JSON.stringify({
+    version: versionLine,
+    declarationDigest: plan.declarationDigest,
+    product: plan.product,
+    preview: plan.preview,
+    functions: entries.map(([name]) => name),
+    staticOutput: relative(directory, staticOutput),
+  }) + '\n', { flag: 'wx', mode: 0o600 })
+}

@@ -860,6 +860,16 @@ formats:
         whenOmitted: refused
       - pointer: /bindings/bregReviewAuthority/runIssuerBinding/initiator
         whenOmitted: closed
+      - pointer: /preview
+        whenOmitted: closed
+      - pointer: /preview/actor
+        whenOmitted: refused
+      - pointer: /preview/functions
+        whenOmitted: refused
+      - pointer: /preview/breg/get
+        whenOmitted: closed
+      - pointer: /preview/breg/post
+        whenOmitted: closed
     restrictingMembers: [/issuer, /application/client, /application/callbackPath, /products/*/audience, /people/*/roles]
   - id: rstack/journeys
     product: rstack
@@ -906,6 +916,47 @@ formats:
       - pointer: /journeys/*/steps/*/as
         whenOmitted: refused
     restrictingMembers: [/journeys/*/steps/*/product, /journeys/*/steps/*/as]
+  - id: rstack/service
+    product: rstack
+    title: Registry Stack service
+    files: [service.yaml]
+    syntax: yaml
+    audience: authored
+    stability: experimental
+    current:
+      apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+      kind: RStackService
+      checkedBy:
+        file: crates/registry-rstack-service/src/lib.rs
+        symbol: SERVICE_API_VERSION
+    target:
+      apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+      kind: RStackService
+    schema:
+      path: products/platform/generated/dev/service.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json
+      origin: generated
+      generator: cargo run -p registry-rstack-dev --features schema --example dev-schema -- --output products/platform/generated/dev
+      driftCheck: products/platform/scripts/check-dev-schemas.sh
+    reader:
+      crate: registry-rstack-service
+      file: crates/registry-rstack-service/src/lib.rs
+      function: read_service
+      type: ServiceFile
+    check: rstack service check {file}
+    example: products/platform/conformance/projects/breg-project-dev/service.yaml
+    conformance:
+      requiredText: none
+      optionalText: none
+      integer: none
+      boolean: none
+      idList: none
+      set: none
+      reference: none
+      operand: none
+      relativePath: /products/breg/projects/records/path
+    securityMembers: []
+    restrictingMembers: []
   - id: breg/example-scenarios
     product: breg
     title: Example scenarios

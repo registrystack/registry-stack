@@ -1337,6 +1337,87 @@ fn check_validates_the_closed_plan_without_allocating_run_state() {
     assert!(!state.exists());
 }
 
+const DIRECT_SERVICE: &str = "\
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  operator: {actorKind: service, accessProfiles: {breg: [operator]}}
+products:
+  breg:
+    projects:
+      demo: {path: .}
+";
+
+fn composed_project(root: &std::path::Path) -> String {
+    project(root, "");
+    fs::write(root.join("service.yaml"), DIRECT_SERVICE).unwrap();
+    let dev_file = root.join("dev.yaml");
+    let dev = fs::read_to_string(&dev_file).unwrap().replace(
+        "products:\n  - {product: breg, project: ., audience: registry}\n",
+        "audiences: {demo: registry}\n",
+    );
+    fs::write(dev_file, &dev).unwrap();
+    dev
+}
+
+#[test]
+fn check_assembles_products_from_service_without_writing_a_dev_plan() {
+    let scratch = tempfile::tempdir().unwrap();
+    let state = scratch.path().join("state");
+    let dev = composed_project(scratch.path());
+
+    let output = check(scratch.path(), &state, true);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["command"], "dev-check");
+    assert_eq!(report["diagnostics"], serde_json::json!([]));
+    assert_eq!(
+        fs::read_to_string(scratch.path().join("dev.yaml")).unwrap(),
+        dev
+    );
+    assert_eq!(
+        fs::read_to_string(scratch.path().join("service.yaml")).unwrap(),
+        DIRECT_SERVICE
+    );
+    assert!(!state.exists());
+}
+
+#[test]
+fn check_rejects_competing_native_and_composed_product_lists() {
+    let scratch = tempfile::tempdir().unwrap();
+    let state = scratch.path().join("state");
+    composed_project(scratch.path());
+    project(scratch.path(), "audiences: {demo: registry}\n");
+
+    let output = check(scratch.path(), &state, true);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["diagnostics"][0]["code"], "rstack.service.dev-products",
+        "{report}"
+    );
+    assert_eq!(report["diagnostics"][0]["path"], "/products", "{report}");
+    assert!(!state.exists());
+}
+
+#[test]
+fn check_reports_composed_dev_errors_at_the_authored_settings() {
+    let scratch = tempfile::tempdir().unwrap();
+    let state = scratch.path().join("state");
+    let dev = composed_project(scratch.path())
+        .replace("issuer: https://issuer.example.invalid", "issuer: 123");
+    fs::write(scratch.path().join("dev.yaml"), &dev).unwrap();
+
+    let output = check(scratch.path(), &state, true);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["path"], "/issuer", "{report}");
+    assert_eq!(diagnostic["source"]["line"], 4, "{report}");
+    assert!(!state.exists());
+}
+
 #[test]
 fn check_reads_authored_journeys_without_allocating_run_state() {
     let scratch = tempfile::tempdir().unwrap();
@@ -3978,4 +4059,76 @@ fn breg_schema_test_failure_passes_the_tool_report_through() {
         report.to_string().contains("tool-owned-canary-code"),
         "{report}"
     );
+}
+
+#[test]
+fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
+    let scratch = tempfile::tempdir().unwrap();
+    let state = scratch.path().join("state");
+    let project = scratch.path();
+    let dev = composed_project(project).replace("https://issuer.example.invalid", "run");
+    fs::create_dir_all(project.join("functions/renew")).unwrap();
+    fs::create_dir_all(project.join("web/src")).unwrap();
+    fs::create_dir_all(project.join("web/public")).unwrap();
+    fs::write(
+        project.join("web/src/page.ts"),
+        "throw Error('check executed the page')",
+    )
+    .unwrap();
+    fs::write(project.join("web/public/index.html"), "<p>Example</p>").unwrap();
+    fs::write(
+        project.join("functions/renew/index.ts"),
+        "throw Error('check executed the function')",
+    )
+    .unwrap();
+    fs::write(
+        project.join("service.yaml"),
+        format!("{DIRECT_SERVICE}ui: {{project: web, output: dist}}\nfunctions: [renew]\n"),
+    )
+    .unwrap();
+    let preview = "preview:\n  actor: operator\n  page: /\n  breg: {get: [/v1/records/demo]}\n  functions: [renew]\n";
+    fs::write(project.join("dev.yaml"), format!("{dev}{preview}")).unwrap();
+    let checked = check(project, &state, true);
+    assert!(checked.status.success(), "{checked:?}");
+    assert!(checked.stderr.is_empty(), "{checked:?}");
+    assert!(!state.exists());
+    assert!(!project.join("web/dist").exists());
+
+    let started = dev_json(&state, &["start", utf8(project)]);
+    assert!(!started.status.success(), "{started:?}");
+    let failed: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+    assert!(
+        failed["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("@registrystack/client"),
+        "{failed}"
+    );
+    assert!(!state.exists());
+
+    for (from, to, pointer) in [
+        ("actor: operator", "actor: missing", "/preview/actor"),
+        ("page: /", "page: /api/preview.html", "/preview/page"),
+        (
+            "/v1/records/demo",
+            "/v1/records/../demo",
+            "/preview/breg/get",
+        ),
+        (
+            "functions: [renew]",
+            "functions: [missing]",
+            "/preview/functions",
+        ),
+    ] {
+        fs::write(
+            project.join("dev.yaml"),
+            format!("{dev}{}", preview.replace(from, to)),
+        )
+        .unwrap();
+        let checked = check(project, &state, true);
+        assert_eq!(checked.status.code(), Some(1), "{checked:?}");
+        let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+        assert_eq!(report["diagnostics"][0]["path"], pointer, "{report}");
+        assert!(!state.exists());
+    }
 }

@@ -21,12 +21,13 @@ default = []
 # RSTACK_DEV_TEST_DATABASE_URL (over TLS verified with RSTACK_DEV_TEST_DATABASE_CA),
 # and the loopback plaintext attach test against RSTACK_DEV_TEST_PLAINTEXT_DATABASE_URL.
 postgres-test = []
-# Derives the JSON Schemas of the development plan and journey files, for
+# Derives the JSON Schemas of authored services, development plans, and journeys, for
 # the `dev-schema` generator and its drift check.
 schema = [
     "dep:schemars",
     "registry-platform-config/schema",
     "registry-platform-yaml/schema",
+    "registry-rstack-service/schema",
 ]
 
 [dependencies]
@@ -45,6 +46,7 @@ registry-platform-httputil.workspace = true
 registry-platform-postgres.workspace = true
 registry-platform-provision.workspace = true
 registry-platform-yaml.workspace = true
+registry-rstack-service.workspace = true
 reqwest.workspace = true
 rustix.workspace = true
 rustls.workspace = true

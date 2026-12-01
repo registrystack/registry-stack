@@ -6,3 +6,8 @@ roles:
     actorKind: service
     accessProfiles:
       breg: [operator]
+products:
+  breg:
+    projects:
+      records:
+        path: registry

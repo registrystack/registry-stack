@@ -1,0 +1,332 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use super::{clock, issuer, plan, write_private, Issuer, Product, RunInput};
+use anyhow::{ensure, Context, Result};
+use registry_platform_yaml::{LocalId, UniqueList};
+use registry_rstack_service::{self as service, UiReference};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use zeroize::Zeroizing;
+
+pub(super) const VERSION: &str = concat!("registry-preview ", env!("CARGO_PKG_VERSION"));
+pub(super) const CONFIG_SCHEMA: &str = "registry-stack.local-service-preview/v1";
+pub(super) const CONFIG_ENVIRONMENT: &str = "RSTACK_PREVIEW_CONFIG";
+pub(super) const AUTHORIZATION_FILE: &str = "application-preview-authorization";
+pub(super) const HEALTH: &str = "/_rstack/ready";
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(super) struct Preview {
+    /// Synthetic development identity whose checked BReg grant is used on the server.
+    pub actor: LocalId,
+    /// Initial page on the loopback preview origin.
+    pub page: String,
+    /// BReg paths exposed to the page, grouped by method.
+    pub breg: Routes,
+    /// Declared functions to expose on the loopback preview origin.
+    pub functions: UniqueList<LocalId>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(super) struct Routes {
+    #[serde(default)]
+    get: UniqueList<String>,
+    #[serde(default)]
+    post: UniqueList<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BuildPlan {
+    pub file: PathBuf,
+    workspace_root: PathBuf,
+    ui: UiReference,
+    functions: BTreeMap<LocalId, PathBuf>,
+    pub product: PreviewProduct,
+    pub declaration_digest: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct PreviewProduct {
+    pub id: LocalId,
+    member: String,
+    project: PathBuf,
+    audience: String,
+    pub profile: String,
+}
+
+impl Preview {
+    pub(super) fn build_plan(
+        &self,
+        root: &Path,
+        native: &plan::Plan,
+        composed: bool,
+    ) -> Result<BuildPlan> {
+        let refusal = || {
+            plan::refuse(
+            "/preview",
+            "A browser preview requires one named BReg, a UI, declared functions, issuer run, and a composed plan.",
+            "Set audiences by product ID and remove any explicit application, external issuer, or Session from this preview.",
+        )
+        };
+        if !composed
+            || native.application.is_some()
+            || native.issuer != "run"
+            || native.products.len() != 1
+            || native.products[0].product != Product::Breg
+        {
+            return refusal().map_err(Into::into);
+        }
+        let root = root.canonicalize()?;
+        let service_file = root.join("service.yaml");
+        if service_file.canonicalize()? != service_file {
+            return refusal().map_err(Into::into);
+        }
+        let read_declaration = || {
+            plan::read(
+                &service_file,
+                registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64 + 1,
+            )
+        };
+        let declaration = read_declaration()?;
+        let service = service::plan(
+            &service_file,
+            service::Options {
+                workspace_root: Some(&root),
+                ..Default::default()
+            },
+        )?;
+        let Some(ui) = service.ui else {
+            return refusal().map_err(Into::into);
+        };
+        if service.file != service_file
+            || service.session.is_some()
+            || service.functions.is_empty()
+            || service.products.len() != 1
+            || service.products[0].product != "breg"
+        {
+            return refusal().map_err(Into::into);
+        }
+        let ui_inputs = [ui.project.join("src/page.ts"), ui.project.join("public")];
+        if ui.project == root
+            || !ui_inputs[0].is_file()
+            || !ui_inputs[1].is_dir()
+            || ui_inputs.iter().any(|path| {
+                path.canonicalize()
+                    .as_ref()
+                    .map_or(true, |canonical| canonical != path)
+            })
+            || ui.output.starts_with(ui.project.join("src"))
+            || ui.output.starts_with(ui.project.join("public"))
+        {
+            return plan::refuse(
+                "/preview",
+                "The preview needs a UI subdirectory with src/page.ts, public/, and a separate output directory.",
+                "Set ui.project and ui.output in service.yaml and add the preview page sources.",
+            ).map_err(Into::into);
+        }
+        if service
+            .functions
+            .iter()
+            .any(|(id, entry)| *entry != root.join("functions").join(id.as_str()).join("index.ts"))
+        {
+            return plan::refuse(
+                "/preview/functions",
+                "Preview functions require direct entry paths.",
+                "Place each index.ts at its declared functions/<id> path.",
+            )
+            .map_err(Into::into);
+        }
+        let Some(grant) = native
+            .people
+            .get(self.actor.as_str())
+            .and_then(|actor| actor.grants.get(&Product::Breg))
+        else {
+            return plan::refuse(
+                "/preview/actor",
+                "The preview actor needs a BReg grant.",
+                "Select a declared synthetic development identity with a checked BReg grant.",
+            )
+            .map_err(Into::into);
+        };
+        if !valid_page(&self.page) {
+            return plan::refuse(
+                "/preview/page",
+                "The page needs a local literal path.",
+                "Use a path such as /check.html.",
+            )
+            .map_err(Into::into);
+        }
+        for (method, routes) in [("get", &self.breg.get), ("post", &self.breg.post)] {
+            if routes.len() > 64
+                || routes
+                    .iter()
+                    .any(|route| !route.starts_with("/v1/") || !valid_path(route, true))
+            {
+                return plan::refuse(
+                    &format!("/preview/breg/{method}"),
+                    "Preview routes need bounded literal BReg paths.",
+                    "Use /v1/ paths with at most one {recordId} path segment, without query strings.",
+                ).map_err(Into::into);
+            }
+        }
+        let selected = &self.functions;
+        if selected.is_empty()
+            || selected.len() > 64
+            || selected
+                .iter()
+                .any(|id| !service.functions.contains_key(id))
+        {
+            return plan::refuse(
+                "/preview/functions",
+                "Select one or more declared functions.",
+                "Use names from functions in service.yaml.",
+            )
+            .map_err(Into::into);
+        }
+        let product = service
+            .products
+            .into_iter()
+            .next()
+            .context("missing preview product")?;
+        ensure!(
+            product.project
+                == root
+                    .join(&native.product(Product::Breg).project)
+                    .canonicalize()?,
+            "The service product changed while reading the development plan. Start again."
+        );
+        ensure!(
+            declaration == read_declaration()?,
+            "The service declaration changed while checking the preview. Start again."
+        );
+        Ok(BuildPlan {
+            file: service.file,
+            workspace_root: service.workspace_root,
+            ui,
+            functions: service.functions,
+            product: PreviewProduct {
+                id: product.id,
+                member: product.member.context("missing preview client member")?,
+                project: product.project,
+                audience: native.product(Product::Breg).audience.clone(),
+                profile: grant.profile.clone(),
+            },
+            declaration_digest: Sha256::digest(&declaration)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        })
+    }
+}
+
+fn valid_page(path: &str) -> bool {
+    if path == "/" {
+        return true;
+    }
+    let Some(stem) = path.strip_suffix(".html") else {
+        return false;
+    };
+    valid_path(stem, false)
+        && !stem.contains('.')
+        && !["/_rstack/", "/api/", "/registry/"]
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
+}
+
+pub(super) fn valid_path(path: &str, parameter: bool) -> bool {
+    let Some(rest) = path.strip_prefix('/') else {
+        return false;
+    };
+    let mut segments = rest.split('/');
+    path.len() <= 256
+        && segments
+            .clone()
+            .filter(|segment| *segment == "{recordId}")
+            .count()
+            <= 1
+        && segments.all(|part| {
+            (parameter && part == "{recordId}")
+                || (part.len() <= 128
+                    && part
+                        .as_bytes()
+                        .first()
+                        .is_some_and(u8::is_ascii_alphanumeric)
+                    && part.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
+                    }))
+        })
+}
+
+pub(super) fn authorization(
+    root: &Path,
+    input: &RunInput,
+    signer: &Issuer,
+    run_expires: u64,
+) -> Result<PathBuf> {
+    let preview = input.plan.preview.as_ref().context("missing preview")?;
+    let person = input
+        .plan
+        .people
+        .get(preview.actor.as_str())
+        .context("missing preview actor")?;
+    let expires = issuer::token_expiry(run_expires, clock()?);
+    let bearer = signer.token(input, person, Product::Breg, expires)?;
+    let path = root.join(AUTHORIZATION_FILE);
+    write_private(
+        &path,
+        Zeroizing::new(format!("Authorization: Bearer {}\n", &*bearer)).as_bytes(),
+    )?;
+    Ok(path)
+}
+
+pub(super) fn helper(root: &Path) -> Result<PathBuf> {
+    let package = root.join("node_modules/@registrystack/client");
+    let missing = || {
+        format!("Install @registrystack/client@{} and locked application dependencies in the service root (npm ci).", env!("CARGO_PKG_VERSION"))
+    };
+    let directory = package.canonicalize().with_context(missing)?;
+    let manifest = super::products::application_file(&directory, Path::new("package.json"))?;
+    let package: serde_json::Value = super::read_json(&manifest, 128 * 1024)?;
+    ensure!(
+        package["name"] == "@registrystack/client"
+            && package["version"] == env!("CARGO_PKG_VERSION"),
+        "{}",
+        missing()
+    );
+    let bin = package["bin"]["registry-preview"]
+        .as_str()
+        .context("The installed client package does not provide registry-preview.")?;
+    ensure!(
+        !Path::new(bin).is_absolute(),
+        "The registry-preview entry must be package-relative."
+    );
+    super::products::application_file(&directory, Path::new(bin))
+}
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct Build {
+    pub helper: PathBuf,
+    pub plan: BuildPlan,
+}
+
+pub(super) fn application_plan() -> plan::ApplicationPlan {
+    plan::ApplicationPlan {
+        casework_source_credential_roles: None,
+        client: String::new(),
+        callback_path: String::new(),
+        health_path: HEALTH.into(),
+        entry: "run.mjs".into(),
+        prepare: "configure.mjs".into(),
+        checker: "configure.mjs".into(),
+        deployment: "service.yaml".into(),
+        config_schema: CONFIG_SCHEMA.into(),
+        config_environment: CONFIG_ENVIRONMENT.into(),
+        prepare_version: VERSION.into(),
+    }
+}

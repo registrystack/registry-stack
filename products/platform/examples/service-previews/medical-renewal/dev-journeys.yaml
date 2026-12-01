@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+kind: RStackJourneys
+journeys:
+  - id: seed-medical-licence
+    steps:
+      # Seed through the governed issue Action. Do not renew here. The holder's
+      # browser journey renews this Record from 2027-06-30 to 2028-06-30.
+      - id: officer-issues-medical-licence
+        product: breg
+        as: officer
+        method: POST
+        path: /v1/actions/issue
+        headers: {Idempotency-Key: seed-med-2026-001}
+        body:
+          input:
+            licenceNumber: MED-2026-001
+            holderRef: synthetic-doctor-holder
+            holderName: Dr Amina Demo
+            profession: doctor
+            jurisdiction: north
+            issuedOn: '2026-07-01'
+            expiresOn: '2027-06-30'
+        expect: {status: 200}
+        capture:
+          licence: {type: pointer, pointer: /results/licence/recordId}
+      - id: holder-reads-seeded-licence
+        product: breg
+        as: holder
+        method: GET
+        path: "/v1/records/licences/{{licence}}"
+        expect:
+          status: 200
+          json:
+            /data/domainData/licenceNumber: MED-2026-001
+            /data/domainData/expiresOn: '2027-06-30'

@@ -1,0 +1,3 @@
+public_services:
+  - id: renew-medical-licence
+    title: Renew a medical licence

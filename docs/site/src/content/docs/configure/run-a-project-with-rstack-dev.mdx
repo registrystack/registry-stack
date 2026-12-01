@@ -21,12 +21,63 @@ product is enough: you do not need the others to try yours. This page starts wit
 own, then runs several together, and ends with the reference for the plan, applications, issuer
 binding, isolation and recovery.
 
+## Preview a browser service
+
+Copy either maintained example, `medical-renewal` or `business-registration`, from
+`products/platform/examples/service-previews/` in the matching Stack source.
+Install Node.js 24, Docker, and the matching `rstack`, `breg`, and `bregctl` components.
+The examples use Base Registry Engine (BReg) to store their Records.
+In your service directory, install `@registrystack/client` at the exact Stack version and
+keep the resulting lockfile. Use `npm ci` when you have that lockfile.
+
+From the directory that holds your service project, run:
+
+```sh test-skip="requires the matching client release and a local Docker engine"
+rstack dev start ./medical-renewal
+rstack dev status RUN_ID
+rstack dev stop RUN_ID --clean
+```
+
+Open the loopback application URL from `start`. The medical example renews one synthetic
+licence. The business example creates a synthetic Record in its own database.
+Use the run ID from the same output in `status` and `stop`.
+The `--clean` flag permanently removes that example's managed development data.
+
+Write the inventory in `service.yaml` and select the test actor, initial page, BReg routes,
+and functions in `dev.yaml` under `preview`. Key `audiences` by project ID and set
+`issuer: run`. The preview accepts one BReg project with a UI and TypeScript functions.
+Stack typechecks and bundles `ui.project/src/page.ts`, copies `ui.project/public/`, and
+writes `app.js` into `ui.output` in the run's staging directory. Your HTML loads that bundle.
+Each `functions/<id>/index.ts` exports its handler through the generated server binding.
+Start again after changing a page or function to build from the updated source.
+
+Use `rstack service check FILE` to check the inventory and
+`rstack service plan FILE --format json` to inspect resolved paths.
+Use `rstack dev check PROJECT` to check the development plan and native product inputs.
+The build runs when you explicitly start a preview. Use a trusted workstation or an
+isolated runner, trusted project code, and synthetic data.
+The gateway authorizes browser-origin requests for one synthetic actor and supplies
+that actor's credential server-side on the declared routes. BReg applies its native
+access profile and Action rules.
+The numeric loopback listener is local to the host. Other processes and operating
+system users on the same host can reach it. The gateway's headers enforce browser
+origin policy and provide no authentication of local processes.
+The separate function listener requires a private handoff from the gateway and
+returns 401 to an anonymous function request.
+
+{/* Evidence: crates/registry-rstack/src/cli.rs;
+    crates/registry-rstack-dev/src/preview.rs;
+    crates/registry-rstack-dev/src/products.rs;
+    clients/typescript/preview/build.mjs;
+    clients/typescript/preview/gateway.mjs;
+    products/platform/scripts/test-service-previews.mjs. */}
+
 ## Generate the application client
 
 From the application, run `npm install @registrystack/client`, then run
 `rstack client generate --help` for the register, product and output options.
 The command looks for the installed `@registrystack/client` package starting at the output file's directory.
-Base Registry Engine (BReg) projects require `bregctl`.
+BReg projects require `bregctl`.
 Adapter projects can use their `generated/openapi.json` directly and require
 `adapterctl` only when that file is absent.
 A selected release supplies any required compiler.
@@ -855,7 +906,7 @@ It requires no application root, Node, or host build and admits no browser clien
 The reserved loopback issuer URL is a logical issuer identifier in this mode, not a browser sign-in or discovery endpoint.
 Products use the pinned static JWKS; CLI tokens and the separately served run-local machine token endpoint continue to use the same effective issuer.
 The worker holds the reservation until cleanup.
-`issuer: run` without application and without this exact paired binding is refused, except for an Evidence plan; fixed HTTP remains refused.
+`issuer: run` requires a browser preview, a declared application, this exact paired binding, or an Evidence plan. Fixed HTTP is refused.
 
 {/* Evidence: crates/registry-rstack-dev/src/bindings.rs runIssuerBinding, run-test-people;
     crates/registry-rstack-dev/src/plan.rs runIssuerBinding;

@@ -1484,9 +1484,9 @@ class Lint:
             relative = Path(value) if isinstance(value, str) else None
             if (
                 relative is None or relative.is_absolute() or ".." in relative.parts
-                or not (directory / relative).is_file()
+                or not ((directory / relative).is_file() or (directory / relative).is_dir())
             ):
-                problem = "does not name a file in the example's directory"
+                problem = "does not name a file or directory in the example's directory"
         if problem:
             self.error(f"{fid}: conformance {shape} {member} {problem}")
             return

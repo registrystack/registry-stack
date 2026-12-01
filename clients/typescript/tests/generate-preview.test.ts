@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+const root = fileURLToPath(new URL('../', import.meta.url))
+const fixture = fileURLToPath(new URL('./fixtures/breg-list.openapi.json', import.meta.url))
+const { name, version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { name: string; version: string }
+
+test('preview generation splits page and function bindings and scopes credentials to each request', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'registry-preview-generator-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const compiler = join(dir, 'bregctl')
+  const project = join(dir, 'project')
+  const generated = join(dir, 'generated')
+  mkdirSync(project)
+  const installed = join(dir, 'node_modules', name)
+  mkdirSync(installed, { recursive: true })
+  writeFileSync(join(installed, 'package.json'), readFileSync(join(root, 'package.json')))
+  writeFileSync(join(dir, 'package.json'), '{"type":"module"}')
+  writeFileSync(compiler, [
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    'if [[ "$1" == --version ]]; then printf "bregctl %s\\n" "$BREG_TEST_VERSION"; exit; fi',
+    '[[ "$1" == generate && "$2" == openapi && -d "$3" && "$4" == --output ]]',
+    'mkdir -p "$5/generated"',
+    'cp "$BREG_TEST_OPENAPI" "$5/generated/openapi.json"',
+  ].join('\n'), { mode: 0o755 })
+
+  const generate = (...extra: string[]) => spawnSync(process.execPath, [join(root, 'generate-project.ts'),
+    '--preview', '--register', 'licences=' + project, '--route-prefix', 'licences=/registry/licence-registry',
+    '--output', join(generated, 'service.ts'), ...extra], {
+    encoding: 'utf8', env: { ...process.env, RSTACK_BREGCTL_BIN: compiler, BREG_TEST_OPENAPI: fixture, BREG_TEST_VERSION: version },
+  })
+  const duplicate = generate('--preview-function', 'renew', '--preview-function', 'renew')
+  assert.equal(duplicate.status, 1)
+  assert.match(duplicate.stderr, /duplicate preview function/iu)
+  const result = generate('--preview-function', 'renew', '--preview-function', 'register-business')
+  assert.equal(result.status, 0, result.stderr)
+  const page = readFileSync(join(generated, 'service.ts'), 'utf8')
+  assert.doesNotMatch(page, /server\.js|import .*node:|export function createRegistryServerClient/u)
+  const server = readFileSync(join(generated, 'server.ts'), 'utf8')
+  assert.doesNotMatch(server, /\/registry\/licence-registry/u)
+  assert.match(server, /export const defineFunction/u)
+  const paths = readFileSync(join(generated, 'routes.ts'), 'utf8')
+  assert.match(paths, /"renew": "\/api\/functions\/renew"/u)
+  assert.match(paths, /"register-business": "\/api\/functions\/register-business"/u)
+
+  const tsc = join(root, 'node_modules/typescript/bin/tsc')
+  const build = spawnSync(process.execPath, [tsc, '-p', join(root, 'tsconfig.browser.json'), '--outDir', join(installed, 'dist')],
+    { encoding: 'utf8' })
+  assert.equal(build.status, 0, build.stdout + build.stderr)
+  const compiled = join(dir, 'compiled')
+  const types = spawnSync(process.execPath, [tsc, '--strict', '--target', 'ES2023', '--module', 'NodeNext',
+    '--outDir', compiled, join(generated, 'service.ts'), join(generated, 'server.ts'), join(generated, 'routes.ts')],
+    { encoding: 'utf8' })
+  assert.equal(types.status, 0, types.stdout + types.stderr)
+  const run = spawnSync(process.execPath, ['--input-type=module', '-', compiled], { encoding: 'utf8', input: `
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const generated = pathToFileURL(process.argv[2] + '/')
+globalThis.location = { origin: 'http://127.0.0.1:12345' }
+const calls = []
+globalThis.fetch = async (url, init) => {
+  calls.push([String(url), new Headers(init.headers)])
+  return Response.json({ items: [], pageInfo: { nextCursor: null } })
+}
+const { createRegistryClient } = await import(new URL('service.js', generated))
+const { defineFunction } = await import(new URL('server.js', generated))
+const options = { accessProfile: 'licence-holder', where: { holderId: '00000000-0000-4000-8000-000000000001' } }
+await createRegistryClient().licences.list('licence', options)
+assert.equal(new URL(calls[0][0]).pathname, '/registry/licence-registry/v1/records/licences')
+assert.equal(calls[0][1].get('authorization'), null)
+assert.equal(calls[0][1].get('registry-client'), 'page')
+const bind = defineFunction(async (request, licences) => {
+  const profile = new URL(request.url).searchParams.get('profile')
+  await licences.list('licence', profile === 'licence-holder' ? options : { accessProfile: 'licence-officer' })
+  return new Response(null, { status: 204 })
+})
+assert.throws(() => bind({ products: { licences: { baseUrl: 'http://127.0.0.1:54321' } } }), /Missing prepared BReg connection/)
+const handler = bind({ products: { 'licence-registry': { baseUrl: 'http://127.0.0.1:54321' } } })
+const request = (profile, credential) => new Request('http://127.0.0.1:6789/?profile=' + profile,
+  credential ? { headers: { authorization: 'Bearer ' + credential } } : {})
+assert.equal((await handler(request('licence-holder'))).status, 401)
+assert.equal((await handler(request('licence-holder', 'a,b'))).status, 401)
+assert.equal(calls.length, 1)
+await Promise.all([
+  handler(request('licence-holder', 'synthetic-holder')),
+  handler(request('licence-officer', 'synthetic-officer')),
+])
+assert.deepEqual(calls.slice(1).map(([url, headers]) => {
+  const target = new URL(url)
+  return [target.origin + target.pathname, target.searchParams.get('accessProfile'), headers.get('authorization')]
+}).sort(), [
+  ['http://127.0.0.1:54321/v1/records/licences', 'licence-holder', 'Bearer synthetic-holder'],
+  ['http://127.0.0.1:54321/v1/records/licences', 'licence-officer', 'Bearer synthetic-officer'],
+])
+` })
+  assert.equal(run.status, 0, run.stderr)
+})
