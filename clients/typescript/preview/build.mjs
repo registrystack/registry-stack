@@ -41,7 +41,8 @@ async function copySource(path, target, exclude) {
 }
 
 async function runGenerator(plan, staged) {
-  const { id, member, profile, project } = plan.product
+  const { id, member, profile } = plan.product
+  const project = plan.sourceProject ?? plan.product.project
   try {
     await runFile(process.execPath, [
       join(clientPackage, 'registry-generate.js'),
@@ -150,6 +151,13 @@ export async function buildPreview(plan, directory) {
   }
   const workspace = await realpath(plan.workspaceRoot)
   if (plan.product.project !== workspace) await checkedSource(workspace, plan.product.project)
+  if (plan.sourceProject !== undefined) {
+    const run = await realpath(dirname(directory))
+    if (plan.sourceProject !== join(run, 'breg-preview-source')) {
+      throw new Error('The preview needs its run-owned BReg source.')
+    }
+    await checkedSource(run, plan.sourceProject)
+  }
   const { entries, pageEntry, publicInput, staged, staticOutput, policy } = await stagePreview(plan, directory)
   await runGenerator(plan, staged)
   typecheck([pageEntry, ...entries.map(([, path]) => path)], staged)
