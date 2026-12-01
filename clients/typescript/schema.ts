@@ -56,7 +56,7 @@ function bounded(value: number, min = -Infinity, max = Infinity): boolean {
   return value >= min && value <= max
 }
 
-export function validator(schemas: unknown, schema: unknown): (value: unknown) => boolean {
+export function validator(schemas: unknown, schema: unknown, closedObjects = false): (value: unknown) => boolean {
   const root = schemas as Record<string, Rule>
   const compiled = new WeakMap<object, { pattern?: RegExp; properties: [RegExp, Rule][] }>()
   function patternsFor(rule: Exclude<Rule, boolean>) {
@@ -120,8 +120,10 @@ export function validator(schemas: unknown, schema: unknown): (value: unknown) =
         const matched = patterns.filter(([pattern]) => pattern.test(key))
         if (property !== undefined && !check(property, record[key])) return false
         if (matched.some(([, child]) => !check(child, record[key]))) return false
-        if (property === undefined && matched.length === 0 && typeof rule.additionalProperties === 'object'
-            && !check(rule.additionalProperties, record[key])) return false
+        if (property === undefined && matched.length === 0) {
+          if (closedObjects && rule.additionalProperties === false) return false
+          if (typeof rule.additionalProperties === 'object' && !check(rule.additionalProperties, record[key])) return false
+        }
       }
     }
     return true

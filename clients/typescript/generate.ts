@@ -742,7 +742,10 @@ export function generate(source: string, settings: Settings = {}): string {
             if (spec.schema !== undefined) {
               audit(spec.schema, schemaAt)
               if (media === 'application/problem+json' && !discoveryProblems) validationRoots.add(schemaAt)
-              if (media === 'application/json' && spec.schema.$ref === '#/components/schemas/OAuthError') {
+              if (media === 'application/json' && (
+                spec.schema.$ref === '#/components/schemas/OAuthError'
+                || spec.schema.$ref === '#/components/schemas/OAuthRateLimit'
+              )) {
                 validationRoots.add(schemaAt)
                 definition.oauthErrors ??= {}
                 definition.oauthErrors[status] = schemaAt
@@ -1102,7 +1105,7 @@ export function generate(source: string, settings: Settings = {}): string {
       (discoveryProblems
         ? 'problemValidators: { default: discoveryProblem }'
         : 'problemValidators: Object.fromEntries(Object.entries(definition.problems ?? {}).map(([status, rule]) => [status, validator(rules, rules[rule])]))') +
-      (schemas.OAuthError ? ', oauthErrorValidators: Object.fromEntries(Object.entries(definition.oauthErrors ?? {}).map(([status, rule]) => [status, validator(rules, rules[rule])]))' : '') + ' }',
+      (schemas.OAuthError ? ', oauthErrorValidators: Object.fromEntries(Object.entries(definition.oauthErrors ?? {}).map(([status, rule]) => [status, validator(rules, rules[rule], true)]))' : '') + ' }',
     '}',
     '',
     'export class Client {',
