@@ -219,13 +219,16 @@ breaks the join between records written before and after.
 Use the release image's default UID and GID `65532:65532` on a Linux Docker host.
 Have the secret custodian create a dedicated directory owned by root, group `65532`, mode
 `0750`. Use regular files owned by root, group `65532`, mode `0440`, with exactly one hard link
-each. Restrict group membership and ACLs so only authorised accounts can read the files.
+each. On the host, grant group `65532` only to the secret custodian. Restrict ACLs to the
+custodian and the container's runtime identity.
 Verify the numeric IDs as seen inside the container if the Docker host remaps users or groups.
 
 Set `secretProviders.file.root` to `/run/secrets/registry-messaging` and use
 `secret:file/<name>` references. Add the bind to the `messaging` service alongside its runtime,
 package, and writable audit mounts. For the runtime file bind, use a root-owned file at
-mode `0644`. Export `MESSAGING_SECRET_ROOT` with the absolute path of the host secret directory.
+mode `0644`. Set `MESSAGING_SECRET_ROOT` to the absolute path of the host secret directory in
+the deployment’s Compose interpolation file (`.env` or the file you pass with `--env-file`).
+If you use `--env-file`, pass the same file to every Compose command below.
 
 ```yaml
 services:
@@ -242,10 +245,13 @@ services:
 
 #### Stage a replacement
 
+Messaging reads the serving secret files at startup. Recreate the container to load files from
+the staged directory.
+
 Have the custodian prepare a complete directory at a distinct host path. Install the replacement
 as a fresh file with the same name, owner, group, and mode. Copy the other serving inputs with
-the same permissions, including the existing audit key. Keep migration credentials in the
-operator's secret directory.
+the same permissions. Keep the contents of `messaging-audit-key` unchanged so the journal’s
+pseudonyms still match. Keep migration credentials in the operator’s secret directory.
 
 Have the custodian inspect the staged directory and its files with
 `stat -c '%F %u:%g %a %h %n' -- "$MESSAGING_SECRET_ROOT" "$MESSAGING_SECRET_ROOT"/*` after
@@ -261,25 +267,37 @@ docker compose run --rm --no-deps --pull never -T --entrypoint /usr/local/bin/me
 ```
 
 The check runs offline. It validates the runtime configuration and package, so use the separate
-file checks above to verify staged custody. If either check fails, leave the running service
-on its active directory.
+file checks above to verify staged custody. Clear the shell override with
+`unset MESSAGING_SECRET_ROOT` when preflight ends. If either check fails, leave the running
+service on its active directory.
 
-After both checks pass, recreate Messaging with the staged bind source. Keep the previous
-directory and credential valid until readiness succeeds.
+After both checks pass, save the previous directory path and keep its credentials valid. Set
+`MESSAGING_SECRET_ROOT` to the staged path in the deployment’s Compose interpolation file.
+Recreate Messaging with the persisted path.
 
 ```sh test-skip="requires an activated PostgreSQL database and the deployment Compose project"
 docker compose up -d --no-deps --no-build --pull never --force-recreate messaging
 ```
 
 From a probe that can reach the private listener, verify that `GET /health` and `GET /ready`
-both return `200` and that the readiness body reports `posture: production`. If readiness
-fails, retain the previous source and investigate the startup logs before retiring it.
+both return `200` and that the readiness body reports `posture: production`. This checks
+startup. When rotating a credential, verify the affected operation before revoking the old
+value or removing the previous directory:
+
+- For a provider sending credential, send a test message through each affected provider and
+  confirm provider acceptance.
+- For a callback verifier, coordinate the signing change with the provider. Confirm Messaging
+  accepts a test callback the provider signs with the replacement key.
+
+If startup or the credential check fails, restore the previous path in the Compose
+interpolation file, clear any shell override, and run the same recreate command. Restore the
+provider’s previous configuration as needed and repeat the applicable checks.
 
 {/* Evidence: release/docker/Dockerfile.messaging;
-    crates/registry-platform-config/src/secrets.rs, validate_secret_root, judge, and open_secret_file;
+    crates/registry-platform-config/src/secrets.rs, judge and open_secret_file;
     crates/registry-platform-config/src/loader.rs, require_trusted_entry;
     crates/registry-messaging/src/config.rs, check_runtime_file;
-    crates/registry-messaging/src/runtime.rs, resolve_audit_secret;
+    crates/registry-messaging/src/runtime.rs, assemble and resolve_audit_secret;
     crates/registry-messaging/src/http.rs, ready(). */}
 
 ## Check the runtime file
