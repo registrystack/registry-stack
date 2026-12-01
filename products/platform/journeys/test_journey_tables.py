@@ -910,7 +910,11 @@ class LocalHookWalk(unittest.TestCase):
     def walk(self, product, delivered):
         script = (TABLES / "rstack-dev.sh").read_text(encoding="utf-8")
         functions = []
-        for name in ("walk_product", "recipe", "hook_received", "breg_hook_matches"):
+        for name in (
+            "walk_product", "recipe", "hook_received", "breg_hook_matches",
+            "managed_hook_url", "check_managed_hook", "signed_hook_received", "signed_hook_matches",
+            "documents_ready_hook", "documents_ready_matches",
+        ):
             match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.M | re.S)
             self.assertIsNotNone(match, name)
             functions.append(match.group(0))
@@ -925,14 +929,19 @@ printf '{"authentication":{"oidc":{"issuers":{"fixture":{}}}},"audit":{"path":"%
 : >"$scratch/audit.schedulingctl.jsonl"
 init_command() { INIT_COMMAND=(true); }
 add_contact_hook() { :; }
+add_documents_hooks() { :; }
 start_run() {
     local result=passed
     [[ "$1" != keep ]] || result=skipped
     RUN=$1-run
     START_FILE=$scratch/$1.json
-    jq -n --arg product "$CELL" --arg runtime "$scratch/runtime.json" --arg result "$result" '
+    jq -n --arg product "$CELL" --arg runtime "$scratch/runtime.json" --arg result "$result" \
+        --arg delivered "$delivered" '
         {runtimeConfigs: {($product): $runtime}, scenarios: [{id: "starter", result: $result}],
-         bregHookSink: {receivedUrl: "http://127.0.0.1:49191/received"}}' >"$START_FILE"
+         bregHookSink: {receivedUrl: "http://127.0.0.1:49191/received"}} +
+        if $delivered == "no-sink" then {} else
+            {hookSinks: {documents: {receivedUrl: "http://127.0.0.1:49191/received"}}}
+        end' >"$START_FILE"
     LIVE_RUNS+="$RUN"$'\n'
 }
 run_url() { printf '%s\n' 'http://127.0.0.1:49192'; }
@@ -945,6 +954,19 @@ write_keep() {
 }
 sink_response() {
     local record
+    if [[ "$CELL" == documents ]]; then
+        jq -nc --arg digest "$(<"$scratch/digest")" --arg mode "$delivered" '
+            {id: "evt-1", source: "urn:registrystack:documents:civil-registry-documents",
+             type: "document-version-ready", data: {documentId: "retained-id",
+              versionId: (if $mode == "other-version" then "other" else "version-id" end),
+              versionDigest: $digest, policyId: "institutional-custody", policyVersion: "1"}} as $event |
+            [{body: ($event | tojson), headers: [
+                {name: "webhook-id", value: "evt-1"},
+                {name: "webhook-timestamp", value: "1"},
+                {name: "webhook-signature", value: "v1,fixture"}
+            ] + (if $mode == "forwarded-auth" then [{name: "authorization", value: "fixture"}] else [] end)}]'
+        return
+    fi
     case "$delivered" in
     yes | missing-on-read) record=retained-id ;;
     wrong-record) record=other-id ;;
@@ -963,8 +985,46 @@ journey_poll() {
     shift 2
     "$@"
 }
+document_view() {
+    jq -nc --arg digest "$(<"$scratch/digest")" --arg version "$1" \
+        '{id:"retained-id", version:{id:$version, status:"ready", expectedDigest:$digest}}'
+}
+documents_http() {
+    local request=${@: -2:1} url=${!#}
+    case "$request $url" in
+    'POST http://127.0.0.1:49192/v1/documents')
+        local expected actual
+        expected=$(jq -er '.expectedDigest' "$work/document-reserve.json")
+        actual=$(perl -MDigest::SHA -e 'print "sha256:", Digest::SHA->new(256)->addfile($ARGV[0], "b")->hexdigest' "$work/retained.pdf")
+        [[ "$expected" == "$actual" ]]
+        printf '%s' "$expected" >"$scratch/digest"
+        document=retained-id version=version-id upload=/v1/uploads/abcd/content
+        printf '%s\n' 'reserve document' >>"$trace"
+        ;;
+    'PUT http://127.0.0.1:49192/v1/uploads/abcd/content')
+        printf '%s\n' 'upload document' >>"$trace"
+        ;;
+    'GET http://127.0.0.1:49192/v1/documents/retained-id')
+        printf '%s\n' 'read ready document' >>"$trace"
+        if [[ "$1" == keep && "$delivered" == changed-after-restart ]]; then
+            document_view other-version >"$JOURNEY_STEP_STDOUT"
+        else
+            document_view version-id >"$JOURNEY_STEP_STDOUT"
+        fi
+        ;;
+    *) return 1 ;;
+    esac
+}
 journey_http() {
     JOURNEY_STEP_STDOUT=$scratch/response.json
+    if [[ "$CELL" == documents ]]; then
+        case "${!#}" in
+        http://127.0.0.1:49192/v1/documents* | http://127.0.0.1:49192/v1/uploads/*)
+            documents_http "$@"
+            return
+            ;;
+        esac
+    fi
     case "$1" in
     call) printf '%s\n' '{}' >"$JOURNEY_STEP_STDOUT" ;;
     hook)
@@ -1045,6 +1105,28 @@ journey_finish
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertIn("the final step of scheduling cannot be marked unexercised", result.stderr)
         self.assertEqual(outcomes, [])
+
+    def test_documents_keeps_the_same_ready_version_after_one_upload(self):
+        result, outcomes, trace = self.walk("documents", "yes")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(outcomes[-4:], [("hook", "pass"), ("keep", "pass"), ("attach", "pass"), ("stop", "pass")])
+        self.assertEqual(trace, ["reserve document", "upload document", "poll sink", "read sink",
+                                 "read ready document", "read ready document"])
+
+    def test_documents_refuses_unmatched_capture_or_readback(self):
+        for delivered, diagnostic in (
+            ("no-sink", "did not report its hook sink"),
+            ("other-version", "did not receive the expected event"),
+            ("forwarded-auth", "did not receive the expected event"),
+            ("changed-after-restart", "no longer identifies the ready version"),
+        ):
+            with self.subTest(delivered=delivered):
+                result, outcomes, trace = self.walk("documents", delivered)
+                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertNotIn(("keep", "pass"), outcomes)
+                if delivered == "no-sink":
+                    self.assertEqual(trace, [])
 
 
 class HookReceiverAndAdapterSource(unittest.TestCase):
