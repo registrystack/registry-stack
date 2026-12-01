@@ -1316,6 +1316,8 @@ step_issuer() {
 			--pack "$PROJECT/pack.yaml" --runtime "$RUNTIME_FILE"
 		;;
 	evidence)
+		# The check and package commands resolve their matching runtime as a child.
+		local -x EVIDENCE_BIN="$SERVER_BIN"
 		if [[ "$ISSUER_KIND" == thunderid ]]; then
 			edit "$RUNTIME_FILE" "          uri: http://127.0.0.1:8081/oauth2/jwks" \
 				"          uri: $TID_ISSUER/oauth2/jwks" jwks-uri
@@ -1328,7 +1330,7 @@ step_issuer() {
 			reader_command issuer -- "$TOOL_BIN" check "$PROJECT" --target "$RUNTIME_FILE" --posture development --format json
 			[[ $CELL_OVER -eq 0 ]] || return 0
 			local candidate=$WORK/candidate installed=$WORK/installed-package
-			reader_command issuer -- env EVIDENCE_BIN="$SERVER_BIN" "$TOOL_BIN" package "$PROJECT" \
+			reader_command issuer -- "$TOOL_BIN" package "$PROJECT" \
 				--target "$RUNTIME_FILE" --output "$candidate" --posture development --format json
 			[[ $CELL_OVER -eq 0 ]] || return 0
 			SEALED_DIRS+=("$candidate")

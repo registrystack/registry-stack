@@ -50,6 +50,8 @@ for name in breg casework evidence messaging scheduling documents coordinator ad
 	export "RSTACK_${upper}CTL_BIN=$JOURNEY_BIN_DIR/${name}ctl"
 done
 export RSTACK_RENDER_BIN=$JOURNEY_BIN_DIR/registry-render
+# Evidence's authoring CLI invokes the runtime when checking the selected target.
+export EVIDENCE_BIN=$JOURNEY_BIN_DIR/evidence
 
 # Runs this script started and has not yet stopped, one id per line.
 LIVE_RUNS=''
