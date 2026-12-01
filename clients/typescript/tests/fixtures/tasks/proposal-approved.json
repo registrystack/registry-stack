@@ -1,8 +1,9 @@
 {
-  "id": "prop-1",
+  "id": "9a7ce3fb-c931-4d60-8991-7f6d395f0c44",
   "actionId": "correct-address",
   "actionRevision": "rev-a",
   "state": "submitted",
+  "status": "approved",
   "turn": "nobody",
   "submissionVersion": 1,
   "revision": 7,
@@ -18,7 +19,7 @@
       "accessProfile": "facility-correction-author",
       "method": "GET",
       "operation": "get",
-      "path": "/v1/proposals/prop-1",
+      "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44",
       "availability": {
         "observedRevision": 7,
         "available": true
@@ -28,7 +29,7 @@
       "accessProfile": "facility-correction-author",
       "method": "POST",
       "operation": "edit",
-      "path": "/v1/proposals/prop-1/edit",
+      "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44/edit",
       "ifMatch": "\"etag-7\"",
       "availability": {
         "observedRevision": 7,
@@ -41,7 +42,7 @@
       "accessProfile": "facility-correction-author",
       "method": "POST",
       "operation": "submit",
-      "path": "/v1/proposals/prop-1/submit",
+      "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44/submit",
       "ifMatch": "\"etag-7\"",
       "availability": {
         "observedRevision": 7,
@@ -54,7 +55,7 @@
       "accessProfile": "facility-correction-author",
       "method": "POST",
       "operation": "revise",
-      "path": "/v1/proposals/prop-1/revise",
+      "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44/revise",
       "ifMatch": "\"etag-7\"",
       "availability": {
         "observedRevision": 7,
@@ -65,7 +66,7 @@
       "accessProfile": "facility-correction-author",
       "method": "POST",
       "operation": "cancel",
-      "path": "/v1/proposals/prop-1/cancel",
+      "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44/cancel",
       "ifMatch": "\"etag-7\"",
       "availability": {
         "observedRevision": 7,
@@ -76,7 +77,7 @@
       "accessProfile": "facility-correction-author",
       "method": "POST",
       "operation": "rebase",
-      "path": "/v1/proposals/prop-1/rebase",
+      "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44/rebase",
       "ifMatch": "\"etag-7\"",
       "availability": {
         "observedRevision": 7,
