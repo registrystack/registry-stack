@@ -11,6 +11,7 @@ use registry_platform_config::{
     declared, DeclaredPosture, Posture, PostureSource, DEVELOPMENT, POSTURE_ENV,
 };
 use registry_platform_yaml::{Diagnostic, Report};
+use registry_rstack_service as service_plan;
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::fs;
@@ -167,6 +168,11 @@ enum Command {
         #[command(subcommand)]
         command: DevCommand,
     },
+    /// Check or resolve a Registry Stack service declaration.
+    Service {
+        #[command(subcommand)]
+        command: ServiceCommand,
+    },
     /// Generate application clients from registry projects.
     Client {
         #[command(subcommand)]
@@ -174,6 +180,40 @@ enum Command {
     },
     #[command(external_subcommand)]
     Product(Vec<OsString>),
+}
+
+#[derive(Subcommand)]
+enum ServiceCommand {
+    /// Show the supported service file and plan output versions.
+    Capabilities,
+    /// Check an authored service declaration offline.
+    Check {
+        /// Authored service.yaml file.
+        file: PathBuf,
+        /// Allow references to sibling projects within this directory.
+        #[arg(long)]
+        workspace_root: Option<PathBuf>,
+        /// Exit 1 for an unaccepted warning. Service validation currently reports errors only.
+        #[arg(long = "deny-warnings")]
+        _deny_warnings: bool,
+    },
+    /// Resolve project paths and prepare development and client generator inputs.
+    Plan {
+        /// Authored service.yaml file.
+        file: PathBuf,
+        /// Allow references to sibling projects within this directory.
+        #[arg(long)]
+        workspace_root: Option<PathBuf>,
+        /// Development settings without a products list, with audiences keyed by service product.
+        #[arg(long)]
+        dev_config: Option<PathBuf>,
+        /// Checked routes emitted by the Session gateway.
+        #[arg(long)]
+        session_routes: Option<PathBuf>,
+        /// Override a checked Session route ID, which defaults to the service product ID.
+        #[arg(long, requires = "session_routes", value_name = "PRODUCT=ROUTE")]
+        session_route: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -190,17 +230,29 @@ enum ClientCommand {
 #[derive(clap::Args)]
 struct ClientGenerate {
     /// Register member and project path, as member=path. Repeat for each register.
-    #[arg(long, required = true)]
+    #[arg(long, required_unless_present = "service", conflicts_with = "service")]
     register: Vec<OsString>,
-    /// Comma-separated product names.
+    /// Read the named register projects and products from a service.yaml file.
     #[arg(long)]
+    service: Option<PathBuf>,
+    /// Allow service references to sibling projects within this directory.
+    #[arg(long, requires = "service")]
+    workspace_root: Option<PathBuf>,
+    /// Comma-separated product names.
+    #[arg(long, conflicts_with = "service")]
     products: Option<OsString>,
     /// Proposal author profile, as member=profile. Repeat to add profiles.
     #[arg(long)]
     author_profile: Vec<OsString>,
     /// Register route prefix, as member=/prefix. Repeat for each register.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "service")]
     route_prefix: Vec<OsString>,
+    /// Checked routes emitted by the Session gateway.
+    #[arg(long)]
+    session_routes: Option<PathBuf>,
+    /// Select member=route, or product=route to override a service product's default.
+    #[arg(long, requires = "session_routes", value_name = "MEMBER=ROUTE")]
+    session_route: Vec<String>,
     /// TypeScript service file to generate.
     #[arg(long)]
     output: PathBuf,
@@ -211,7 +263,7 @@ enum DevCommand {
     /// Validate a development plan without starting services.
     #[command(after_help = "Example:\n  rstack dev check ./my-registry-project")]
     Check {
-        /// Project directory containing dev.yaml.
+        /// Project directory containing dev.yaml and, when it declares audiences, service.yaml.
         #[arg(value_name = "PROJECT")]
         project: PathBuf,
         /// Refuse an unaccepted warning.
@@ -221,10 +273,11 @@ enum DevCommand {
     },
     /// Start a development environment for a registry project.
     ///
+    /// Builds and serves a local browser preview when dev.yaml declares preview.
     /// Managed development data survives a stop. Use --clean to clear it.
     #[command(after_help = "Example:\n  rstack dev start ./my-registry-project --ttl 1h")]
     Start {
-        /// Project directory containing dev.yaml.
+        /// Project directory containing dev.yaml and, when it declares audiences, service.yaml.
         #[arg(value_name = "PROJECT")]
         project: PathBuf,
         /// Root of an already-built local application when dev.yaml declares one.
@@ -1027,9 +1080,79 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
             );
         }
         Some(Command::Dev { command }) => dispatch_dev(&cli, command, format)?,
+        Some(Command::Service {
+            command: ServiceCommand::Capabilities,
+        }) => match format {
+            ReportFormat::Human => reportln!(
+                "{} plan {} ({})",
+                service_plan::SERVICE_FORMAT.kind,
+                service_plan::SERVICE_PLAN_VERSION,
+                service_plan::SERVICE_API_VERSION
+            ),
+            ReportFormat::Json => reportln!(
+                "{}",
+                json!({
+                    "planVersion": service_plan::SERVICE_PLAN_VERSION,
+                    "serviceApiVersion": service_plan::SERVICE_API_VERSION,
+                    "serviceKind": service_plan::SERVICE_FORMAT.kind,
+                })
+            ),
+        },
+        Some(Command::Service {
+            command:
+                ServiceCommand::Check {
+                    file,
+                    workspace_root,
+                    ..
+                },
+        }) => match service_plan::plan(
+            file,
+            service_plan::Options {
+                workspace_root: workspace_root.as_deref(),
+                ..Default::default()
+            },
+        ) {
+            Ok(_) => match format {
+                ReportFormat::Human => reportln!("Checked service declaration {}", file.display()),
+                ReportFormat::Json => reportln!("{}", json!({"ok": true, "diagnostics": []})),
+            },
+            Err(report) => return refuse_service(report, format),
+        },
+        Some(Command::Service {
+            command:
+                ServiceCommand::Plan {
+                    file,
+                    workspace_root,
+                    dev_config,
+                    session_routes,
+                    session_route,
+                },
+        }) => match service_plan::plan(
+            file,
+            service_plan::Options {
+                workspace_root: workspace_root.as_deref(),
+                dev_config: dev_config.as_deref(),
+                checked_routes: session_routes.as_deref(),
+                route_selections: session_route,
+                for_client: false,
+            },
+        ) {
+            Ok(plan) => match format {
+                ReportFormat::Human => {
+                    reportln!("Resolved service declaration {}", file.display());
+                    reportln!("Use --format json to read the development and client inputs.");
+                }
+                ReportFormat::Json => reportln!(
+                    "{}",
+                    serde_json::to_string(&plan)
+                        .map_err(|error| CliFailure::operational(error.to_string()))?
+                ),
+            },
+            Err(report) => return refuse_service(report, format),
+        },
         Some(Command::Client {
             command: ClientCommand::Generate(arguments),
-        }) => generate_client(&cli, arguments)?,
+        }) => generate_client(&cli, arguments, format)?,
         Some(Command::Identity { command }) => match command {
             IdentityCommand::Generate {
                 target: IdentityTarget::Thunderid(arguments),
@@ -1102,7 +1225,42 @@ fn execute(cli: Cli, format_supplied: bool, evidence_junit: bool) -> Result<(), 
     Ok(())
 }
 
-fn generate_client(cli: &Cli, arguments: &ClientGenerate) -> Result<(), CliFailure> {
+fn refuse_service(report: Report, format: ReportFormat) -> Result<(), CliFailure> {
+    match format {
+        ReportFormat::Human => {
+            write!(io::stderr().lock(), "{}", report.render_human()).map_err(|error| {
+                CliFailure::operational(format!("cannot write report: {error}"))
+            })?;
+        }
+        ReportFormat::Json => reportln!(
+            "{}",
+            json!({"ok": false, "diagnostics": report.to_json_value()})
+        ),
+    }
+    Err(CliFailure::reported(1))
+}
+
+fn generate_client(
+    cli: &Cli,
+    arguments: &ClientGenerate,
+    format: ReportFormat,
+) -> Result<(), CliFailure> {
+    let service_arguments = match &arguments.service {
+        Some(file) => match service_plan::plan(
+            file,
+            service_plan::Options {
+                workspace_root: arguments.workspace_root.as_deref(),
+                checked_routes: arguments.session_routes.as_deref(),
+                route_selections: &arguments.session_route,
+                for_client: true,
+                ..Default::default()
+            },
+        ) {
+            Ok(plan) => plan.client_arguments,
+            Err(report) => return refuse_service(report, format),
+        },
+        None => None,
+    };
     let node_missing = || {
         CliFailure::domain(
             "rstack.client.node-missing: install Node.js 24 or later, then run npm install @registrystack/client in the application project".into(),
@@ -1149,6 +1307,14 @@ fn generate_client(cli: &Cli, arguments: &ClientGenerate) -> Result<(), CliFailu
     }
 
     command.arg(generator);
+    if let Some(service_arguments) = service_arguments {
+        command.args(service_arguments);
+    } else if let Some(routes) = &arguments.session_routes {
+        command.arg("--session-routes").arg(routes);
+        for selection in &arguments.session_route {
+            command.arg("--session-route").arg(selection);
+        }
+    }
     for (flag, values) in [
         ("--register", arguments.register.as_slice()),
         ("--author-profile", arguments.author_profile.as_slice()),
@@ -1832,6 +1998,15 @@ fn plan_dev_products(project: &std::path::Path) -> Vec<&'static DevHost> {
     let Ok(Some(root)) = Reader::new(file.display().to_string()).scan(&bytes) else {
         return Vec::new();
     };
+    if root.pointer("/audiences").is_some() {
+        let Ok(kinds) = service_plan::development_product_kinds(project) else {
+            return Vec::new();
+        };
+        return DEV_HOSTS
+            .iter()
+            .filter(|host| kinds.contains(&host.component))
+            .collect();
+    }
     let Some(NodeValue::Sequence(entries)) = root.pointer("/products").map(|node| &node.value)
     else {
         return Vec::new();

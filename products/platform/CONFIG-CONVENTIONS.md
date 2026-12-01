@@ -346,9 +346,9 @@ lexically; one that leaves the project directory is refused, and so is one
 whose target, after following links, lies outside it.
 *Why:* a file's meaning must not depend on the directory a command was run
 from.
-*Enforced by:* product CLI tests; the conformance corpus, in authored formats
-(the file at the registry's `relativePath` role moved outside the project and
-reached through `../` segments, then through a link left in its place).
+*Enforced by:* product CLI tests and the conformance corpus for authored formats.
+The corpus moves the file or directory at the registry's `relativePath` role outside
+the project and checks both a `../` reference and a symbolic link.
 
 **CFG-VAL-9 (MUST). A value whose type another declaration states is checked
 against that declaration.** A predicate operand compared with a declared

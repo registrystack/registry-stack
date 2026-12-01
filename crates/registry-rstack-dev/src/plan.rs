@@ -3,9 +3,10 @@
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use registry_platform_config::contains_environment_expression;
+use registry_platform_config::service_compiler::DevelopmentSources;
 use registry_platform_httputil::{valid_resource_uri, valid_scope_token};
 use registry_platform_yaml::{
-    escape_pointer_segment, ApiVersion, BoundedU32, Decoded, EnvelopeRule, Expect, FormatSpec,
+    escape_pointer_segment, ApiVersion, BoundedU32, Document, EnvelopeRule, Expect, FormatSpec,
     Identified, LocalId, Reader, Refusal, RemovedKey, Report, ScalarHook, ScalarSite, Severity,
     UniqueIdList, UniqueList,
 };
@@ -97,7 +98,44 @@ pub(crate) const JOURNEYS_FORMAT: FormatSpec<'static> = FormatSpec {
 
 #[cfg(feature = "schema")]
 pub(crate) fn schema() -> schemars::Schema {
-    schemars::schema_for!(Plan<super::roles::AuthoredPerson>)
+    let mut generator = schemars::SchemaGenerator::default();
+    let mut audiences = keyed_schema::<LocalId, ExternalId>(&mut generator);
+    audiences.insert("minProperties".to_owned(), 1.into());
+    audiences.insert(
+        "description".to_owned(),
+        "Token audiences keyed by the product IDs declared in service.yaml.".into(),
+    );
+    let mut schema = generator.into_root_schema_for::<Plan<super::roles::AuthoredPerson>>();
+    // The composed reader projects audiences into products before decoding Plan.
+    schema
+        .get_mut("properties")
+        .and_then(Value::as_object_mut)
+        .expect("Plan has a properties mapping")
+        .insert("audiences".to_owned(), audiences.to_value());
+    schema
+        .get_mut("required")
+        .and_then(Value::as_array_mut)
+        .expect("Plan has required properties")
+        .retain(|property| property != "products");
+    schema.insert(
+        "oneOf".to_owned(),
+        serde_json::json!([
+            {"required": ["products"]},
+            {"required": ["audiences"]}
+        ]),
+    );
+    schema.insert(
+        "allOf".to_owned(),
+        serde_json::json!([{
+            "if": {"required": ["preview"]},
+            "then": {
+                "required": ["audiences"],
+                "properties": {"issuer": {"const": "run"}},
+                "not": {"required": ["application"]}
+            }
+        }]),
+    );
+    schema
 }
 
 #[cfg(feature = "schema")]
@@ -311,7 +349,7 @@ const MAXIMUM_PEOPLE: usize = 256;
     schemars(bound = "Person: schemars::JsonSchema", rename = "Plan")
 )]
 pub(super) struct Plan<Person = TestPerson> {
-    /// The issuer name written into every test token. Use an HTTPS URL that the products' trusted issuers and producers name. Set `run` instead only when the plan declares an `application` or a paired BReg and Casework `runIssuerBinding`: each of those requires `run`, and `run` requires one of them.
+    /// The issuer name written into every test token. Set `run` for `preview`, `application`, or a paired BReg and Casework `runIssuerBinding`. Evidence also supports the run issuer. Use a configured issuer for the other plans.
     #[cfg_attr(feature = "schema", schemars(schema_with = "issuer_schema"))]
     pub issuer: String,
     /// JWKS endpoint for an externally managed issuer. When set, the runner
@@ -349,6 +387,9 @@ pub(super) struct Plan<Person = TestPerson> {
     /// A built local application this run prepares, starts, checks and stops. Its artifact root is supplied to `rstack dev start`.
     #[serde(default)]
     pub application: Option<ApplicationPlan>,
+    /// Local browser preview for a composed service and one synthetic actor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<super::preview::Preview>,
 }
 
 /// A generic Node application and its configuration command. All artifact paths are relative to the supplied built root.
@@ -973,23 +1014,36 @@ pub(super) struct AuthoredDigests {
     pub service: Option<String>,
 }
 
-fn read_plan(root: &Path) -> Result<(Decoded<Plan>, AuthoredDigests)> {
+struct AuthoredPlan<Person = TestPerson> {
+    value: Plan<Person>,
+    document: Document,
+    sources: Option<DevelopmentSources>,
+}
+
+fn read_plan(root: &Path) -> Result<(AuthoredPlan, AuthoredDigests)> {
     let (authored, dev) = decode_authored_plan(root)?;
     authored
         .value
         .validate_structure(root)
-        .map_err(|refusal| refusal_report(&authored.document, &refusal))?;
+        .map_err(|refusal| refusal_report(&authored, &refusal))?;
     super::products::preflight_schema_file(root, &authored.value)
-        .map_err(|refusal| refusal_report(&authored.document, &refusal))?;
-    let (value, service) = super::roles::resolve(root, &authored.document, authored.value)
-        .map_err(|error| match error.downcast::<SemanticRefusal>() {
-            Ok(refusal) => refusal_report(&authored.document, &refusal).into(),
+        .map_err(|refusal| refusal_report(&authored, &refusal))?;
+    let AuthoredPlan {
+        value,
+        document,
+        sources,
+    } = authored;
+    let (value, service) = super::roles::resolve(root, &document, value).map_err(|error| {
+        match error.downcast::<SemanticRefusal>() {
+            Ok(refusal) => source_refusal_report(&document, sources.as_ref(), &refusal).into(),
             Err(error) => error,
-        })?;
+        }
+    })?;
     Ok((
-        Decoded {
+        AuthoredPlan {
             value,
-            document: authored.document,
+            document,
+            sources,
         },
         AuthoredDigests { dev, service },
     ))
@@ -997,44 +1051,88 @@ fn read_plan(root: &Path) -> Result<(Decoded<Plan>, AuthoredDigests)> {
 
 fn decode_authored_plan(
     root: &Path,
-) -> Result<(Decoded<Plan<super::roles::AuthoredPerson>>, String)> {
+) -> Result<(AuthoredPlan<super::roles::AuthoredPerson>, String)> {
     let file = root.join("dev.yaml");
     let bytes = read(
         &file,
         registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64 + 1,
     )
     .context("cannot read dev.yaml")?;
-    let document = Reader::new(file.display().to_string())
+    let digest = registry_platform_config::sha256_uri(&bytes);
+    let name = file.display().to_string();
+    let document = Reader::new(&name)
         .with_hook(&mut LiteralText {
             remedy: WRITE_THE_VALUE,
         })
         .read(&bytes, &Expect::one(&FORMAT))?;
-    let value = document.decode::<Plan<super::roles::AuthoredPerson>>()?;
+    if document.span_of("/audiences").is_none() {
+        let value = document.decode()?;
+        return Ok((
+            AuthoredPlan {
+                value,
+                document,
+                sources: None,
+            },
+            digest,
+        ));
+    }
+    let projection = registry_platform_config::service_compiler::development_plan(root, &document)?;
+    let bytes = serde_json::to_vec(&projection.native)?;
+    let decoded = Reader::new(&name)
+        .decode::<Plan<super::roles::AuthoredPerson>>(&bytes, &Expect::one(&FORMAT))
+        .map_err(|mut report| {
+            for diagnostic in report.diagnostics_mut() {
+                let (source, path) = projection.sources.locate(&document, &diagnostic.path);
+                let authored = source.diagnostic_at_value(
+                    diagnostic.severity,
+                    &diagnostic.code,
+                    path,
+                    &diagnostic.message,
+                    &diagnostic.suggested_action,
+                );
+                diagnostic.path = authored.path;
+                diagnostic.source = authored.source;
+                diagnostic.artifact = authored.artifact;
+            }
+            report
+        })?;
     Ok((
-        Decoded { document, value },
-        registry_platform_config::sha256_uri(&bytes),
+        AuthoredPlan {
+            value: decoded.value,
+            document,
+            sources: Some(projection.sources),
+        },
+        digest,
     ))
 }
 
-fn refusal_report(
-    document: &registry_platform_yaml::Document,
+fn refusal_report<Person>(decoded: &AuthoredPlan<Person>, refusal: &SemanticRefusal) -> Report {
+    source_refusal_report(&decoded.document, decoded.sources.as_ref(), refusal)
+}
+
+fn source_refusal_report(
+    document: &Document,
+    sources: Option<&DevelopmentSources>,
     refusal: &SemanticRefusal,
 ) -> Report {
-    let diagnostic = document.diagnostic_at_value(
+    let (source, path) = sources
+        .map(|sources| sources.locate(document, &refusal.field))
+        .unwrap_or((document, &refusal.field));
+    let diagnostic = source.diagnostic_at_value(
         Severity::Error,
         "rstack.dev.invalid-plan",
-        &refusal.field,
+        path,
         &refusal.reason,
         &refusal.remedy,
     );
     document.report_with([diagnostic])
 }
 
-fn validate_plan(root: &Path, decoded: &Decoded<Plan>) -> Result<()> {
+fn validate_plan(root: &Path, decoded: &AuthoredPlan) -> Result<()> {
     decoded
         .value
         .validate(root)
-        .map_err(|refusal| refusal_report(&decoded.document, &refusal).into())
+        .map_err(|refusal| refusal_report(decoded, &refusal).into())
 }
 
 fn read_journeys(root: &Path, plan: &Plan) -> Result<(Vec<Journey>, String)> {
@@ -1074,27 +1172,29 @@ pub(super) struct LoadedPlan {
     pub scenarios: Vec<Journey>,
     pub scenario_digest: String,
     pub authored_digests: AuthoredDigests,
+    pub preview: Option<super::preview::BuildPlan>,
 }
 
 pub(crate) fn check(root: &Path) -> Result<Report> {
-    let (decoded, _) = read_plan(root)?;
+    let (decoded, authored_digests) = read_plan(root)?;
     validate_plan(root, &decoded)?;
     read_journeys(root, &decoded.value)?;
+    preview_plan(root, &decoded, &authored_digests)?;
     if let Err(refusal) = super::products::schema_people(root, &decoded.value, false) {
-        return Err(refusal_report(&decoded.document, &refusal).into());
+        return Err(refusal_report(&decoded, &refusal).into());
     }
     let terminate = super::signals()?;
     let inspection = match super::products::inspect(root, &decoded.value, &terminate) {
         Ok(inspection) => inspection,
         Err(error) => {
             return match error.downcast::<SemanticRefusal>() {
-                Ok(refusal) => Err(refusal_report(&decoded.document, &refusal).into()),
+                Ok(refusal) => Err(refusal_report(&decoded, &refusal).into()),
                 Err(error) => Err(error),
             }
         }
     };
     validate_application_authority(&decoded.value, &inspection)
-        .map_err(|refusal| refusal_report(&decoded.document, &refusal))?;
+        .map_err(|refusal| refusal_report(&decoded, &refusal))?;
     Ok(decoded.document.report_with(Vec::new()))
 }
 
@@ -1102,12 +1202,42 @@ pub(super) fn load(root: &Path) -> Result<LoadedPlan> {
     let (decoded, authored_digests) = read_plan(root)?;
     validate_plan(root, &decoded)?;
     let (scenarios, scenario_digest) = read_journeys(root, &decoded.value)?;
+    let preview = preview_plan(root, &decoded, &authored_digests)?;
     Ok(LoadedPlan {
+        preview,
         plan: decoded.value,
         scenarios,
         scenario_digest,
         authored_digests,
     })
+}
+
+fn preview_plan(
+    root: &Path,
+    decoded: &AuthoredPlan,
+    digests: &AuthoredDigests,
+) -> Result<Option<super::preview::BuildPlan>> {
+    let Some(preview) = &decoded.value.preview else {
+        return Ok(None);
+    };
+    let build = preview.build_plan(root, &decoded.value, decoded.sources.is_some());
+    match build {
+        Ok(build) => {
+            anyhow::ensure!(
+                digests
+                    .service
+                    .as_deref()
+                    .and_then(|digest| digest.strip_prefix("sha256:"))
+                    == Some(build.declaration_digest.as_str()),
+                "The service declaration changed while resolving preview roles. Start again."
+            );
+            Ok(Some(build))
+        }
+        Err(error) => match error.downcast::<SemanticRefusal>() {
+            Ok(refusal) => Err(refusal_report(decoded, &refusal).into()),
+            Err(error) => Err(error),
+        },
+    }
 }
 
 impl<Person> Plan<Person> {
@@ -1185,12 +1315,13 @@ impl<Person> Plan<Person> {
         require(
             (self.issuer != "run"
                 || self.application.is_some()
+                || self.preview.is_some()
                 || self.paired_run_binding()
                 || self.runs_evidence())
                 && ((self.application.is_none() && !self.bindings.binds_run_issuer()) || self.issuer == "run"),
             "/issuer",
-            "The run issuer requires an application, an explicitly bound BReg and Casework pair, or Evidence; applications and run issuer bindings require issuer run.",
-            "Use issuer `run` with application, the exact paired runIssuerBinding, or Evidence; otherwise remove them and set an HTTPS issuer.",
+            "The run issuer requires a preview, an application, an explicitly bound BReg and Casework pair, or Evidence. Applications and run issuer bindings require issuer run.",
+            "Use issuer `run` with a preview, an application, the exact paired runIssuerBinding, or Evidence. Other plans use a configured issuer.",
         )?;
         require(
             !self.runs_evidence()
@@ -2001,7 +2132,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn read_snapshot_fixture_plan(root: &Path) -> Result<Decoded<Plan>> {
+    fn read_snapshot_fixture_plan(root: &Path) -> Result<registry_platform_yaml::Decoded<Plan>> {
         let path = root.join("dev.yaml");
         let bytes = fs::read(&path)?;
         let mut format = FORMAT;
@@ -3524,5 +3655,33 @@ journeys: []
             text.contains("config.removed-key") && text.contains("caseworkContext"),
             "expected removed-key refusal naming caseworkContext and replacement, got: {text}"
         );
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    #[test]
+    fn preview_paths_admit_only_bounded_literal_segments_and_record_ids() {
+        assert!(super::super::preview::valid_path(
+            "/v1/records/licences/{recordId}",
+            true
+        ));
+        assert!(super::super::preview::valid_path("/check.html", false));
+        for path in [
+            "//elsewhere",
+            "/../../etc",
+            "/v1//records",
+            "/v1/%2e%2e",
+            "/v1/records?accessProfile=admin",
+            "/v1/records/{anything}",
+            "/v1/records/{recordId}/{recordId}",
+            "/v1/records/#fragment",
+        ] {
+            assert!(!super::super::preview::valid_path(path, true), "{path}");
+        }
+        assert!(!super::super::preview::valid_path(
+            "/v1/records/{recordId}",
+            false
+        ));
     }
 }

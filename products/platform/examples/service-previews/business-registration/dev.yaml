@@ -1,0 +1,21 @@
+apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
+kind: RStackDev
+issuer: run
+audiences:
+  businesses: "urn:example:business-register"
+people:
+  registrar:
+    subject: 00000000-0000-4000-8000-000000000201
+    client: business-registrar
+    roles: [registrar]
+    claims:
+      breg: {registry_office: central}
+journeyFile: dev-journeys.yaml
+preview:
+  actor: registrar
+  page: /
+  breg:
+    get:
+      - /v1/records/businesses
+      - "/v1/records/businesses/{recordId}"
+  functions: [register-business]

@@ -1,0 +1,43 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: business-registration
+    steps:
+      - id: registrar-registers-business
+        actor: registrar
+        action: register-business
+        accessProfile: business-registrar
+        claims:
+          principal: 00000000-0000-4000-8000-000000000201
+          scopes: [registry:business:register]
+          actorKind: human
+          requesterClient: business-registrar
+          directClaims: {registry_office: central}
+        request:
+          type: invoke
+          idempotencyKey: register-native-test-business-2026-001
+          input:
+            legalName: Native Journey Trading Cooperative
+            registrationNumber: BR-NATIVE-2026-001
+        expect: {outcome: success, status: 200}
+        captureResults: {business: registered-business}
+      - id: registrar-reads-business
+        actor: registrar
+        recordType: business
+        accessProfile: business-registrar
+        claims:
+          principal: 00000000-0000-4000-8000-000000000201
+          scopes: [registry:business:register]
+          actorKind: human
+          requesterClient: business-registrar
+          directClaims: {registry_office: central}
+        request: {type: get, recordCapture: registered-business}
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            legalName: Native Journey Trading Cooperative
+            registrationNumber: BR-NATIVE-2026-001
+            registeringOffice: central
+            status: registered

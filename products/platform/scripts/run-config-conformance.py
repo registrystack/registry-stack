@@ -56,7 +56,7 @@ A case file (`cases/<id>.yaml`) has these members:
                                           a local-ID definition with a `-`
                                           or `_`, copied after the list with
                                           the other separator spelling
-                pathOutside: {role, via}  the file the `relativePath` pointer
+                pathOutside: {role, via}  the file or directory the `relativePath` pointer
                                           names, moved outside the work
                                           directory's project and reached
                                           through `../` segments
@@ -878,14 +878,17 @@ def mutate_path_outside(text: str, spec: dict[str, Any], fmt: Format) -> list[Va
 
     def move_outside(staged: Staged) -> None:
         original = staged.target.parent / named
-        if not original.is_file():
+        if not (original.is_file() or original.is_dir()):
             raise HarnessError(f"{fmt.id}: the {role} member names {named}, which the staged project lacks")
         outside = staged.work / OUTSIDE / name
         outside.parent.mkdir(exist_ok=True)
-        shutil.copyfile(original, outside)
-        original.unlink()
+        if original.is_dir():
+            original.rename(outside)
+        else:
+            shutil.copyfile(original, outside)
+            original.unlink()
         if via == "link":
-            original.symlink_to(os.path.relpath(outside, original.parent))
+            original.symlink_to(os.path.relpath(outside, original.parent), target_is_directory=outside.is_dir())
             return
         # The project is left as if it never held the file: no directory the
         # move emptied, and no digests line naming it.

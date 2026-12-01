@@ -1,0 +1,18 @@
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service: { manifest: manifest.yaml, publicService: renew-medical-licence }
+products:
+  breg:
+    projects:
+      licences: { path: project }
+ui: { project: web, output: dist }
+functions: [renew]
+roles:
+  holder:
+    actorKind: human
+    claims: [holder_ref]
+    accessProfiles: {breg: [licence-holder]}
+  officer:
+    actorKind: human
+    claims: [jurisdiction]
+    accessProfiles: {breg: [licence-officer]}

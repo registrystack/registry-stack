@@ -23,6 +23,7 @@ pub(crate) mod guard;
 mod issuer;
 mod journey;
 pub(crate) mod plan;
+mod preview;
 mod products;
 mod recovery;
 mod roles;
@@ -180,6 +181,8 @@ struct RunInput {
     application_root: Option<PathBuf>,
     #[serde(default)]
     application_node: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preview: Option<preview::Build>,
     #[serde(deserialize_with = "deserialize_captured_plan")]
     plan: Plan,
     #[serde(default)]
@@ -1059,7 +1062,17 @@ fn start(
             Ok::<_, anyhow::Error>(root)
         })
         .transpose()?;
+    let preview = loaded
+        .preview
+        .map(|plan| {
+            Ok::<_, anyhow::Error>(preview::Build {
+                helper: preview::helper(&project)?,
+                plan,
+            })
+        })
+        .transpose()?;
     let application_node = match (&application_root, &plan.application) {
+        _ if preview.is_some() => Some(products::preflight_preview()?),
         (Some(root), Some(application)) => {
             Some(products::preflight_application(root, application)?)
         }
@@ -1117,6 +1130,7 @@ fn start(
         project,
         application_root,
         application_node,
+        preview,
         plan,
         scenarios: loaded.scenarios,
         scenario_digest: loaded.scenario_digest,
@@ -1171,6 +1185,7 @@ fn capture_issuer_input(
         project,
         application_root: None,
         application_node: None,
+        preview: None,
         plan,
         scenarios: Vec::new(),
         scenario_digest: loaded.scenario_digest,
@@ -1352,13 +1367,18 @@ fn add_run_addresses(report: &mut Value, plan: &plan::Plan, application: Option<
 fn reserve_run_issuer(plan: &mut plan::Plan) -> Result<Option<TcpListener>> {
     if plan.issuer != "run" {
         ensure!(
-            plan.application.is_none() && !plan.bindings.binds_run_issuer(),
+            plan.application.is_none()
+                && plan.preview.is_none()
+                && !plan.bindings.binds_run_issuer(),
             "captured run issuer was already resolved"
         );
         return Ok(None);
     }
     ensure!(
-        plan.application.is_some() || plan.paired_run_binding() || plan.runs_evidence(),
+        plan.application.is_some()
+            || plan.preview.is_some()
+            || plan.paired_run_binding()
+            || plan.runs_evidence(),
         "run issuer requires an application, an exact paired binding, or Evidence"
     );
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -1469,7 +1489,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
     if issuer_listener.is_some() {
         write_private(&root.join("input.json"), &capture_input(&input)?)?;
     }
-    if input.plan.runs_evidence() {
+    if input.plan.runs_evidence() || input.preview.is_some() {
         if let Some(listener) = issuer_listener.take() {
             products.hold_issuer_listener(listener);
         }
@@ -1482,8 +1502,16 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
     let mut orphaned_state = None;
     let mut retained_volume = false;
     let mut fresh_generation = None;
+    let preview_artifact = input
+        .preview
+        .as_ref()
+        .map(|_| root.join("application-preview"));
+    let mut preview_signer = None;
     let prepared = catch_startup(|| {
         products.check()?;
+        if let Some(artifact) = &preview_artifact {
+            products.build_preview(artifact)?;
+        }
         let issuer = Arc::new(Issuer::create(root)?);
         let connected = if input.needs_database() {
             let (admin, ca) = if input.managed_database {
@@ -1639,16 +1667,36 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
             let listener = issuer_listener
                 .take()
                 .context("missing application issuer reservation")?;
-            let prepared = products.prepare_application(&urls)?;
+            let prepared = products.prepare_application(&urls, None)?;
             browser = Some(BrowserServer::start(
                 listener,
                 input.clone(),
                 issuer.clone(),
-                prepared.client,
+                prepared
+                    .client
+                    .context("missing application browser client")?,
             )?);
             application_url = Some(products.start_application(prepared.launch)?);
         }
+        if let Some(artifact) = &preview_artifact {
+            let authorization_file =
+                preview::authorization(root, &input, &issuer, clock()? + input.ttl_seconds)?;
+            let prepared =
+                products.prepare_application(&urls, Some((artifact, &authorization_file)))?;
+            let origin = products.start_application(prepared.launch)?;
+            let page = &input
+                .plan
+                .preview
+                .as_ref()
+                .context("missing preview page")?
+                .page;
+            application_url = Some(format!("{origin}{page}"));
+            preview_signer = Some(issuer);
+        }
         let expires_at = clock()? + input.ttl_seconds;
+        if let Some(signer) = &preview_signer {
+            preview::authorization(root, &input, signer, expires_at)?;
+        }
         if let Some(browser) = &browser {
             browser.activate(expires_at);
         }
@@ -1687,14 +1735,10 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         report["scenarios"] = json!(journey_reports);
         report["scenarioDigest"] = json!(input.scenario_digest);
         let application = application_url.map(|url| {
-            (
-                url,
-                browser
-                    .as_ref()
-                    .expect("application issuer")
-                    .origin
-                    .as_str(),
-            )
+            let issuer = browser
+                .as_ref()
+                .map_or(input.plan.issuer.as_str(), |server| server.origin.as_str());
+            (url, issuer)
         });
         add_run_addresses(&mut report, &input.plan, application);
 
@@ -1715,6 +1759,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                 ));
             } else {
                 let deadline = Instant::now() + Duration::from_secs(input.ttl_seconds);
+                let mut refresh = Instant::now() + Duration::from_secs(30 * 60);
                 while Instant::now() < deadline
                     && !stopping(root, &signals)
                     && !expiry.is_some_and(|at| clock().map_or(true, |now| expired(now, at)))
@@ -1725,6 +1770,17 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
                             .is_some_and(|server: &BrowserServer| !server.alive())
                     {
                         break;
+                    }
+                    if Instant::now() >= refresh {
+                        if let (Some(signer), Some(expires_at)) = (&preview_signer, expiry) {
+                            if let Err(error) =
+                                preview::authorization(root, &input, signer, expires_at)
+                            {
+                                failure = Some(WorkerReply::failed(&error));
+                                break;
+                            }
+                        }
+                        refresh = Instant::now() + Duration::from_secs(30 * 60);
                     }
                     thread::sleep(POLL);
                 }
@@ -2676,6 +2732,12 @@ fn remove_run_dir(root: &Path) -> Result<()> {
     match fs::remove_file(root.join(products::FIELD_KEY)) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             return Err(error).context("cannot remove the run's field-encryption key");
+        }
+        _ => {}
+    }
+    match fs::remove_file(root.join(preview::AUTHORIZATION_FILE)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(error).context("cannot remove the run's preview authorization");
         }
         _ => {}
     }
@@ -4295,6 +4357,7 @@ EOF
             project: root.clone(),
             application_root: None,
             application_node: None,
+            preview: None,
             issuer_only: false,
             plan,
             scenarios: Vec::new(),

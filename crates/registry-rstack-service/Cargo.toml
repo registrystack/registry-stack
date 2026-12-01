@@ -1,0 +1,18 @@
+[package]
+name = "registry-rstack-service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Shared planner for authored Registry Stack services."
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+schema = ["registry-platform-config/schema"]
+
+[dependencies]
+registry-platform-config.workspace = true

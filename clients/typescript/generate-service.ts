@@ -27,6 +27,8 @@ export interface ServiceSettings {
   registers?: Readonly<Record<string, { source?: string; import?: string; routePrefix?: string }>>
   /** Suffix of generated product imports. */
   modulesExtension?: string
+  /** A preview publishes its caller binding in a separate, server-only module. */
+  entry?: 'preview-page' | 'preview-server'
 }
 
 // Canonical order. The page entry offers every product except the ones listed in `serverOnly`.
@@ -87,6 +89,9 @@ export function checkRegisterMember(name: string): void {
 
 export function generateService(description: ServiceDescription, settings: ServiceSettings = {}): string {
   const { registers } = description
+  const previewPage = settings.entry === 'preview-page'
+  const pageEntry = settings.entry !== 'preview-server'
+  const serverEntry = !previewPage
   const products = [...description.products]
   const known = Object.keys(productClients)
   for (const product of products) {
@@ -182,10 +187,14 @@ export function generateService(description: ServiceDescription, settings: Servi
         '}',
         '',
         '/** The options a page client takes. There is no `token`: the page\'s session part signs each call. */',
-        "export type PageClientOptions = ServiceClientOptions",
+        ...(previewPage
+          ? ['export type PageClientOptions = Omit<ServiceClientOptions, "baseUrl" | "registers">']
+          : ['export type PageClientOptions = ServiceClientOptions']),
         '',
-        '/** The options a server client takes. `token` runs on each call for a bearer credential. */',
-        "export type ServerClientOptions = ServiceClientOptions & { token: () => string | Promise<string> }",
+        ...(serverEntry ? [
+          '/** The options a server client takes. `token` runs on each call for a bearer credential. */',
+          'export type ServerClientOptions = ServiceClientOptions & { token: () => string | Promise<string> }',
+        ] : []),
       ]
     : [
         ...(bregMembers.length ? ['type RegisterOptions<Profile> = { routePrefix?: string; profile?: Profile }'] : []),
@@ -234,8 +243,9 @@ export function generateService(description: ServiceDescription, settings: Servi
     ...(adapterMembers.length ? ['ReturnType<typeof serverRegisterMembers>'] : []),
     'ReturnType<typeof serverProducts>',
   ].join(' & ')
+  const pageOptionsName = previewPage ? 'pageOptions' : 'options'
   const pageReturn = bregMembers.length
-    ? '  return { ...registerMembers(transport, options), ...pageProducts(transport) }'
+    ? '  return { ...registerMembers(transport, ' + pageOptionsName + '), ...pageProducts(transport) }'
     : '  return { ...pageProducts(transport) }'
   const serverReturn = '  return { ' + [
     ...(bregMembers.length ? ['...registerMembers(transport, options)'] : []),
@@ -269,51 +279,65 @@ export function generateService(description: ServiceDescription, settings: Servi
     ] : []),
     ...optionTypes,
     '',
-    'function pageProducts(transport: Transport) {',
-    '  return {',
-    ...fields(shared),
-    '  }',
-    '}',
-    '',
-    'function serverProducts(transport: Transport) {',
-    '  return {',
-    ...fields(shared),
-    ...fields(server),
-    '  }',
-    '}',
-    '',
+    ...(pageEntry ? [
+      'function pageProducts(transport: Transport) {',
+      '  return {',
+      ...fields(shared),
+      '  }',
+      '}',
+      '',
+    ] : []),
+    ...(serverEntry ? [
+      'function serverProducts(transport: Transport) {',
+      '  return {',
+      ...fields(shared),
+      ...fields(server),
+      '  }',
+      '}',
+      '',
+    ] : []),
     ...memberFactories,
     ...memberResolvers,
-    'export type RegistryClient = ' + pageClientType,
-    'export type RegistryServerClient = ' + serverClientType,
+    ...(pageEntry ? ['export type RegistryClient = ' + pageClientType] : []),
+    ...(serverEntry ? ['export type RegistryServerClient = ' + serverClientType] : []),
     '',
-    '/**',
-    ' * The client for a page. It sends no `Authorization`, sends cookies to the page\'s own origin',
-    ' * only and sends `Registry-Client: page` on every call. Coordinator, OID4VCI and Messaging',
-    ...(adapterMembers.length ? [' * are server-only products, and Adapter members are server-only.'] : [' * are server-only products.']),
-    ' */',
-    'export function createRegistryClient(options: PageClientOptions): RegistryClient {',
-    "  if ('token' in options) throw new TypeError('A page client takes no token, so use createRegistryServerClient on a server.')",
-    '  assertClientVersion(' + JSON.stringify(packageVersion) + ')',
-    '  const transport = new Transport({ ...options, profile: undefined })',
-    pageReturn,
-    '}',
-    '',
-    '/**',
-    ' * The client for a function, a script or a back end. It requires a token, omits cookies, does',
-    ' * not send `Registry-Client` and offers every installed product. It refuses to construct in',
-    ' * a page.',
-    ' */',
-    'export function createRegistryServerClient(options: ServerClientOptions): RegistryServerClient {',
-    "  if (typeof globalThis.document !== 'undefined') {",
-    "    throw new TypeError('A server client cannot run in a page, so use createRegistryClient in a page.')",
-    '  }',
-    "  if (typeof options.token !== 'function') throw new TypeError('A server client needs a token function.')",
-    '  assertClientVersion(' + JSON.stringify(packageVersion) + ')',
-    '  const transport = new Transport({ ...options, profile: undefined })',
-    serverReturn,
-    '}',
-    '',
+    ...(pageEntry ? [
+      '/**',
+      ' * The client for a page. It sends no `Authorization`, sends cookies to the page\'s own origin',
+      ' * only and sends `Registry-Client: page` on every call. Coordinator, OID4VCI and Messaging',
+      ...(adapterMembers.length ? [' * are server-only products, and Adapter members are server-only.'] : [' * are server-only products.']),
+      ' */',
+      'export function createRegistryClient(options: PageClientOptions' + (previewPage ? ' = {}' : '') + '): RegistryClient {',
+      "  if ('token' in options) throw new TypeError('A page client takes no token, so use createRegistryServerClient on a server.')",
+      '  assertClientVersion(' + JSON.stringify(packageVersion) + ')',
+      ...(previewPage ? [
+        '  const pageOptions: ServiceClientOptions = { ...options, baseUrl: "/", registers: undefined }',
+        '  const transport = new Transport({ ...pageOptions, profile: undefined })',
+        pageReturn,
+      ] : [
+        '  const transport = new Transport({ ...options, profile: undefined })',
+        pageReturn,
+      ]),
+      '}',
+      '',
+    ] : []),
+    ...(serverEntry ? [
+      '/**',
+      ' * The client for a function, a script or a back end. It requires a token, omits cookies, does',
+      ' * not send `Registry-Client` and offers every installed product. It refuses to construct in',
+      ' * a page.',
+      ' */',
+      'export function createRegistryServerClient(options: ServerClientOptions): RegistryServerClient {',
+      "  if (typeof globalThis.document !== 'undefined') {",
+      "    throw new TypeError('A server client cannot run in a page, so use createRegistryClient in a page.')",
+      '  }',
+      "  if (typeof options.token !== 'function') throw new TypeError('A server client needs a token function.')",
+      '  assertClientVersion(' + JSON.stringify(packageVersion) + ')',
+      '  const transport = new Transport({ ...options, profile: undefined })',
+      serverReturn,
+      '}',
+      '',
+    ] : []),
   ].join('\n')
 }
 
@@ -323,4 +347,42 @@ export function generateServiceFile(
   const result = generateService(description, settings)
   if (check) checkOutput(result, readFileSync(output, 'utf8'), output)
   else writeFileSync(output, result)
+}
+
+export function generatePreviewRoutes(functions: readonly string[]): string {
+  return [
+    '// Generated by generate-service.ts. Do not edit.',
+    generatedVersionComment,
+    'export const functionPaths = Object.freeze({',
+    ...functions.map(id => '  ' + JSON.stringify(id) + ': ' + JSON.stringify('/api/functions/' + id) + ','),
+    '} as const)',
+    '',
+  ].join('\n')
+}
+
+export function generatePreviewFunctionBinding(productId: string, member: string): string {
+  const key = JSON.stringify(member)
+  return [
+    'type ProductConnection = { readonly baseUrl: string }',
+    'type PreparedRun = { readonly products: Readonly<Record<string, ProductConnection>> }',
+    'type FunctionHandler = (request: Request, client: RegistryServerClient[' + key + ']) => Response | Promise<Response>',
+    '',
+    'export const defineFunction = (handle: FunctionHandler) => ({ products }: PreparedRun) => {',
+    '  const id = ' + JSON.stringify(productId),
+    '  const connection = Object.hasOwn(products, id) ? products[id] : undefined',
+    '  if (!connection) throw new Error("Missing prepared BReg connection for " + id + ".")',
+    '  const { baseUrl } = connection',
+    '  return (request: Request) => {',
+    '    const credential = /^Bearer ([A-Za-z0-9._-]+)$/iu.exec(request.headers.get("authorization") ?? "")?.[1]',
+    '    if (!credential) {',
+    '      return Response.json({ message: "Sign in to continue." }, {',
+    '        status: 401, headers: { "Cache-Control": "no-store" },',
+    '      })',
+    '    }',
+    '    const client = createRegistryServerClient({ baseUrl, token: () => credential })[' + key + ']',
+    '    return handle(request, client)',
+    '  }',
+    '}',
+    '',
+  ].join('\n')
 }

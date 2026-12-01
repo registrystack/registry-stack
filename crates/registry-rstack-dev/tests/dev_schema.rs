@@ -112,6 +112,82 @@ fn the_plan_schema_names_the_rstack_dev_format() {
     assert_eq!(schema["properties"]["kind"]["const"], "RStackDev");
 }
 
+#[test]
+fn the_dev_schema_accepts_either_native_products_or_service_audiences() {
+    let documents = documents().expect("the development schemas generate");
+    let schema = compile(&documents["dev.v1alpha1.schema.json"]);
+    let native = example(EXAMPLES[0].1);
+    assert!(schema.is_valid(&native));
+
+    let mut composed = native;
+    let products = composed
+        .as_object_mut()
+        .expect("the development example is a mapping")
+        .remove("products")
+        .expect("the native development example declares its products");
+    assert!(!schema.is_valid(&composed));
+
+    let audiences = json!({"licences": "urn:example:licences", "casework": "urn:example:casework"});
+    composed["audiences"] = audiences.clone();
+    assert!(
+        schema.is_valid(&composed),
+        "the runner accepts service audiences"
+    );
+
+    for invalid in [
+        json!({}),
+        json!({"licences.branch": "urn:example:licences"}),
+        json!({"licences": ""}),
+        json!({"licences": null}),
+    ] {
+        composed["audiences"] = invalid;
+        assert!(!schema.is_valid(&composed), "{composed}");
+    }
+    composed["audiences"] = audiences;
+    composed["products"] = products;
+    assert!(
+        !schema.is_valid(&composed),
+        "the two product sources are exclusive"
+    );
+}
+
+#[test]
+fn the_service_schema_matches_the_authored_header_and_closed_product_shape() {
+    let documents = documents().expect("the development schemas generate");
+    let document = &documents["service.v1alpha1.schema.json"];
+    let published: Value = serde_json::from_str(document).unwrap();
+    assert_eq!(published["$id"], IDENTIFIERS[2]);
+    assert_eq!(
+        published["properties"]["apiVersion"]["const"],
+        "id.registrystack.org/formats/rstack/service/v1alpha1"
+    );
+    assert_eq!(published["properties"]["kind"]["const"], "RStackService");
+
+    let schema = compile(document);
+    let valid = example(EXAMPLES[2].1);
+    for products in [
+        json!({}),
+        json!({"breg": {"projects": {}}}),
+        json!({"breg": {"projects": {"invalid.id": {"path": "registry"}}}}),
+        json!({"coordinator": {"path": "workflow"}}),
+        json!({"messaging": {"path": "notices", "unknown": true}}),
+    ] {
+        let mut changed = valid.clone();
+        changed["products"] = products;
+        assert!(!schema.is_valid(&changed), "{changed}");
+    }
+
+    let mut changed = valid;
+    changed["products"] = json!({
+        "coordinator": {"projects": {"prepare": {"path": "first"}, "issue": {"path": "second"}}},
+        "evidence": {"projects": {"documents": {"path": "evidence"}}},
+        "messaging": {"path": "notices"},
+    });
+    assert!(schema.is_valid(&changed), "{changed}");
+    changed["ui"] = Value::Null;
+    assert!(!schema.is_valid(&changed));
+}
+
 /// Examples that run one product alone.
 #[test]
 fn the_single_product_examples_satisfy_the_plan_schema() {
@@ -323,4 +399,40 @@ fn each_identifier_names_the_format_and_its_version() {
             "https://json-schema.org/draft/2020-12/schema"
         );
     }
+}
+
+#[test]
+fn the_preview_examples_satisfy_the_composed_dev_and_service_schemas() {
+    let documents = documents().unwrap();
+    let service = compile(&documents["service.v1alpha1.schema.json"]);
+    let dev = compile(&documents["dev.v1alpha1.schema.json"]);
+    for name in ["medical-renewal", "business-registration"] {
+        let project = format!("products/platform/examples/service-previews/{name}");
+        assert!(
+            service.is_valid(&example(&format!("{project}/service.yaml"))),
+            "{name}"
+        );
+        let mut settings = example(&format!("{project}/dev.yaml"));
+        assert!(dev.is_valid(&settings), "{name}");
+        settings["issuer"] = json!("https://example.invalid");
+        assert!(!dev.is_valid(&settings), "a preview uses the run issuer");
+        settings["issuer"] = json!("run");
+        settings.as_object_mut().unwrap().remove("audiences");
+        settings["products"] =
+            json!([{"product":"breg", "project":"project", "audience":"urn:test:preview"}]);
+        assert!(
+            !dev.is_valid(&settings),
+            "a preview needs a composed service"
+        );
+    }
+}
+
+#[test]
+fn the_service_schema_accepts_role_only_identity_services() {
+    let documents = documents().unwrap();
+    let service = compile(&documents["service.v1alpha1.schema.json"]);
+    let mut identity = example("products/platform/examples/identity/service.yaml");
+    assert!(service.is_valid(&identity), "{identity}");
+    identity["roles"] = json!({});
+    assert!(!service.is_valid(&identity), "{identity}");
 }

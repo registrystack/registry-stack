@@ -175,6 +175,7 @@ pub(super) fn resolve(
         bindings,
         schema_test_people,
         application,
+        preview,
     } = authored;
     let (service_roles, service_digest) = if people.is_empty() {
         (None, None)
@@ -263,6 +264,7 @@ pub(super) fn resolve(
         bindings,
         schema_test_people,
         application,
+        preview,
     };
     super::dev_facts::validate_holders(root, &plan)?;
     Ok((plan, service_digest))
