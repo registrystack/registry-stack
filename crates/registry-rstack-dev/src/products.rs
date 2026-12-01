@@ -4913,26 +4913,43 @@ mod tests {
             "type": "breg", "baseUrl": "http://127.0.0.1:1", "profile": "permit-coordinator"
         });
         type Break = fn(&mut Value);
-        let cases: [(&str, Break); 4] = [
-            ("the connection is missing", |runtime| {
-                runtime["connections"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("registry");
-            }),
-            ("the connection is of another type", |runtime| {
-                runtime["connections"]["registry"]["type"] = json!("messaging");
-            }),
-            ("the connection names another profile", |runtime| {
-                runtime["connections"]["registry"]["profile"] = json!("permit-reader");
-            }),
-            ("the connection delegates to task authority", |runtime| {
-                runtime["connections"]["registry"]["authorization"] =
-                    json!({"taskAuthority": {"issuer": "https://casework.example"}});
-            }),
+        // Each case names a fragment of its own refusal.
+        let cases: [(&str, &str, Break); 4] = [
+            (
+                "the connection is missing",
+                "no breg connection",
+                |runtime| {
+                    runtime["connections"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("registry");
+                },
+            ),
+            (
+                "the connection is of another type",
+                "no breg connection",
+                |runtime| {
+                    runtime["connections"]["registry"]["type"] = json!("messaging");
+                },
+            ),
+            (
+                "the connection names another profile",
+                "grant profile",
+                |runtime| {
+                    runtime["connections"]["registry"]["profile"] = json!("permit-reader");
+                },
+            ),
+            (
+                "the connection delegates to task authority",
+                "task authority",
+                |runtime| {
+                    runtime["connections"]["registry"]["authorization"] =
+                        json!({"taskAuthority": {"issuer": "https://casework.example"}});
+                },
+            ),
         ];
         let root = tempfile::tempdir().unwrap();
-        for (index, (name, break_it)) in cases.into_iter().enumerate() {
+        for (index, (name, fragment, break_it)) in cases.into_iter().enumerate() {
             let mut runtime = json!({"connections": {"registry": connection.clone()}});
             break_it(&mut runtime);
             let project = root.path().join(index.to_string());
@@ -4949,7 +4966,8 @@ mod tests {
             assert!(
                 refusal
                     .to_string()
-                    .starts_with(&format!("dev.yaml {CONNECTION}: ")),
+                    .starts_with(&format!("dev.yaml {CONNECTION}: "))
+                    && refusal.to_string().contains(fragment),
                 "{name}: {refusal}"
             );
         }

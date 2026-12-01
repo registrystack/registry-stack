@@ -1855,6 +1855,17 @@ impl Journey {
                 "Set as to a test person that has a grant for this step's product.",
             )?;
             require(
+                plan.bindings
+                    .coordinator_breg_client
+                    .as_ref()
+                    .is_none_or(|binding| {
+                        step.person.as_deref() != Some(binding.identity.as_str())
+                    }),
+                &format!("{field}/as"),
+                "A journey step cannot act as the Coordinator's dedicated BReg identity.",
+                "Set as to another test person.",
+            )?;
+            require(
                 valid_path(&step.path) && (step.path != ADAPTER_CONTRACT_PATH || step.product == Product::Adapter),
                 &format!("{field}/path"),
                 "The request path must be a relative product API path starting with /v1/.",
@@ -2392,6 +2403,22 @@ mod tests {
         .unwrap();
         write_journeys(root.path(), json!({"id": "smoke", "steps": [step]}));
         (root, plan)
+    }
+
+    #[test]
+    fn a_journey_cannot_act_as_the_coordinator_breg_identity() {
+        let (root, mut plan) = plan(json!({"id": "read", "product": "breg",
+            "as": "operator", "method": "GET", "path": "/v1/records", "expect": {"status": 200}}));
+        plan.bindings = serde_json::from_value(json!({"coordinatorBregClient": {
+            "connection": "registry", "identity": "operator"
+        }}))
+        .unwrap();
+        let error = journey_file(root.path(), &plan)
+            .validate(&plan)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("/steps/0/as"), "{error}");
+        assert!(error.contains("Coordinator"), "{error}");
     }
 
     #[test]

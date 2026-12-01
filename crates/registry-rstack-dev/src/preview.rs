@@ -64,6 +64,11 @@ pub(super) struct PreviewProduct {
 }
 
 impl Preview {
+    /// The synthetic identities the preview serves.
+    pub(super) fn actor_names(&self) -> Vec<&str> {
+        vec![self.actor.as_str()]
+    }
+
     pub(super) fn build_plan(&self, root: &Path, native: &plan::Plan) -> Result<BuildPlan> {
         let refusal = || {
             plan::refuse(

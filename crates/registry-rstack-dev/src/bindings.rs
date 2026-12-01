@@ -307,8 +307,45 @@ fn validate_coordinator_breg_client(
         &binding.identity,
         Product::Breg,
         &format!("{COORDINATOR_BREG_CLIENT}/identity"),
+    )?;
+    // BReg attributes every Coordinator call to this person, so no other
+    // binding or preview actor may act as it.
+    let shared = [
+        plan.bindings
+            .breg_review_authority
+            .as_ref()
+            .map(|other| other.identity.as_str()),
+        plan.bindings
+            .casework_context_provider
+            .as_ref()
+            .map(|other| other.identity.as_str()),
+        plan.bindings
+            .coordinator_review_producer
+            .as_ref()
+            .map(|other| other.identity.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(
+        plan.preview
+            .iter()
+            .flat_map(|preview| preview.actor_names()),
     )
-    .map(|_| ())
+    .any(|other| other == binding.identity);
+    plan::require(
+        !shared,
+        &format!("{COORDINATOR_BREG_CLIENT}/identity"),
+        "The Coordinator's BReg identity must be a dedicated machine person that no other binding or preview actor uses.",
+        "Declare a separate test person for the Coordinator's BReg grant.",
+    )?;
+    // The run-local token endpoint signs with the run's key, which BReg
+    // trusts only through the run's own key set.
+    plan::require(
+        plan.jwks_uri().is_none(),
+        COORDINATOR_BREG_CLIENT,
+        "The Coordinator BReg client binding needs the run's own key set, so it cannot use externalJwksUri.",
+        "Remove externalJwksUri, or remove bindings.coordinatorBregClient.",
+    )
 }
 
 const COORDINATOR_PRODUCER: &str = "/bindings/coordinatorReviewProducer";
@@ -590,6 +627,27 @@ impl RuntimeBindings {
         issuer: Arc<Issuer>,
         origins: &BTreeMap<Product, String>,
     ) -> Result<Self> {
+        Self::prepare_in(
+            root,
+            input,
+            issuer,
+            origins,
+            registry_platform_config::declared(None),
+        )
+    }
+
+    /// Prepare under the declared posture, which refuses every Coordinator
+    /// binding outside development before any machine identity is created.
+    pub(super) fn prepare_in(
+        root: &Path,
+        input: Arc<RunInput>,
+        issuer: Arc<Issuer>,
+        origins: &BTreeMap<Product, String>,
+        posture: std::result::Result<
+            registry_platform_config::DeclaredPosture,
+            registry_platform_config::PostureError,
+        >,
+    ) -> Result<Self> {
         let bindings = &input.plan.bindings;
         if bindings.breg_review_authority.is_none()
             && bindings.casework_context_provider.is_none()
@@ -602,7 +660,7 @@ impl RuntimeBindings {
         if bindings.coordinator_review_producer.is_some()
             || bindings.coordinator_breg_client.is_some()
         {
-            development_only(registry_platform_config::declared(None))?;
+            development_only(posture)?;
         }
         ensure!(
             bindings.coordinator_breg_client.is_none()
@@ -3784,5 +3842,80 @@ mod tests {
         assert!(development_only(declared_from(None, None)).is_ok());
         assert!(development_only(declared_from(None, Some(OsStr::new("development")))).is_ok());
         assert!(development_only(declared_from(None, Some(OsStr::new("production")))).is_err());
+    }
+
+    #[test]
+    fn the_coordinator_breg_identity_is_a_dedicated_machine_person() {
+        // Shared with the Casework context provider.
+        let mut shared = coordinator_breg_plan();
+        shared.products.push(ProductPlan {
+            product: Product::Casework,
+            project: PathBuf::from("casework"),
+            audience: "urn:dev:casework".to_owned(),
+        });
+        shared.bindings.casework_context_provider = Some(CaseworkContextProvider {
+            id: "registry".to_owned(),
+            identity: "coordinator-service".to_owned(),
+            action: "reviewed-change".to_owned(),
+        });
+        let error = shared.bindings.validate(&shared).unwrap_err().to_string();
+        assert!(
+            error.contains("/bindings/coordinatorBregClient/identity"),
+            "{error}"
+        );
+        assert!(error.contains("dedicated"), "{error}");
+
+        // Shared with the preview actor.
+        let mut previewed = coordinator_breg_plan();
+        previewed.preview = Some(
+            serde_json::from_value(json!({
+                "actor": "coordinator-service", "page": "/", "breg": {}, "functions": ["renew"]
+            }))
+            .unwrap(),
+        );
+        let error = previewed
+            .bindings
+            .validate(&previewed)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("/bindings/coordinatorBregClient/identity"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_coordinator_breg_client_needs_the_run_key_set() {
+        let mut external = coordinator_breg_plan();
+        external.issuer = "http://127.0.0.1:41000".to_owned();
+        external.external_jwks_uri = Some("http://127.0.0.1:41000/keys".to_owned());
+        let error = external
+            .bindings
+            .validate(&external)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("/bindings/coordinatorBregClient"), "{error}");
+        assert!(error.contains("externalJwksUri"), "{error}");
+    }
+
+    #[test]
+    fn run_setup_refuses_coordinator_bindings_outside_development() {
+        use registry_platform_config::declared_from;
+        use std::ffi::OsStr;
+        let root = tempfile::tempdir().unwrap();
+        let refused = RuntimeBindings::prepare_in(
+            root.path(),
+            Arc::new(input(coordinator_breg_plan())),
+            Arc::new(Issuer::create(root.path()).unwrap()),
+            &coordinator_breg_origins(),
+            declared_from(None, Some(OsStr::new("production"))),
+        );
+        let error = refused
+            .err()
+            .expect("a production posture is refused")
+            .to_string();
+        assert!(error.contains("development only"), "{error}");
+        // Nothing was registered for the refused run.
+        assert!(!root.path().join("coordinator-breg-client-key").exists());
     }
 }

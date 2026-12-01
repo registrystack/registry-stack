@@ -1090,6 +1090,9 @@ bindings:
 ```
 
 The identity's BReg grant is the only source of the connection's profile and scopes.
+Use a dedicated machine person: BReg attributes every Coordinator call to it, so `check`
+refuses an identity that another binding, a preview actor or a journey step uses, and a plan
+with `externalJwksUri`, whose products would not trust the run-local endpoint's tokens.
 `start` replaces the connection's `baseUrl` with the run's BReg origin and its whole
 `authorization` with the run-local client, so no authored scope, resource or task authority
 remains. BReg's own access profile and Action rules decide every call.
