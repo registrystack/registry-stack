@@ -8374,6 +8374,7 @@ dependencies = [
  "registry-platform-canonical-json",
  "registry-platform-config",
  "registry-platform-yaml",
+ "registry-rstack-service",
  "registry-thunderid-tooling",
  "rustix 1.1.6",
  "serde",
@@ -8404,6 +8405,7 @@ dependencies = [
  "registry-platform-postgres",
  "registry-platform-provision",
  "registry-platform-yaml",
+ "registry-rstack-service",
  "reqwest 0.12.28",
  "rustix 1.1.6",
  "rustls",
@@ -8422,6 +8424,17 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "registry-rstack-service"
+version = "0.49.0"
+dependencies = [
+ "registry-platform-config",
+ "registry-platform-yaml",
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

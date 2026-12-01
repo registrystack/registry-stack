@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Register a business</title>
+  <link rel="stylesheet" href="/service.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a href="#main" class="skip-link">Skip to main content</a>
+  <div class="official-banner">Registry Stack demonstration</div>
+  <header><span>Business registration</span></header>
+  <main id="main">
+    <h1>Register a business</h1>
+    <p>Enter the business details to create its authoritative register Record.</p>
+    <p id="error" class="error" role="alert"></p>
+    <p id="status" role="status"></p>
+    <form id="registration">
+      <div class="field">
+        <label for="legal-name">Business name</label>
+        <span class="hint">Up to 160 characters</span>
+        <input id="legal-name" name="legalName" maxlength="160" required autocomplete="organization">
+      </div>
+      <div class="field">
+        <label for="registration-number">Registration number</label>
+        <span class="hint">Up to 32 characters</span>
+        <input id="registration-number" name="registrationNumber" maxlength="32" required autocomplete="off">
+      </div>
+      <button id="submit" type="submit">Register business</button>
+    </form>
+    <section id="confirmation" class="confirmation" aria-labelledby="confirmation-heading" hidden>
+      <h2 id="confirmation-heading">Business registered</h2>
+      <dl>
+        <div><dt>Business name</dt><dd id="registered-name"></dd></div>
+        <div><dt>Registration number</dt><dd id="registered-number"></dd></div>
+        <div><dt>Record ID</dt><dd id="record-id"></dd></div>
+      </dl>
+    </section>
+  </main>
+</body>
+</html>

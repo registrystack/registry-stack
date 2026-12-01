@@ -1,0 +1,310 @@
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { cp, mkdtemp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, isAbsolute, join } from 'node:path'
+import { promisify } from 'node:util'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const execute = promisify(execFile)
+const examples = fileURLToPath(new URL('../examples/service-previews/', import.meta.url))
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu
+
+async function command(program, args, env = process.env) {
+  try {
+    const { stdout } = await execute(program, args, { env, timeout: 240_000 })
+    return stdout
+  } catch (error) {
+    // Child diagnostics may contain developer-local values. Keep the driver output bounded.
+    throw new Error(`${program} ${args.slice(0, 2).join(' ')} failed (${error.code ?? error.signal}).`)
+  }
+}
+
+async function treeDigest(root) {
+  const digest = createHash('sha256')
+  async function visit(relative) {
+    const entries = await readdir(join(root, relative), { withFileTypes: true })
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      // npm's installed dependencies include bin symlinks. Fingerprint the inputs and lockfile.
+      if (relative === '' && entry.name === 'node_modules') continue
+      const file = join(relative, entry.name)
+      digest.update(JSON.stringify(file))
+      if (entry.isDirectory()) await visit(file)
+      else {
+        assert.ok(entry.isFile(), `Example has a non-regular entry at ${file}.`)
+        digest.update(await readFile(join(root, file)))
+      }
+    }
+  }
+  await visit('')
+  return digest.digest('hex')
+}
+
+function loopback(value) {
+  const url = new URL(value)
+  assert.equal(url.protocol, 'http:')
+  assert.equal(url.hostname, '127.0.0.1')
+  assert.ok(url.port)
+  assert.equal(url.username, '')
+  assert.equal(url.password, '')
+  return url
+}
+
+function registryUrl(origin, id, type, profile, recordId = '') {
+  const url = new URL(`/registry/${id}/v1/records/${type}${recordId ? `/${recordId}` : ''}`, origin)
+  url.searchParams.set('accessProfile', profile)
+  return url
+}
+
+async function registryGet(url) {
+  const response = await fetch(url, {
+    headers: { Accept: 'application/json', 'Registry-Client': 'page' },
+    signal: AbortSignal.timeout(8_000),
+    redirect: 'error',
+  })
+  assert.equal(response.status, 200, 'The same-origin BReg read failed.')
+  return response.json()
+}
+
+async function renewal(page, url) {
+  assert.equal(url.pathname, '/check.html')
+  const listUrl = registryUrl(url, 'licences', 'licences', 'licence-holder')
+  async function licence() {
+    const { items } = await registryGet(listUrl)
+    assert.equal(items.length, 1)
+    assert.match(items[0].recordId, uuid)
+    return items[0]
+  }
+  const before = await licence()
+  assert.equal(before.revisionIdentifier, '1')
+  assert.equal(before.domainData.licenceNumber, 'MED-2026-001')
+  assert.equal(before.domainData.expiresOn, '2027-06-30')
+
+  const calls = []
+  const routeErrors = []
+  await page.route('**/api/functions/renew', async route => {
+    try {
+      const request = route.request()
+      const headers = await request.allHeaders()
+      const response = await route.fetch({ timeout: 8_000 })
+      calls.push({
+        body: request.postDataJSON(),
+        key: headers['idempotency-key'],
+        authorization: Boolean(headers.authorization),
+        method: request.method(),
+        status: response.status(),
+      })
+      if (calls.length === 1) {
+        await response.body()
+        await route.abort('failed')
+      } else {
+        await route.fulfill({ response })
+      }
+    } catch {
+      routeErrors.push('The browser driver could not forward the renewal request.')
+      await route.abort('failed').catch(() => routeErrors.push('The renewal route was closed.'))
+    }
+  })
+
+  await page.goto(url.href)
+  await page.getByRole('heading', { name: 'Check your answers' }).waitFor()
+  await page.getByText('MED-2026-001', { exact: true }).waitFor()
+  await page.locator('time[datetime="2027-06-30"]').waitFor()
+  await page.getByRole('button', { name: 'Renew licence' }).click()
+  await page.getByRole('alert').getByText('We could not tell whether your licence was renewed.').waitFor()
+
+  assert.deepEqual(routeErrors, [])
+  const committed = await licence()
+  assert.equal(committed.recordId, before.recordId)
+  assert.equal(committed.revisionIdentifier, '2')
+  assert.equal(committed.domainData.expiresOn, '2028-06-30')
+  assert.equal(committed.domainData.renewableUntil, '2031-06-30')
+
+  await page.getByRole('button', { name: 'Renew licence' }).click()
+  await page.waitForURL('**/confirmation.html')
+  await page.getByRole('heading', { name: 'Licence renewed' }).waitFor()
+  await page.locator('time[datetime="2028-06-30"]').waitFor()
+  await page.reload()
+  await page.locator('time[datetime="2028-06-30"]').waitFor()
+  const after = await licence()
+  assert.deepEqual(after, committed, 'Retry must recover the committed Record.')
+  assert.deepEqual(routeErrors, [])
+  assert.equal(calls.length, 2)
+  assert.ok(calls[0].key)
+  assert.deepEqual(calls[1].body, calls[0].body)
+  assert.equal(calls[1].key, calls[0].key)
+  assert.equal(calls[0].body.licenceId, before.recordId)
+  assert.equal(calls[0].body.reviewedExpiresOn, '2027-06-30')
+  for (const call of calls) {
+    assert.equal(call.authorization, false)
+    assert.equal(call.method, 'POST')
+    assert.ok(call.status >= 200 && call.status < 300)
+  }
+  return { revisions: [before, committed, after].map(record => Number(record.revisionIdentifier)) }
+}
+
+async function business(page, url, expectedName = 'Harbour Bicycle Cooperative') {
+  assert.equal(url.pathname, '/')
+  const legalName = 'Harbour Bicycle Cooperative'
+  const registrationNumber = 'BR-BROWSER-2026-001'
+  const listUrl = registryUrl(url, 'businesses', 'businesses', 'business-registrar')
+  const matching = async () => {
+    const { items } = await registryGet(listUrl)
+    assert.ok(items.some(record => record.domainData.registrationNumber === 'BR-STARTUP-2026-001'))
+    return items.filter(record => record.domainData.registrationNumber === registrationNumber)
+  }
+  assert.equal((await matching()).length, 0)
+  await page.goto(url.href)
+  await page.getByRole('heading', { name: 'Register a business' }).waitFor()
+  await page.getByLabel('Business name').fill(legalName)
+  await page.getByLabel('Registration number').fill(registrationNumber)
+  await page.getByRole('button', { name: 'Register business' }).click()
+  await page.getByRole('heading', { name: 'Business registered' }).waitFor()
+  await page.getByText(expectedName, { exact: true }).waitFor()
+  await page.getByText(registrationNumber, { exact: true }).waitFor()
+  const recordId = (await page.locator('#record-id').textContent())?.trim()
+  assert.match(recordId ?? '', uuid)
+  const recordUrl = registryUrl(url, 'businesses', 'businesses', 'business-registrar', recordId)
+  const { data: record } = await registryGet(recordUrl)
+  assert.equal(record.recordId, recordId)
+  assert.equal(record.revisionIdentifier, '1')
+  assert.deepEqual(record.domainData, { legalName: expectedName, registrationNumber, registeringOffice: 'central', status: 'registered' })
+  const records = await matching()
+  assert.equal(records.length, 1)
+  assert.equal(records[0].recordId, recordId)
+  return { matchingRecords: records.length, revision: Number(record.revisionIdentifier) }
+}
+
+async function exercise(browser, url, journey) {
+  const page = await browser.newPage({ viewport: { width: 390, height: 900 } })
+  page.setDefaultTimeout(8_000)
+  const errors = []
+  const requests = []
+  page.on('pageerror', () => errors.push('uncaught page error'))
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (path.startsWith('/registry/') || path.startsWith('/api/functions/')) requests.push(request)
+  })
+  try {
+    const result = await journey(page, url)
+    assert.deepEqual(errors, [])
+    assert.ok(requests.some(request => new URL(request.url()).pathname.startsWith('/registry/')))
+    assert.ok(requests.some(request => new URL(request.url()).pathname.startsWith('/api/functions/')))
+    for (const request of requests) {
+      const path = new URL(request.url()).pathname
+      if (path.includes('/v1/actions/')) assert.ok(path.endsWith('/target-conditions'))
+      const headers = await request.allHeaders()
+      assert.equal(Boolean(headers.authorization), false, 'The browser sent an Authorization header.')
+      assert.equal(headers['registry-client'], 'page')
+    }
+    return { ...result, browserBearer: false }
+  } finally {
+    await page.close()
+  }
+}
+
+async function main() {
+  const inputs = process.argv.slice(2)
+  assert.ok(inputs.length === 3 && inputs.every(isAbsolute),
+    'Usage: node test-service-previews.mjs /absolute/rstack /absolute/playwright/index.mjs /absolute/client.tgz')
+  const [rstack, browserModule, clientTarball] = inputs
+  assert.ok((await stat(clientTarball)).isFile(), 'Supply a matching @registrystack/client tarball.')
+  const { chromium } = await import(pathToFileURL(browserModule).href)
+  const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM })
+  const scratch = await mkdtemp(join(tmpdir(), 'rstack-service-previews-'))
+  let keepScratch = false
+  const state = join(scratch, 'state')
+  const env = { ...process.env, RSTACK_DEV_STATE_DIR: state }
+  delete env.RSTACK_DEV_DATABASE_URL
+  delete env.RSTACK_DEV_DATABASE_CA
+  const dev = async (...args) => JSON.parse(await command(rstack, ['dev', ...args, '--format', 'json'], env))
+  async function runProject(project, functionName, journey) {
+    const before = await treeDigest(project)
+    // Keep recovery state if startup times out and the driver never sees a run ID.
+    keepScratch = true
+    const report = await dev('start', project, '--ttl', '5m')
+    let url
+    let privateOrigin
+    let result
+    try {
+      assert.equal(report.status, 'ready')
+      assert.equal(report.database.mode, 'managed')
+      const status = await dev('status', report.run_id)
+      assert.equal(status.status, 'ready')
+      url = loopback(report.preview ?? report.application)
+      assert.equal(loopback(status.preview ?? status.application).href, url.href)
+      const marker = join(dirname(report.logs), 'application-preview-function-origin')
+      assert.equal((await stat(marker)).mode & 0o077, 0)
+      privateOrigin = loopback((await readFile(marker, 'utf8')).trim())
+      assert.notEqual(privateOrigin.origin, url.origin)
+      const anonymous = await fetch(new URL(`/functions/${functionName}`, privateOrigin), {
+        method: 'POST',
+        signal: AbortSignal.timeout(2_000),
+        redirect: 'error',
+      })
+      assert.equal(anonymous.status, 401, 'The private function must require a caller.')
+      await anonymous.body?.cancel()
+      result = await exercise(browser, url, journey)
+    } finally {
+      const stopped = await dev('stop', report.run_id, '--clean')
+      assert.equal(stopped.cleaned, true)
+      const volumes = await command('docker', ['volume', 'ls', '-q', '--filter', `name=${report.database.volume}`])
+      assert.ok(!volumes.split('\n').includes(report.database.volume), 'The managed volume survived clean stop.')
+      const containers = await command('docker', ['ps', '-aq', '--filter', `label=org.registrystack.rstack.dev-run=${report.run_id}`])
+      assert.equal(containers.trim(), '', 'The managed PostgreSQL container survived clean stop.')
+      keepScratch = false
+    }
+    for (const address of [url, privateOrigin]) {
+      await assert.rejects(fetch(address, { signal: AbortSignal.timeout(2_000) }), { name: 'TypeError' })
+    }
+    assert.equal(await treeDigest(project), before, 'Preview modified the authored project.')
+    return { result, volume: report.database.volume }
+  }
+
+  try {
+    await mkdir(state, { mode: 0o700 })
+    const medicalProject = join(scratch, 'medical-renewal')
+    const businessProject = join(scratch, 'business-registration')
+    await cp(join(examples, 'medical-renewal'), medicalProject, { recursive: true })
+    await cp(join(examples, 'business-registration'), businessProject, { recursive: true })
+    for (const project of [medicalProject, businessProject]) {
+      const npmOptions = ['--prefix', project, '--ignore-scripts', '--no-audit', '--no-fund']
+      await command('npm', ['install', ...npmOptions, '--package-lock-only', '--save-exact', clientTarball])
+      await command('npm', ['ci', ...npmOptions])
+    }
+    const medical = await runProject(medicalProject, 'renew', renewal)
+    const registered = await runProject(businessProject, 'register-business', business)
+    assert.notEqual(medical.volume, registered.volume)
+
+    const entry = join(businessProject, 'functions', 'register-business', 'index.ts')
+    const source = await readFile(entry, 'utf8')
+    // Keep the normal function binding and use distinctive data to prove the edit was built.
+    const edited = source.replace(
+      "businesses.invoke('register-business', input,",
+      "businesses.invoke('register-business', { ...input, legalName: 'Rebuilt Service Cooperative' },",
+    )
+    assert.notEqual(source, edited)
+    await writeFile(entry, edited)
+    const editedRun = await runProject(businessProject, 'register-business',
+      (page, url) => business(page, url, 'Rebuilt Service Cooperative'))
+
+    console.log(JSON.stringify([
+      { name: 'medical-renewal', ...medical.result, directAnonymousStatus: 401 },
+      { name: 'business-registration', ...registered.result, directAnonymousStatus: 401 },
+      { name: 'business-registration', rebuiltSource: true, ...editedRun.result, directAnonymousStatus: 401 },
+    ]))
+  } finally {
+    try {
+      await browser.close()
+    } finally {
+      if (keepScratch) console.error(`Preview recovery state was kept at ${state}.`)
+      else await rm(scratch, { recursive: true, force: true })
+    }
+  }
+}
+
+main().catch(error => {
+  console.error(error.message)
+  process.exitCode = 1
+})

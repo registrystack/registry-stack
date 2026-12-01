@@ -1521,6 +1521,7 @@ mod tests {
             journey_file: PathBuf::from("dev-journeys.yaml"),
             schema_test_people: BTreeMap::new(),
             application: None,
+            preview: None,
         }
     }
 
@@ -1530,6 +1531,7 @@ mod tests {
             project: PathBuf::from("/tmp/project"),
             application_root: None,
             application_node: None,
+            preview: None,
             plan,
             scenarios: Vec::new(),
             scenario_digest: String::new(),

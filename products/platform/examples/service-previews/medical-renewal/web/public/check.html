@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Check your answers | Medical licence renewal</title>
+  <link rel="stylesheet" href="/assets/govbb.css">
+  <link rel="stylesheet" href="/service.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body data-page="check">
+  <a href="#main" class="govbb-skip-link">Skip to main content</a>
+  <div class="govbb-official-banner">Registry Stack demonstration</div>
+  <header class="govbb-header">
+    <span class="govbb-header__title">Medical licence renewal</span>
+  </header>
+  <main id="main" class="govbb-container">
+    <h1>Check your answers</h1>
+    <p>Check the licence and the new expiry date before you renew.</p>
+    <dl id="summary" class="govbb-summary-list" hidden>
+      <div class="govbb-summary-list__row">
+        <dt class="govbb-summary-list__key">Licence holder</dt>
+        <dd class="govbb-summary-list__value" id="holder"></dd>
+      </div>
+      <div class="govbb-summary-list__row">
+        <dt class="govbb-summary-list__key">Licence number</dt>
+        <dd class="govbb-summary-list__value" id="licence"></dd>
+      </div>
+      <div class="govbb-summary-list__row">
+        <dt class="govbb-summary-list__key">Current expiry</dt>
+        <dd class="govbb-summary-list__value"><time id="current-expiry"></time></dd>
+      </div>
+      <div class="govbb-summary-list__row">
+        <dt class="govbb-summary-list__key">New expiry</dt>
+        <dd class="govbb-summary-list__value"><time id="requested-expiry"></time></dd>
+      </div>
+    </dl>
+    <p id="error" class="govbb-error-summary" role="alert"></p>
+    <p id="status" role="status">Getting your licence.</p>
+    <button id="renew" type="button" class="govbb-btn" disabled>Renew licence</button>
+  </main>
+</body>
+</html>

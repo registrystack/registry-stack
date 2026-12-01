@@ -5,12 +5,13 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use registry_platform_config::contains_environment_expression;
 use registry_platform_httputil::{valid_resource_uri, valid_scope_token};
 use registry_platform_yaml::{
-    escape_pointer_segment, ApiVersion, BoundedU32, Decoded, EnvelopeRule, Expect, FormatSpec,
-    Identified, LocalId, Reader, Refusal, RemovedKey, Report, ScalarHook, ScalarSite, Severity,
-    UniqueIdList, UniqueList,
+    escape_pointer_segment, ApiVersion, BoundedU32, Decoded, Document, EnvelopeRule, Expect,
+    FormatSpec, Identified, LocalId, Reader, Refusal, RemovedKey, Report, ScalarHook, ScalarSite,
+    Severity, UniqueIdList, UniqueList,
 };
 #[cfg(feature = "schema")]
 use registry_platform_yaml::{ExternalId, Url as PlatformUrl};
+use registry_rstack_service::DevelopmentSources;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -93,7 +94,44 @@ pub(crate) const JOURNEYS_FORMAT: FormatSpec<'static> = FormatSpec {
 
 #[cfg(feature = "schema")]
 pub(crate) fn schema() -> schemars::Schema {
-    schemars::schema_for!(Plan)
+    let mut generator = schemars::SchemaGenerator::default();
+    let mut audiences = keyed_schema::<LocalId, ExternalId>(&mut generator);
+    audiences.insert("minProperties".to_owned(), 1.into());
+    audiences.insert(
+        "description".to_owned(),
+        "Token audiences keyed by the product IDs declared in service.yaml.".into(),
+    );
+    let mut schema = generator.into_root_schema_for::<Plan>();
+    // The composed reader projects audiences into products before decoding Plan.
+    schema
+        .get_mut("properties")
+        .and_then(Value::as_object_mut)
+        .expect("Plan has a properties mapping")
+        .insert("audiences".to_owned(), audiences.to_value());
+    schema
+        .get_mut("required")
+        .and_then(Value::as_array_mut)
+        .expect("Plan has required properties")
+        .retain(|property| property != "products");
+    schema.insert(
+        "oneOf".to_owned(),
+        serde_json::json!([
+            {"required": ["products"]},
+            {"required": ["audiences"]}
+        ]),
+    );
+    schema.insert(
+        "allOf".to_owned(),
+        serde_json::json!([{
+            "if": {"required": ["preview"]},
+            "then": {
+                "required": ["audiences"],
+                "properties": {"issuer": {"const": "run"}},
+                "not": {"required": ["application"]}
+            }
+        }]),
+    );
+    schema
 }
 
 #[cfg(feature = "schema")]
@@ -299,7 +337,7 @@ const MAXIMUM_PEOPLE: usize = 256;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Plan {
-    /// The issuer name written into every test token. Use an HTTPS URL that the products' trusted issuers and producers name. Set `run` instead only when the plan declares an `application` or a paired BReg and Casework `runIssuerBinding`: each of those requires `run`, and `run` requires one of them.
+    /// The issuer name written into every test token. Set `run` for `preview`, `application`, or a paired BReg and Casework `runIssuerBinding`. Evidence also supports the run issuer. Use a configured issuer for the other plans.
     #[cfg_attr(feature = "schema", schemars(schema_with = "issuer_schema"))]
     pub issuer: String,
     /// JWKS endpoint for an externally managed issuer. When set, the runner
@@ -337,6 +375,9 @@ pub(super) struct Plan {
     /// A built local application this run prepares, starts, checks and stops. Its artifact root is supplied to `rstack dev start`.
     #[serde(default)]
     pub application: Option<ApplicationPlan>,
+    /// Local browser preview for a composed service and one synthetic actor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<super::preview::Preview>,
 }
 
 /// A generic Node application and its configuration command. All artifact paths are relative to the supplied built root.
@@ -945,32 +986,80 @@ pub(super) fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn read_plan(root: &Path) -> Result<Decoded<Plan>> {
+struct AuthoredPlan {
+    value: Plan,
+    document: Document,
+    sources: Option<DevelopmentSources>,
+}
+
+fn read_plan(root: &Path) -> Result<AuthoredPlan> {
     let file = root.join("dev.yaml");
     let bytes = read(
         &file,
         registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64 + 1,
     )
     .context("cannot read dev.yaml")?;
-    Ok(Reader::new(file.display().to_string())
-        .with_hook(&mut LiteralText {
-            remedy: WRITE_THE_VALUE,
-        })
-        .decode::<Plan>(&bytes, &Expect::one(&FORMAT))?)
+    let name = file.display().to_string();
+    let composed = Reader::new(&name)
+        .scan(&bytes)
+        .is_ok_and(|root| root.is_some_and(|root| root.pointer("/audiences").is_some()));
+    let mut literal = LiteralText {
+        remedy: WRITE_THE_VALUE,
+    };
+    let reader = Reader::new(&name).with_hook(&mut literal);
+    if !composed {
+        let Decoded { value, document } = reader.decode(&bytes, &Expect::one(&FORMAT))?;
+        return Ok(AuthoredPlan {
+            value,
+            document,
+            sources: None,
+        });
+    }
+    let document = reader.read(&bytes, &Expect::one(&FORMAT))?;
+    let projection = registry_rstack_service::development_plan(root, &document)?;
+    let bytes = serde_json::to_vec(&projection.native)?;
+    let decoded = Reader::new(&name)
+        .decode::<Plan>(&bytes, &Expect::one(&FORMAT))
+        .map_err(|mut report| {
+            for diagnostic in report.diagnostics_mut() {
+                let (source, path) = projection.sources.locate(&document, &diagnostic.path);
+                let authored = source.diagnostic_at_value(
+                    diagnostic.severity,
+                    &diagnostic.code,
+                    path,
+                    &diagnostic.message,
+                    &diagnostic.suggested_action,
+                );
+                diagnostic.path = authored.path;
+                diagnostic.source = authored.source;
+                diagnostic.artifact = authored.artifact;
+            }
+            report
+        })?;
+    Ok(AuthoredPlan {
+        value: decoded.value,
+        document,
+        sources: Some(projection.sources),
+    })
 }
 
-fn refusal_report(decoded: &Decoded<Plan>, refusal: &SemanticRefusal) -> Report {
-    let diagnostic = decoded.document.diagnostic_at_value(
+fn refusal_report(decoded: &AuthoredPlan, refusal: &SemanticRefusal) -> Report {
+    let (source, path) = decoded
+        .sources
+        .as_ref()
+        .map(|sources| sources.locate(&decoded.document, &refusal.field))
+        .unwrap_or((&decoded.document, &refusal.field));
+    let diagnostic = source.diagnostic_at_value(
         Severity::Error,
         "rstack.dev.invalid-plan",
-        &refusal.field,
+        path,
         &refusal.reason,
         &refusal.remedy,
     );
     decoded.document.report_with([diagnostic])
 }
 
-fn validate_plan(root: &Path, decoded: &Decoded<Plan>) -> Result<()> {
+fn validate_plan(root: &Path, decoded: &AuthoredPlan) -> Result<()> {
     decoded
         .value
         .validate(root)
@@ -1013,12 +1102,14 @@ pub(super) struct LoadedPlan {
     pub plan: Plan,
     pub scenarios: Vec<Journey>,
     pub scenario_digest: String,
+    pub preview: Option<super::preview::BuildPlan>,
 }
 
 pub(crate) fn check(root: &Path) -> Result<Report> {
     let decoded = read_plan(root)?;
     validate_plan(root, &decoded)?;
     read_journeys(root, &decoded.value)?;
+    preview_plan(root, &decoded)?;
     if let Err(refusal) = super::products::schema_people(root, &decoded.value, false) {
         return Err(refusal_report(&decoded, &refusal).into());
     }
@@ -1041,11 +1132,27 @@ pub(super) fn load(root: &Path) -> Result<LoadedPlan> {
     let decoded = read_plan(root)?;
     validate_plan(root, &decoded)?;
     let (scenarios, scenario_digest) = read_journeys(root, &decoded.value)?;
+    let preview = preview_plan(root, &decoded)?;
     Ok(LoadedPlan {
+        preview,
         plan: decoded.value,
         scenarios,
         scenario_digest,
     })
+}
+
+fn preview_plan(root: &Path, decoded: &AuthoredPlan) -> Result<Option<super::preview::BuildPlan>> {
+    let Some(preview) = &decoded.value.preview else {
+        return Ok(None);
+    };
+    let build = preview.build_plan(root, &decoded.value, decoded.sources.is_some());
+    match build {
+        Ok(build) => Ok(Some(build)),
+        Err(error) => match error.downcast::<SemanticRefusal>() {
+            Ok(refusal) => Err(refusal_report(decoded, &refusal).into()),
+            Err(error) => Err(error),
+        },
+    }
 }
 
 impl Plan {
@@ -1123,12 +1230,13 @@ impl Plan {
         require(
             (self.issuer != "run"
                 || self.application.is_some()
+                || self.preview.is_some()
                 || self.paired_run_binding()
                 || self.runs_evidence())
                 && ((self.application.is_none() && !self.bindings.binds_run_issuer()) || self.issuer == "run"),
             "/issuer",
-            "The run issuer requires an application, an explicitly bound BReg and Casework pair, or Evidence; applications and run issuer bindings require issuer run.",
-            "Use issuer `run` with application, the exact paired runIssuerBinding, or Evidence; otherwise remove them and set an HTTPS issuer.",
+            "The run issuer requires a preview, an application, an explicitly bound BReg and Casework pair, or Evidence. Applications and run issuer bindings require issuer run.",
+            "Use issuer `run` with a preview, an application, the exact paired runIssuerBinding, or Evidence. Other plans use a configured issuer.",
         )?;
         require(
             !self.runs_evidence()
@@ -3310,5 +3418,33 @@ journeys: []
             text.contains("config.removed-key") && text.contains("caseworkContext"),
             "expected removed-key refusal naming caseworkContext and replacement, got: {text}"
         );
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    #[test]
+    fn preview_paths_admit_only_bounded_literal_segments_and_record_ids() {
+        assert!(super::super::preview::valid_path(
+            "/v1/records/licences/{recordId}",
+            true
+        ));
+        assert!(super::super::preview::valid_path("/check.html", false));
+        for path in [
+            "//elsewhere",
+            "/../../etc",
+            "/v1//records",
+            "/v1/%2e%2e",
+            "/v1/records?accessProfile=admin",
+            "/v1/records/{anything}",
+            "/v1/records/{recordId}/{recordId}",
+            "/v1/records/#fragment",
+        ] {
+            assert!(!super::super::preview::valid_path(path, true), "{path}");
+        }
+        assert!(!super::super::preview::valid_path(
+            "/v1/records/{recordId}",
+            false
+        ));
     }
 }

@@ -125,7 +125,7 @@ pub(super) struct ApplicationLaunch {
 
 pub(super) struct PreparedApplication {
     pub(super) launch: ApplicationLaunch,
-    pub(super) client: BrowserClient,
+    pub(super) client: Option<BrowserClient>,
 }
 
 fn application_run_input(
@@ -199,20 +199,31 @@ struct ApplicationPreflight {
 }
 
 pub(super) fn preflight_application(root: &Path, plan: &ApplicationPlan) -> Result<PathBuf> {
-    let preflight = preflight_application_with(root, plan, || {
-        std::env::var_os("PATH")
-            .into_iter()
-            .flat_map(|value| std::env::split_paths(&value).collect::<Vec<_>>())
-            .map(|directory| directory.join("node"))
-            .find(|path| path.is_file())
-            .context("Node 24 or newer is required to start the declared application")?
-            .canonicalize()
-            .map_err(Into::into)
-    })?;
+    let preflight = preflight_application_with(root, plan, application_node)?;
     for warning in &preflight.warnings {
         eprintln!("warning: {warning}");
     }
     Ok(preflight.node)
+}
+
+fn application_node() -> Result<PathBuf> {
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|value| std::env::split_paths(&value).collect::<Vec<_>>())
+        .map(|directory| directory.join("node"))
+        .find(|path| path.is_file())
+        .context("Node 24 or newer is required to start the declared application")?
+        .canonicalize()
+        .map_err(Into::into)
+}
+
+pub(super) fn preflight_preview() -> Result<PathBuf> {
+    let node = application_node()?;
+    let warnings = node_warnings(&node)?;
+    for warning in warnings {
+        eprintln!("warning: {warning}");
+    }
+    Ok(node)
 }
 
 fn preflight_application_with(
@@ -224,7 +235,20 @@ fn preflight_application_with(
         application_file(root, relative)?;
     }
     let node = node()?;
-    let node_version = bounded_version(&node, None)?;
+    let mut warnings = node_warnings(&node)?;
+    let prepare = application_file(root, &plan.prepare)?;
+    let prepare_version = bounded_version(&node, Some(&prepare))?;
+    if prepare_version != plan.prepare_version {
+        warnings.push(format!(
+            "the application configuration command reports {prepare_version:?}; /application/prepareVersion in dev.yaml names {:?}",
+            plan.prepare_version
+        ));
+    }
+    Ok(ApplicationPreflight { node, warnings })
+}
+
+fn node_warnings(node: &Path) -> Result<Vec<String>> {
+    let node_version = bounded_version(node, None)?;
     let major = node_version
         .strip_prefix('v')
         .and_then(|version| version.split('.').next())
@@ -240,15 +264,7 @@ fn preflight_application_with(
             "the declared application is tested with Node {NODE_MAJOR_FLOOR}; found {node_version}"
         ));
     }
-    let prepare = application_file(root, &plan.prepare)?;
-    let prepare_version = bounded_version(&node, Some(&prepare))?;
-    if prepare_version != plan.prepare_version {
-        warnings.push(format!(
-            "the application configuration command reports {prepare_version:?}; /application/prepareVersion in dev.yaml names {:?}",
-            plan.prepare_version
-        ));
-    }
-    Ok(ApplicationPreflight { node, warnings })
+    Ok(warnings)
 }
 
 #[cfg(test)]
@@ -659,22 +675,56 @@ impl<'a> ProductRunner<'a> {
         Ok(origin)
     }
 
+    pub(super) fn build_preview(&self, root: &Path) -> Result<()> {
+        let preview = self
+            .input
+            .preview
+            .as_ref()
+            .context("missing preview build")?;
+        let node = self
+            .input
+            .application_node
+            .as_ref()
+            .context("missing preview Node executable")?;
+        let source = self.root.join("application-preview-plan.json");
+        let mut build = serde_json::to_value(&preview.plan)?;
+        build["preview"] = serde_json::to_value(&self.input.plan.preview)?;
+        write_private(&source, &serde_json::to_vec(&build)?)?;
+        self.application_tool(
+            "application-preview-build",
+            node,
+            &self.input.project,
+            &preview.helper,
+            &["build".as_ref(), source.as_os_str(), root.as_os_str()],
+            Some(&self.input.binaries[&Product::Breg].tool),
+        )
+    }
+
     pub(super) fn prepare_application(
         &self,
         urls: &BTreeMap<Product, String>,
+        preview_artifact: Option<(&Path, &Path)>,
     ) -> Result<PreparedApplication> {
         self.ensure_active()?;
-        let plan = self
-            .input
-            .plan
-            .application
-            .as_ref()
-            .context("application is not declared")?;
-        let root = self
-            .input
-            .application_root
-            .as_ref()
-            .context("built application root is missing")?;
+        let preview = self.input.preview.as_ref();
+        let generated;
+        let (root, plan) = match preview_artifact {
+            Some((root, _)) => {
+                generated = super::preview::application_plan();
+                (root, &generated)
+            }
+            None => (
+                self.input
+                    .application_root
+                    .as_deref()
+                    .context("built application root is missing")?,
+                self.input
+                    .plan
+                    .application
+                    .as_ref()
+                    .context("application is not declared")?,
+            ),
+        };
         let node = self
             .input
             .application_node
@@ -683,35 +733,66 @@ impl<'a> ProductRunner<'a> {
         let entry = application_file(root, &plan.entry)?;
         let prepare = application_file(root, &plan.prepare)?;
         let checker = application_file(root, &plan.checker)?;
-        let deployment = self.input.project.join(&plan.deployment).canonicalize()?;
-        ensure!(
-            deployment.starts_with(&self.input.project) && deployment.is_file(),
-            "application deployment file is unavailable"
-        );
+        let deployment = application_file(&self.input.project, &plan.deployment)?;
         let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .context("reserve application loopback listener")
             .map_err(operational)?;
         let address = reservation.local_addr()?;
         let origin = format!("http://{address}");
-        let secret = random_secret()?;
-        let client_secret_file = self.root.join("application-client-secret");
-        write_private(&client_secret_file, secret.as_bytes())?;
-        let recovery_file = if urls.contains_key(&Product::Casework) {
-            let recovery_key = random_secret()?;
-            let recovery_file = self.root.join("application-recovery-key");
-            write_private(&recovery_file, recovery_key.as_bytes())?;
-            Some(recovery_file)
+        let (run, client) = if let Some((_, authorization_file)) = preview_artifact {
+            let build = &preview.context("missing captured preview build")?.plan;
+            ensure!(
+                bounded_version(node, Some(&prepare))? == super::preview::VERSION,
+                "The built preview helper version does not match this Stack version."
+            );
+            (
+                json!({
+                    "schema": plan.config_schema,
+                    "origin": origin,
+                    "port": address.port(),
+                    "runId": self.input.run_id,
+                    "insecureLocal": true,
+                    "breg": {
+                        "baseUrl": urls[&Product::Breg],
+                        "audience": self.input.plan.product(Product::Breg).audience,
+                    },
+                    "preview": {
+                        "productId": build.product.id,
+                        "profile": build.product.profile,
+                        "declarationDigest": build.declaration_digest,
+                        "authorizationFile": authorization_file,
+                    },
+                }),
+                None,
+            )
         } else {
-            None
+            let secret = random_secret()?;
+            let client_secret_file = self.root.join("application-client-secret");
+            write_private(&client_secret_file, secret.as_bytes())?;
+            let recovery_file = if urls.contains_key(&Product::Casework) {
+                let recovery_key = random_secret()?;
+                let recovery_file = self.root.join("application-recovery-key");
+                write_private(&recovery_file, recovery_key.as_bytes())?;
+                Some(recovery_file)
+            } else {
+                None
+            };
+            (
+                application_run_input(
+                    &self.input,
+                    urls,
+                    &origin,
+                    address.port(),
+                    &client_secret_file,
+                    recovery_file.as_deref(),
+                ),
+                Some(BrowserClient {
+                    id: plan.client.clone(),
+                    secret,
+                    redirect_uri: format!("{origin}{}", plan.callback_path),
+                }),
+            )
         };
-        let run = application_run_input(
-            &self.input,
-            urls,
-            &origin,
-            address.port(),
-            &client_secret_file,
-            recovery_file.as_deref(),
-        );
         let run_file = self.root.join("application-run.json");
         let config_file = self.root.join("application-host.json");
         write_private(&run_file, &serde_json::to_vec(&run)?)?;
@@ -728,6 +809,7 @@ impl<'a> ProductRunner<'a> {
                 "--out".as_ref(),
                 config_file.as_os_str(),
             ],
+            None,
         )?;
         let metadata = fs::symlink_metadata(&config_file)
             .context("application configuration was not written")?;
@@ -743,6 +825,7 @@ impl<'a> ProductRunner<'a> {
             root,
             &checker,
             &[config_file.as_os_str()],
+            None,
         )?;
         let mut environment = BTreeMap::new();
         environment.insert(
@@ -753,16 +836,12 @@ impl<'a> ProductRunner<'a> {
             launch: ApplicationLaunch {
                 program: node.clone(),
                 arguments: vec![entry.into_os_string()],
-                workdir: root.clone(),
+                workdir: root.to_owned(),
                 environment,
                 reservation,
                 health_path: plan.health_path.clone(),
             },
-            client: BrowserClient {
-                id: plan.client.clone(),
-                secret,
-                redirect_uri: format!("{origin}{}", plan.callback_path),
-            },
+            client,
         })
     }
 
@@ -773,9 +852,18 @@ impl<'a> ProductRunner<'a> {
         root: &Path,
         entry: &Path,
         arguments: &[&std::ffi::OsStr],
+        bregctl: Option<&Path>,
     ) -> Result<()> {
-        let environment =
+        let mut environment =
             BTreeMap::from([(super::POSTURE_ENV.to_owned(), super::DEVELOPMENT.to_owned())]);
+        if let Some(tool) = bregctl {
+            environment.insert(
+                "RSTACK_BREGCTL_BIN".to_owned(),
+                tool.to_str()
+                    .context("BReg compiler path needs valid UTF-8")?
+                    .to_owned(),
+            );
+        }
         let mut command = guard::Command::isolated(self.root, name, node, root, &environment)?;
         command.arg(entry).args(arguments);
         let log = open_log(self.root, name)?;
@@ -5276,6 +5364,7 @@ mod tests {
             project: PathBuf::from("/tmp/project"),
             application_root: None,
             application_node: None,
+            preview: None,
             plan: serde_json::from_value(json!({
                 "issuer": "https://issuer.example.invalid",
                 "products": [{"product": "breg", "project": ".", "audience": "registry"}],

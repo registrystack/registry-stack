@@ -1,0 +1,250 @@
+import { lstat, readFile, readdir } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { extname, join } from 'node:path'
+import { healthPath, localId, loopbackOrigin } from './config.mjs'
+import { maxRequestBodySize } from './host.mjs'
+
+const maxResponseSize = 4 * 1024 * 1024
+const maxStaticSize = 32 * 1024 * 1024
+const timeout = 15_000
+const segment = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu
+const contentTypes = new Map([
+  ['.css', 'text/css; charset=utf-8'],
+  ['.html', 'text/html; charset=utf-8'],
+  ['.ico', 'image/x-icon'],
+  ['.js', 'text/javascript; charset=utf-8'],
+  ['.mjs', 'text/javascript; charset=utf-8'],
+  ['.png', 'image/png'],
+  ['.svg', 'image/svg+xml'],
+  ['.woff2', 'font/woff2'],
+])
+
+class RequestError extends Error {
+  constructor(status, message) {
+    super(message)
+    this.status = status
+  }
+}
+
+function compilePaths(paths = []) {
+  if (!Array.isArray(paths)) throw new Error('Expected a list of preview routes per method.')
+  return paths.map((path) => {
+    const parts = typeof path === 'string' && path.startsWith('/v1/') ? path.slice(1).split('/') : []
+    if (parts.length < 2 || parts.filter(part => part === '{recordId}').length > 1 || !parts.every(part => segment.test(part) || part === '{recordId}')) {
+      throw new Error('Expected an exact /v1/ preview route with {recordId} for a Record ID.')
+    }
+    return parts
+  })
+}
+
+export function previewPolicy(preview) {
+  const page = preview.page === '/' ? '/index.html' : preview.page
+  if (typeof page !== 'string' || !/^\/(?:[A-Za-z0-9][A-Za-z0-9_-]*\/)*[A-Za-z0-9][A-Za-z0-9_-]*\.html$/u.test(page)) {
+    throw new Error('The preview needs a local HTML page.')
+  }
+  if (!Array.isArray(preview.functions) || preview.functions.some(name => !localId.test(name))
+    || new Set(preview.functions).size !== preview.functions.length) {
+    throw new Error('Expected distinct preview function IDs.')
+  }
+  const routes = new Map([
+    ['GET', compilePaths(preview.breg.get)],
+    ['POST', compilePaths(preview.breg.post)],
+  ])
+  return {
+    page,
+    functions: new Set(preview.functions),
+    allowsBreg(method, path) {
+      const parts = path.slice(1).split('/')
+      return routes.get(method)?.some(route =>
+        route.length === parts.length && route.every((part, index) =>
+          part === '{recordId}' ? uuid.test(parts[index]) : part === parts[index]),
+      )
+    },
+  }
+}
+
+export async function collectStaticFiles(directory) {
+  if (!(await lstat(directory)).isDirectory()) throw new Error('The preview output needs a directory.')
+  const files = new Map()
+  let size = 0
+  async function walk(root, prefix) {
+    for (const entry of await readdir(root, { withFileTypes: true })) {
+      if (!segment.test(entry.name) || entry.isSymbolicLink()) continue
+      const path = join(root, entry.name)
+      const route = prefix + '/' + entry.name
+      if (entry.isDirectory()) {
+        await walk(path, route)
+      } else if (entry.isFile() && contentTypes.has(extname(entry.name))) {
+        size += (await lstat(path)).size
+        if (size > maxStaticSize) throw new Error('The preview output exceeds 32 MiB.')
+        files.set(route, { data: await readFile(path), type: contentTypes.get(extname(entry.name)) })
+      }
+    }
+  }
+  await walk(directory, '')
+  return files
+}
+
+async function readRequestBody(request) {
+  const chunks = []
+  let length = 0
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    length += chunk.length
+    if (length > maxRequestBodySize) throw new RequestError(413, 'Payload too large')
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
+}
+
+async function readResponseBody(response) {
+  let length = 0
+  const chunks = []
+  if (!response.body) return Buffer.alloc(0)
+  for await (const chunk of response.body) {
+    length += chunk.length
+    if (length > maxResponseSize) throw new Error('Preview upstream response exceeds its limit.')
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
+}
+
+const responseSecurity = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }
+
+function sendError(response, status, message) {
+  response.writeHead(status, { ...responseSecurity, connection: 'close', 'content-type': 'application/json' })
+  response.end(JSON.stringify({ message }))
+}
+
+export async function startPreviewGateway({
+  origin: initialOrigin,
+  port,
+  productId,
+  profile,
+  breg,
+  application,
+  authorization,
+  publicDirectory,
+  preview,
+  functionKey,
+}) {
+  if (!localId.test(productId)) throw new Error('The preview needs a local product ID.')
+  const bregOrigin = loopbackOrigin(breg)
+  const applicationOrigin = loopbackOrigin(application)
+  const policy = previewPolicy(preview)
+  const files = await collectStaticFiles(publicDirectory)
+  if (!files.has(policy.page)) throw new Error('The preview output is missing the configured HTML page.')
+  const registryPrefix = '/registry/' + productId
+  let origin = initialOrigin
+
+  async function relay(request, response, target, privateFunction = false) {
+    const headers = new Headers({ authorization: await authorization() })
+    if (privateFunction && functionKey) headers.set('x-registry-preview-function', functionKey)
+    for (const name of ['accept', 'content-type', 'if-match', 'idempotency-key']) {
+      const value = request.headers[name]
+      if (typeof value === 'string') headers.set(name, value)
+    }
+    const upstream = await fetch(target, {
+      method: request.method,
+      body: request.method === 'POST' ? await readRequestBody(request) : undefined,
+      headers,
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeout),
+    })
+    const body = await readResponseBody(upstream)
+    const result = { ...responseSecurity }
+    for (const name of ['content-type', 'etag', 'retry-after']) {
+      const value = upstream.headers.get(name)
+      if (value !== null) result[name] = value
+    }
+    response.writeHead(upstream.status, result).end(body)
+  }
+
+  async function route(request, response) {
+    const { method, url: rawTarget, headers } = request
+    const [rawPath, ...search] = rawTarget.split('?')
+    if (headers.host !== new URL(origin).host || request.headersDistinct.host?.length !== 1) {
+      throw new RequestError(403, 'Use the local preview address')
+    }
+    if (method === 'GET' && rawTarget === healthPath) {
+      response.writeHead(204, responseSecurity).end()
+      return
+    }
+    if (!rawPath.startsWith('/') || rawTarget.length > 8192 || rawTarget.includes('#') ||
+      (rawPath !== '/' && !rawPath.slice(1).split('/').every(part => segment.test(part)))) {
+      throw new RequestError(404, 'Unknown preview route')
+    }
+    const url = new URL(rawPath + (search.length ? '?' + search.join('?') : ''), origin)
+
+    const isApi = ['/api', '/registry', '/_rstack'].some(prefix => rawPath === prefix || rawPath.startsWith(prefix + '/'))
+    if (!isApi && method === 'GET') {
+      const file = files.get(rawPath === '/' ? policy.page : rawPath)
+      if (file) {
+        response.writeHead(200, {
+          ...responseSecurity,
+          'content-type': file.type,
+          'content-security-policy': "default-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+        }).end(file.data)
+        return
+      }
+      if (rawPath === '/favicon.ico') {
+        response.writeHead(204, responseSecurity).end()
+        return
+      }
+    }
+    if (headers['registry-client'] !== 'page'
+      || (headers.origin !== undefined && headers.origin !== origin)
+      || (headers['sec-fetch-site'] !== undefined && headers['sec-fetch-site'] !== 'same-origin')
+      || (method === 'POST' && headers.origin !== origin)) {
+      throw new RequestError(403, 'Open the service page to make this request')
+    }
+    if (method === 'POST' && rawPath.startsWith('/api/functions/') && !url.search) {
+      const name = rawPath.slice('/api/functions/'.length)
+      if (policy.functions.has(name)) {
+        await relay(request, response, applicationOrigin + '/functions/' + name, true)
+        return
+      }
+    }
+    if (rawPath.startsWith(registryPrefix + '/')) {
+      const bregPath = rawPath.slice(registryPrefix.length)
+      if (policy.allowsBreg(method, bregPath)) {
+        const requestedProfiles = url.searchParams.getAll('accessProfile')
+        if (requestedProfiles.length > 1 || requestedProfiles.some(value => value !== profile)) {
+          throw new RequestError(403, 'The request selects another access profile')
+
+        }
+        url.searchParams.set('accessProfile', profile)
+        await relay(request, response, bregOrigin + bregPath + url.search)
+        return
+      }
+    }
+    throw new RequestError(404, 'Unknown preview route')
+  }
+
+  const server = createServer({
+    requestTimeout: timeout,
+    headersTimeout: timeout,
+    connectionsCheckingInterval: 1000,
+  }, (request, response) => {
+    route(request, response).catch((error) => {
+      if (!(error instanceof RequestError)) console.error('The preview could not complete a request.')
+      sendError(response, error instanceof RequestError ? error.status : 502,
+        error instanceof RequestError ? error.message : 'Preview service unavailable')
+    })
+  })
+  server.setTimeout(timeout, socket => socket.destroy())
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(port, '127.0.0.1', resolve)
+  })
+  origin = 'http://127.0.0.1:' + server.address().port
+  return {
+    origin,
+    close() {
+      return new Promise((resolve, reject) => {
+        server.close(error => error ? reject(error) : resolve())
+        server.closeAllConnections()
+      })
+    },
+  }
+}

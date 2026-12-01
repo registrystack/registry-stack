@@ -418,6 +418,25 @@ class MutationTest(unittest.TestCase):
             with self.assertRaises(runner.HarnessError):
                 variant.finish(variant.text, staged)
 
+    def test_cfg_val_8_path_outside_moves_a_project_directory(self) -> None:
+        fmt = demo_format(roles={"relativePath": "/project"})
+        text = "project: scripts\n"
+        for via in ("parent", "link"):
+            with self.subTest(via=via), tempfile.TemporaryDirectory() as temporary:
+                staged = self.path_example(temporary)
+                variant = one(runner.mutate(text, {"pathOutside": {"role": "relativePath", "via": via}}, fmt))
+                changed = variant.finish(variant.text, staged)
+                outside = staged.work / "conformance-outside/scripts"
+                self.assertEqual((outside / "run.rhai").read_text(encoding="utf-8"), "script\n")
+                original = staged.target.parent / "scripts"
+                if via == "parent":
+                    self.assertEqual(changed, 'project: "../../conformance-outside/scripts"\n')
+                    self.assertFalse(original.exists())
+                else:
+                    self.assertEqual(changed, text)
+                    self.assertTrue(original.is_symlink())
+                    self.assertEqual(original.resolve(), outside)
+
     def test_path_outside_names_its_route(self) -> None:
         fmt = demo_format(roles={"relativePath": "/script"})
         with self.assertRaises(runner.HarnessError):

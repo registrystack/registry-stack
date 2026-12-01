@@ -13,7 +13,7 @@ standards_referenced: []
 
 `@registrystack/client` is the default for pages and edge functions that call Registry Stack over HTTP.
 The client modules use Fetch and WebCrypto, so they run in browsers, Deno, edge functions and Node 24 without third-party runtime imports.
-The package has one production dependency, `yaml`, which the Node `registry-generate` CLI uses to read project manifests.
+The Node `registry-generate` command reads project manifests with `yaml`. The preview command uses TypeScript, esbuild, and srvx for local preview builds and serving.
 Node.js services and tools that need the Rust core can use `@registrystack/client-node`.
 See the [client API reference](../client-api/).
 
@@ -145,6 +145,23 @@ output inside the installed package. You can generate a single register with one
 
 For a register behind a Session gateway, pass `--route-prefix member=/prefix`
 with the public path from that register module in the Session runtime file.
+
+For a declared service inventory, use `rstack client generate --service FILE --output FILE`.
+If the service declares Session, pass the checked routes file with `--session-routes`.
+Use `--workspace-root` to resolve declarations that refer to sibling projects in that workspace.
+
+[Starting a browser service preview](../../configure/run-a-project-with-rstack-dev/#preview-a-browser-service)
+generates three entry points in the owned build directory. Import `createRegistryClient`
+from `generated/service.ts` and `functionPaths` from `generated/routes.ts` in your
+page. Function paths are relative to the preview origin. A function entry imports
+`defineFunction` from `generated/server.ts`. Its callback receives the request and a typed
+client bound to that request's caller and the private BReg address. Keep the server entry in
+the function's import graph.
+
+{/* Evidence: crates/registry-rstack/src/cli.rs;
+    clients/typescript/generate-project.ts;
+    clients/typescript/generate-service.ts;
+    clients/typescript/tests/generate-preview.test.ts. */}
 
 ## Match the generator and runtime versions
 

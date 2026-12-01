@@ -718,13 +718,14 @@ class RegistryAccuracyTests(ConventionsTestCase):
         self.repo.fmt()["conformance"]["reference"] = "/description"
         self.assertError(self.repo.run(), "reference /description is not an identifier in the example")
 
-    def test_cfg_val_8_refuses_a_relative_path_role_that_names_no_file_beside_the_example(self) -> None:
+    def test_cfg_val_8_refuses_a_missing_or_outside_relative_path_role(self) -> None:
+        diagnostic = "relativePath /description does not name a file or directory in the example's directory"
         self.repo.example["description"] = "notes.md"
         self.repo.fmt()["conformance"]["relativePath"] = "/description"
-        self.assertError(self.repo.run(), "relativePath /description does not name a file in the example's directory")
+        self.assertError(self.repo.run(), diagnostic)
         self.repo.example["description"] = "../notes.md"
         self.repo.write("products/casework/examples/notes.md", "Notes.\n")
-        self.assertError(self.repo.run(), "relativePath /description does not name a file in the example's directory")
+        self.assertError(self.repo.run(), diagnostic)
 
     def test_cfg_val_9_refuses_an_operand_role_that_is_text(self) -> None:
         self.repo.fmt()["conformance"]["operand"] = "/project/id"

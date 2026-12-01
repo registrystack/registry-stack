@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Generated JSON Schemas for the development plan and journey files the
-//! runner reads.
+//! Generated JSON Schemas for authored service, development plan, and journey files.
 //!
 //! Each schema is derived from the types the plan reader decodes and
 //! published with the header the reader checks before decoding them. The
@@ -28,7 +27,7 @@ struct DevFormat {
     members: fn() -> schemars::Schema,
 }
 
-fn formats() -> [DevFormat; 2] {
+fn formats() -> [DevFormat; 3] {
     [
         DevFormat {
             namespace: "rstack",
@@ -43,6 +42,13 @@ fn formats() -> [DevFormat; 2] {
             title: "Registry Stack authored development journeys",
             spec: plan::JOURNEYS_FORMAT,
             members: plan::journeys_schema,
+        },
+        DevFormat {
+            namespace: "rstack",
+            format: "service",
+            title: "Registry Stack service",
+            spec: registry_rstack_service::SERVICE_FORMAT,
+            members: registry_rstack_service::service_schema,
         },
     ]
 }

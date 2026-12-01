@@ -29086,6 +29086,337 @@
           ]
         },
         {
+          "name": "service",
+          "invocation": "rstack service",
+          "about": "Check or resolve a Registry Stack service declaration",
+          "long_about": null,
+          "usage": "rstack service [OPTIONS] <COMMAND>",
+          "arguments": [],
+          "options": [
+            {
+              "display": "--format <FORMAT>",
+              "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+              "always_required": false,
+              "repeatable": true,
+              "default_values": [
+                "human"
+              ],
+              "possible_values": [
+                "human",
+                "json"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--install-root <INSTALL_ROOT>",
+              "description": "Installation generation storage directory",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--bin-dir <BIN_DIR>",
+              "description": "Directory for the single public rstack executable link",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--asset-dir <ASSET_DIR>",
+              "description": "Directory of already downloaded, verified release assets",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": [
+            {
+              "name": "capabilities",
+              "invocation": "rstack service capabilities",
+              "about": "Show the supported service file and plan output versions",
+              "long_about": null,
+              "usage": "rstack service capabilities [OPTIONS]",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "always_required": false,
+                  "repeatable": true,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "--install-root <INSTALL_ROOT>",
+                  "description": "Installation generation storage directory",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--bin-dir <BIN_DIR>",
+                  "description": "Directory for the single public rstack executable link",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--asset-dir <ASSET_DIR>",
+                  "description": "Directory of already downloaded, verified release assets",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            },
+            {
+              "name": "check",
+              "invocation": "rstack service check",
+              "about": "Check an authored service declaration offline",
+              "long_about": null,
+              "usage": "rstack service check [OPTIONS] <FILE>",
+              "arguments": [
+                {
+                  "display": "<FILE>",
+                  "description": "Authored service.yaml file",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "options": [
+                {
+                  "display": "--workspace-root <WORKSPACE_ROOT>",
+                  "description": "Allow references to sibling projects within this directory",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--deny-warnings",
+                  "description": "Exit 1 for an unaccepted warning. Service validation currently reports errors only",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "always_required": false,
+                  "repeatable": true,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "--install-root <INSTALL_ROOT>",
+                  "description": "Installation generation storage directory",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--bin-dir <BIN_DIR>",
+                  "description": "Directory for the single public rstack executable link",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--asset-dir <ASSET_DIR>",
+                  "description": "Directory of already downloaded, verified release assets",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            },
+            {
+              "name": "plan",
+              "invocation": "rstack service plan",
+              "about": "Resolve project paths and prepare development and client generator inputs",
+              "long_about": null,
+              "usage": "rstack service plan [OPTIONS] <FILE>",
+              "arguments": [
+                {
+                  "display": "<FILE>",
+                  "description": "Authored service.yaml file",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "options": [
+                {
+                  "display": "--workspace-root <WORKSPACE_ROOT>",
+                  "description": "Allow references to sibling projects within this directory",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--dev-config <DEV_CONFIG>",
+                  "description": "Development settings without a products list, with audiences keyed by service product",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--session-routes <SESSION_ROUTES>",
+                  "description": "Checked routes emitted by the Session gateway",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--session-route <PRODUCT=ROUTE>",
+                  "description": "Override a checked Session route ID, which defaults to the service product ID",
+                  "always_required": false,
+                  "repeatable": true,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Report encoding. Defaults to human even when stdout is piped. Only forwarded evidence test and evidence fixtures run commands accept junit",
+                  "always_required": false,
+                  "repeatable": true,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "--install-root <INSTALL_ROOT>",
+                  "description": "Installation generation storage directory",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--bin-dir <BIN_DIR>",
+                  "description": "Directory for the single public rstack executable link",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--asset-dir <ASSET_DIR>",
+                  "description": "Directory of already downloaded, verified release assets",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [
+                {
+                  "kind": "requires-all",
+                  "when": "--session-route <PRODUCT=ROUTE>",
+                  "arguments": [
+                    "--session-routes <SESSION_ROUTES>"
+                  ]
+                }
+              ],
+              "subcommands": []
+            }
+          ]
+        },
+        {
           "name": "client",
           "invocation": "rstack client",
           "about": "Generate application clients from registry projects",
@@ -29151,14 +29482,32 @@
               "invocation": "rstack client generate",
               "about": "Run the registry-generate bin installed in the application project",
               "long_about": "Run the registry-generate bin installed in the application project. The generator uses bregctl for Base Registry Engine (BReg) projects. It uses adapterctl for Adapter projects without generated/openapi.json. A selected release supplies any required compiler. Otherwise, set RSTACK_BREGCTL_BIN or RSTACK_ADAPTERCTL_BIN, or put the compiler on PATH.",
-              "usage": "rstack client generate [OPTIONS] --register <REGISTER> --output <OUTPUT>",
+              "usage": "rstack client generate [OPTIONS] --output <OUTPUT>",
               "arguments": [],
               "options": [
                 {
                   "display": "--register <REGISTER>",
                   "description": "Register member and project path, as member=path. Repeat for each register",
-                  "always_required": true,
+                  "always_required": false,
                   "repeatable": true,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--service <SERVICE>",
+                  "description": "Read the named register projects and products from a service.yaml file",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--workspace-root <WORKSPACE_ROOT>",
+                  "description": "Allow service references to sibling projects within this directory",
+                  "always_required": false,
+                  "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
                   "environment": null
@@ -29184,6 +29533,24 @@
                 {
                   "display": "--route-prefix <ROUTE_PREFIX>",
                   "description": "Register route prefix, as member=/prefix. Repeat for each register",
+                  "always_required": false,
+                  "repeatable": true,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--session-routes <SESSION_ROUTES>",
+                  "description": "Checked routes emitted by the Session gateway",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--session-route <MEMBER=ROUTE>",
+                  "description": "Select member=route, or product=route to override a service product's default",
                   "always_required": false,
                   "repeatable": true,
                   "default_values": [],
@@ -29250,7 +29617,46 @@
                   "environment": null
                 }
               ],
-              "constraints": [],
+              "constraints": [
+                {
+                  "kind": "requires-all",
+                  "when": "--workspace-root <WORKSPACE_ROOT>",
+                  "arguments": [
+                    "--service <SERVICE>"
+                  ]
+                },
+                {
+                  "kind": "requires-all",
+                  "when": "--session-route <MEMBER=ROUTE>",
+                  "arguments": [
+                    "--session-routes <SESSION_ROUTES>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--products <PRODUCTS>",
+                    "--service <SERVICE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--register <REGISTER>",
+                    "--service <SERVICE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--route-prefix <ROUTE_PREFIX>",
+                    "--service <SERVICE>"
+                  ]
+                }
+              ],
               "subcommands": []
             }
           ]
@@ -29298,7 +29704,7 @@
               "arguments": [
                 {
                   "display": "<PROJECT>",
-                  "description": "Project directory containing dev.yaml",
+                  "description": "Project directory containing dev.yaml and, when it declares audiences, service.yaml",
                   "always_required": true,
                   "repeatable": false,
                   "default_values": [],
@@ -29347,12 +29753,12 @@
               "name": "start",
               "invocation": "rstack dev start",
               "about": "Start a development environment for a registry project",
-              "long_about": "Start a development environment for a registry project. Managed development data survives a stop. Use --clean to clear it.",
+              "long_about": "Start a development environment for a registry project. Builds and serves a local browser preview when dev.yaml declares preview. Managed development data survives a stop. Use --clean to clear it.",
               "usage": "rstack dev start [OPTIONS] <PROJECT>",
               "arguments": [
                 {
                   "display": "<PROJECT>",
-                  "description": "Project directory containing dev.yaml",
+                  "description": "Project directory containing dev.yaml and, when it declares audiences, service.yaml",
                   "always_required": true,
                   "repeatable": false,
                   "default_values": [],
