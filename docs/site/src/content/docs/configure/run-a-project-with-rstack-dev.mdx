@@ -1088,6 +1088,12 @@ bindings:
 - the producer's `completion` must name `completionDestination` and the connection's
   `recipientBinding`.
 
+`check` reads each product's identity facts with the binding's completion destination
+configured, as the run configures it. So when the binding is missing, or its
+`completionDestination` differs from the producer's, Casework refuses the project first, at the
+Casework project path, with `casework.runtime.unconfigured-review-completion-destination`. The
+binding's own diagnostic at the `dev.yaml` pointer follows once Casework accepts the project.
+
 An `initiator` guard is refused, as is a producer the BReg review authority binding already
 binds and a second `casework-review-producer` connection. The binding creates no producer,
 person, profile, client, scope or grant: it registers the existing test person's `client` on

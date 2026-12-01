@@ -593,7 +593,7 @@ const COORDINATOR_BREG_CLIENT_FILE: &str = "coordinator-breg-client";
 pub(super) const COORDINATOR_COMPLETION_KEY: &str = "coordinator-review-completion-key";
 /// The Coordinator's review completion route, as `registry-review-protocol`
 /// declares it. rstack dev depends on no product protocol crate.
-const REVIEW_COMPLETIONS_PATH: &str = "/v1/review-completions";
+pub(super) const REVIEW_COMPLETIONS_PATH: &str = "/v1/review-completions";
 const CASEWORK_CONTEXT_CLIENT: &str = "casework-context-client";
 
 #[derive(Default)]
