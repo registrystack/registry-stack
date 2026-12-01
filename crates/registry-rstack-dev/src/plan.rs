@@ -1012,6 +1012,18 @@ pub(super) fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
 pub(super) struct AuthoredDigests {
     pub dev: String,
     pub service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_native: Option<super::preview::NativeDigest>,
+}
+
+impl AuthoredDigests {
+    pub(super) fn verify_preview_native(&self, source: &Path) -> Result<()> {
+        super::preview::verify_native_source(
+            source,
+            self.preview_native
+                .context("Missing checked BReg source for preview.")?,
+        )
+    }
 }
 
 struct AuthoredPlan<Person = TestPerson> {
@@ -1028,16 +1040,35 @@ fn read_plan(root: &Path) -> Result<(AuthoredPlan, AuthoredDigests)> {
         .map_err(|refusal| refusal_report(&authored, &refusal))?;
     super::products::preflight_schema_file(root, &authored.value)
         .map_err(|refusal| refusal_report(&authored, &refusal))?;
+    // Resolve all native authority against bytes bracketed by this digest
+    // and the digest after product inspection in check/start.
+    let native_source = authored.value.preview.as_ref().and_then(|_| {
+        authored
+            .value
+            .products
+            .iter()
+            .find(|entry| entry.product == Product::Breg)
+            .map(|entry| root.join(&entry.project))
+    });
+    let preview_native = native_source
+        .as_deref()
+        .map(super::preview::native_source_digest)
+        .transpose()
+        .context("Cannot fingerprint the native BReg source for preview.")?;
     let AuthoredPlan {
         value,
         document,
         sources,
     } = authored;
-    let (value, service) = super::roles::resolve(root, &document, value).map_err(|error| {
-        match error.downcast::<SemanticRefusal>() {
-            Ok(refusal) => source_refusal_report(&document, sources.as_ref(), &refusal).into(),
-            Err(error) => error,
+    let resolved = super::roles::resolve(root, &document, value);
+    if resolved.is_err() {
+        if let Some((source, expected)) = native_source.as_deref().zip(preview_native) {
+            super::preview::verify_native_source(source, expected)?;
         }
+    }
+    let (value, service) = resolved.map_err(|error| match error.downcast::<SemanticRefusal>() {
+        Ok(refusal) => source_refusal_report(&document, sources.as_ref(), &refusal).into(),
+        Err(error) => error,
     })?;
     Ok((
         AuthoredPlan {
@@ -1045,7 +1076,11 @@ fn read_plan(root: &Path) -> Result<(AuthoredPlan, AuthoredDigests)> {
             document,
             sources,
         },
-        AuthoredDigests { dev, service },
+        AuthoredDigests {
+            dev,
+            service,
+            preview_native,
+        },
     ))
 }
 
@@ -1179,12 +1214,16 @@ pub(crate) fn check(root: &Path) -> Result<Report> {
     let (decoded, authored_digests) = read_plan(root)?;
     validate_plan(root, &decoded)?;
     read_journeys(root, &decoded.value)?;
-    preview_plan(root, &decoded, &authored_digests)?;
+    let preview = preview_plan(root, &decoded, &authored_digests)?;
     if let Err(refusal) = super::products::schema_people(root, &decoded.value, false) {
         return Err(refusal_report(&decoded, &refusal).into());
     }
     let terminate = super::signals()?;
-    let inspection = match super::products::inspect(root, &decoded.value, &terminate) {
+    let inspection = super::products::inspect(root, &decoded.value, &terminate);
+    if let Some(preview) = preview {
+        authored_digests.verify_preview_native(&preview.product.project)?;
+    }
+    let inspection = match inspection {
         Ok(inspection) => inspection,
         Err(error) => {
             return match error.downcast::<SemanticRefusal>() {
