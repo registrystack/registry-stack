@@ -24,13 +24,6 @@ people:
         claims:
           registry_actor_kind: human
           jurisdiction: north
-schemaTestPeople:
-  medical-licence-renewal:
-    officer-issues-medical-licence: officer
-    holder-reads-medical-licence: holder
-    holder-reads-renewal-condition: holder
-    holder-renews-medical-licence: holder
-    holder-reads-renewed-medical-licence: holder
 journeyFile: dev-journeys.yaml
 preview:
   actor: holder

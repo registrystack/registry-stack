@@ -402,3 +402,13 @@ fn the_preview_examples_satisfy_the_composed_dev_and_service_schemas() {
         );
     }
 }
+
+#[test]
+fn the_service_schema_accepts_role_only_identity_services() {
+    let documents = documents().unwrap();
+    let service = compile(&documents["service.v1alpha1.schema.json"]);
+    let mut identity = example("products/platform/examples/identity/service.yaml");
+    assert!(service.is_valid(&identity), "{identity}");
+    identity.as_object_mut().unwrap().remove("roles");
+    assert!(!service.is_valid(&identity), "{identity}");
+}

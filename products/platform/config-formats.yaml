@@ -927,8 +927,8 @@ formats:
       apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
       kind: RStackService
       checkedBy:
-        file: crates/registry-rstack-service/src/lib.rs
-        symbol: SERVICE_API_VERSION
+        file: crates/registry-platform-config/src/service_roles.rs
+        symbol: API_VERSION
     target:
       apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
       kind: RStackService

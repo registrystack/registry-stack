@@ -54,6 +54,8 @@ Start again after changing a page or function to build from the updated source.
 Use `rstack service check FILE` to check the inventory and
 `rstack service plan FILE --format json` to inspect resolved paths.
 Use `rstack dev check PROJECT` to check the development plan and native product inputs.
+Identity deployments can use a service file that declares only roles. A browser
+preview requires the BReg project inventory as well.
 The build runs when you explicitly start a preview. Use a trusted workstation or an
 isolated runner, trusted project code, and synthetic data.
 The gateway authorizes browser-origin requests for one synthetic actor and supplies
@@ -67,6 +69,7 @@ returns 401 to an anonymous function request.
 
 {/* Evidence: crates/registry-rstack/src/cli.rs;
     crates/registry-rstack-dev/src/preview.rs;
+    crates/registry-platform-config/src/service_roles.rs, roles_from_document();
     crates/registry-rstack-dev/src/products.rs;
     clients/typescript/preview/build.mjs;
     clients/typescript/preview/gateway.mjs;

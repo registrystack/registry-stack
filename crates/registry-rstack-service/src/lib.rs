@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use registry_platform_config::AuthoredExpressions;
+#[cfg(feature = "schema")]
+use registry_platform_config::service_roles::ServiceRole;
+pub use registry_platform_config::service_roles::API_VERSION as SERVICE_API_VERSION;
+use registry_platform_config::{
+    service_roles::{roles_from_document, ServiceRoles, KIND},
+    AuthoredExpressions,
+};
 use registry_platform_yaml::{
     ApiVersion, Decoded, Diagnostic, Document, EnvelopeRule, Expect, ExternalId, FormatSpec,
     LocalId, Reader, Report, Source, UniqueList, MAXIMUM_DOCUMENT_BYTES,
@@ -12,13 +18,11 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
-pub const SERVICE_API_VERSION: &str = "id.registrystack.org/formats/rstack/service/v1alpha1";
-
 /// Version of the JSON returned by `rstack service plan`.
 pub const SERVICE_PLAN_VERSION: &str = "v1alpha1";
 
 pub const SERVICE_FORMAT: FormatSpec = FormatSpec {
-    kind: "RStackService",
+    kind: KIND,
     envelope: EnvelopeRule::ApiVersionKind {
         api_versions: &[ApiVersion::current(SERVICE_API_VERSION)],
         retired_api_versions: &[],
@@ -63,7 +67,7 @@ struct ServiceFile {
     /// Publication manifest and the public service it describes.
     service: Option<ManifestReference>,
     /// Native product projects assembled by this service.
-    products: ProductReferences,
+    products: Option<ProductReferences>,
     /// Frontend project and its build output directory.
     ui: Option<UiReference>,
     /// Function IDs. A function named `renew` points to `functions/renew/index.ts`.
@@ -71,6 +75,10 @@ struct ServiceFile {
     functions: UniqueList<LocalId>,
     /// Path to the Session configuration, relative to this service file.
     session: Option<PathBuf>,
+    /// Service role declarations shared with the identity deployment checker.
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(schema_with = "roles_schema"))]
+    roles: Option<Value>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -126,7 +134,22 @@ pub struct UiReference {
 
 #[cfg(feature = "schema")]
 pub fn service_schema() -> schemars::Schema {
-    schemars::schema_for!(ServiceFile)
+    let mut schema = schemars::schema_for!(ServiceFile);
+    schema.insert(
+        "anyOf".to_owned(),
+        json!([
+            {"required": ["products"]},
+            {"required": ["roles"]}
+        ]),
+    );
+    schema
+}
+
+#[cfg(feature = "schema")]
+fn roles_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let mut roles = local_index::<ServiceRole>(generator);
+    roles.insert("minProperties".to_owned(), 1.into());
+    roles
 }
 
 #[cfg(feature = "schema")]
@@ -164,6 +187,8 @@ pub struct ServicePlan {
     pub functions: BTreeMap<LocalId, PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<PathBuf>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    roles: ServiceRoles,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_arguments: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -182,7 +207,12 @@ pub struct Options<'a> {
 }
 
 pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
-    let (file, workspace, decoded) = read_service(file, options.workspace_root)?;
+    let ServiceDocument {
+        file,
+        workspace,
+        decoded,
+        roles,
+    } = read_service(file, options.workspace_root)?;
     let directory = file
         .parent()
         .expect("a readable service file has a directory");
@@ -202,7 +232,11 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
             Ok::<_, Report>(service)
         })
         .transpose()?;
-    let products = products(input.products, doc, directory, &workspace)?;
+    let products = input
+        .products
+        .map(|references| products(references, doc, directory, &workspace))
+        .transpose()?
+        .unwrap_or_default();
     let ui = input
         .ui
         .map(|mut ui| {
@@ -282,16 +316,21 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
         ui,
         functions,
         session,
+        roles,
         client_arguments,
         dev_root,
         dev_plan,
     })
 }
 
-fn read_service(
-    file: &Path,
-    workspace: Option<&Path>,
-) -> Result<(PathBuf, PathBuf, Decoded<ServiceFile>), Report> {
+struct ServiceDocument {
+    file: PathBuf,
+    workspace: PathBuf,
+    decoded: Decoded<ServiceFile>,
+    roles: ServiceRoles,
+}
+
+fn read_service(file: &Path, workspace: Option<&Path>) -> Result<ServiceDocument, Report> {
     let file = file.canonicalize().map_err(|_| unreadable(file))?;
     let directory = file.parent().ok_or_else(|| unreadable(&file))?;
     let workspace = match workspace {
@@ -304,20 +343,48 @@ fn read_service(
     let decoded = Reader::new(file.display().to_string())
         .with_hook(&mut AuthoredExpressions)
         .decode::<ServiceFile>(&read(&file)?, &Expect::one(&SERVICE_FORMAT))?;
-    Ok((file, workspace, decoded))
+    let roles = if decoded.value.roles.is_some() {
+        roles_from_document(&decoded.document)?
+    } else {
+        ServiceRoles::new()
+    };
+    if decoded.value.products.is_none() && roles.is_empty() {
+        return Err(problem(
+            &decoded.document,
+            "rstack.service.projects",
+            "/products",
+            "The service needs a product project or a role declaration.",
+            "Declare products or roles in service.yaml.",
+        ));
+    }
+    Ok(ServiceDocument {
+        file,
+        workspace,
+        decoded,
+        roles,
+    })
 }
 
 fn development_inventory(root: &Path) -> Result<(Document, Vec<Product>), Report> {
-    let (file, workspace, decoded) = read_service(&root.join("service.yaml"), Some(root))?;
+    let ServiceDocument {
+        file,
+        workspace,
+        decoded,
+        ..
+    } = read_service(&root.join("service.yaml"), Some(root))?;
     let directory = file
         .parent()
         .expect("a readable service file has a directory");
-    let entries = products(
-        decoded.value.products,
-        &decoded.document,
-        directory,
-        &workspace,
-    )?;
+    let references = decoded.value.products.ok_or_else(|| {
+        problem(
+            &decoded.document,
+            "rstack.service.projects",
+            "/products",
+            "The development plan needs product projects.",
+            "Declare the native products to start in service.yaml.",
+        )
+    })?;
+    let entries = products(references, &decoded.document, directory, &workspace)?;
     Ok((decoded.document, entries))
 }
 
@@ -574,6 +641,15 @@ fn project_dev(
     products: &[Product],
     service: &Document,
 ) -> Result<DevelopmentPlan, Report> {
+    if products.is_empty() {
+        return Err(problem(
+            service,
+            "rstack.service.projects",
+            "/products",
+            "The development plan needs product projects.",
+            "Declare the native products to start in service.yaml.",
+        ));
+    }
     if doc.span_of("/products").is_some() {
         return Err(problem(
             doc,

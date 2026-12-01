@@ -14,10 +14,6 @@ people:
         claims:
           registry_actor_kind: human
           registry_office: central
-schemaTestPeople:
-  business-registration:
-    registrar-registers-business: registrar
-    registrar-reads-business: registrar
 journeyFile: dev-journeys.yaml
 preview:
   actor: registrar

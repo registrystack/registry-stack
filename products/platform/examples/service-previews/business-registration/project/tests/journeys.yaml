@@ -5,6 +5,7 @@ journeys:
   - id: business-registration
     steps:
       - id: registrar-registers-business
+        actor: registrar
         action: register-business
         accessProfile: business-registrar
         claims:
@@ -22,6 +23,7 @@ journeys:
         expect: {outcome: success, status: 200}
         captureResults: {business: registered-business}
       - id: registrar-reads-business
+        actor: registrar
         recordType: business
         accessProfile: business-registrar
         claims:
