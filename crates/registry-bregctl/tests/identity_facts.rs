@@ -209,6 +209,20 @@ fn native_inventory_report_matches_the_independently_compiled_external_views_pro
         assert_eq!(report["status"], "complete");
         assert_eq!(report["ok"], true);
         assert_eq!(report["revision"], compiled.revision());
+        #[cfg(feature = "schema")]
+        {
+            let schemas = registry_bregctl::tool_schema::documents().unwrap();
+            let schema = serde_json::from_str(&schemas["ctl-report.v1alpha1.schema.json"])
+                .expect("generated report schema is JSON");
+            let validator = jsonschema::JSONSchema::options()
+                .with_draft(jsonschema::Draft::Draft202012)
+                .compile(&schema)
+                .expect("generated report schema compiles");
+            assert!(
+                validator.is_valid(&report),
+                "native report violates its schema"
+            );
+        }
         let bytes = std::fs::read(output).unwrap();
         let mut digest = String::new();
         for byte in Sha256::digest(&bytes) {

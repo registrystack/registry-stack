@@ -1,22 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Generated JSON Schemas for the tool files `bregctl` reads.
+//! Generated JSON Schemas for BReg tooling contracts.
 //!
-//! Each schema is derived from the types its reader decodes and published
-//! with the header the reader checks before decoding them. The committed
-//! copies under `products/breg/generated/tools` come from the `tool-schema`
-//! example; `products/breg/scripts/check-tool-schemas.sh` fails when they
-//! differ from what the reader types generate.
+//! Each schema publishes the version and kind a reader checks along with the
+//! members it accepts. The committed copies under `products/breg/generated/tools`
+//! come from the `tool-schema` example and are checked by
+//! `products/breg/scripts/check-tool-schemas.sh`.
 
 use std::collections::BTreeMap;
 
 use registry_breg::{fixtures, migration_plan};
-use registry_platform_yaml::{EnvelopeRule, FormatSpec, VersionStatus};
+use registry_platform_config::identity_facts::{MAXIMUM_CLAIMS, MAXIMUM_PROFILES};
+use registry_platform_yaml::{ApiVersion, EnvelopeRule, FormatSpec, VersionStatus};
+use schemars::generate::SchemaSettings;
 use serde_json::{json, Map, Value};
 
-use crate::{examples, init_from_model, test_lifecycle};
+use crate::{
+    examples, init_from_model, test_lifecycle, ProfileArg, RankedProjectFinding,
+    CTL_REPORT_API_VERSION, CTL_REPORT_KIND,
+};
 
 const SCHEMA_DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
 const SCHEMA_ID_BASE: &str = "https://id.registrystack.org/schemas/";
+const CTL_REPORT_FORMAT: FormatSpec<'static> = FormatSpec {
+    kind: CTL_REPORT_KIND,
+    envelope: EnvelopeRule::ApiVersionKind {
+        api_versions: &[ApiVersion::current(CTL_REPORT_API_VERSION)],
+        retired_api_versions: &[],
+    },
+    removed_keys: &[],
+};
 
 /// One published tool schema.
 struct Tool {
@@ -28,7 +40,7 @@ struct Tool {
     members: fn() -> schemars::Schema,
 }
 
-fn tools() -> [Tool; 6] {
+fn tools() -> [Tool; 7] {
     [
         Tool {
             namespace: "breg",
@@ -72,7 +84,106 @@ fn tools() -> [Tool; 6] {
             spec: migration_plan::MIGRATION_DESCRIPTOR_FORMAT,
             members: migration_plan::migration_descriptor_schema,
         },
+        Tool {
+            namespace: "breg",
+            format: "ctl-report",
+            title: "Completed BReg identity facts command report",
+            spec: CTL_REPORT_FORMAT,
+            members: completed_identity_facts_report_schema,
+        },
     ]
+}
+
+fn completed_identity_facts_report_schema() -> schemars::Schema {
+    let mut generator = SchemaSettings::draft2020_12()
+        .for_serialize()
+        .into_generator();
+    let profile = generator.subschema_for::<ProfileArg>();
+    let diagnostic = generator.subschema_for::<RankedProjectFinding<'static>>();
+    let definitions = generator.take_definitions(true);
+    let mut schema = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "description": "The completed report from bregctl generate identity-facts. Validation describes the report structure; its artifact metadata does not establish the path or contents of a file.",
+        "required": ["ok", "command", "status", "version", "profile", "revision", "posture", "diagnostics", "artifacts", "explanation"],
+        "properties": {
+            "ok": {"type": "boolean", "const": true},
+            "command": {"type": "string", "const": "generate"},
+            "status": {"type": "string", "const": registry_cli_report::Status::Complete.as_str()},
+            "version": {"type": "string", "minLength": 1},
+            "profile": profile,
+            "revision": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$", "minLength": 71, "maxLength": 71},
+            "posture": {
+                "type": "object", "additionalProperties": false,
+                "required": ["value", "source"],
+                "properties": {
+                    "value": {"type": "string", "enum": ["production", "development"]},
+                    "source": {"type": "string", "enum": ["default", "environment", "flag"]}
+                }
+            },
+            "diagnostics": {"type": "array", "items": diagnostic},
+            "artifacts": {
+                "type": "array", "minItems": 1, "maxItems": 1,
+                "items": {
+                    "type": "object", "additionalProperties": false,
+                    "required": ["path", "mediaType", "byteLength", "sha256"],
+                    "properties": {
+                        "path": {"type": "string", "minLength": 1},
+                        "mediaType": {"type": "string", "const": "application/yaml"},
+                        "byteLength": {"type": "integer", "minimum": 1, "maximum": registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES},
+                        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "minLength": 64, "maxLength": 64}
+                    }
+                }
+            },
+            "explanation": {
+                "type": "object", "additionalProperties": false,
+                "required": ["identityFacts"],
+                "properties": {
+                    "identityFacts": {
+                        "type": "object", "additionalProperties": false,
+                        "required": ["accessProfiles", "claims"],
+                        "properties": {
+                            "accessProfiles": {"type": "integer", "minimum": 0, "maximum": MAXIMUM_PROFILES},
+                            "claims": {"type": "integer", "minimum": 0, "maximum": MAXIMUM_CLAIMS}
+                        }
+                    }
+                }
+            },
+            "nextSteps": {"type": "array", "minItems": 1, "items": {"type": "string"}}
+        },
+        "$defs": definitions
+    });
+    close_diagnostic_objects(&mut schema["$defs"]);
+    // Positioned findings point into a bounded source or runtime document.
+    // Coordinates start at one and may point just past its last character.
+    let maximum_coordinate = registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES + 1;
+    for definition in ["Source", "Related"] {
+        let properties = &mut schema["$defs"][definition]["properties"];
+        for name in ["line", "column"] {
+            let coordinate = properties
+                .get_mut(name)
+                .expect("diagnostic source defines this coordinate");
+            coordinate["minimum"] = json!(1);
+            coordinate["maximum"] = json!(maximum_coordinate);
+        }
+    }
+    schemars::Schema::try_from(schema).expect("the report schema is an object")
+}
+
+/// Saved reports require exact members even for the shared diagnostic types.
+fn close_diagnostic_objects(schema: &mut Value) {
+    match schema {
+        Value::Object(object) => {
+            if object.contains_key("properties") {
+                object.insert("additionalProperties".to_owned(), Value::Bool(false));
+            }
+            for value in object.values_mut() {
+                close_diagnostic_objects(value);
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(close_diagnostic_objects),
+        _ => {}
+    }
 }
 
 /// Every tool schema under its committed file name,
@@ -112,9 +223,8 @@ fn current_api_version(spec: &FormatSpec<'static>) -> &'static str {
     }
 }
 
-/// The reader checks `apiVersion` and `kind` and removes them before it
-/// decodes the members, so the derived schema lacks them; the published one
-/// requires both, each with the one value this release reads.
+/// Require the envelope in the published schema. The member definition covers
+/// the body that remains after the reader checks the version and kind.
 fn with_header(mut derived: Value, api_version: &str, kind: &str) -> Value {
     let Value::Object(object) = &mut derived else {
         unreachable!("a reader type derives an object schema")

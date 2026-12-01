@@ -36,6 +36,10 @@ const EXAMPLES: &[(&str, &str)] = &[
         "products/breg/examples/formats/retire-legacy-field-binding.json",
     ),
     ("migration-descriptor.v1alpha1.schema.json", DESCRIPTOR),
+    (
+        "ctl-report.v1alpha1.schema.json",
+        "products/breg/examples/formats/identity-facts-report.json",
+    ),
 ];
 
 const DESCRIPTOR: &str = "products/breg/examples/formats/reviewed-migrations/modules/asset-site-placement-core/migrations/read-maintenance-note/descriptor.json";
@@ -76,6 +80,64 @@ fn every_committed_example_satisfies_its_generated_schema() {
                 .collect(),
         };
         assert!(problems.is_empty(), "{path} under {file}: {problems:?}");
+    }
+}
+
+#[test]
+fn identity_facts_report_schema_refuses_other_reports_and_undeclared_members() {
+    let documents = documents().expect("the tool schemas generate");
+    let schema = compile(&documents["ctl-report.v1alpha1.schema.json"]);
+    let valid = example("products/breg/examples/formats/identity-facts-report.json");
+    for (path, refused) in [
+        ("/kind", json!("PlatformIdentityFacts")),
+        ("/command", json!("check")),
+        ("/status", json!("domain-refusal")),
+        ("/ok", json!(false)),
+        ("/artifacts", json!([])),
+        ("/artifacts/0/byteLength", json!(-1)),
+        ("/artifacts/0/sha256", json!("unexpected")),
+        ("/explanation/identityFacts/accessProfiles", json!("3")),
+        ("/explanation/identityFacts/accessProfiles", json!(65)),
+        (
+            "/diagnostics/0/source",
+            json!({"file": "registry.yaml", "extra": true}),
+        ),
+    ] {
+        let mut changed = valid.clone();
+        *changed
+            .pointer_mut(path)
+            .expect("member is present in fixture") = refused;
+        assert!(!schema.is_valid(&changed), "accepted a change at {path}");
+    }
+    let mut extra = valid.clone();
+    extra["explanation"]["identityFacts"]["unrecognised"] = json!(true);
+    assert!(!schema.is_valid(&extra));
+    let mut missing = valid;
+    missing.as_object_mut().unwrap().remove("explanation");
+    assert!(!schema.is_valid(&missing));
+}
+
+#[test]
+fn identity_facts_report_schema_bounds_document_coordinates() {
+    let documents = documents().expect("the tool schemas generate");
+    let schema = compile(&documents["ctl-report.v1alpha1.schema.json"]);
+    let mut report = example("products/breg/examples/formats/identity-facts-report.json");
+    report["diagnostics"][0]["related"] = json!([{
+        "file": "registry.yaml", "path": "", "message": "Check the project", "line": 1, "column": 1
+    }]);
+    let maximum = registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES + 1;
+    for path in [
+        "/diagnostics/0/source/line",
+        "/diagnostics/0/source/column",
+        "/diagnostics/0/related/0/line",
+        "/diagnostics/0/related/0/column",
+    ] {
+        for (coordinate, admitted) in [(0, false), (1, true), (maximum, true), (maximum + 1, false)]
+        {
+            let mut changed = report.clone();
+            *changed.pointer_mut(path).expect("coordinate exists") = json!(coordinate);
+            assert_eq!(schema.is_valid(&changed), admitted, "{path}: {coordinate}");
+        }
     }
 }
 
@@ -382,8 +444,9 @@ fn a_wrong_header_a_missing_header_and_an_explicit_null_are_refused() {
 }
 
 /// The identifiers the catalog records, in file-name order.
-const IDENTIFIERS: [&str; 6] = [
+const IDENTIFIERS: [&str; 7] = [
     "https://id.registrystack.org/schemas/breg/backup-binding/backup-binding.v1alpha1.schema.json",
+    "https://id.registrystack.org/schemas/breg/ctl-report/ctl-report.v1alpha1.schema.json",
     "https://id.registrystack.org/schemas/breg/example-scenarios/example-scenarios.v1alpha1.schema.json",
     "https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json",
     "https://id.registrystack.org/schemas/breg/migration-descriptor/migration-descriptor.v1alpha1.schema.json",
