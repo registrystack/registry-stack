@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const fixture = fileURLToPath(new URL('./fixtures/breg-list.openapi.json', import.meta.url))
 const { name, version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { name: string; version: string }
 
-test('preview generation splits page and function bindings and scopes credentials to each request', t => {
+test('preview generation splits page and function bindings and keeps request credentials out of handlers', t => {
   const dir = mkdtempSync(join(tmpdir(), 'registry-preview-generator-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const compiler = join(dir, 'bregctl')
@@ -83,22 +83,44 @@ await createRegistryClient().licences.list('licence', options)
 assert.equal(new URL(calls[0][0]).pathname, '/registry/licence-registry/v1/records/licences')
 assert.equal(calls[0][1].get('authorization'), null)
 assert.equal(calls[0][1].get('registry-client'), 'page')
+const handled = new Map()
+let completeAdmission
+const bothAdmitted = new Promise(resolve => { completeAdmission = resolve })
 const bind = defineFunction(async (request, licences) => {
   const profile = new URL(request.url).searchParams.get('profile')
+  assert.ok(!request.headers.has('authorization'), 'function handlers receive no Authorization header')
+  assert.equal(request.method, 'POST')
+  assert.equal(request.headers.get('content-type'), 'application/json')
+  assert.deepEqual(await request.json(), { profile })
+  handled.set(profile, request.signal)
+  if (handled.size === 2) completeAdmission()
+  await bothAdmitted
   await licences.list('licence', profile === 'licence-holder' ? options : { accessProfile: 'licence-officer' })
   return new Response(null, { status: 204 })
 })
 assert.throws(() => bind({ products: { licences: { baseUrl: 'http://127.0.0.1:54321' } } }), /Missing prepared BReg connection/)
 const handler = bind({ products: { 'licence-registry': { baseUrl: 'http://127.0.0.1:54321' } } })
-const request = (profile, credential) => new Request('http://127.0.0.1:6789/?profile=' + profile,
-  credential ? { headers: { authorization: 'Bearer ' + credential } } : {})
+const request = (profile, credential, signal) => {
+  const headers = { 'content-type': 'application/json' }
+  if (credential) headers.Authorization = 'Bearer ' + credential
+  return new Request('http://127.0.0.1:6789/?profile=' + profile,
+    { headers, method: 'POST', body: JSON.stringify({ profile }), signal })
+}
 assert.equal((await handler(request('licence-holder'))).status, 401)
 assert.equal((await handler(request('licence-holder', 'a,b'))).status, 401)
 assert.equal(calls.length, 1)
+const holder = new AbortController()
+const officer = new AbortController()
+const holderRequest = request('licence-holder', 'synthetic-holder', holder.signal)
+const officerRequest = request('licence-officer', 'synthetic-officer', officer.signal)
 await Promise.all([
-  handler(request('licence-holder', 'synthetic-holder')),
-  handler(request('licence-officer', 'synthetic-officer')),
+  handler(holderRequest),
+  handler(officerRequest),
 ])
+assert.ok(holderRequest.headers.has('authorization') && officerRequest.headers.has('authorization'))
+holder.abort()
+assert.ok(handled.get('licence-holder').aborted)
+assert.ok(!handled.get('licence-officer').aborted)
 assert.deepEqual(calls.slice(1).map(([url, headers]) => {
   const target = new URL(url)
   return [target.origin + target.pathname, target.searchParams.get('accessProfile'), headers.get('authorization')]
