@@ -808,6 +808,7 @@ export function generate(source: string, settings: Settings = {}): string {
       opTypes.push('  ' + quote(id) + ': { input: ' + inputs.join(' & ') + '; required: ' +
         String(requiredOptions) + '; output: ' + result + ' }')
       const cursorName = parameterMap.has('query:$skiptoken') ? '$skiptoken' : parameterMap.has('query:cursor') ? 'cursor' : undefined
+      const limitAndCursor = cursorName === 'cursor' && parameterMap.has('query:limit')
       if (page && cursorName && !definition.mutating) {
         const name = identifier(id) + 'Page'
         if (pageNames.has(name)) fail(child(pointer, 'operationId'), 'colliding page method')
@@ -816,9 +817,10 @@ export function generate(source: string, settings: Settings = {}): string {
           : 'options: Operations[' + quote(id) + ']["input"] = {}, cursor?: string'
         // A BReg cursor carries the query, so a continuation sends only the access profile,
         // where the route takes one, and the cursor.
-        const query = cursorName !== '$skiptoken' ? '{ ...options.query, cursor }'
-          : parameterMap.has('query:accessProfile') ? '{ accessProfile: options.query?.accessProfile, "$skiptoken": cursor }'
-            : '{ "$skiptoken": cursor }'
+        const cursorOnly = cursorName === '$skiptoken' || (breg && operation['x-registry-queryKind'] === 'list')
+        const query = !cursorOnly ? '{ ...options.query, cursor }'
+          : '{ ' + (parameterMap.has('query:accessProfile') ? 'accessProfile: options.query?.accessProfile, ' : '') +
+            quote(cursorName) + ': cursor }'
         pageMethods.push('  async ' + name + '(' + rest + '): Promise<Page<' + page.itemType + '>> {\n' +
           '    const { data } = await this.call(' + quote(id) + ', { ...options, query: cursor === undefined ? options.query : ' + query + ' })\n' +
           '    return { items: data.' + page.items + ', nextCursor: data.' + page.cursor + ' ?? null }\n  }')
@@ -829,7 +831,7 @@ export function generate(source: string, settings: Settings = {}): string {
         && (operation['x-registry-queryKind'] ?? 'list') === 'list' ? queryProfiles(operation, pointer) : undefined
       if (listProfiles) {
         const listShape = page && page.items === 'items' && page.cursor === 'pageInfo.nextCursor'
-          && cursorName === '$skiptoken' && !definition.mutating
+          && (cursorName === '$skiptoken' || limitAndCursor) && !definition.mutating
           ? page : fail(pointer, 'query profiles on an operation without a BReg list page')
         const profileParameter = parameterMap.get('query:accessProfile')?.value
         if (!profileParameter && listProfiles.length > 1) fail(pointer, 'several query profiles need an accessProfile parameter')
@@ -863,6 +865,7 @@ export function generate(source: string, settings: Settings = {}): string {
         listRules[recordType] = {
           operation: id, requiresAccessProfile,
           accessProfileParameter: Boolean(profileParameter),
+          ...(limitAndCursor ? { paginationParameters: { size: 'limit', cursor: 'cursor' } } : {}),
           recordProperties: [...new Set(listProfiles.flatMap(entry => [
             ...entry.selectable, ...entry.filterable.map(filter => filter.property), ...entry.sortable.map(sort => sort.property),
           ]))].sort(),

@@ -885,6 +885,7 @@ export interface ListProfileRules {
 export interface ListRules {
   accessProfileParameter: boolean
   requiresAccessProfile?: boolean
+  paginationParameters?: { size: 'limit'; cursor: 'cursor' }
   profiles: Record<string, ListProfileRules>
   recordProperties?: readonly string[]
 }
@@ -958,7 +959,7 @@ export function listQuery(rules: ListRules, options: ListRequest, cursor?: strin
   const label = (property: unknown) => known(property) ? '`' + String(property) + '`' : 'A property'
   const query: Record<string, string | number | boolean> = {}
   if (chosen !== undefined) query.accessProfile = chosen
-  if (cursor !== undefined) return { ...query, $skiptoken: cursor }
+  if (cursor !== undefined) return { ...query, [rules.paginationParameters?.cursor ?? '$skiptoken']: cursor }
 
   const where = options.where ?? {}
   if (typeof where !== 'object' || where === null || Array.isArray(where)) throw new TypeError('`where` must be an object')
@@ -1004,7 +1005,7 @@ export function listQuery(rules: ListRules, options: ListRequest, cursor?: strin
     if (!Number.isSafeInteger(options.top) || options.top < 1 || options.top > profile.maximumPageSize) {
       throw new TypeError('`top` must be a whole number from 1 to ' + profile.maximumPageSize + under)
     }
-    query.$top = options.top
+    query[rules.paginationParameters?.size ?? '$top'] = options.top
   }
   if (options.count !== undefined) {
     if (typeof options.count !== 'boolean') throw new TypeError('`count` must be true or false')
