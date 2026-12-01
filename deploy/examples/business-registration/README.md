@@ -36,9 +36,9 @@ project needs its own input, audit, checked-config and socket directories.
 Generate the preview bundle with the matching preview builder. The recipe uses
 its `manifest.json`, `functions/register-business.mjs`, and the three files in
 the manifest's `staticOutput` directory, `index.html`, `app.js` and
-`service.css`. Use a build whose page references its assets by relative URL so
-the same page can run under `/apply/`. The digest covers each of these five
-files and its relative path. Derive it once from the reviewed build, then
+`service.css`. The page loads its assets by relative URL, so the same page
+runs at `/` under `rstack dev` and at `/apply/` here. The digest covers each of
+these five files and its relative path. Derive it once from the reviewed build, then
 include that value in the instance's input file.
 
 ```bash
