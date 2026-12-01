@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Run-local bindings between BReg and Casework.
+//! Run-local bindings between the products of one development run: BReg and
+//! Casework, and the Coordinator's Casework review producer and BReg client.
 //!
-//! The token endpoint exists only for one development run. It accepts the two
+//! The token endpoint exists only for one development run. It accepts the
 //! machine identities the plan explicitly binds, verifies their private-key
 //! JWT assertions, and mints the same bounded product token a named test person
 //! would receive. Keys, tokens, and assertion identifiers never enter reports
@@ -266,21 +267,6 @@ impl Bindings {
         }
         Ok(())
     }
-}
-
-/// The Coordinator bindings exist only in development: any other declared
-/// posture refuses them before a machine identity is created.
-pub(super) fn development_only(
-    declaration: std::result::Result<
-        registry_platform_config::DeclaredPosture,
-        registry_platform_config::PostureError,
-    >,
-) -> Result<()> {
-    super::require_development(declaration).map_err(|(code, message, action)| {
-        anyhow::anyhow!(
-            "{code}: {message}. The Coordinator bindings are development only. {action}"
-        )
-    })
 }
 
 const COORDINATOR_BREG_CLIENT: &str = "/bindings/coordinatorBregClient";
@@ -627,27 +613,6 @@ impl RuntimeBindings {
         issuer: Arc<Issuer>,
         origins: &BTreeMap<Product, String>,
     ) -> Result<Self> {
-        Self::prepare_in(
-            root,
-            input,
-            issuer,
-            origins,
-            registry_platform_config::declared(None),
-        )
-    }
-
-    /// Prepare under the declared posture, which refuses every Coordinator
-    /// binding outside development before any machine identity is created.
-    pub(super) fn prepare_in(
-        root: &Path,
-        input: Arc<RunInput>,
-        issuer: Arc<Issuer>,
-        origins: &BTreeMap<Product, String>,
-        posture: std::result::Result<
-            registry_platform_config::DeclaredPosture,
-            registry_platform_config::PostureError,
-        >,
-    ) -> Result<Self> {
         let bindings = &input.plan.bindings;
         if bindings.breg_review_authority.is_none()
             && bindings.casework_context_provider.is_none()
@@ -657,11 +622,6 @@ impl RuntimeBindings {
             return Ok(Self::default());
         }
         bindings.validate(&input.plan)?;
-        if bindings.coordinator_review_producer.is_some()
-            || bindings.coordinator_breg_client.is_some()
-        {
-            development_only(posture)?;
-        }
         ensure!(
             bindings.coordinator_breg_client.is_none()
                 || (origins.contains_key(&Product::Coordinator)
@@ -3736,7 +3696,10 @@ mod tests {
             "registry": {
                 "type": "breg", "baseUrl": "http://127.0.0.1:1", "profile": "authored-profile",
                 "authorization": {"tokenEndpoint": "http://127.0.0.1:1/token", "clientId": "authored",
-                    "scopes": ["registry:records:write"], "resource": "urn:elsewhere"}
+                    "scopes": ["registry:records:write"], "resource": "urn:elsewhere",
+                    // Members the binding never writes must not survive either.
+                    "taskAuthority": {"issuer": "https://casework.example"},
+                    "authoredOnly": "authored-value"}
             },
             "notices": {"type": "messaging", "baseUrl": "http://127.0.0.1:2"}
         }});
@@ -3836,15 +3799,6 @@ mod tests {
     }
 
     #[test]
-    fn coordinator_bindings_are_refused_outside_development() {
-        use registry_platform_config::declared_from;
-        use std::ffi::OsStr;
-        assert!(development_only(declared_from(None, None)).is_ok());
-        assert!(development_only(declared_from(None, Some(OsStr::new("development")))).is_ok());
-        assert!(development_only(declared_from(None, Some(OsStr::new("production")))).is_err());
-    }
-
-    #[test]
     fn the_coordinator_breg_identity_is_a_dedicated_machine_person() {
         // Shared with the Casework context provider.
         let mut shared = coordinator_breg_plan();
@@ -3896,26 +3850,5 @@ mod tests {
             .to_string();
         assert!(error.contains("/bindings/coordinatorBregClient"), "{error}");
         assert!(error.contains("externalJwksUri"), "{error}");
-    }
-
-    #[test]
-    fn run_setup_refuses_coordinator_bindings_outside_development() {
-        use registry_platform_config::declared_from;
-        use std::ffi::OsStr;
-        let root = tempfile::tempdir().unwrap();
-        let refused = RuntimeBindings::prepare_in(
-            root.path(),
-            Arc::new(input(coordinator_breg_plan())),
-            Arc::new(Issuer::create(root.path()).unwrap()),
-            &coordinator_breg_origins(),
-            declared_from(None, Some(OsStr::new("production"))),
-        );
-        let error = refused
-            .err()
-            .expect("a production posture is refused")
-            .to_string();
-        assert!(error.contains("development only"), "{error}");
-        // Nothing was registered for the refused run.
-        assert!(!root.path().join("coordinator-breg-client-key").exists());
     }
 }

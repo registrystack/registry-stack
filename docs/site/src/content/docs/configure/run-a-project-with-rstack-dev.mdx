@@ -1110,7 +1110,8 @@ bindings:
     identity: coordinator-service
 ```
 
-The identity's BReg grant is the only source of the connection's profile and scopes.
+The identity's BReg grant is the only source of the connection's profile and scopes, and the
+Coordinator's token carries that whole grant.
 Use a dedicated machine person: BReg attributes every Coordinator call to it, so `check`
 refuses an identity that another binding, a preview actor or a journey step uses, and a plan
 with `externalJwksUri`, whose products would not trust the run-local endpoint's tokens.
@@ -1119,15 +1120,18 @@ with `externalJwksUri`, whose products would not trust the run-local endpoint's 
 remains. BReg's own access profile and Action rules decide every call.
 `check` refuses, at `/bindings/coordinatorBregClient/connection`, a connection that is not a
 `breg` connection, delegates to task authority, or names a profile other than the identity's
-BReg grant profile. Like every Coordinator binding, it is refused in any posture but
-development.
+BReg grant profile, and `start` checks the runtime document it renders again. Like every
+`rstack dev` binding, it exists only in development: `rstack dev check` and `start` refuse any
+other declared posture before reading the plan.
 
 {/* Evidence: crates/registry-rstack-dev/src/bindings.rs coordinatorBregClient,
     the_coordinator_breg_client_takes_profile_and_scopes_from_the_grant_only,
     the_coordinator_obtains_a_breg_token_for_its_bound_identity,
-    coordinator_bindings_are_refused_outside_development;
+    crates/registry-rstack-dev/src/lib.rs require_development;
+    crates/registry-rstack/tests/dev_run.rs start_and_check_refuse_explicit_production_and_invalid_postures;
     crates/registry-rstack-dev/src/products.rs checked_coordinator_breg_client,
-    a_coordinator_breg_client_refuses_each_mismatch_at_its_connection. */}
+    a_coordinator_breg_client_refuses_each_mismatch_at_its_connection,
+    start_rechecks_the_bound_breg_connection_it_renders. */}
 
 ### Explicit browser roles with separate human source credentials
 

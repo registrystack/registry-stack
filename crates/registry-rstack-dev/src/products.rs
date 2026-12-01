@@ -6307,6 +6307,67 @@ mod tests {
     }
 
     #[test]
+    fn start_rechecks_the_bound_breg_connection_it_renders() {
+        // check passed earlier; the runtime.yaml start renders has since
+        // changed the bound connection's profile.
+        let root = tempfile::tempdir().unwrap();
+        let package = root.path().join("package");
+        fs::create_dir(&package).unwrap();
+        fs::write(package.join("SHA256SUMS"), b"test checksum file").unwrap();
+        fs::write(root.path().join("workflow.yaml"), "project: {id: permits}").unwrap();
+        fs::write(
+            root.path().join("runtime.yaml"),
+            "connections:\n  registry:\n    type: breg\n    baseUrl: http://127.0.0.1:1\n    profile: changed-profile\n",
+        )
+        .unwrap();
+        let mut input = breg_input(false);
+        input.plan.products = serde_json::from_value(json!([
+            {"product": "breg", "project": ".", "audience": "registry"},
+            {"product": "coordinator", "project": ".", "audience": "urn:example:local"}
+        ]))
+        .unwrap();
+        input.plan.people.clear();
+        input.plan.people.insert(
+            "coordinator".to_owned(),
+            serde_json::from_value(json!({
+                "subject": "coordinator-service", "client": "coordinator-client",
+                "grants": {"breg": {"profile": "permit-coordinator", "scopes": ["registry:actions:invoke"]}}
+            }))
+            .unwrap(),
+        );
+        input.plan.bindings = serde_json::from_value(json!({"coordinatorBregClient": {
+            "connection": "registry", "identity": "coordinator"
+        }}))
+        .unwrap();
+        let terminate = AtomicBool::new(false);
+        let runner = ProductRunner::new(Arc::new(input), root.path(), &terminate).unwrap();
+        let database = DatabaseUrls {
+            runtime: "postgresql://runtime@localhost/database".to_owned(),
+            migration: "postgresql://migration@localhost/database".to_owned(),
+            transport: DatabaseTransport::VerifiedTls,
+        };
+        let error = runner
+            .additional_config(
+                Product::Coordinator,
+                root.path(),
+                "127.0.0.1:34567",
+                &package,
+                Some(&database),
+            )
+            .unwrap_err();
+        let refusal = error
+            .downcast_ref::<plan::SemanticRefusal>()
+            .unwrap_or_else(|| panic!("not a semantic refusal: {error:#}"));
+        assert!(
+            refusal
+                .to_string()
+                .starts_with("dev.yaml /bindings/coordinatorBregClient/connection: ")
+                && refusal.to_string().contains("grant profile"),
+            "{refusal}"
+        );
+    }
+
+    #[test]
     fn a_service_function_connection_names_the_preview_host_and_its_run_key() {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
