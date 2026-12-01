@@ -115,28 +115,8 @@ issuer and subject in `casework.yaml`.
 
 {/* Evidence: crates/registry-caseworkctl/src/project.rs, STANDALONE_YAML, development_plan. */}
 
-A new Casework directory has no staff. Replace `dev-journeys.yaml` to have the administrator
-seat one team on the `decisions` queue and put the person `staff` in it:
-
-```yaml title="dev-journeys.yaml" test-file
-apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
-kind: RStackJourneys
-journeys:
-  - id: staff-the-queue
-    steps:
-      - id: staff-the-queue
-        product: casework
-        as: administrator
-        method: POST
-        path: /v1/directory/bootstrap
-        headers: {If-Match: '"0"', Idempotency-Key: staff-the-queue}
-        body:
-          teamId: decisions-team
-          staff: [{issuer: https://identity.casework.example.test, subject: staff}]
-          supervisors: []
-          queueId: decisions
-        expect: {status: 200}
-```
+Keep the generated `dev.yaml` and `dev-journeys.yaml`. The starter journey checks the
+running service. You'll staff the empty directory with the administrator after startup.
 
 ## Start the run
 
@@ -150,7 +130,7 @@ run_id="$(jq -r .run_id run.json)"
 casework_url="$(jq -r .products.casework run.json)"
 ```
 
-PostgreSQL runs in Docker, and the run has seated one staff team. Its state, keys and logs live in
+PostgreSQL runs in Docker. Its state, keys and logs live in
 the run's own owner-only directory, outside your project. Each call below needs a short-lived token
 for one of the plan's people. This function asks for one and prints the header file to pass to curl:
 
@@ -162,6 +142,33 @@ headers_for() {
 
 {/* Evidence: crates/registry-rstack-dev/src/lib.rs; crates/registry-rstack/tests/dev_run.rs, casework_alone_runs_end_to_end;
     products/casework/examples/standalone-decision/dev.yaml. */}
+
+## Staff the review queue
+
+Save the directory bootstrap as `directory-bootstrap.json`. It seats one team on
+the `decisions` queue and names the staff person's issuer and subject from `dev.yaml`.
+
+```json title="directory-bootstrap.json" test-file
+{
+  "teamId": "decisions-team",
+  "queueId": "decisions",
+  "staff": [{"issuer": "https://identity.casework.example.test", "subject": "staff"}],
+  "supervisors": []
+}
+```
+
+Send it as the administrator. The `If-Match` header names revision zero, the empty directory.
+
+```sh
+curl -sS --fail-with-body --header @"$(headers_for administrator)" \
+  --header 'Content-Type: application/json' \
+  --header 'If-Match: "0"' \
+  --header 'Idempotency-Key: staff-the-queue' \
+  --data @directory-bootstrap.json "$casework_url/v1/directory/bootstrap"
+```
+
+{/* Evidence: crates/registry-casework/src/http.rs, bootstrap();
+    crates/registry-casework-core/src/http.rs, BootstrapDirectoryRequest. */}
 
 ## Submit a ReviewRequest
 
