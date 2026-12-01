@@ -2967,6 +2967,29 @@ pub(super) fn tool_report(
     arguments: &[&std::ffi::OsStr],
     terminate: &AtomicBool,
 ) -> Result<(ExitStatus, Value)> {
+    read_tool_report(tool, name, command, arguments, terminate, false)
+}
+
+/// The offline owner check uses unique-member JSON while preserving existing
+/// readers for other product inspection paths.
+pub(super) fn strict_tool_report(
+    tool: &Path,
+    name: &str,
+    command: &str,
+    arguments: &[&std::ffi::OsStr],
+    terminate: &AtomicBool,
+) -> Result<(ExitStatus, Value)> {
+    read_tool_report(tool, name, command, arguments, terminate, true)
+}
+
+fn read_tool_report(
+    tool: &Path,
+    name: &str,
+    command: &str,
+    arguments: &[&std::ffi::OsStr],
+    terminate: &AtomicBool,
+    strict: bool,
+) -> Result<(ExitStatus, Value)> {
     let mut child = child_command(tool)
         .args(["--format", "json", command])
         .args(arguments)
@@ -2995,8 +3018,12 @@ pub(super) fn tool_report(
         bytes.len() as u64 <= MAX_TOOL_REPORT,
         "the {name} {command} report exceeds the size limit"
     );
-    let report = serde_json::from_slice(&bytes)
-        .map_err(|_| anyhow::anyhow!("{name} {command} did not emit a JSON report"))?;
+    let malformed = || anyhow::anyhow!("{name} {command} did not emit a JSON report");
+    let report = if strict {
+        registry_platform_crypto::parse_json_strict(&bytes).map_err(|_| malformed())?
+    } else {
+        serde_json::from_slice(&bytes).map_err(|_| malformed())?
+    };
     Ok((status, report))
 }
 

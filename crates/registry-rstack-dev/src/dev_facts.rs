@@ -4,6 +4,9 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
+    fs::{File, OpenOptions},
+    io::Read,
+    os::unix::fs::OpenOptionsExt,
     path::Path,
     process::Stdio,
     sync::atomic::{AtomicBool, Ordering},
@@ -14,14 +17,19 @@ use anyhow::{anyhow, ensure, Context, Result};
 use registry_platform_config::identity_facts::{
     self, AccessProfile, ActorKind, Admission, ClaimType, IdentityFacts,
 };
+use registry_platform_config::package::{verify_package, PackageLimits};
 use registry_platform_yaml::{Reader, MAXIMUM_DOCUMENT_BYTES};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use super::{
     plan::{self, Plan, Product, ProductPlan},
     product_tool,
-    products::{child_command, inspection_failed, issuer_set, tool_report, wait_for_tool},
+    products::{
+        child_command, inspection_failed, issuer_set, strict_tool_report, tool_report,
+        wait_for_tool,
+    },
     signals, write_private,
 };
 
@@ -40,6 +48,7 @@ pub(super) fn load(
     external_jwks_uri: Option<&str>,
     products: &[ProductPlan],
     clients: &BTreeSet<String>,
+    offline_check: bool,
 ) -> Result<BTreeMap<String, DevFacts>> {
     let scratch = tempfile::tempdir()?;
     let scratch_root = scratch.path().canonicalize()?;
@@ -73,6 +82,7 @@ pub(super) fn load(
                 external_jwks_uri,
                 clients,
                 &terminate,
+                offline_check,
             )
         })();
         let result = facts_result.map_err(|error: anyhow::Error| {
@@ -106,6 +116,7 @@ fn load_product_facts(
     external_jwks_uri: Option<&str>,
     clients: &BTreeSet<String>,
     terminate: &AtomicBool,
+    offline_check: bool,
 ) -> Result<DevFacts> {
     let product = plan.product;
     if product == Product::Breg {
@@ -115,11 +126,12 @@ fn load_product_facts(
             "explain",
             &[OsStr::new("access"), project.as_os_str()],
             terminate,
+            offline_check,
         )?;
         return breg_explanation(&report["explanation"], issuer, &plan.audience);
     }
     let file = scratch.join(format!("{}-identity-facts.yaml", product.name()));
-    native_facts(
+    let report = native_facts(
         tool,
         plan,
         project,
@@ -129,19 +141,27 @@ fn load_product_facts(
         clients,
         &file,
         terminate,
+        offline_check,
     )?;
-    let bytes = plan::read(&file, MAXIMUM_DOCUMENT_BYTES as u64)?;
+    let bytes = if offline_check {
+        read_offline_facts(&file)?
+    } else {
+        plan::read(&file, MAXIMUM_DOCUMENT_BYTES as u64)?
+    };
     let facts = identity_facts::read(&file.to_string_lossy(), &bytes)?;
-    ensure!(
-        facts.product == product.name(),
-        "the owning tool wrote facts for a different product"
-    );
-    ensure!(
-        facts.issuer == issuer && facts.audience == plan.audience,
-        "the owning tool wrote facts for a different issuer or audience"
-    );
+    validate_facts_context(&facts, product, issuer, &plan.audience)?;
+    if let Some(report) = report {
+        validate_written_facts(product, &report, &file, &facts)?;
+    }
     let principal_claims = if product == Product::Casework {
-        let report = checked_report(tool, product, "explain", &[project.as_os_str()], terminate)?;
+        let report = checked_report(
+            tool,
+            product,
+            "explain",
+            &[project.as_os_str()],
+            terminate,
+            offline_check,
+        )?;
         principals(&report)?
     } else {
         BTreeMap::new()
@@ -164,8 +184,17 @@ fn checked_report(
     command: &str,
     args: &[&OsStr],
     terminate: &AtomicBool,
+    offline_check: bool,
 ) -> Result<Value> {
-    let (status, report) = tool_report(tool, product.name(), command, args, terminate)?;
+    let read = if offline_check {
+        strict_tool_report
+    } else {
+        tool_report
+    };
+    let (status, report) = read(tool, product.name(), command, args, terminate)?;
+    if offline_check && (status.success() || status.code() == Some(1)) {
+        validate_offline_report(&report, product, command, status.success())?;
+    }
     if !status.success() {
         let codes: Vec<_> = report["diagnostics"]
             .as_array()
@@ -207,11 +236,15 @@ fn native_facts(
     clients: &BTreeSet<String>,
     output: &Path,
     terminate: &AtomicBool,
-) -> Result<()> {
+    offline_check: bool,
+) -> Result<Option<Value>> {
     let product = plan.product;
     let package = scratch.join(format!("{}-package", product.name()));
-    if matches!(product, Product::Messaging | Product::Scheduling) {
-        checked_report(
+    let messaging_tool = (offline_check && product == Product::Messaging)
+        .then(|| tool_digest(tool))
+        .transpose()?;
+    let package_report = if matches!(product, Product::Messaging | Product::Scheduling) {
+        let report = checked_report(
             tool,
             product,
             "package",
@@ -221,15 +254,45 @@ fn native_facts(
                 package.as_os_str(),
             ],
             terminate,
+            offline_check,
         )?;
-    }
+        if offline_check {
+            ensure!(
+                package
+                    .to_str()
+                    .is_some_and(|path| report["output"] == path)
+                    && report["dryRun"] == false,
+                "the owning tool reported a different package output"
+            );
+        }
+        Some(report)
+    } else {
+        None
+    };
     let runtime = scratch.join(format!("{}-runtime.yaml", product.name()));
-    let config_file = if product == Product::Evidence {
-        evidence_target(project, scratch, issuer, external_jwks_uri, &plan.audience)?
+    let (config_file, messaging_pins) = if product == Product::Evidence {
+        (
+            evidence_target(project, scratch, issuer, external_jwks_uri, &plan.audience)?,
+            None,
+        )
     } else {
         let config = runtime_for_facts(plan, project, scratch, &package, issuer, clients)?;
-        write_private(&runtime, &serde_json::to_vec(&config)?)?;
-        runtime
+        let bytes = serde_json::to_vec(&config)?;
+        write_private(&runtime, &bytes)?;
+        let pins = if let Some(tool) = messaging_tool {
+            let digest = package_report
+                .as_ref()
+                .and_then(|report| report["projectDigest"].as_str())
+                .context("missing Messaging package digest")?;
+            Some(MessagingPins {
+                tool,
+                runtime: Sha256::digest(&bytes).into(),
+                package: digest.to_owned(),
+            })
+        } else {
+            None
+        };
+        (runtime, pins)
     };
     let mut args = vec![OsStr::new("identity-facts")];
     if matches!(
@@ -273,10 +336,186 @@ fn native_facts(
             status.success(),
             "Render refused the development facts input"
         );
+        return Ok(None);
+    }
+    if let Some(pins) = &messaging_pins {
+        pins.check(tool, &package, &config_file)?;
+    }
+    let report = checked_report(tool, product, "generate", &args, terminate, offline_check);
+    if let Some(pins) = &messaging_pins {
+        pins.check(tool, &package, &config_file)?;
+    }
+    Ok(offline_check.then_some(report?))
+}
+
+fn validate_facts_context(
+    facts: &IdentityFacts,
+    product: Product,
+    issuer: &str,
+    audience: &str,
+) -> Result<()> {
+    ensure!(
+        facts.product == product.name(),
+        "the owning tool wrote facts for a different product"
+    );
+    ensure!(
+        facts.issuer == issuer && facts.audience == audience,
+        "the owning tool wrote facts for a different issuer or audience"
+    );
+    Ok(())
+}
+
+fn validate_offline_report(
+    report: &Value,
+    product: Product,
+    command: &str,
+    success: bool,
+) -> Result<()> {
+    let (kind, format) = match product {
+        Product::Adapter => ("AdapterCtlReport", "adapter/ctl-report/v1alpha1"),
+        Product::Breg => ("BRegCtlReport", "breg/ctl-report/v1alpha1"),
+        Product::Casework => ("CaseworkReport", "casework/report/v1alpha2"),
+        Product::Coordinator => ("CoordinatorCtlReport", "coordinator/ctl-report/v1alpha1"),
+        Product::Documents => ("DocumentsCtlReport", "documents/ctl-report/v1alpha1"),
+        Product::Evidence => ("EvidenceCtlReport", "evidence/ctl-report/v1alpha1"),
+        Product::Messaging => ("MessagingCtlReport", "messaging/ctl-report/v1alpha1"),
+        Product::Scheduling => ("SchedulingCtlReport", "scheduling/ctl-report/v1alpha1"),
+        Product::Discovery | Product::Render => unreachable!("no JSON owner facts receipt"),
+    };
+    let status = if !success {
+        "domain-refusal"
+    } else if product == Product::Coordinator && command == "generate" {
+        "generated"
     } else {
-        checked_report(tool, product, "generate", &args, terminate)?;
+        "complete"
+    };
+    let command = match (product, command) {
+        (Product::Casework, "generate") => "generate-identity-facts",
+        (_, "generate") => "generate identity-facts",
+        (_, other) => other,
+    };
+    let version = format!("id.registrystack.org/formats/{format}");
+    ensure!(
+        report["kind"] == kind
+            && report["apiVersion"] == version
+            && report["command"] == command
+            && report["status"] == status
+            && report["ok"] == success,
+        "the owning tool did not return the expected offline report"
+    );
+    Ok(())
+}
+
+fn validate_written_facts(
+    product: Product,
+    report: &Value,
+    output: &Path,
+    facts: &IdentityFacts,
+) -> Result<()> {
+    ensure!(
+        output.to_str().is_some_and(|path| report["output"] == path),
+        "the owning tool reported a different identity facts output"
+    );
+    // Coordinator's receipt names the output. The shared typed file carries
+    // the actual inventory, as it does for the other writers.
+    if product != Product::Coordinator {
+        ensure!(
+            report["accessProfiles"].as_u64() == Some(facts.access_profiles.len() as u64)
+                && report["claims"].as_u64() == Some(facts.claims.len() as u64),
+            "the owning tool report does not match the written identity facts inventory"
+        );
+    }
+    if matches!(product, Product::Casework | Product::Evidence) {
+        ensure!(
+            report["product"] == product.name()
+                && report["assertionIssuers"].as_u64()
+                    == Some(facts.assertion_issuers.len() as u64),
+            "the owning tool report does not match the written assertion issuer inventory"
+        );
     }
     Ok(())
+}
+
+struct MessagingPins {
+    tool: [u8; 32],
+    runtime: [u8; 32],
+    package: String,
+}
+
+impl MessagingPins {
+    fn check(&self, tool: &Path, package: &Path, runtime: &Path) -> Result<()> {
+        ensure!(
+            tool_digest(tool)? == self.tool,
+            "the Messaging owner tool changed"
+        );
+        ensure!(
+            runtime_digest(runtime)? == self.runtime,
+            "the Messaging runtime input changed"
+        );
+        let verified =
+            verify_package(package, &PackageLimits::default(), "messagingctl package")
+                .map_err(|_| anyhow!("the Messaging package changed or could not be verified"))?;
+        ensure!(
+            verified.digest() == self.package,
+            "the Messaging package changed"
+        );
+        Ok(())
+    }
+}
+
+fn open_offline_file(path: &Path) -> Result<File> {
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(path)?;
+    ensure!(
+        file.metadata()?.is_file(),
+        "the offline inspection input is not a regular file"
+    );
+    Ok(file)
+}
+
+fn read_offline_facts(path: &Path) -> Result<Vec<u8>> {
+    let limit = MAXIMUM_DOCUMENT_BYTES as u64;
+    let mut bytes = Vec::new();
+    open_offline_file(path)?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= limit,
+        "the offline identity facts exceed their read bound"
+    );
+    Ok(bytes)
+}
+
+fn file_digest(path: &Path, limit: u64) -> Result<[u8; 32]> {
+    let mut file = open_offline_file(path)?.take(limit + 1);
+    let mut hasher = Sha256::new();
+    let mut buffer = [0; 8192];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+    }
+    ensure!(
+        file.limit() > 0,
+        "the offline inspection input exceeds its read bound"
+    );
+    Ok(hasher.finalize().into())
+}
+
+fn tool_digest(tool: &Path) -> Result<[u8; 32]> {
+    // Includes debug tools while bounding read time and memory for this offline check.
+    const MAX_TOOL_BYTES: u64 = 512 * 1024 * 1024;
+    file_digest(tool, MAX_TOOL_BYTES).context("cannot read the Messaging owner tool")
+}
+
+fn runtime_digest(runtime: &Path) -> Result<[u8; 32]> {
+    file_digest(runtime, MAXIMUM_DOCUMENT_BYTES as u64)
+        .context("cannot read the Messaging runtime input")
 }
 
 fn evidence_target(
@@ -703,6 +942,179 @@ fn breg_explanation(explanation: &Value, issuer: &str, audience: &str) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_owner_report_refuses_an_incomplete_or_outdated_report() {
+        let complete = json!({
+            "apiVersion": "id.registrystack.org/formats/casework/report/v1alpha2",
+            "kind": "CaseworkReport", "command": "generate-identity-facts",
+            "status": "complete", "ok": true, "product": "casework",
+            "output": "/fixture/facts.yaml", "accessProfiles": 2, "claims": 3,
+            "assertionIssuers": 0
+        });
+        validate_offline_report(&complete, Product::Casework, "generate", true).unwrap();
+        let mut incomplete = complete.clone();
+        incomplete.as_object_mut().unwrap().remove("ok");
+        assert!(validate_offline_report(&incomplete, Product::Casework, "generate", true).is_err());
+        for (field, wrong) in [
+            (
+                "apiVersion",
+                json!("id.registrystack.org/formats/casework/report/v1alpha1"),
+            ),
+            ("kind", json!("OtherReport")),
+            ("command", json!("explain")),
+            ("status", json!("domain-refusal")),
+            ("ok", json!(false)),
+        ] {
+            let mut outdated = complete.clone();
+            outdated[field] = wrong;
+            assert!(
+                validate_offline_report(&outdated, Product::Casework, "generate", true).is_err(),
+                "{field}"
+            );
+        }
+        let mut refusal = complete;
+        refusal["ok"] = json!(false);
+        refusal["status"] = json!("domain-refusal");
+        refusal["diagnostics"] = json!([{"code": "casework.identity.refused"}]);
+        validate_offline_report(&refusal, Product::Casework, "generate", false).unwrap();
+    }
+
+    #[test]
+    fn offline_report_requires_unique_members_from_owner_subprocess() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let scratch = tempfile::tempdir().unwrap();
+        let tool = scratch.path().join("offline-report");
+        let body = r#"{"ok":false,"ok":true,"command":"explain","status":"complete",
+             "kind":"BRegCtlReport","apiVersion":"id.registrystack.org/formats/breg/ctl-report/v1alpha1"}"#;
+        fs::write(&tool, format!("#!/bin/sh\nprintf '%s' '{body}'\n")).unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+        let terminate = AtomicBool::new(false);
+        checked_report(&tool, Product::Breg, "explain", &[], &terminate, false).unwrap();
+        let error =
+            checked_report(&tool, Product::Breg, "explain", &[], &terminate, true).unwrap_err();
+        assert_eq!(error.to_string(), "breg explain did not emit a JSON report");
+    }
+
+    #[test]
+    fn offline_owner_report_correlates_exact_output_and_facts() {
+        let product = Product::Messaging;
+        let output = Path::new("/fixture/facts.yaml");
+        let facts = IdentityFacts::new(
+            product.name(),
+            "https://issuer.example.test",
+            "urn:fixture:messages",
+            Admission::Unrestricted,
+        );
+        let report = json!({"output": output, "accessProfiles": 0, "claims": 0});
+        validate_written_facts(product, &report, output, &facts).unwrap();
+        for (field, value) in [
+            ("output", json!("/other/facts.yaml")),
+            ("accessProfiles", json!(1)),
+            ("claims", json!(1)),
+        ] {
+            let mut stale = report.clone();
+            stale[field] = value;
+            assert!(
+                validate_written_facts(product, &stale, output, &facts).is_err(),
+                "{field}"
+            );
+        }
+        for (issuer, audience) in [
+            ("https://outdated.example.test", facts.audience.as_str()),
+            (facts.issuer.as_str(), "urn:outdated"),
+        ] {
+            assert!(validate_facts_context(&facts, product, issuer, audience).is_err());
+        }
+        validate_facts_context(&facts, product, &facts.issuer, &facts.audience).unwrap();
+    }
+
+    #[test]
+    fn offline_messaging_pins_refuse_independent_changes() {
+        use registry_platform_config::package::write_package;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let package = scratch.path().join("package");
+        let manifest = package.join("messaging.yaml");
+        let tool = scratch.path().join("messagingctl");
+        let runtime = scratch.path().join("runtime.yaml");
+        let verified = write_package(
+            &package,
+            &BTreeMap::from([("messaging.yaml".to_owned(), b"package".to_vec())]),
+            None,
+            &PackageLimits::default(),
+            "messagingctl package",
+        )
+        .unwrap();
+        std::fs::write(&tool, b"owner tool").unwrap();
+        std::fs::write(&runtime, b"runtime").unwrap();
+        let pins = MessagingPins {
+            tool: tool_digest(&tool).unwrap(),
+            runtime: runtime_digest(&runtime).unwrap(),
+            package: verified.digest().to_owned(),
+        };
+        pins.check(&tool, &package, &runtime).unwrap();
+        for (path, expected) in [
+            (&tool, "tool changed"),
+            (&runtime, "runtime input changed"),
+            (&manifest, "package changed"),
+        ] {
+            let original = std::fs::read(path).unwrap();
+            std::fs::write(path, b"outdated").unwrap();
+            assert!(pins
+                .check(&tool, &package, &runtime)
+                .unwrap_err()
+                .to_string()
+                .contains(expected));
+            std::fs::write(path, original).unwrap();
+        }
+        pins.check(&tool, &package, &runtime).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires the matched messagingctl via RSTACK_MESSAGINGCTL_BIN"]
+    fn offline_messaging_native_facts_retain_actorless_owner_profile() {
+        use identity_facts::ACTOR_KIND_CLAIM;
+
+        let project = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/messaging/examples/starter")
+            .canonicalize()
+            .unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let plan = ProductPlan {
+            product: Product::Messaging,
+            project: ".".into(),
+            audience: "urn:example:messaging".into(),
+        };
+        let observed = load_product_facts(
+            &product_tool(Product::Messaging).unwrap(),
+            &plan,
+            &project,
+            &scratch.path().canonicalize().unwrap(),
+            "https://issuer.example.test",
+            None,
+            &BTreeSet::new(),
+            &AtomicBool::new(false),
+            true,
+        )
+        .unwrap();
+        let operation = observed
+            .facts
+            .access_profiles
+            .iter()
+            .find(|profile| profile.id == "operations")
+            .unwrap();
+        assert_eq!(operation.scopes, ["messaging:operate"]);
+        assert!(operation.actor_kind.is_none());
+        assert!(operation.admitted_actor_kinds.is_empty());
+        assert!(!operation.selected_by.contains_key(ACTOR_KIND_CLAIM));
+        assert!(!operation
+            .required_claims
+            .iter()
+            .chain(&operation.refused_claims)
+            .any(|claim| claim == ACTOR_KIND_CLAIM));
+    }
 
     #[test]
     fn breg_facts_keep_exact_empty_scopes_and_claim_types() {
