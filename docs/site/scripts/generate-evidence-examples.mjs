@@ -26,6 +26,7 @@ export const exampleFiles = [
   'fhir/functions/derive-healthcare-establishment.rhai',
   'fhir/local-target.yaml',
   'fhir/serve-source.py',
+  'fhir/service.yaml',
   'fhir/source.openapi.yaml',
   'fhir/dev-journeys.yaml',
   'fhir/test_source.py',
@@ -53,6 +54,7 @@ export const exampleFiles = [
   'standalone/projections/person-facts.rhai',
   'standalone/schemas/person-facts.json',
   'standalone/serve-source.py',
+  'standalone/service.yaml',
   'standalone/dev-journeys.yaml',
 ].sort();
 
