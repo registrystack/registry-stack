@@ -82,6 +82,8 @@ pub enum BRegIngestionError {
     EmptyChunk,
     #[error("a Base Registry Engine ingestion chunk item is not a valid batch item")]
     InvalidItem,
+    #[error("replace recordIdentifier with recordId in the patch item")]
+    RetiredRecordIdentifier,
     #[error("the Base Registry Engine ingestion chunk exceeds its item ceiling")]
     TooManyItems,
     #[error("the Base Registry Engine ingestion request body exceeds its encoded-byte ceiling")]
@@ -1017,9 +1019,7 @@ impl BRegIngestionChunk {
         if items.len() > MAXIMUM_BREG_INGESTION_CHUNK_ITEMS {
             return Err(BRegIngestionError::TooManyItems);
         }
-        if items.iter().any(|item| !valid_batch_item(item)) {
-            return Err(BRegIngestionError::InvalidItem);
-        }
+        items.iter().try_for_each(validate_batch_item)?;
         validate_json_values(&items, 2).map_err(|_| BRegIngestionError::InvalidItem)?;
         let digest = ingestion_chunk_digest(&items)?;
         let prefix_digest = prefix_digest.into();
@@ -1276,19 +1276,22 @@ fn bound_member(value: impl Into<String>) -> Result<String, BRegIngestionError> 
     Ok(value)
 }
 
-/// Whether one chunk item carries the closed create-or-patch shape the Base
+/// Check that a chunk item carries the closed create-or-patch shape the Base
 /// Registry Engine's batch route parses. A create carries exactly the
 /// operation and its domain data object; a patch carries exactly the
 /// operation, the record reference, the expected etag, and the JSON Patch
 /// document. Anything else is refused here rather than answered
 /// request.invalid by a run that could never accept it.
-fn valid_batch_item(item: &Value) -> bool {
+fn validate_batch_item(item: &Value) -> Result<(), BRegIngestionError> {
     let Some(object) = item.as_object() else {
-        return false;
+        return Err(BRegIngestionError::InvalidItem);
     };
-    match object.get("operation").and_then(Value::as_str) {
+    let valid = match object.get("operation").and_then(Value::as_str) {
         Some("create") => object.len() == 2 && object.get("data").is_some_and(Value::is_object),
         Some("patch") => {
+            if object.contains_key("recordIdentifier") {
+                return Err(BRegIngestionError::RetiredRecordIdentifier);
+            }
             object.len() == 4
                 && object
                     .get("recordId")
@@ -1301,6 +1304,11 @@ fn valid_batch_item(item: &Value) -> bool {
                 && object.get("patch").is_some_and(valid_json_patch_document)
         }
         _ => false,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(BRegIngestionError::InvalidItem)
     }
 }
 
@@ -2159,6 +2167,28 @@ mod tests {
     }
 
     #[test]
+    fn a_chunk_refusal_names_the_replacement_for_a_retired_patch_key() {
+        let retired = json!({
+            "operation": "patch", "recordIdentifier": "retired-value-canary",
+            "ifMatch": "\"breg-record-v1-abcdef012345\"",
+            "patch": [{"op": "remove", "path": "/data/legalName"}]
+        });
+        let mut mixed = retired.clone();
+        mixed["recordId"] = json!(RUN_ID);
+        for item in [retired, mixed] {
+            let error = BRegIngestionChunk::new(0, vec![item], PREFIX_DIGEST).unwrap_err();
+            assert_eq!(error, BRegIngestionError::RetiredRecordIdentifier);
+            assert_eq!(
+                error.to_string(),
+                "replace recordIdentifier with recordId in the patch item"
+            );
+        }
+
+        let create = json!({"operation": "create", "data": {"recordIdentifier": "a domain value"}});
+        BRegIngestionChunk::new(0, vec![create], PREFIX_DIGEST).expect("keep domain field names");
+    }
+
+    #[test]
     fn a_chunk_refuses_items_outside_the_closed_batch_item_shapes() {
         let create = json!({"operation": "create", "data": {"legalName": "Example Ltd"}});
         let etag = "\"breg-record-v1-abcdef012345\"";
@@ -2177,9 +2207,6 @@ mod tests {
             json!({"operation": "create", "data": {"legalName": "Example Ltd"}, "extra": 1}),
             json!({"operation": "create", "data": "not-an-object"}),
             json!({"operation": "delete", "data": {}}),
-            json!({"operation": "patch", "recordIdentifier": RUN_ID, "ifMatch": etag, "patch": [
-                {"op": "remove", "path": "/data/legalName"}
-            ]}),
             // A patch carries exactly the record reference, the expected etag,
             // and the JSON Patch document.
             json!({"operation": "patch", "recordId": RUN_ID, "ifMatch": etag}),
