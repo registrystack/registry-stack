@@ -7024,7 +7024,7 @@
       },
       "artifact": {
         "path": "products/render/schemas/runtime.schema.json",
-        "sha256": "056770ac3ae7f273b82d4593ec2403c3706763e61c432d0615d8e6437c796d46",
+        "sha256": "f7478fe099f30fb3a3cb22b742688214f73c3e22fcf40caa42bb056e84fa39a2",
         "mediaType": "application/schema+json"
       }
     },
