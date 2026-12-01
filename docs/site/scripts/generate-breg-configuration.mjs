@@ -100,6 +100,8 @@ export const SERVICE_CONTRACTS = [
 
 export const CLIENT_CAPABILITIES = 'products/breg/contracts/client-capabilities.json';
 const PROPOSAL_QUERY_TYPE = 'BRegProposalQuery.';
+const PROPOSAL_NODE_QUERY = 'BaseRegistryClient.listProposals.query';
+const PROPOSAL_PYTHON_QUERY = 'BaseRegistryClient.list_proposals.query';
 
 async function readContracts(repoRoot, contracts) {
   return Promise.all(contracts.map(async (entry) => {
@@ -119,14 +121,15 @@ export function proposalQueryKeys(inventory) {
   if (bindings === null || typeof bindings !== 'object') {
     throw new Error(`${CLIENT_CAPABILITIES} has no queryOptionBindings`);
   }
-  const keys = Object.entries(bindings)
-    .filter(([, binding]) => binding.rust.every((name) => name.startsWith(PROPOSAL_QUERY_TYPE)))
-    .map(([key, binding]) => ({
-      key,
-      rust: binding.rust,
-      node: binding.node,
-      python: binding.python,
-    }));
+  const keys = [];
+  for (const [key, binding] of Object.entries(bindings)) {
+    const rust = binding.rust.filter((name) => name.startsWith(PROPOSAL_QUERY_TYPE));
+    if (rust.length === 0) continue;
+    if (!binding.node.includes(PROPOSAL_NODE_QUERY) || !binding.python.includes(PROPOSAL_PYTHON_QUERY)) {
+      throw new Error(`${CLIENT_CAPABILITIES}: ${key} lacks the Proposal list query binding for Node or Python`);
+    }
+    keys.push({ key, rust, node: [PROPOSAL_NODE_QUERY], python: [PROPOSAL_PYTHON_QUERY] });
+  }
   if (keys.length === 0) throw new Error(`${CLIENT_CAPABILITIES} binds no Proposal list query key`);
   return keys;
 }
