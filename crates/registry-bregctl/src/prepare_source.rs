@@ -283,9 +283,8 @@ pub(super) fn run(args: PrepareSourceArgs) -> Result<Value> {
             principal_claim: &run.principal_claim,
             scratch: &run.state,
         },
-        &authored_plan,
+        (&authored_plan, &authored_service),
         plan,
-        &authored_service,
         report,
     )?;
     if args.apply {
@@ -309,9 +308,8 @@ fn prepare_successor(
     files: &BTreeMap<String, Vec<u8>>,
     mut docs: BTreeMap<String, Value>,
     baseline: SuccessorBaseline<'_>,
-    authored_plan: &[u8],
+    (authored_plan, authored_service): (&[u8], &[u8]),
     mut plan: Value,
-    authored_service: &[u8],
     mut report: Value,
 ) -> Result<Pending> {
     let compiled = baseline.registry;
