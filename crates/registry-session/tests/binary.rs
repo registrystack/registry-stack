@@ -407,6 +407,23 @@ fn gateway_inventory_requires_the_exact_verified_assembly() {
     assert_eq!(changed["gatewayDigest"], inventory["gatewayDigest"]);
     assert_ne!(changed["signInDigest"], inventory["signInDigest"]);
     assert_eq!(changed["pages"][0]["signIn"], "reviewer");
+
+    let restricted_function = runtime_source.replace(
+        "    prefix: /api/functions/\n    audience: person",
+        "    prefix: /api/functions/\n    audience: person\n    signIns: [reviewer]",
+    );
+    assert_ne!(restricted_function, runtime_source);
+    std::fs::write(&runtime, restricted_function).expect("changed function admission");
+    let (exit, _, stderr) = verify();
+    assert_eq!(exit, 0, "{stderr}");
+    let changed: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&routes).expect("changed function inventory"))
+            .unwrap();
+    assert_eq!(changed["gatewayDigest"], inventory["gatewayDigest"]);
+    assert_eq!(changed["pages"], inventory["pages"]);
+    assert_eq!(changed["modules"][1]["signIns"], json!(["reviewer"]));
+    assert_ne!(changed["signInDigest"], inventory["signInDigest"]);
+
     std::fs::write(&runtime, &runtime_source).expect("restore literal test fixture");
     assert_eq!(verify().0, 0);
     assert_eq!(std::fs::read(&routes).expect("restored inventory"), first);
@@ -496,13 +513,20 @@ fn gateway_inventory_requires_the_exact_verified_assembly() {
     assert_eq!(verify().0, 1);
     assert_eq!(std::fs::read(&routes).expect("retained inventory"), first);
 
-    let unsafe_page = runtime_source.replace("/apply/", "/apply;/");
-    assert_ne!(unsafe_page, runtime_source);
-    std::fs::write(&runtime, unsafe_page).expect("runtime with broader page prefix");
-    let (exit, _, stderr) = assemble(true);
-    assert_eq!(exit, 0, "{stderr}");
-    assert_eq!(verify().0, 1, "refuse a page path that live checks reject");
-    assert_eq!(std::fs::read(&routes).expect("retained inventory"), first);
+    for (prefix, changed) in [
+        ("page", runtime_source.replace("/apply/", "/apply;/")),
+        (
+            "module",
+            runtime_source.replace("/api/functions/", "/api/functions;/"),
+        ),
+    ] {
+        assert_ne!(changed, runtime_source);
+        std::fs::write(&runtime, changed).expect("runtime with a broader route prefix");
+        let (exit, _, stderr) = assemble(true);
+        assert_eq!(exit, 0, "{stderr}");
+        assert_eq!(verify().0, 1, "refuse unsafe {prefix} path");
+        assert_eq!(std::fs::read(&routes).expect("retained inventory"), first);
+    }
 }
 
 #[test]

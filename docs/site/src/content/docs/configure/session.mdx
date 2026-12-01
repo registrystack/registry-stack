@@ -299,11 +299,13 @@ registry-session --runtime-config /etc/registry-session/runtime.yaml gateway env
 The export records every configured module and page with its sign-in bindings. It names the
 selected BReg module for browser client generation. Routes use the longest matching prefix
 at a path segment boundary. Write sign-in names literally and keep the route paths to
-letters, digits and `/._:~-`.
+letters, digits and `/._:~-`. The selected BReg prefix omits `~` and ends with a slash.
 
 The `gatewayDigest` covers the exact Envoy JSON file bytes, including whitespace. The
-`signInDigest` covers the module and page sign-in projection. Both use SHA-256. Re-export
-after a runtime change and deploy the checked assembly with its matching runtime file.
+`signInDigest` covers the compact JSON object containing `modules` and `pages`, with
+object keys in lexicographic order and array order preserved. Both use SHA-256. After
+a runtime change, re-export against the assembly and use the fresh inventory.
+Deploy the checked assembly with its matching runtime file.
 Envoy and Session check live requests, and the product authorizes the operation.
 
 {/* Evidence: crates/registry-session/src/gateway/verify.rs, validate_checked_transport,

@@ -656,13 +656,18 @@ pub fn write_verified_route_inventory(
         .map(|prefix| prefix.as_str());
     let overlap =
         |other: &str| lies_under(&module.prefix, other) || lies_under(other, &module.prefix);
-    if rewrite != Some("/")
-        || module.prefix.len() > 256
+    if module.prefix.len() > 256
         || !module.prefix.ends_with('/')
         || !module
             .prefix
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"/._:-".contains(&byte))
+    {
+        return Err(standalone_refusal(
+            "Use letters, digits or /._:- and a trailing slash in the selected BReg prefix.",
+        ));
+    }
+    if rewrite != Some("/")
         || config
             .modules
             .iter()
