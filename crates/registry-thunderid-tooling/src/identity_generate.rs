@@ -462,23 +462,23 @@ fn settle_actor_kind(
         return false;
     };
     let kind = assignment.actor_kind.as_str();
-    if !human {
-        if granted.iter().any(|(_, profile)| {
+    if !human
+        && granted.iter().any(|(_, profile)| {
             profile.actor_kind == Some(ActorKind::Human)
                 || (profile.exchange.is_none()
                     && profile
                         .selected_by
                         .get(ACTOR_KIND)
                         .is_some_and(|kinds| kinds == &[HUMAN]))
-        }) {
-            findings.error(
-                &format!("{pointer}/roles"),
-                "identity.deployment.machine-requires-human",
-                "a machine client is assigned an access profile that only human principals can use",
-                "Assign the profile to a human role, or remove the role from this client.",
-            );
-            return false;
-        }
+        })
+    {
+        findings.error(
+            &format!("{pointer}/roles"),
+            "identity.deployment.machine-requires-human",
+            "a machine client is assigned an access profile that only human principals can use",
+            "Assign the profile to a human role, or remove the role from this client.",
+        );
+        return false;
     }
     if (kind == HUMAN) != human || claims.contains_key(ACTOR_KIND) {
         findings.error(

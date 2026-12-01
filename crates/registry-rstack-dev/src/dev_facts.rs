@@ -487,8 +487,8 @@ pub(super) fn validate_holders(root: &Path, plan: &Plan) -> Result<()> {
             let runtime = read_project_document(&root.join(&product.project).join("runtime.yaml"))?;
             coordinator_profiles_for_run(&runtime, plan).map_err(|error| {
                 plan::SemanticRefusal::new(
-                    &format!("/products/{index}/project"),
-                    &error.to_string(),
+                    format!("/products/{index}/project"),
+                    error.to_string(),
                     "Check the Coordinator runtime access profiles against the development holders and their product roles.",
                 )
             })?;
