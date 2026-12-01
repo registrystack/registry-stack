@@ -88,9 +88,8 @@ fn prepare(args: &PrepareSourceArgs, files: &BTreeMap<String, Vec<u8>>) -> Resul
             principal_claim: "registry_principal",
             scratch: &args.project,
         },
-        DEV_PLAN,
+        (DEV_PLAN, SERVICE),
         yaml(DEV_PLAN),
-        SERVICE,
         report,
     )
 }
