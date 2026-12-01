@@ -1,0 +1,210 @@
+use super::*;
+
+const DEV_HEADER: &str = "apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
+kind: RStackDev
+issuer: https://issuer.example.test
+journeyFile: dev-journeys.yaml
+";
+
+const SERVICE_HEADER: &str =
+    "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\n";
+
+const DEV_INVENTORY: &str = "products:
+  breg:
+    projects:
+      breg: {path: registry}
+  casework: {path: casework}
+audiences:
+  breg: urn:example:registry
+  casework: urn:example:casework
+";
+
+struct Directory {
+    _directory: tempfile::TempDir,
+    root: PathBuf,
+}
+
+impl Directory {
+    fn new(dev: &str) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        for (project, manifest) in [("registry", "registry.yaml"), ("casework", "casework.yaml")] {
+            fs::create_dir(root.join(project)).unwrap();
+            fs::write(root.join(project).join(manifest), "").unwrap();
+        }
+        fs::write(root.join("dev.yaml"), format!("{DEV_HEADER}{dev}")).unwrap();
+        Self {
+            _directory: directory,
+            root,
+        }
+    }
+
+    fn service(self, body: &str) -> Self {
+        fs::write(
+            self.root.join("service.yaml"),
+            format!("{SERVICE_HEADER}{body}"),
+        )
+        .unwrap();
+        self
+    }
+
+    fn settings(&self) -> Document {
+        let file = self.root.join("dev.yaml");
+        Reader::new(file.display().to_string())
+            .read(&fs::read(&file).unwrap(), &Expect::one(&DEV_FORMAT))
+            .unwrap()
+    }
+
+    fn plan(&self) -> Result<DevelopmentPlan, Report> {
+        development_plan(&self.root, &self.settings())
+    }
+}
+
+fn refusal(report: Report) -> Diagnostic {
+    let [diagnostic] = report.diagnostics() else {
+        panic!("expected exactly one diagnostic: {report}");
+    };
+    diagnostic.clone()
+}
+
+fn source_file(diagnostic: &Diagnostic) -> String {
+    let file = &diagnostic
+        .source
+        .as_ref()
+        .expect("a located diagnostic")
+        .file;
+    Path::new(file)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[test]
+fn a_dev_owned_inventory_projects_native_products_without_a_service_file() {
+    let directory = Directory::new(DEV_INVENTORY);
+    let plan = directory.plan().expect("the dev inventory projects");
+    assert_eq!(
+        plan.native["products"],
+        json!([
+            {"product": "breg", "project": "registry", "audience": "urn:example:registry"},
+            {"product": "casework", "project": "casework", "audience": "urn:example:casework"},
+        ])
+    );
+    assert!(plan.native.get("audiences").is_none());
+    assert_eq!(
+        development_product_kinds(&directory.root).unwrap(),
+        ["breg", "casework"]
+    );
+}
+
+#[test]
+fn a_roles_only_service_file_leaves_the_inventory_with_dev() {
+    let directory = Directory::new(DEV_INVENTORY)
+        .service("roles:\n  clerk:\n    actorKind: service\n    accessProfiles: {breg: [clerk]}\n");
+    let plan = directory.plan().expect("the dev inventory projects");
+    assert_eq!(plan.native["products"][0]["product"], "breg");
+}
+
+#[test]
+fn a_sibling_service_inventory_still_supplies_the_products() {
+    let directory = Directory::new("audiences: {records: urn:example:registry}\n")
+        .service("products:\n  breg:\n    projects:\n      records: {path: registry}\n");
+    let plan = directory.plan().expect("the service inventory projects");
+    assert_eq!(
+        plan.native["products"],
+        json!([{"product": "breg", "project": "registry", "audience": "urn:example:registry"}])
+    );
+    assert_eq!(
+        development_product_kinds(&directory.root).unwrap(),
+        ["breg"]
+    );
+}
+
+#[test]
+fn two_inventories_in_one_directory_are_refused_at_the_dev_products() {
+    let directory = Directory::new(DEV_INVENTORY)
+        .service("products:\n  breg:\n    projects:\n      breg: {path: registry}\n");
+    let diagnostic = refusal(directory.plan().err().expect("two inventories"));
+    assert_eq!(diagnostic.code, "rstack.service.dev-products");
+    assert_eq!(diagnostic.path, "/products");
+    assert_eq!(source_file(&diagnostic), "dev.yaml");
+    assert!(development_product_kinds(&directory.root).is_err());
+}
+
+#[test]
+fn the_retired_product_list_is_refused_with_the_mapping_named() {
+    let directory = Directory::new(
+        "products:\n  - {product: breg, project: registry, audience: urn:example:registry}\naudiences: {breg: urn:example:registry}\n",
+    );
+    let diagnostic = refusal(directory.plan().err().expect("the list is retired"));
+    assert_eq!(diagnostic.code, "rstack.dev.products-list");
+    assert_eq!(diagnostic.path, "/products");
+    assert!(
+        diagnostic
+            .suggested_action
+            .contains("products.<kind>.projects.<member>.path")
+            && diagnostic.suggested_action.contains("audiences.<member>"),
+        "{}",
+        diagnostic.suggested_action
+    );
+}
+
+#[test]
+fn a_directory_without_an_inventory_names_dev_yaml() {
+    let directory = Directory::new("audiences: {breg: urn:example:registry}\n");
+    let diagnostic = refusal(directory.plan().err().expect("no inventory"));
+    assert_eq!(diagnostic.code, "rstack.service.projects");
+    assert_eq!(source_file(&diagnostic), "dev.yaml");
+}
+
+#[test]
+fn dev_inventory_refusals_point_into_dev_yaml() {
+    let directory = Directory::new(&DEV_INVENTORY.replace("{path: registry}", "{path: missing}"));
+    let diagnostic = refusal(directory.plan().err().expect("missing project"));
+    assert_eq!(diagnostic.path, "/products/breg/projects/breg/path");
+    assert_eq!(source_file(&diagnostic), "dev.yaml");
+
+    let directory =
+        Directory::new(&DEV_INVENTORY.replace("  casework: urn:example:casework\n", ""));
+    let diagnostic = refusal(directory.plan().err().expect("missing audience"));
+    assert_eq!(diagnostic.code, "rstack.service.dev-audience");
+    assert_eq!(diagnostic.path, "/audiences");
+    assert_eq!(source_file(&diagnostic), "dev.yaml");
+}
+
+#[test]
+fn an_explicit_dev_config_uses_its_own_inventory_beside_a_roles_only_service() {
+    let directory = Directory::new(DEV_INVENTORY)
+        .service("roles:\n  clerk:\n    actorKind: service\n    accessProfiles: {breg: [clerk]}\n");
+    let dev = directory.root.join("dev.yaml");
+    let plan = plan(
+        &directory.root.join("service.yaml"),
+        Options {
+            workspace_root: None,
+            dev_config: Some(&dev),
+            checked_routes: None,
+            route_selections: &[],
+            for_client: false,
+        },
+    )
+    .expect("the roles-only service plans with the dev inventory");
+    assert_eq!(
+        plan.dev_plan.expect("a dev projection")["products"][1],
+        json!({"product": "casework", "project": "casework", "audience": "urn:example:casework"})
+    );
+}
+
+#[test]
+fn single_project_runner_products_take_a_path() {
+    let directory = Directory::new(
+        "products:\n  scheduling: {path: scheduling}\naudiences: {scheduling: urn:example:scheduling}\n",
+    );
+    fs::create_dir(directory.root.join("scheduling")).unwrap();
+    fs::write(directory.root.join("scheduling/scheduling.yaml"), "").unwrap();
+    let plan = directory.plan().expect("a scheduling project");
+    assert_eq!(
+        plan.native["products"],
+        json!([{"product": "scheduling", "project": "scheduling", "audience": "urn:example:scheduling"}])
+    );
+}

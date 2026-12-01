@@ -3,9 +3,12 @@ apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
 kind: RStackDev
 issuer: https://issuer.example.invalid
 products:
-  - product: breg
-    project: registry
-    audience: urn:example:registry
+  breg:
+    projects:
+      breg:
+        path: registry
+audiences:
+  breg: urn:example:registry
 people:
   operator:
     subject: operator

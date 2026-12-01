@@ -3,8 +3,15 @@ apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
 kind: RStackDev
 issuer: https://issuer.example.test
 products:
-  - {product: breg, project: registry, audience: "urn:journey:breg"}
-  - {product: casework, project: casework, audience: "urn:journey:casework"}
+  breg:
+    projects:
+      breg:
+        path: registry
+  casework:
+    path: casework
+audiences:
+  breg: "urn:journey:breg"
+  casework: "urn:journey:casework"
 bindings:
   bregReviewAuthority: {id: casework, producer: registry, identity: producer}
   caseworkContextProvider: {id: registry, identity: context-status, action: correct-status}

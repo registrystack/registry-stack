@@ -619,15 +619,23 @@ fn root_and_dev_help_need_no_installation_or_binary_overrides() {
 fn write_plan(project: &Path, products: &[&str]) {
     let entries: Vec<String> = products
         .iter()
-        .map(|product| {
-            format!("  - {{product: {product}, project: {product}, audience: \"urn:example:{product}\"}}\n")
+        .map(|product| match *product {
+            "breg" | "coordinator" | "evidence" => {
+                format!("  {product}: {{projects: {{{product}: {{path: {product}}}}}}}\n")
+            }
+            _ => format!("  {product}: {{path: {product}}}\n"),
         })
+        .collect();
+    let audiences: Vec<String> = products
+        .iter()
+        .map(|product| format!("  {product}: \"urn:example:{product}\"\n"))
         .collect();
     fs::write(
         project.join("dev.yaml"),
         format!(
-            "issuer: https://issuer.example\nproducts:\n{}",
-            entries.concat()
+            "issuer: https://issuer.example\nproducts:\n{}audiences:\n{}",
+            entries.concat(),
+            audiences.concat()
         ),
     )
     .unwrap();
@@ -1086,11 +1094,11 @@ fn missing_breg_names_the_install_command_before_the_overrides() {
 }
 
 #[test]
-fn casework_text_outside_the_products_list_does_not_require_casework() {
+fn casework_text_outside_the_inventory_does_not_require_casework() {
     let tools = SourceTools::new();
     fs::write(
         tools.project.join("dev.yaml"),
-        "# product: casework\nissuer: https://issuer.example\nproducts:\n  - {product: breg, project: breg, audience: \"urn:example:breg\"}\njourneyFile: dev-journeys.yaml\nnotes:\n  - name: \"product: casework\"\n",
+        "# casework: {path: casework}\nissuer: https://issuer.example\nproducts:\n  breg: {projects: {breg: {path: breg}}}\naudiences:\n  breg: \"urn:example:breg\"\njourneyFile: dev-journeys.yaml\nnotes:\n  casework: {path: casework}\n",
     )
     .unwrap();
     let output = tools
@@ -1114,7 +1122,7 @@ fn unreadable_plan_is_reported_by_the_first_available_host() {
     for plan in [
         Some("products: [\n"),
         Some("issuer: https://issuer.example\n"),
-        Some("products:\n  - {product: unrecognised, project: c, audience: c}\n"),
+        Some("products:\n  unrecognised: {path: c}\naudiences: {unrecognised: c}\n"),
         None,
     ] {
         match plan {

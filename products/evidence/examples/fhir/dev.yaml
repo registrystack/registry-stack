@@ -8,7 +8,12 @@ kind: RStackDev
 # README shows: `python3 serve-source.py`.
 issuer: run
 products:
-  - {product: evidence, project: ., audience: "urn:example:resource:fhir-record-evidence"}
+  evidence:
+    projects:
+      evidence:
+        path: .
+audiences:
+  evidence: "urn:example:resource:fhir-record-evidence"
 people:
   caller:
     subject: "urn:registrystack:evidence:local:client:fhir-client"

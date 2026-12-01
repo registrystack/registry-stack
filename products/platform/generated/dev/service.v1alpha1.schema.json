@@ -56,6 +56,9 @@
       "additionalProperties": false,
       "minProperties": 1,
       "properties": {
+        "adapter": {
+          "$ref": "#/$defs/ProjectReference"
+        },
         "breg": {
           "$ref": "#/$defs/NamedProjects"
         },
@@ -65,10 +68,22 @@
         "coordinator": {
           "$ref": "#/$defs/NamedProjects"
         },
+        "discovery": {
+          "$ref": "#/$defs/ProjectReference"
+        },
+        "documents": {
+          "$ref": "#/$defs/ProjectReference"
+        },
         "evidence": {
           "$ref": "#/$defs/NamedProjects"
         },
         "messaging": {
+          "$ref": "#/$defs/ProjectReference"
+        },
+        "render": {
+          "$ref": "#/$defs/ProjectReference"
+        },
+        "scheduling": {
           "$ref": "#/$defs/ProjectReference"
         }
       },

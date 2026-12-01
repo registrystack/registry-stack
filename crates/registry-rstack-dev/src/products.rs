@@ -2619,6 +2619,12 @@ impl InspectionUnavailable {
         &self.field
     }
 
+    /// The same refusal at the authored location of its native plan field.
+    pub(super) fn at(mut self, field: &str) -> Self {
+        field.clone_into(&mut self.field);
+        self
+    }
+
     pub(super) fn reason(&self) -> &str {
         &self.reason
     }

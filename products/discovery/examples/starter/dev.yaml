@@ -3,6 +3,9 @@ apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
 kind: RStackDev
 issuer: https://identity.starter.example.test
 products:
-  - {product: discovery, project: ., audience: "urn:example:discovery"}
+  discovery:
+    path: .
+audiences:
+  discovery: "urn:example:discovery"
 people: {}
 journeyFile: dev-journeys.yaml
