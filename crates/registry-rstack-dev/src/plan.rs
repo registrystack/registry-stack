@@ -2035,6 +2035,38 @@ mod tests {
         assert!(diagnostic.suggested_action.contains("service.yaml"));
     }
 
+    #[test]
+    fn authored_role_and_fixture_errors_point_to_the_offending_item_or_key() {
+        let root = tempfile::tempdir().unwrap();
+        for (person, code, path) in [
+            (
+                "roles: [reader, reader]",
+                "config.duplicate-item",
+                "/people/reader/roles/1",
+            ),
+            (
+                "roles: [reader], tokenFixtures: {unknown: {}}",
+                "config.unknown-key",
+                "/people/reader/tokenFixtures/unknown",
+            ),
+        ] {
+            fs::write(
+                root.path().join("dev.yaml"),
+                format!(
+                    "apiVersion: {API_VERSION}\nkind: {KIND}\nissuer: run\nproducts: []\npeople: {{reader: {{subject: reader, client: reader, {person}}}}}\njourneyFile: dev-journeys.yaml\n"
+                ),
+            )
+            .unwrap();
+            let error = decode_authored_plan(root.path()).err().unwrap();
+            let report = error.downcast_ref::<Report>().unwrap();
+            let [diagnostic] = report.diagnostics() else {
+                panic!("expected exactly one diagnostic: {report}");
+            };
+            assert_eq!(diagnostic.code, code);
+            assert_eq!(diagnostic.path, path);
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn refuses_a_service_link_outside_the_project_before_loading_facts() {

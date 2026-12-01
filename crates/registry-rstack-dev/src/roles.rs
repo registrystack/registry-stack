@@ -41,6 +41,7 @@ pub(super) struct AuthoredPerson {
     client: String,
     /// Job identifiers declared in the roles section of service.yaml.
     #[cfg_attr(feature = "schema", schemars(schema_with = "role_ids_schema"))]
+    #[serde(deserialize_with = "registry_platform_config::identity_facts::set")]
     roles: Vec<String>,
     /// Values of claim names declared by the person's roles, grouped by product.
     #[serde(default)]
@@ -53,7 +54,7 @@ pub(super) struct AuthoredPerson {
     #[serde(default)]
     purposes: BTreeMap<Product, String>,
     /// Synthetic-only variations that keep refusal and observability fixtures reproducible.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "decode_token_fixtures")]
     token_fixtures: BTreeMap<Product, TokenFixture>,
 }
 
@@ -94,6 +95,58 @@ struct TokenFixture {
     purpose: Option<String>,
     evidence_requester_tag: Option<String>,
     scopes: Option<Vec<String>>,
+}
+
+fn decode_token_fixtures<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<Product, TokenFixture>, D::Error> {
+    fn present_fixture<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Option<TokenFixture>, D::Error> {
+        TokenFixture::deserialize(deserializer).map(Some)
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fixtures {
+        #[serde(default, deserialize_with = "present_fixture")]
+        breg: Option<TokenFixture>,
+        #[serde(default, deserialize_with = "present_fixture")]
+        casework: Option<TokenFixture>,
+        #[serde(default, deserialize_with = "present_fixture")]
+        evidence: Option<TokenFixture>,
+        #[serde(default, deserialize_with = "present_fixture")]
+        messaging: Option<TokenFixture>,
+        #[serde(default, deserialize_with = "present_fixture")]
+        scheduling: Option<TokenFixture>,
+        #[serde(default, deserialize_with = "present_fixture")]
+        documents: Option<TokenFixture>,
+        #[serde(default, deserialize_with = "present_fixture")]
+        coordinator: Option<TokenFixture>,
+        #[serde(default, deserialize_with = "present_fixture")]
+        adapter: Option<TokenFixture>,
+        #[serde(default, deserialize_with = "present_fixture")]
+        render: Option<TokenFixture>,
+        #[serde(default, deserialize_with = "present_fixture")]
+        discovery: Option<TokenFixture>,
+    }
+
+    let fixtures = Fixtures::deserialize(deserializer)?;
+    Ok([
+        (Product::Breg, fixtures.breg),
+        (Product::Casework, fixtures.casework),
+        (Product::Evidence, fixtures.evidence),
+        (Product::Messaging, fixtures.messaging),
+        (Product::Scheduling, fixtures.scheduling),
+        (Product::Documents, fixtures.documents),
+        (Product::Coordinator, fixtures.coordinator),
+        (Product::Adapter, fixtures.adapter),
+        (Product::Render, fixtures.render),
+        (Product::Discovery, fixtures.discovery),
+    ]
+    .into_iter()
+    .filter_map(|(product, fixture)| fixture.map(|fixture| (product, fixture)))
+    .collect())
 }
 
 fn refusal(document: &Document, field: &str, message: &str) -> Report {

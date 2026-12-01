@@ -18,6 +18,17 @@ fn rejects_unknown_service_members_and_requires_roles_when_resolving() {
     assert_eq!(diagnostic.path, "/rolez");
     assert_eq!(diagnostic.source.as_ref().unwrap().line, Some(3));
 
+    let report = roles("x-note: ignored\n").unwrap_err();
+    let [diagnostic] = report.diagnostics() else {
+        panic!("expected exactly one diagnostic: {report}");
+    };
+    assert_eq!(diagnostic.code, "config.unknown-key");
+    assert_eq!(diagnostic.path, "/x-note");
+    assert_eq!(
+        diagnostic.suggested_action,
+        "Remove the key, and write the note as a comment."
+    );
+
     let report = roles("").unwrap_err();
     assert_eq!(report.diagnostics()[0].code, "config.missing-key");
     assert_eq!(report.diagnostics()[0].path, "/roles");
