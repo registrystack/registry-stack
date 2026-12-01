@@ -95,6 +95,10 @@ pub struct ProvisionInput {
     pub ca_pem: Option<Vec<u8>>,
     /// How the runtime connects to PostgreSQL, from `database.transport`.
     pub transport: DatabaseTransport,
+    /// One notice per explicit production setting the runtime file states,
+    /// from [`registry_platform_config::FoundExplicitSetting::notice`]. The
+    /// runner writes each to stderr, as the runtime logs it at startup.
+    pub explicit_settings: Vec<String>,
 }
 
 /// Result class of a run, as in every other verb's report.
@@ -796,6 +800,11 @@ fn run_with(
             return output.refusal(&report);
         }
     };
+    for notice in &input.explicit_settings {
+        // A notice that cannot reach stderr leaves nothing else to tell; the
+        // run continues and the report still carries its outcome.
+        let _ = writeln!(output.stderr, "{notice}");
+    }
     report.product = Some(input.product.product.to_owned());
     let dotted_section = section.replace('/', ".");
     let (Some(migration), Some(runtime)) = (
@@ -1160,6 +1169,7 @@ mod tests {
             runtime_url: Zeroizing::new(runtime.to_owned()),
             ca_pem: None,
             transport: DatabaseTransport::VerifiedTls,
+            explicit_settings: Vec::new(),
         }
     }
 
@@ -1393,6 +1403,22 @@ mod tests {
     }
 
     // ---- print mode ----
+
+    #[test]
+    fn the_runtime_file_explicit_settings_are_printed_on_stderr() {
+        let notice = "Explicit production setting platform.posture.compose-native-secret-mount at /secretProviders/file/mountPolicy. The file secret provider accepts root-owned, mode 0444 Compose mounts.";
+        for arguments in [
+            &["--print-sql"][..],
+            &["--print-sql", "--format", "json"][..],
+        ] {
+            let mut input = split_input();
+            input.explicit_settings = vec![notice.to_owned()];
+            let run = execute_run(arguments, None, Ok(input), &must_not_run);
+            assert_eq!(run.exit, 0, "{}", run.all_output());
+            assert!(run.stderr.contains(notice), "{arguments:?}: {}", run.stderr);
+            assert!(!run.stdout.contains(notice), "{arguments:?}");
+        }
+    }
 
     #[test]
     fn print_mode_writes_only_the_script_to_stdout() {
@@ -2683,6 +2709,7 @@ mod tests {
                         runtime_url: input.runtime_url.clone(),
                         ca_pem: None,
                         transport: DatabaseTransport::LoopbackPlaintext,
+                        explicit_settings: Vec::new(),
                     }),
                     &created_everything,
                     declared,
@@ -2941,6 +2968,7 @@ mod postgres_tests {
             )),
             ca_pem: Some(ca.clone()),
             transport: DatabaseTransport::VerifiedTls,
+            explicit_settings: Vec::new(),
         };
         let _cleanup = Cleanup {
             admin: admin_config(&admin_url, Some(&ca)).expect("administrator config"),

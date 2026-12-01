@@ -16,6 +16,7 @@ use registry_breg::runtime_config::{
     load_runtime_config_without_package_root, RuntimeConfig, RuntimeConfigError,
     RUNTIME_CONFIG_KIND,
 };
+use registry_platform_config::DatabaseMember;
 use registry_platform_provision::{
     provision_transport, ProductDatabase, ProvisionInput, SchemaLayout, Spatial,
 };
@@ -92,13 +93,8 @@ pub(crate) fn load(
     let secrets = config
         .secret_resolver()
         .map_err(|error| runtime_file_refused(&absolute, &error))?;
-    let resolve = |member: &str, reference| {
-        // The CA bundle is a public document; the URLs are secrets.
-        let read = if member == "caBundleRef" {
-            secrets.resolve_public_document_reference(reference)
-        } else {
-            secrets.resolve_reference(reference)
-        };
+    let resolve = |member: DatabaseMember, reference| {
+        let read = member.read_reference(&secrets, reference);
         read.map_err(|_| {
             refused(
                 "config.refused",
@@ -108,7 +104,7 @@ pub(crate) fn load(
             )
         })
     };
-    let url = |member: &str, reference| {
+    let url = |member: DatabaseMember, reference| {
         let secret = resolve(member, reference)?;
         std::str::from_utf8(secret.expose_secret())
             .map(|text| Zeroizing::new(text.trim().to_owned()))
@@ -122,11 +118,11 @@ pub(crate) fn load(
             })
     };
     let database = config.database();
-    let migration_url = url("migrationUrlRef", database.migration_url_ref())?;
-    let runtime_url = url("runtimeUrlRef", database.runtime_url_ref())?;
+    let migration_url = url(DatabaseMember::MigrationUrl, database.migration_url_ref())?;
+    let runtime_url = url(DatabaseMember::RuntimeUrl, database.runtime_url_ref())?;
     let ca_pem = database
         .ca_bundle_ref()
-        .map(|reference| resolve("caBundleRef", reference))
+        .map(|reference| resolve(DatabaseMember::CaBundle, reference))
         .transpose()?
         .map(|secret| secret.expose_secret().to_vec());
     let spatial = package
@@ -144,5 +140,6 @@ pub(crate) fn load(
         runtime_url,
         ca_pem,
         transport: provision_transport(database.transport_config()),
+        explicit_settings: config.posture_report().explicit_setting_notices(),
     })
 }

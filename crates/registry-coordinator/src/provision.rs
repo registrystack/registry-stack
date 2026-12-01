@@ -11,7 +11,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use registry_platform_config::{DeclaredPosture, SecretResolver};
+use registry_platform_config::{DeclaredPosture, PostureReport, SecretResolver};
 use registry_platform_provision::cli::{
     provision_transport, run_provision, OutputFormat, ProvisionArgs, ProvisionInput,
 };
@@ -119,6 +119,11 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
         runtime_url,
         ca_pem,
         transport: provision_transport(database),
+        explicit_settings: runtime
+            .posture
+            .as_ref()
+            .map(PostureReport::explicit_setting_notices)
+            .unwrap_or_default(),
     })
 }
 

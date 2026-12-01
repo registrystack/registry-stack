@@ -49,6 +49,7 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
         )]
     })?;
     let development = config.development;
+    let explicit_settings = config.posture.explicit_setting_notices();
     let config = config.config;
     let secrets = secret_resolver(&config, development.as_ref()).map_err(|_| {
         vec![Diagnostic::error(
@@ -101,6 +102,7 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
         runtime_url,
         ca_pem,
         transport: provision_transport(database),
+        explicit_settings,
     })
 }
 

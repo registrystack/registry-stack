@@ -8,7 +8,7 @@ use std::path::Path;
 
 use registry_documents::config::{startup_report_with_posture, RuntimeConfig};
 use registry_documents_core::DOCUMENTS_RUNTIME_KIND;
-use registry_platform_config::describe_secret_failure;
+use registry_platform_config::{describe_secret_failure, DatabaseMember, PostureReport};
 use registry_platform_provision::{
     provision_transport, ProductDatabase, ProvisionInput, SchemaLayout,
 };
@@ -70,13 +70,8 @@ pub(crate) fn load(
             "Correct secretProviders in the runtime file, then run provision again.",
         )
     })?;
-    let resolve = |member: &str, reference: &str| {
-        // The CA bundle is a public document; the URLs are secrets.
-        let read = if member == "caBundleRef" {
-            secrets.resolve_public_document(reference)
-        } else {
-            secrets.resolve(reference)
-        };
+    let resolve = |member: DatabaseMember, reference: &str| {
+        let read = member.read(&secrets, reference);
         read.map_err(|error| {
             refuse(
                 "config.refused",
@@ -86,7 +81,7 @@ pub(crate) fn load(
             )
         })
     };
-    let url = |member: &str, reference: &str| {
+    let url = |member: DatabaseMember, reference: &str| {
         let secret = resolve(member, reference)?;
         std::str::from_utf8(secret.expose_secret())
             .map(|text| Zeroizing::new(text.trim().to_owned()))
@@ -99,13 +94,16 @@ pub(crate) fn load(
                 )
             })
     };
-    let migration_url = url("migrationUrlRef", &config.database.migration_url_ref)?;
-    let runtime_url = url("runtimeUrlRef", &config.database.runtime_url_ref)?;
+    let migration_url = url(
+        DatabaseMember::MigrationUrl,
+        &config.database.migration_url_ref,
+    )?;
+    let runtime_url = url(DatabaseMember::RuntimeUrl, &config.database.runtime_url_ref)?;
     let ca_pem = config
         .database
         .ca_bundle_ref
         .as_deref()
-        .map(|reference| resolve("caBundleRef", reference))
+        .map(|reference| resolve(DatabaseMember::CaBundle, reference))
         .transpose()?
         .map(|secret| secret.expose_secret().to_vec());
     Ok(ProvisionInput {
@@ -114,5 +112,10 @@ pub(crate) fn load(
         runtime_url,
         ca_pem,
         transport: provision_transport(&config.database),
+        explicit_settings: config
+            .posture
+            .as_ref()
+            .map(PostureReport::explicit_setting_notices)
+            .unwrap_or_default(),
     })
 }
