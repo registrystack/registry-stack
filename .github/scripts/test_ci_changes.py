@@ -7,12 +7,15 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from collections.abc import Callable
+from copy import deepcopy
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
@@ -393,6 +396,227 @@ class PlatformRetirementTest(unittest.TestCase):
         self.assertFalse(
             Path("products/platform/fuzz/corpus/oid4vci_request_and_proof").exists()
         )
+
+
+class RustGateInventoryTest(unittest.TestCase):
+    PACKAGE_RUNNER = ["python3", ".github/scripts/run_cargo_packages.py"]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        root = Path(__file__).resolve().parents[2]
+        cls.live_workflow = yaml.safe_load(
+            (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        )
+        reach_gate = runpy.run_path(
+            str(root / "products/platform/scripts/check_dev_runner_reach.py")
+        )
+        # The tests also start the Evidence runtime alongside its development host.
+        cls.dev_host_packages = reach_gate["DEV_RUNNER_HOSTS"] | {"registry-evidence"}
+
+    def setUp(self) -> None:
+        self.workflow = deepcopy(self.live_workflow)
+        self.gates = self.assert_inventory(self.workflow)
+
+    def assert_inventory(
+        self, workflow: dict[str, Any]
+    ) -> dict[str, tuple[list[dict[str, Any]], int]]:
+        formatting = self.require_step(
+            workflow, "rust-quality", "Format", ["cargo", "fmt", "--check"]
+        )
+        clippy = self.require_step(
+            workflow,
+            "rust-quality",
+            "Affected package clippy",
+            [*self.PACKAGE_RUNNER, "clippy"],
+            env={"CI_RUST_PACKAGES": "${{ needs.changes.outputs.rust_packages }}"},
+        )
+        package_tests = self.require_step(
+            workflow,
+            "rust-tests",
+            "Affected package tests",
+            [*self.PACKAGE_RUNNER, "test"],
+            env={
+                "CI_RUST_PACKAGES": "${{ toJSON(matrix.packages) }}",
+                "CI_RUST_ALL_FEATURES": "${{ matrix.all_features }}",
+            },
+        )
+        build = self.require_step(
+            workflow,
+            "rust-tests",
+            "Build the rstack dev hosts",
+            self.builds_dev_hosts,
+            condition=(
+                "matrix.name == 'developer-tools' "
+                "&& contains(matrix.packages, 'registry-rstack')"
+            ),
+        )
+        self.assertLess(
+            build[1],
+            package_tests[1],
+            "Build the rstack dev hosts before affected package tests",
+        )
+        manifest = self.require_step(
+            workflow,
+            "rust-tests",
+            "Manifest profile validation",
+            [
+                "cargo", "run", "--locked", "-p", "registry-manifest-cli",
+                "--", "validate-profiles", "profiles",
+            ],
+            condition="matrix.name == 'manifest'",
+            working_directory="products/manifest",
+        )
+        return {
+            "format": formatting,
+            "clippy": clippy,
+            "test": package_tests,
+            "build": build,
+            "manifest": manifest,
+        }
+
+    def builds_dev_hosts(self, arguments: list[str]) -> bool:
+        options, packages = arguments[4::2], arguments[5::2]
+        return (
+            arguments[:4] == ["cargo", "build", "--locked", "--bins"]
+            and options == ["-p"] * len(self.dev_host_packages)
+            and len(packages) == len(self.dev_host_packages)
+            and set(packages) == self.dev_host_packages
+        )
+
+    def require_step(
+        self,
+        workflow: dict[str, Any],
+        job_id: str,
+        description: str,
+        command: list[str] | Callable[[list[str]], bool],
+        *,
+        condition: str = "success()",
+        working_directory: str = ".",
+        env: dict[str, str] | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        job = workflow["jobs"].get(job_id, {})
+        self.assertIs(
+            job.get("continue-on-error", False),
+            False,
+            f"{job_id}: {description} must propagate failure",
+        )
+        defaults = (
+            workflow.get("defaults", {}).get("run", {})
+            | job.get("defaults", {}).get("run", {})
+        )
+        job_env = workflow.get("env", {}) | job.get("env", {})
+        steps = job.get("steps", [])
+        for index, step in enumerate(steps):
+            step_condition = step.get("if", "success()")
+            if (
+                isinstance(step_condition, str)
+                and step_condition.startswith("${{")
+                and step_condition.endswith("}}")
+            ):
+                step_condition = step_condition[3:-2].strip()
+            if step_condition != condition or step.get("continue-on-error", False) is not False:
+                continue
+            directory = step.get("working-directory", defaults.get("working-directory", "."))
+            if PurePosixPath(directory) != PurePosixPath(working_directory):
+                continue
+            if step.get("shell", defaults.get("shell", "bash")) not in {"bash", "sh"}:
+                continue
+            effective_env = job_env | step.get("env", {})
+            if env is not None and any(
+                effective_env.get(key) != value for key, value in env.items()
+            ):
+                continue
+
+            # A folded YAML scalar is already one shell line here. Join
+            # shell continuations between words, leaving other line breaks intact.
+            run = re.sub(r"(?<=[ \t])\\\n", "", step.get("run", "")).strip()
+            if not run or "\n" in run:
+                continue
+            try:
+                arguments = shlex.split(run)
+            except ValueError:
+                continue
+            matches = command(arguments) if callable(command) else arguments == command
+            if matches:
+                return steps, index
+        self.fail(f"{job_id}: missing {description} with its required inputs")
+
+    def step(self, gate: str) -> dict[str, Any]:
+        steps, index = self.gates[gate]
+        return steps[index]
+
+    def test_real_workflow_has_the_rust_gates(self) -> None:
+        self.assert_inventory(self.live_workflow)
+
+    def test_equivalent_step_labels_and_command_formatting_pass(self) -> None:
+        runner = " ".join(self.PACKAGE_RUNNER)
+        for gate, folded in (
+            ("format", "cargo fmt\n  '--check'"),
+            ("clippy", f"{runner}\n  'clippy'"),
+            ("test", f"{runner}\n  'test'"),
+            (
+                "manifest",
+                "cargo run --locked -p registry-manifest-cli\n  -- validate-profiles 'profiles'",
+            ),
+        ):
+            step = self.step(gate)
+            step.update(yaml.safe_load(f"run: >-\n  {folded}\nname: Renamed {gate}"))
+        self.step("build").pop("name", None)
+        self.assert_inventory(self.workflow)
+
+    def test_literals_in_another_job_do_not_supply_the_step(self) -> None:
+        steps, index = self.gates["format"]
+        self.workflow["jobs"]["unrelated-job"] = {"steps": [steps.pop(index)]}
+        with self.assertRaisesRegex(AssertionError, "Format"):
+            self.assert_inventory(self.workflow)
+
+    def test_rstack_host_build_is_required_and_ordered(self) -> None:
+        steps, index = self.gates["build"]
+        build = steps.pop(index)
+        with self.assertRaisesRegex(AssertionError, "missing Build the rstack dev hosts"):
+            self.assert_inventory(self.workflow)
+        steps.insert(self.gates["test"][1], build)
+        with self.assertRaisesRegex(AssertionError, "rstack dev hosts before"):
+            self.assert_inventory(self.workflow)
+
+    def test_nonblocking_rstack_host_build_cannot_supply_the_prerequisite(self) -> None:
+        self.step("build")["continue-on-error"] = True
+        with self.assertRaisesRegex(AssertionError, "rstack dev hosts"):
+            self.assert_inventory(self.workflow)
+
+    def test_rstack_host_build_requires_every_host(self) -> None:
+        packages = self.dev_host_packages - {"registry-render"}
+        self.step("build")["run"] = "cargo build --locked --bins " + " ".join(
+            f"-p {package}" for package in sorted(packages)
+        )
+        with self.assertRaisesRegex(AssertionError, "rstack dev hosts"):
+            self.assert_inventory(self.workflow)
+
+    def test_affected_tests_require_the_runner_and_matrix_features(self) -> None:
+        step = self.step("test")
+        original_command = step["run"]
+        step["run"] = " ".join([*self.PACKAGE_RUNNER, "skip-tests"])
+        with self.assertRaisesRegex(AssertionError, "Affected package tests"):
+            self.assert_inventory(self.workflow)
+        step["run"] = original_command
+        step.setdefault("env", {})["CI_RUST_ALL_FEATURES"] = "false"
+        with self.assertRaisesRegex(AssertionError, "Affected package tests"):
+            self.assert_inventory(self.workflow)
+
+    def test_clippy_cannot_replace_the_selected_package_list(self) -> None:
+        self.step("clippy").setdefault("env", {})["CI_RUST_PACKAGES"] = "[]"
+        with self.assertRaisesRegex(AssertionError, "Affected package clippy"):
+            self.assert_inventory(self.workflow)
+
+    def test_manifest_validation_requires_the_profiles_working_directory(self) -> None:
+        self.step("manifest")["working-directory"] = "."
+        with self.assertRaisesRegex(AssertionError, "Manifest profile validation"):
+            self.assert_inventory(self.workflow)
+
+    def test_two_shell_commands_do_not_count_as_one(self) -> None:
+        self.step("format")["run"] = "cargo fmt\n--check\n"
+        with self.assertRaisesRegex(AssertionError, "Format"):
+            self.assert_inventory(self.workflow)
 
 
 class CiChangesTest(unittest.TestCase):
@@ -3810,13 +4034,8 @@ on:
                 with self.subTest(path=path, output=output):
                     self.assertTrue(outputs[output])
 
-    def test_development_host_changes_run_the_rstack_dev_tests_with_built_hosts(
-        self,
-    ) -> None:
-        """The registry-rstack dev_run tests drive the bregctl and caseworkctl
-        built beside rstack, which link registry-rstack-dev and host
-        `rstack dev`. A change to the library or to any host runs them, and
-        the shard builds both hosts before it tests."""
+    def test_development_host_changes_select_the_rstack_shard(self) -> None:
+        """Changes to the development runner or its hosts select rstack."""
         for path, packages in (
             (
                 "crates/registry-rstack-dev/src/lib.rs",
@@ -3844,37 +4063,6 @@ on:
                     [],
                 )
                 self.assertLessEqual(packages, set(selected))
-        steps = self.workflow_jobs["rust-tests"]["steps"]
-        names = [step.get("name") for step in steps]
-        build = next(
-            step
-            for step in steps
-            if step.get("name") == "Build the rstack dev hosts"
-        )
-        self.assertEqual(
-            build.get("if"),
-            "matrix.name == 'developer-tools' && contains(matrix.packages, 'registry-rstack')",
-        )
-        arguments = shlex.split(folded_command(build))
-        self.assertEqual(["cargo", "build", "--locked", "--bins"], arguments[:4])
-        self.assertEqual(
-            {
-                "registry-adapterctl",
-                "registry-bregctl",
-                "registry-caseworkctl",
-                "registry-coordinator",
-                "registry-discoveryctl",
-                "registry-documentsctl",
-                "registry-evidence",
-                "registry-evidencectl",
-                "registry-messagingctl",
-                "registry-render",
-                "registry-schedulingctl",
-            },
-            set(arguments[5::2]),
-        )
-        self.assertTrue(all(option == "-p" for option in arguments[4::2]))
-        self.assertLess(steps.index(build), names.index("Test affected packages"))
 
     def test_service_preview_inputs_select_installed_browser_proof(self) -> None:
         for path in (
