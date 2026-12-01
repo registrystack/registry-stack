@@ -8,7 +8,7 @@ import { parseArgs } from 'node:util'
 import { validRegisterRoutePrefix } from './core.ts'
 import { generate } from './generate.ts'
 import {
-  checkRegisterMember, generatePreviewFunctionBinding, generatePreviewRoutes, generateService,
+  checkRegisterMember, generatePreviewFunctionBinding, generatePreviewRoutes, generateService, hasProposalOperations,
   type RegisterDescription, type ServiceSettings,
 } from './generate-service.ts'
 import { compatibleClientVersions } from './version.ts'
@@ -279,7 +279,7 @@ function generateProject(): void {
       generated.set(module, code)
       registers[member] = projectSource.kind === 'adapter'
         ? { register, kind: 'adapter' }
-        : { register, authorProfiles: authors }
+        : { register, authorProfiles: previewProduct && !hasProposalOperations(code) ? [] : authors }
       settings[member] = { source, import: './' + basename(module, '.ts') + '.js', routePrefix }
     }
     const service = generateService({ registers, products }, {

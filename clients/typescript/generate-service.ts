@@ -43,6 +43,14 @@ const productClients = {
 } as const
 const serverOnly: readonly string[] = ['coordinator', 'evidence-oid4vci', 'messaging']
 
+function proposalStartRows(source: string): string[] {
+  return source.match(/^ {2}"actions\.[^"]+\.start": .*$/gmu) ?? []
+}
+
+export function hasProposalOperations(source: string): boolean {
+  return proposalStartRows(source).length > 0 || /^ {2}"proposals\.get": /mu.test(source)
+}
+
 function registerDetails(member: string, { register, kind, authorProfiles: authors }: Required<RegisterDescription>, source: string) {
   if (kind === 'adapter') {
     if (!/^adapter-[a-z0-9]+(-[a-z0-9]+)*$/u.test(register)) {
@@ -58,8 +66,8 @@ function registerDetails(member: string, { register, kind, authorProfiles: autho
   }
   const registerText = readFileSync(source, 'utf8')
   // The operations table declares the profiles for each start, independently of Proposal reads.
-  const startRows = registerText.match(/^ {2}"actions\.[^"]+\.start": .*$/gmu) ?? []
-  const hasProposals = startRows.length > 0 || /^ {2}"proposals\.get": /mu.test(registerText)
+  const startRows = proposalStartRows(registerText)
+  const hasProposals = hasProposalOperations(registerText)
   if (hasProposals && authors.length === 0) {
     throw new Error('The register ' + member + ' has Proposals, so the service description needs authorProfiles.')
   }
