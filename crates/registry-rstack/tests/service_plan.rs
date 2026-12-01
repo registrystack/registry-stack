@@ -26,8 +26,7 @@ people:
   holder:
     subject: synthetic-holder
     client: renewal-web
-    grants:
-      breg: {profile: licence-holder, scopes: [licences:read]}
+    roles: [holder]
 "#;
 
 struct Fixture {
@@ -180,7 +179,7 @@ fn emits_native_dev_plan_and_generator_arguments_from_one_register_reference() {
             "people": {"holder": {
                 "subject": "synthetic-holder",
                 "client": "renewal-web",
-                "grants": {"breg": {"profile": "licence-holder", "scopes": ["licences:read"]}},
+                "roles": ["holder"],
             }},
         })
     );

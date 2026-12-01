@@ -93,9 +93,15 @@
         "accessProfiles": {
           "additionalProperties": {
             "items": {
-              "type": "string"
+              "$ref": "#/$defs/LocalId"
             },
-            "type": "array"
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
           },
           "type": "object"
         },

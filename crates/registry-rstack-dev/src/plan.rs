@@ -5,9 +5,9 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use registry_platform_config::contains_environment_expression;
 use registry_platform_httputil::{valid_resource_uri, valid_scope_token};
 use registry_platform_yaml::{
-    escape_pointer_segment, ApiVersion, BoundedU32, Decoded, Document, EnvelopeRule, Expect,
-    FormatSpec, Identified, LocalId, Reader, Refusal, RemovedKey, Report, ScalarHook, ScalarSite,
-    Severity, UniqueIdList, UniqueList,
+    escape_pointer_segment, ApiVersion, BoundedU32, Document, EnvelopeRule, Expect, FormatSpec,
+    Identified, LocalId, Reader, Refusal, RemovedKey, Report, ScalarHook, ScalarSite, Severity,
+    UniqueIdList, UniqueList,
 };
 #[cfg(feature = "schema")]
 use registry_platform_yaml::{ExternalId, Url as PlatformUrl};
@@ -1022,33 +1022,59 @@ struct AuthoredPlan<Person = TestPerson> {
 
 fn read_plan(root: &Path) -> Result<(AuthoredPlan, AuthoredDigests)> {
     let (authored, dev) = decode_authored_plan(root)?;
-    authored.value.validate_structure(root)
+    authored
+        .value
+        .validate_structure(root)
         .map_err(|refusal| refusal_report(&authored, &refusal))?;
     super::products::preflight_schema_file(root, &authored.value)
         .map_err(|refusal| refusal_report(&authored, &refusal))?;
-    let AuthoredPlan { value, document, sources } = authored;
-    let (value, service) = super::roles::resolve(root, &document, value)
-        .map_err(|error| match error.downcast::<SemanticRefusal>() {
+    let AuthoredPlan {
+        value,
+        document,
+        sources,
+    } = authored;
+    let (value, service) = super::roles::resolve(root, &document, value).map_err(|error| {
+        match error.downcast::<SemanticRefusal>() {
             Ok(refusal) => source_refusal_report(&document, sources.as_ref(), &refusal).into(),
             Err(error) => error,
-        })?;
-    Ok((AuthoredPlan { value, document, sources }, AuthoredDigests { dev, service }))
+        }
+    })?;
+    Ok((
+        AuthoredPlan {
+            value,
+            document,
+            sources,
+        },
+        AuthoredDigests { dev, service },
+    ))
 }
 
 fn decode_authored_plan(
     root: &Path,
 ) -> Result<(AuthoredPlan<super::roles::AuthoredPerson>, String)> {
     let file = root.join("dev.yaml");
-    let bytes = read(&file, registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64 + 1)
-        .context("cannot read dev.yaml")?;
+    let bytes = read(
+        &file,
+        registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64 + 1,
+    )
+    .context("cannot read dev.yaml")?;
     let digest = registry_platform_config::sha256_uri(&bytes);
     let name = file.display().to_string();
     let document = Reader::new(&name)
-        .with_hook(&mut LiteralText { remedy: WRITE_THE_VALUE })
+        .with_hook(&mut LiteralText {
+            remedy: WRITE_THE_VALUE,
+        })
         .read(&bytes, &Expect::one(&FORMAT))?;
     if document.span_of("/audiences").is_none() {
         let value = document.decode()?;
-        return Ok((AuthoredPlan { value, document, sources: None }, digest));
+        return Ok((
+            AuthoredPlan {
+                value,
+                document,
+                sources: None,
+            },
+            digest,
+        ));
     }
     let projection = registry_rstack_service::development_plan(root, &document)?;
     let bytes = serde_json::to_vec(&projection.native)?;
@@ -1058,8 +1084,11 @@ fn decode_authored_plan(
             for diagnostic in report.diagnostics_mut() {
                 let (source, path) = projection.sources.locate(&document, &diagnostic.path);
                 let authored = source.diagnostic_at_value(
-                    diagnostic.severity, &diagnostic.code, path,
-                    &diagnostic.message, &diagnostic.suggested_action,
+                    diagnostic.severity,
+                    &diagnostic.code,
+                    path,
+                    &diagnostic.message,
+                    &diagnostic.suggested_action,
                 );
                 diagnostic.path = authored.path;
                 diagnostic.source = authored.source;
@@ -1067,18 +1096,34 @@ fn decode_authored_plan(
             }
             report
         })?;
-    Ok((AuthoredPlan { value: decoded.value, document, sources: Some(projection.sources) }, digest))
+    Ok((
+        AuthoredPlan {
+            value: decoded.value,
+            document,
+            sources: Some(projection.sources),
+        },
+        digest,
+    ))
 }
 
 fn refusal_report<Person>(decoded: &AuthoredPlan<Person>, refusal: &SemanticRefusal) -> Report {
     source_refusal_report(&decoded.document, decoded.sources.as_ref(), refusal)
 }
 
-fn source_refusal_report(document: &Document, sources: Option<&DevelopmentSources>, refusal: &SemanticRefusal) -> Report {
-    let (source, path) = sources.map(|sources| sources.locate(document, &refusal.field))
+fn source_refusal_report(
+    document: &Document,
+    sources: Option<&DevelopmentSources>,
+    refusal: &SemanticRefusal,
+) -> Report {
+    let (source, path) = sources
+        .map(|sources| sources.locate(document, &refusal.field))
         .unwrap_or((document, &refusal.field));
     let diagnostic = source.diagnostic_at_value(
-        Severity::Error, "rstack.dev.invalid-plan", path, &refusal.reason, &refusal.remedy,
+        Severity::Error,
+        "rstack.dev.invalid-plan",
+        path,
+        &refusal.reason,
+        &refusal.remedy,
     );
     document.report_with([diagnostic])
 }
@@ -1167,7 +1212,11 @@ pub(super) fn load(root: &Path) -> Result<LoadedPlan> {
     })
 }
 
-fn preview_plan(root: &Path, decoded: &AuthoredPlan, digests: &AuthoredDigests) -> Result<Option<super::preview::BuildPlan>> {
+fn preview_plan(
+    root: &Path,
+    decoded: &AuthoredPlan,
+    digests: &AuthoredDigests,
+) -> Result<Option<super::preview::BuildPlan>> {
     let Some(preview) = &decoded.value.preview else {
         return Ok(None);
     };
@@ -1175,7 +1224,10 @@ fn preview_plan(root: &Path, decoded: &AuthoredPlan, digests: &AuthoredDigests) 
     match build {
         Ok(build) => {
             anyhow::ensure!(
-                digests.service.as_deref().and_then(|digest| digest.strip_prefix("sha256:"))
+                digests
+                    .service
+                    .as_deref()
+                    .and_then(|digest| digest.strip_prefix("sha256:"))
                     == Some(build.declaration_digest.as_str()),
                 "The service declaration changed while resolving preview roles. Start again."
             );
@@ -2079,7 +2131,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn read_snapshot_fixture_plan(root: &Path) -> Result<Decoded<Plan>> {
+    fn read_snapshot_fixture_plan(root: &Path) -> Result<registry_platform_yaml::Decoded<Plan>> {
         let path = root.join("dev.yaml");
         let bytes = fs::read(&path)?;
         let mut format = FORMAT;

@@ -7,23 +7,15 @@ people:
   holder:
     subject: 00000000-0000-4000-8000-000000000101
     client: licence-holder
-    grants:
-      breg:
-        profile: licence-holder
-        scopes: ["registry:licence:holder"]
-        claims:
-          registry_actor_kind: human
-          holder_ref: synthetic-doctor-holder
+    roles: [holder]
+    claims:
+      breg: {holder_ref: synthetic-doctor-holder}
   officer:
     subject: 00000000-0000-4000-8000-000000000102
     client: licence-officer
-    grants:
-      breg:
-        profile: licence-officer
-        scopes: ["registry:licence:officer"]
-        claims:
-          registry_actor_kind: human
-          jurisdiction: north
+    roles: [officer]
+    claims:
+      breg: {jurisdiction: north}
 journeyFile: dev-journeys.yaml
 preview:
   actor: holder
