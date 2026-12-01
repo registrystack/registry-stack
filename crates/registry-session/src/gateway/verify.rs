@@ -318,10 +318,10 @@ fn standalone_document(
         expected.clusters.extend(custom);
     }
 
-    let strip_port = !expected
+    let strip_port = expected
         .authority
         .rsplit_once(':')
-        .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+        .is_none_or(|(_, port)| port.parse::<u16>().is_err());
     let mut filters = expected.filters.clone();
     filters.push(json!({
         "name": "envoy.filters.http.router",
