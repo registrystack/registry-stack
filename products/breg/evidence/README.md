@@ -99,7 +99,8 @@ For the served synthetic licence check, give the same runner matching released
 v0.49.0 binaries for all five options, including `--breg` and `--rstack`. It
 starts a disposable BReg and Evidence run with Docker, compares two native
 exports to the pinned inventory in `public-check/bregctl-v0.49.0.SHA256SUMS`,
-and calls the public route on loopback. The run exercises a valid licence, a
+and calls the public route on loopback. The served run also uses the Dev plan
+and BReg test journeys pinned for that release in `public-check/`. The run exercises a valid licence, a
 missing request member, a wrong code, a record issued without a code, and an
 absent record. Use `--work-dir` to retain the generated authoring artifacts.
 
