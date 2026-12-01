@@ -51,9 +51,10 @@ EVIDENCE_CASEWORK_RETIRED='[Aa]uthoring [Ww]orkspaces?|[Bb]ounded [Qq]uestions?|
 # - Registry Manifest renderings and retired Relay tool names;
 # - the Rust source types and functions cited by evidence anchors;
 # - the configure/breg-change-control page slug in links.
+# shellcheck disable=SC2016 # the backticks are literal Markdown code marks
 ALLOWED='[Ee]ntity[ -]tags?|(audience-scoped-)?entity-reference(-list)?|[a-z_]*entity_reference[a-z_]*|[Tt]racked[ _-]?[Ee]ntit(y|ies)(_id)?|entity JSON Schemas?|SHACL entity shapes|get_metadata_entity_[a-z_]+|Entity(Extension)?Source|[a-z_]*entit(y|ies)[a-z_]*\(\)|breg-change-control|`--entity`'
-# Pages that still carry retired vocabulary until a later rewrite removes it.
-# Their lines are counted and reported, not refused.
+# Pages with remaining BReg vocabulary exceptions. The gate counts their
+# matching lines and still refuses retired Evidence and Casework terminology.
 BASELINE="$ROOT/scripts/check-stale-config-vocabulary.baseline"
 
 is_breg_page() {
@@ -106,17 +107,16 @@ done < <(
   find "$ROOT/src/data" -maxdepth 1 -type f -name '*.yaml' -print0
 )
 
-# The awk program reads the baseline first, then every page. A retired
-# spelling on a baselined page is counted and reported; anywhere else it
-# fails the check.
+# The awk program reads the BReg baseline first, then every page.
 retired_status=0
 ROOT="$ROOT" CROSS_PRODUCT_RETIRED="$CROSS_PRODUCT_RETIRED" BREG_RETIRED="$BREG_RETIRED" \
   EVIDENCE_CASEWORK_RETIRED="$EVIDENCE_CASEWORK_RETIRED" ALLOWED="$ALLOWED" \
   awk '
     BEGIN {
       root = ENVIRON["ROOT"] "/"
-      narrow = ENVIRON["CROSS_PRODUCT_RETIRED"] "|" ENVIRON["EVIDENCE_CASEWORK_RETIRED"]
+      narrow = ENVIRON["CROSS_PRODUCT_RETIRED"]
       broad = narrow "|" ENVIRON["BREG_RETIRED"]
+      evidence_casework = ENVIRON["EVIDENCE_CASEWORK_RETIRED"]
       allowed = ENVIRON["ALLOWED"]
       pending = 0
       failures = 0
@@ -139,12 +139,11 @@ ROOT="$ROOT" CROSS_PRODUCT_RETIRED="$CROSS_PRODUCT_RETIRED" BREG_RETIRED="$BREG_
       text = $0
       gsub(allowed, "", text)
       retired = (mode == "breg") ? broad : narrow
-      if (text !~ retired) next
-      if (page in baselined) {
-        count[page]++
-      } else {
+      if (text ~ evidence_casework || (text ~ retired && !(page in baselined))) {
         print page ":" FNR ": " $0
         failures++
+      } else if (text ~ retired) {
+        count[page]++
       }
     }
     END {
@@ -163,7 +162,7 @@ ROOT="$ROOT" CROSS_PRODUCT_RETIRED="$CROSS_PRODUCT_RETIRED" BREG_RETIRED="$BREG_
   ' mode=baseline "$BASELINE" ${pages[@]+"${pages[@]}"} || retired_status=$?
 
 if [[ "$retired_status" -eq 1 ]]; then
-  echo "retired vocabulary found outside the pending-rewrite baseline ($BASELINE)" >&2
+  echo "retired vocabulary found (BReg exceptions: $BASELINE)" >&2
   exit 1
 elif [[ "$retired_status" -ne 0 ]]; then
   echo "retired vocabulary search failed with exit code $retired_status" >&2

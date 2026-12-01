@@ -41,7 +41,7 @@
   name: Registry Evidence
   repo_path: ../registry-stack
   target_repo_path: ../registry-stack
-  role: Minimum-disclosure assertion service. Given authenticated authority, an authorized purpose, a predefined requirement, and the selector data an authoritative provider needs, each evaluation answers one bounded question about one complete subject-role set and returns the smallest sufficient signed assertion. Its request-batch route groups up to sixteen independent audience-scoped evaluations under one common requirement and purpose. Registry Evidence composes shared audit, crypto, HTTP security, OIDC, and SD-JWT primitives from Registry Platform.
+  role: Minimum-disclosure assertion service. Given authenticated authority, an authorized purpose, a predefined requirement, and the selector data an authoritative provider needs, each evaluation answers one question about one complete subject-role set and returns the smallest sufficient signed assertion. Its request-batch route groups up to sixteen independent audience-scoped evaluations under one common requirement and purpose. Registry Evidence composes shared audit, crypto, HTTP security, OIDC, and SD-JWT primitives from Registry Platform.
   owns:
     - Requirement definitions, bounded evaluation, and the acquisition posture recorded with every answer.
     - Authorization grants, purpose and audience checks, and the disclosure decision that releases an assertion.
