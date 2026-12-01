@@ -17,7 +17,7 @@ use crate::identity_facts::{ActorKind, ClaimType, IdentityFacts, ACTOR_KIND_CLAI
 pub const API_VERSION: &str = "id.registrystack.org/formats/rstack/service/v1alpha1";
 pub const KIND: &str = "RStackService";
 
-const FORMAT: FormatSpec<'static> = FormatSpec {
+pub const FORMAT: FormatSpec<'static> = FormatSpec {
     kind: KIND,
     envelope: EnvelopeRule::ApiVersionKind {
         api_versions: &[ApiVersion::current(API_VERSION)],

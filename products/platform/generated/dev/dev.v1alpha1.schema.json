@@ -83,43 +83,83 @@
           "properties": {
             "adapter": {
               "additionalProperties": true,
-              "type": "object"
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId"
+              },
+              "type": "object",
+              "x-registry-passthrough": "Claim values are written into the development token as given."
             },
             "breg": {
               "additionalProperties": true,
-              "type": "object"
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId"
+              },
+              "type": "object",
+              "x-registry-passthrough": "Claim values are written into the development token as given."
             },
             "casework": {
               "additionalProperties": true,
-              "type": "object"
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId"
+              },
+              "type": "object",
+              "x-registry-passthrough": "Claim values are written into the development token as given."
             },
             "coordinator": {
               "additionalProperties": true,
-              "type": "object"
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId"
+              },
+              "type": "object",
+              "x-registry-passthrough": "Claim values are written into the development token as given."
             },
             "discovery": {
               "additionalProperties": true,
-              "type": "object"
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId"
+              },
+              "type": "object",
+              "x-registry-passthrough": "Claim values are written into the development token as given."
             },
             "documents": {
               "additionalProperties": true,
-              "type": "object"
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId"
+              },
+              "type": "object",
+              "x-registry-passthrough": "Claim values are written into the development token as given."
             },
             "evidence": {
               "additionalProperties": true,
-              "type": "object"
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId"
+              },
+              "type": "object",
+              "x-registry-passthrough": "Claim values are written into the development token as given."
             },
             "messaging": {
               "additionalProperties": true,
-              "type": "object"
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId"
+              },
+              "type": "object",
+              "x-registry-passthrough": "Claim values are written into the development token as given."
             },
             "render": {
               "additionalProperties": true,
-              "type": "object"
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId"
+              },
+              "type": "object",
+              "x-registry-passthrough": "Claim values are written into the development token as given."
             },
             "scheduling": {
               "additionalProperties": true,
-              "type": "object"
+              "propertyNames": {
+                "$ref": "#/$defs/ExternalId"
+              },
+              "type": "object",
+              "x-registry-passthrough": "Claim values are written into the development token as given."
             }
           },
           "type": "object"
