@@ -80,6 +80,44 @@ fn the_resolver_enables_exactly_the_declared_providers() {
 
 #[cfg(unix)]
 #[test]
+fn a_database_ca_bundle_reads_as_a_public_document_and_a_url_as_a_secret() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let canonical = std::fs::canonicalize(root.path()).expect("canonical root");
+    let shared = canonical.join("shared");
+    std::fs::write(&shared, b"-----BEGIN CERTIFICATE-----\n").expect("write file");
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o644)).expect("set 0644");
+    let resolver = SecretProvidersConfig {
+        file: Some(FileSecretProviderConfig::new(canonical)),
+        environment: None,
+    }
+    .resolver(None)
+    .expect("production resolver");
+
+    assert_eq!(DatabaseMember::CaBundle.key(), "caBundleRef");
+    assert_eq!(DatabaseMember::MigrationUrl.to_string(), "migrationUrlRef");
+    assert!(DatabaseMember::CaBundle
+        .read(&resolver, "secret:file/shared")
+        .is_ok());
+    let reference = SecretReference::parse("secret:file/shared").unwrap();
+    assert!(DatabaseMember::CaBundle
+        .read_reference(&resolver, &reference)
+        .is_ok());
+    for member in [DatabaseMember::RuntimeUrl, DatabaseMember::MigrationUrl] {
+        assert_eq!(
+            member.read(&resolver, "secret:file/shared").unwrap_err(),
+            SecretError::UnsafeFile(crate::SecretFileCheck::WorldReadable)
+        );
+        assert_eq!(
+            member.read_reference(&resolver, &reference).unwrap_err(),
+            SecretError::UnsafeFile(crate::SecretFileCheck::WorldReadable)
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn secret_providers_resolver_relaxes_secret_file_permissions_only_with_a_development_witness() {
     use std::os::unix::fs::PermissionsExt as _;
 

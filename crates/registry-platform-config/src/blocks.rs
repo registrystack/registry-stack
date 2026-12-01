@@ -20,7 +20,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::{
     DestinationTransport, DevelopmentClass, DevelopmentOnlyRefused, DevelopmentSetting,
     DevelopmentWitness, ExplicitClass, ExplicitProductionSetting, Gated, PrivateRanges,
-    SecretError, SecretProvider, SecretReference, SecretResolver, Stated, MAX_SECRET_BYTES,
+    ProtectedSecret, SecretError, SecretProvider, SecretReference, SecretResolver, Stated,
+    MAX_SECRET_BYTES,
 };
 
 /// The schema pattern of a field that must name an enabled secret provider.
@@ -418,6 +419,59 @@ pub struct DatabaseConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(with = "Gated<DatabaseTransport>"))]
     pub transport: Option<Gated<DatabaseTransport>>,
+}
+
+/// One secret reference of a database block, and how a tool reads it: the CA
+/// bundle is a public document, and each URL is a secret. A provisioning tool
+/// names the member it reads, so the read follows the member and a renamed key
+/// cannot fall back to the wrong rule.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DatabaseMember {
+    RuntimeUrl,
+    MigrationUrl,
+    CaBundle,
+}
+
+impl DatabaseMember {
+    /// The member's key in the database block.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::RuntimeUrl => "runtimeUrlRef",
+            Self::MigrationUrl => "migrationUrlRef",
+            Self::CaBundle => "caBundleRef",
+        }
+    }
+
+    /// Read the member's reference with the rule the member takes.
+    pub fn read(
+        self,
+        resolver: &SecretResolver,
+        reference: &str,
+    ) -> Result<ProtectedSecret, SecretError> {
+        match self {
+            Self::CaBundle => resolver.resolve_public_document(reference),
+            Self::RuntimeUrl | Self::MigrationUrl => resolver.resolve(reference),
+        }
+    }
+
+    /// [`Self::read`] for a parsed reference.
+    pub fn read_reference(
+        self,
+        resolver: &SecretResolver,
+        reference: &SecretReference,
+    ) -> Result<ProtectedSecret, SecretError> {
+        match self {
+            Self::CaBundle => resolver.resolve_public_document_reference(reference),
+            Self::RuntimeUrl | Self::MigrationUrl => resolver.resolve_reference(reference),
+        }
+    }
+}
+
+impl fmt::Display for DatabaseMember {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.key())
+    }
 }
 
 impl fmt::Debug for DatabaseConfig {
