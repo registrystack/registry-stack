@@ -38,7 +38,6 @@
           <div><dt>State</dt><dd id="run-state"></dd></div>
           <div><dt>Outcome</dt><dd id="run-outcome"></dd></div>
           <div><dt>Assessment</dt><dd id="run-assessment"></dd></div>
-          <div><dt>Register status</dt><dd id="application-status"></dd></div>
         </dl>
       </section>
       <form id="decision-attempt">
@@ -55,6 +54,19 @@
       <h2>Permit applications awaiting review</h2>
       <button id="refresh" type="button">Show tasks</button>
       <ul id="tasks"></ul>
+      <form id="application-lookup">
+        <h2>Read an application</h2>
+        <div class="field">
+          <label for="lookup-id">Application</label>
+          <input id="lookup-id" name="applicationId" maxlength="64">
+        </div>
+        <button type="submit">Read application</button>
+        <dl>
+          <div><dt>Activity</dt><dd id="register-activity"></dd></div>
+          <div><dt>Site</dt><dd id="register-site"></dd></div>
+          <div><dt>Register status</dt><dd id="register-status"></dd></div>
+        </dl>
+      </form>
     </section>
   </main>
 </body>

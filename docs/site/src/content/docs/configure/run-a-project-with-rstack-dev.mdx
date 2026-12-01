@@ -82,6 +82,10 @@ under `/registry/`, and the Coordinator path takes no query. An actors preview r
 Casework project and one Coordinator project at most.
 Every actor has a BReg grant, so every preview function is callable from every actor's origin,
 and runs under that actor's own BReg credential.
+One built page serves every actor, so it asks its own origin which actor it serves:
+`GET /_rstack/actor` answers `{"actor": NAME}`. It carries no credential and selects nothing,
+and it answers only the page: a request without `Registry-Client: page`, or with a foreign
+`Origin` or a cross-site `Sec-Fetch-Site`, gets 403.
 The generated client names no Proposal author in an actors preview, because each actor's
 origin pins its own BReg profile. A register with Proposals therefore needs the single-actor
 form, and the build refuses it in an actors preview.

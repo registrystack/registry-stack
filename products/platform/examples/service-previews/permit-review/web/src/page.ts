@@ -37,11 +37,6 @@ async function call(path: string, init: { method?: string; body?: unknown; heade
   return { status: response.status, body }
 }
 
-async function digest(value: string) {
-  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)))
-  return 'sha256:' + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
-}
-
 const alert = element('error')
 const status = element('status')
 
@@ -67,23 +62,16 @@ async function applicant() {
       })
       const recordId = field(submitted.body, 'results', 'application', 'recordId')
       if (submitted.status !== 200 || typeof recordId !== 'string') throw new Error('submit')
-      const record = await call('/registry/permits/v1/records/permit-applications/' + recordId)
-      const revisionId = field(record.body, 'data', 'revisionId')
-      if (record.status !== 200 || typeof revisionId !== 'string') throw new Error('read')
       element('application-id').textContent = recordId
 
       const contract = await call('/registry/permit-flow/v1/workflows/permit-flow')
       const workflowRevision = field(contract.body, 'workflowRevision')
       if (contract.status !== 200 || typeof workflowRevision !== 'string') throw new Error('workflow')
+      // The run names only the application. The Coordinator reads it under
+      // its own profile and reviews and decides only what it read.
       const started = await call('/registry/permit-flow/v1/runs', {
         method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() },
-        body: {
-          workflow: 'permit-flow', workflowRevision,
-          input: {
-            applicationId: recordId, applicationRevision: revisionId,
-            applicationDigest: await digest(recordId + ':' + revisionId), activity, site,
-          },
-        },
+        body: { workflow: 'permit-flow', workflowRevision, input: { applicationId: recordId } },
       })
       const runId = field(started.body, 'runId')
       if (started.status !== 200 || typeof runId !== 'string') throw new Error('start')
@@ -91,7 +79,7 @@ async function applicant() {
       element('submitted').hidden = false
       form.hidden = true
       status.textContent = ''
-      await follow(runId, recordId)
+      await follow(runId)
     } catch {
       alert.textContent = 'We could not submit the application and start its review.'
       status.textContent = ''
@@ -115,23 +103,34 @@ async function applicant() {
   })
 }
 
-async function follow(runId: string, recordId: string) {
+async function follow(runId: string) {
   for (;;) {
     const run = await call('/registry/permit-flow/v1/runs/' + runId)
     const state = field(run.body, 'state')
     element('run-step').textContent = String(field(run.body, 'step') ?? '')
     element('run-state').textContent = String(state ?? '')
-    if (state === 'finished' || state === 'failed' || state === 'cancelled') {
+    // Every state but these two is terminal or needs an operator.
+    if (typeof state === 'string' && state !== 'running' && state !== 'cancel-requested') {
       element('run-outcome').textContent = String(field(run.body, 'outcome') ?? '')
       element('run-assessment').textContent = String(field(run.body, 'output', 'assessment') ?? '')
-      const record = await call('/registry/permits/v1/records/permit-applications/' + recordId)
-      element('application-status').textContent = String(field(record.body, 'data', 'domainData', 'status') ?? '')
       return
     }
     await new Promise(resolve => setTimeout(resolve, 1000))
   }
 }
 
+function line(label: string, value: unknown) {
+  const item = document.createElement('div')
+  const term = document.createElement('dt')
+  term.textContent = label
+  const detail = document.createElement('dd')
+  detail.textContent = String(value ?? '')
+  item.append(term, detail)
+  return item
+}
+
+// The officer sees the content under review before claiming, and claims and
+// approves in two separate steps.
 async function officer() {
   element('officer').hidden = false
   const list = element('tasks')
@@ -141,37 +140,71 @@ async function officer() {
     list.replaceChildren()
     for (const task of Array.isArray(items) ? items : []) {
       const taskId = field(task, 'taskId')
-      const revision = field(task, 'revision')
       if (typeof taskId !== 'string') continue
+      const context = await call('/registry/casework/v1/review-tasks/' + taskId + '/context')
+      const snapshot = field(context.body, 'context', 'snapshot')
       const item = document.createElement('li')
       item.dataset.taskId = taskId
-      const label = document.createElement('span')
-      label.className = 'task-id'
-      label.textContent = taskId
+      item.dataset.applicationId = String(field(context.body, 'subject', 'id') ?? '')
+      const details = document.createElement('dl')
+      details.append(
+        line('Activity', field(snapshot, 'activity')),
+        line('Site', field(snapshot, 'site')),
+        line('Application', field(context.body, 'subject', 'id')),
+      )
+      let revision = field(task, 'revision')
+      const claim = document.createElement('button')
+      claim.textContent = 'Claim'
       const approve = document.createElement('button')
-      approve.textContent = 'Claim and approve'
-      approve.addEventListener('click', async () => {
-        approve.disabled = true
+      approve.textContent = 'Approve'
+      approve.disabled = true
+      claim.addEventListener('click', async () => {
+        claim.disabled = true
         const claimed = await call('/registry/casework/v1/review-tasks/' + taskId + '/claim', {
           method: 'POST', headers: { 'If-Match': '"' + String(revision) + '"', 'Idempotency-Key': crypto.randomUUID() },
         })
-        const claimRevision = field(claimed.body, 'revision')
+        revision = field(claimed.body, 'revision')
+        item.dataset.claimed = String(claimed.status)
+        claim.textContent = claimed.status === 200 ? 'Claimed' : 'Casework answered ' + claimed.status
+        approve.disabled = claimed.status !== 200
+      })
+      approve.addEventListener('click', async () => {
+        approve.disabled = true
         const decided = await call('/registry/casework/v1/review-tasks/' + taskId + '/decisions', {
-          method: 'POST', headers: { 'If-Match': '"' + String(claimRevision) + '"', 'Idempotency-Key': crypto.randomUUID() },
+          method: 'POST', headers: { 'If-Match': '"' + String(revision) + '"', 'Idempotency-Key': crypto.randomUUID() },
           body: { decision: { type: 'approve', outcome: 'approved' } },
         })
         item.dataset.decided = String(decided.status)
         approve.textContent = decided.status === 204 ? 'Approved' : 'Casework answered ' + decided.status
       })
-      item.append(label, ' ', approve)
+      item.append(details, claim, ' ', approve)
       list.append(item)
     }
   })
+
+  const lookup = element<HTMLFormElement>('application-lookup')
+  lookup.addEventListener('submit', async (event) => {
+    event.preventDefault()
+    const recordId = text(new FormData(lookup).get('applicationId'), 64)
+    if (!recordId) return
+    const record = await call('/registry/permits/v1/records/permit-applications/' + recordId)
+    const data = field(record.body, 'data', 'domainData')
+    element('register-activity').textContent = String(field(data, 'activity') ?? '')
+    element('register-site').textContent = String(field(data, 'site') ?? '')
+    element('register-status').textContent = String(field(data, 'status') ?? record.status)
+  })
 }
 
-const whoami = await call('/_rstack/actor')
-const actor = field(whoami.body, 'actor')
-element('actor').textContent = String(actor ?? '')
-if (actor === 'applicant') await applicant()
-else if (actor === 'officer') await officer()
-else alert.textContent = 'This page does not know the signed-in actor.'
+// The page bundles as a classic script, so it starts from one async call.
+async function start() {
+  const whoami = await call('/_rstack/actor')
+  const actor = field(whoami.body, 'actor')
+  element('actor').textContent = String(actor ?? '')
+  if (actor === 'applicant') await applicant()
+  else if (actor === 'officer') await officer()
+  else alert.textContent = 'This page has no controls for this person.'
+}
+
+start().catch(() => {
+  alert.textContent = 'This page could not start.'
+})

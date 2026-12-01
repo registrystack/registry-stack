@@ -27,8 +27,22 @@ people:
     subject: coordinator-producer
     client: coordinator-producer
     roles: [coordinator-producer]
+  neighbour:
+    subject: neighbour
+    client: permit-applicant
+    roles: [applicant]
+    claims:
+      breg: {registry_office: central}
   coordinator-service:
     subject: coordinator-service
+    client: permit-coordinator
+    roles: [coordinator-service]
+    claims:
+      breg: {registry_office: central}
+  # The BReg schema tests decide as this person, so the Coordinator's own
+  # BReg identity stays dedicated to the Coordinator.
+  register-tester:
+    subject: register-tester
     client: permit-coordinator
     roles: [coordinator-service]
     claims:
@@ -50,20 +64,25 @@ bindings:
     identity: coordinator-service
 preview:
   page: /
-  functions: [assess-permit]
+  functions: [assess-permit, digest-application]
   actors:
+    # The applicant submits and follows its own run. It reads no
+    # application from BReg, and Casework refuses its decisions.
     applicant:
       breg:
-        get: ["/v1/records/permit-applications/{recordId}"]
         post: [/v1/actions/submit-application]
       casework:
         post: ["/v1/review-tasks/{taskId}/decisions"]
       coordinator:
         get: [/v1/workflows/permit-flow, "/v1/runs/{runId}"]
         post: [/v1/runs]
+    # A second applicant, to show one applicant cannot follow another's run.
+    neighbour:
+      coordinator:
+        get: ["/v1/runs/{runId}"]
     officer:
       breg:
-        get: ["/v1/records/permit-applications/{recordId}"]
+        get: [/v1/records/permit-applications, "/v1/records/permit-applications/{recordId}"]
       casework:
-        get: [/v1/review-tasks]
+        get: [/v1/review-tasks, "/v1/review-tasks/{taskId}/context"]
         post: ["/v1/review-tasks/{taskId}/claim", "/v1/review-tasks/{taskId}/decisions"]

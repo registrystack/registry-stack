@@ -60,12 +60,19 @@ actions:
     display:
       label: Approve application
       description: Record an approved review decision on one submitted application.
-    execution: {mode: immediate, concurrency: current-revision}
+    execution: {mode: immediate}
     inputs:
       - {id: application, apiName: applicationId, type: reference, target: permit-application, required: true, classification: internal}
+      - {id: activity, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
+      - {id: site, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
+    # The caller names the content it read and had reviewed. The write
+    # applies only while the stored application still holds exactly that
+    # content and has not been decided.
     commitGuards:
       targets:
         - {input: application, field: status, equals: submitted, reason: not-submitted}
+        - {input: application, field: activity, equalsFromInput: activity, reason: content-changed}
+        - {input: application, field: site, equalsFromInput: site, reason: content-changed}
     plan:
       type: fixed
       effects:
@@ -78,12 +85,19 @@ actions:
     display:
       label: Refuse application
       description: Record a refused review decision on one submitted application.
-    execution: {mode: immediate, concurrency: current-revision}
+    execution: {mode: immediate}
     inputs:
       - {id: application, apiName: applicationId, type: reference, target: permit-application, required: true, classification: internal}
+      - {id: activity, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
+      - {id: site, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
+    # The caller names the content it read and had reviewed. The write
+    # applies only while the stored application still holds exactly that
+    # content and has not been decided.
     commitGuards:
       targets:
         - {input: application, field: status, equals: submitted, reason: not-submitted}
+        - {input: application, field: activity, equalsFromInput: activity, reason: content-changed}
+        - {input: application, field: site, equalsFromInput: site, reason: content-changed}
     plan:
       type: fixed
       effects:
@@ -99,16 +113,10 @@ accessProfiles:
     requesterClients: [permit-applicant]
     display:
       label: Permit applicant
-      description: Submits permit applications and reads applications in the office.
+      description: Submits permit applications. Reads none; the applicant follows its review run.
     principalClaim: sub
     requiredScopes: ["registry:permit:apply"]
     permissions:
-      records:
-        - recordType: permit-application
-          operations: [get]
-          readableFields: [activity, site, office, status]
-          rowBoundaries:
-            - {field: office, claim: registry_office, operator: equals}
       actions:
         - action: submit-application
           operations: [invoke]
@@ -128,7 +136,7 @@ accessProfiles:
     permissions:
       records:
         - recordType: permit-application
-          operations: [get]
+          operations: [get, list]
           readableFields: [activity, site, office, status]
           rowBoundaries:
             - {field: office, claim: registry_office, operator: equals}

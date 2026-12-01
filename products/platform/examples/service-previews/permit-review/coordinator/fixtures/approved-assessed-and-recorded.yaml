@@ -5,11 +5,29 @@ id: approved-assessed-and-recorded
 admittedAt: '2026-12-01T09:00:00Z'
 input:
   applicationId: 00000000-0000-4000-8000-000000000001
-  applicationRevision: '1'
-  applicationDigest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-  activity: Night resurfacing
-  site: North road
 replies:
+  read-application:
+  - type: success
+    value:
+      '@context': https://id.registrystack.org/contexts/registry-record/v1
+      data:
+        recordId: 00000000-0000-4000-8000-000000000001
+        revisionId: '1'
+        domainData:
+          activity: Night resurfacing
+          site: North road
+          office: central
+          status: submitted
+      meta:
+        registryId: permit-register
+        datasetId: applications
+        recordTypeId: permit-application
+  digest:
+  - type: response
+    value:
+      status: 200
+      body:
+        digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   request-review:
   - type: success
     value:
@@ -63,17 +81,9 @@ waits:
       completedAt: '2026-12-02T09:00:00Z'
       availableUntil: '2027-01-02T09:00:00Z'
 expect:
-  path:
-  - request-review
-  - await-review
-  - decide
-  - assess
-  - approve
-  - approved
+  path: [read-application, check-submitted, digest, request-review, await-review, decide, assess, approve, approved]
   state: completed
-  outcome:
-    type: named
-    value: approved
+  outcome: {type: named, value: approved}
   output:
     assessment: conditions
     resultId: 00000000-0000-4000-8000-000000000011

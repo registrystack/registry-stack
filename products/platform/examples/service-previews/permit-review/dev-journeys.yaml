@@ -18,3 +18,14 @@ journeys:
           supervisors: []
           queueId: permit-officers
         expect: {status: 200}
+  - id: neighbour-application
+    steps:
+      # Another applicant's application, so the preview has a second record.
+      - id: neighbour-submits
+        product: breg
+        as: neighbour
+        method: POST
+        path: /v1/actions/submit-application
+        headers: {Idempotency-Key: neighbour-application}
+        body: {input: {activity: Daytime survey, site: Market square}}
+        expect: {status: 200}

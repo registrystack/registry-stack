@@ -1,7 +1,9 @@
 # yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/project/project.v1alpha1.schema.json
-# One permit application: Casework decides, the assess-permit service function
-# records an assessment, and BReg records the decision under the Coordinator's
-# own BReg profile. The Coordinator owns none of those decisions.
+# One permit application. The starter names only the application; the
+# Coordinator reads it under its own BReg profile, and everything it asks
+# Casework to review, assesses and decides comes from that read. Casework
+# decides, the assess-permit function advises, and BReg records the decision
+# only while the stored application still holds the content that was read.
 apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
 kind: CoordinatorProject
 project:
@@ -15,30 +17,41 @@ types:
   workflow-input:
     type: object
     additionalProperties: false
-    required: [applicationId, applicationRevision, applicationDigest, activity, site]
+    required: [applicationId]
     properties:
       applicationId: {type: string, format: uuid}
-      applicationRevision: {type: string, minLength: 1, maxLength: 64}
-      applicationDigest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
-      activity: {type: string, minLength: 1, maxLength: 160}
-      site: {type: string, minLength: 1, maxLength: 160}
-  assess-response:
+  function-response:
     type: object
     additionalProperties: false
     required: [status, body]
     properties:
       status: {type: integer, minimum: 200, maximum: 499}
-      body:
-        type: object
-        additionalProperties: false
-        properties:
-          assessment: {type: string, enum: [standard, conditions]}
+      body: {type: object}
+  digest:
+    type: object
+    additionalProperties: false
+    required: [digest]
+    properties:
+      digest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
   assessment:
     type: object
     additionalProperties: false
     required: [assessment]
     properties:
       assessment: {type: string, enum: [standard, conditions]}
+  digest-outcome:
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [state, result]
+        properties:
+          state: {type: string, const: accepted}
+          result: {typeRef: digest}
+      - type: object
+        additionalProperties: false
+        required: [state]
+        properties:
+          state: {type: string, const: uncertain}
   assess-outcome:
     oneOf:
       - type: object
@@ -53,19 +66,42 @@ types:
         properties:
           state: {type: string, const: uncertain}
 transforms:
+  submitted-route:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: submitted_route
+    inputs:
+      record: {operationOutput: read-application}
+    output: {type: string, enum: [submitted, not-submitted]}
+  digest-request:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: digest_request
+    inputs:
+      record: {operationOutput: read-application}
+    output: {operationInput: digest-application}
+  digest-outcome:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: digest_outcome
+    inputs:
+      command: {operationInput: digest-application}
+      response: {operationOutput: digest-application}
+    output: {typeRef: digest-outcome}
   review-request:
     runtime: rhai
     source: functions.rhai
     entrypoint: review_request
     inputs:
-      input: {typeRef: workflow-input}
+      record: {operationOutput: read-application}
+      digest: {typeRef: digest}
     output: {operationInput: request-review}
   assess-request:
     runtime: rhai
     source: functions.rhai
     entrypoint: assess_request
     inputs:
-      input: {typeRef: workflow-input}
+      record: {operationOutput: read-application}
     output: {operationInput: assess-permit}
   assess-outcome:
     runtime: rhai
@@ -76,6 +112,15 @@ transforms:
       response: {operationOutput: assess-permit}
     output: {typeRef: assess-outcome}
 operations:
+  read-application:
+    uses: breg.read-record/v1
+    connection: permits
+  digest-application:
+    uses: service.invoke-function/v1
+    connection: digester
+    serviceFunction: digest-application
+    responseSchema: {typeRef: function-response}
+    interpret: digest-outcome
   request-review:
     uses: casework.submit-review-request/v1
     connection: review
@@ -83,7 +128,7 @@ operations:
     uses: service.invoke-function/v1
     connection: assessor
     serviceFunction: assess-permit
-    responseSchema: {typeRef: assess-response}
+    responseSchema: {typeRef: function-response}
     interpret: assess-outcome
   approve-application:
     uses: breg.invoke-action/v1
@@ -96,8 +141,38 @@ operations:
 workflow:
   input: {typeRef: workflow-input}
   deadlineSeconds: 2592000
-  start: request-review
+  start: read-application
   steps:
+    read-application:
+      label: Read the application under the Coordinator's profile
+      type: call
+      operation: read-application
+      input:
+        type: fields
+        fields:
+          collection: {type: literal, value: permit-applications}
+          recordId: {type: input, path: /applicationId}
+      next: check-submitted
+    check-submitted:
+      type: choose
+      choose:
+        type: transform
+        transform: submitted-route
+        inputs:
+          record: {type: step, step: read-application}
+      cases:
+        submitted: digest
+        not-submitted: not-submitted
+    digest:
+      label: Digest the content read
+      type: call
+      operation: digest-application
+      input:
+        type: transform
+        transform: digest-request
+        inputs:
+          record: {type: step, step: read-application}
+      next: request-review
     request-review:
       label: Ask Casework for a review
       type: call
@@ -106,7 +181,8 @@ workflow:
         type: transform
         transform: review-request
         inputs:
-          input: {type: input}
+          record: {type: step, step: read-application}
+          digest: {type: step, step: digest}
       next: await-review
     await-review:
       label: Wait for the officer's decision
@@ -133,7 +209,7 @@ workflow:
         type: transform
         transform: assess-request
         inputs:
-          input: {type: input}
+          record: {type: step, step: read-application}
       next: approve
     approve:
       label: Record the approval in the register
@@ -145,7 +221,9 @@ workflow:
           input:
             type: fields
             fields:
-              applicationId: {type: input, path: /applicationId}
+              applicationId: {type: step, step: read-application, path: /data/recordId}
+              activity: {type: step, step: read-application, path: /data/domainData/activity}
+              site: {type: step, step: read-application, path: /data/domainData/site}
       next: approved
     refuse:
       label: Record the refusal in the register
@@ -157,7 +235,9 @@ workflow:
           input:
             type: fields
             fields:
-              applicationId: {type: input, path: /applicationId}
+              applicationId: {type: step, step: read-application, path: /data/recordId}
+              activity: {type: step, step: read-application, path: /data/domainData/activity}
+              site: {type: step, step: read-application, path: /data/domainData/site}
       next: refused
     approved:
       type: finish
@@ -174,6 +254,9 @@ workflow:
         type: fields
         fields:
           resultId: {type: step, step: await-review, path: /resultId}
+    not-submitted:
+      type: finish
+      outcome: not-submitted
     not-decided:
       type: finish
       outcome: not-decided
@@ -198,6 +281,8 @@ workflow:
       required: [resultId]
       properties:
         resultId: {type: string, format: uuid}
+    not-submitted:
+      type: 'null'
     not-decided:
       type: object
       additionalProperties: false

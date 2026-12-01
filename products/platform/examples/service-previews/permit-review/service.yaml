@@ -10,7 +10,7 @@ products:
     projects:
       permit-flow: {path: coordinator}
 ui: {project: web, output: dist}
-functions: [assess-permit]
+functions: [assess-permit, digest-application]
 roles:
   applicant:
     actorKind: human

@@ -14,4 +14,10 @@ cp /tmp/permits-actions/generated/action-contracts.json \
 
 The runtime template names HTTPS reference endpoints and secret references.
 Under `rstack dev`, the bindings in `dev.yaml` replace the review and permits
-connections, and the preview function host replaces the assessor's.
+connections, and the preview function host replaces the digester's and the
+assessor's.
+
+The run input is only the application ID. Every later step uses the
+Coordinator's own read of the application, and the decision Actions guard the
+read content, as [the preview README](../README.md#what-the-applicant-controls)
+explains.

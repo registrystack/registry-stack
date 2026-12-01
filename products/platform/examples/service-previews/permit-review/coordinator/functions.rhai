@@ -1,38 +1,59 @@
 // Pure Function ABI: one typed object of named inputs, one typed output.
+// Every value below comes from the Coordinator's own read of the
+// application, never from the starter's input.
 
-// The page that starts the run supplies the application's revision and an
-// opaque digest of it. Casework keeps them as the subject's version.
+fn submitted_route(args) {
+    if args.record.data.domainData.status == "submitted" { "submitted" } else { "not-submitted" }
+}
+
+fn digest_request(args) {
+    let data = args.record.data;
+    #{
+        applicationId: data.recordId,
+        revisionId: data.revisionId,
+        activity: data.domainData.activity,
+        site: data.domainData.site
+    }
+}
+
+// Only a well-formed digest settles the call. Anything else is uncertain,
+// so the run holds for same-command recovery instead of guessing.
+fn digest_outcome(args) {
+    let response = args.response;
+    if response.status == 200 && "digest" in response.body {
+        return #{state: "accepted", result: #{digest: response.body.digest}};
+    }
+    #{state: "uncertain"}
+}
+
 fn review_request(args) {
-    let input = args["input"];
+    let data = args.record.data;
     #{
         policy: #{id: "permit-review"},
         subject: #{
             source: "permits",
             type: "permit-application",
-            id: input.applicationId,
-            version: input.applicationRevision,
-            digest: input.applicationDigest
+            id: data.recordId,
+            version: data.revisionId,
+            digest: args.digest.digest
         },
-        requesterReference: input.applicationId,
+        requesterReference: data.recordId,
         context: #{
             mode: "submitted",
-            snapshot: #{activity: input.activity, site: input.site}
+            snapshot: #{activity: data.domainData.activity, site: data.domainData.site}
         }
     }
 }
 
 fn assess_request(args) {
-    let input = args["input"];
-    #{applicationId: input.applicationId, activity: input.activity, site: input.site}
+    let data = args.record.data;
+    #{applicationId: data.recordId, activity: data.domainData.activity, site: data.domainData.site}
 }
 
-// Only a recognised answer settles the call. Anything else is uncertain, so
-// the run holds for same-command recovery instead of guessing.
 fn assess_outcome(args) {
-    let status = args.response.status;
-    let body = args.response.body;
-    if status == 200 && "assessment" in body {
-        return #{state: "accepted", result: #{assessment: body.assessment}};
+    let response = args.response;
+    if response.status == 200 && "assessment" in response.body {
+        return #{state: "accepted", result: #{assessment: response.body.assessment}};
     }
     #{state: "uncertain"}
 }

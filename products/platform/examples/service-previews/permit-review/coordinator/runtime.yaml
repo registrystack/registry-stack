@@ -3,7 +3,7 @@ apiVersion: id.registrystack.org/formats/coordinator/runtime/v1alpha1
 kind: CoordinatorRuntimeConfig
 # Deployment references. Under `rstack dev` the bindings in dev.yaml replace
 # each connection's address and credential with run-local ones, and the
-# preview function host replaces the assessor's.
+# preview function host replaces each service function's.
 secretProviders:
   environment: {}
   file:
@@ -39,11 +39,17 @@ connections:
       signingKeyRef: secret:file/permits-client-key
       resource: urn:example:permits
       scopes: [registry:permit:decide]
+  digester:
+    type: service-function
+    baseUrl: https://functions.example.org/
+    function: digest-application
+    hostKeyRef: secret:file/function-host-key
+    responseSchema: {type: object}
   assessor:
     type: service-function
     baseUrl: https://functions.example.org/
     function: assess-permit
-    hostKeyRef: secret:file/assessor-host-key
+    hostKeyRef: secret:file/function-host-key
     responseSchema: {type: object}
 deployment:
   databaseId: permit-flow
@@ -63,7 +69,7 @@ deployment:
     accessProfiles:
       permit-starter:
         requesterClients: [permit-applicant]
-        subjects: [applicant]
+        subjects: [applicant, neighbour]
         requiredScopes: [coordinator:permit:start]
         workflows: [permit-flow]
         actions: [status, start]
