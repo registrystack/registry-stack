@@ -14,7 +14,7 @@ Deno.test('a generated client calls through Fetch and walks a page', async () =>
       assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer fixture')
       return Response.json({ items: [], meta, pageInfo: { nextCursor: null } })
     } })
-  const page = await client.records_contact_listPage({ query: { accessProfile: 'directory-editor', $top: 5 } })
+  const page = await client.records_contact_listPage({ query: { accessProfile: 'directory-editor', limit: 5 } })
   assert.deepEqual(page, { items: [], nextCursor: null })
   assert.equal(seen[0], 'https://registry.example.org/v1/records/contacts?accessProfile=directory-editor&%24top=5')
 })

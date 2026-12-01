@@ -3752,7 +3752,7 @@ async fn read_query(
         .top
         .map(u16::try_from)
         .transpose()
-        .map_err(|_| ReadQueryError::InvalidAt("$top"))?
+        .map_err(|_| ReadQueryError::InvalidAt("limit"))?
         .unwrap_or(operation.max_page_size);
     let include_count = query_options.count.unwrap_or(false);
     if include_count && !operation.allow_count {
@@ -4347,7 +4347,7 @@ fn validate_query_shape(
     page_size: u16,
 ) -> Result<(), ReadQueryError> {
     if page_size == 0 || page_size > operation.max_page_size {
-        return Err(ReadQueryError::InvalidAt("$top"));
+        return Err(ReadQueryError::InvalidAt("limit"));
     }
     let mut stats = QueryShapeStats::default();
     if let Some(filter) = filter {
@@ -5191,7 +5191,7 @@ impl QueryOptions {
         let options = self.query_options();
         [
             ("asOf", self.parsed.as_of.is_some()),
-            ("$skiptoken", self.skiptoken().is_some()),
+            ("cursor", self.skiptoken().is_some()),
             (
                 "$filter",
                 options.is_some_and(|options| options.filter.is_some()),
@@ -5200,7 +5200,10 @@ impl QueryOptions {
                 "$orderby",
                 options.is_some_and(|options| options.orderby.is_some()),
             ),
-            ("$top", options.is_some_and(|options| options.top.is_some())),
+            (
+                "limit",
+                options.is_some_and(|options| options.top.is_some()),
+            ),
             (
                 "$count",
                 options.is_some_and(|options| options.count.is_some()),

@@ -116,7 +116,7 @@ async fn sdk_relationship_continuation_keeps_source_path_authority_and_target_pr
         .orderby("personCode")
         .unwrap()
         .count(true)
-        .top(1)
+        .limit(1)
         .unwrap();
     let mut page = client
         .list_relationship_records(

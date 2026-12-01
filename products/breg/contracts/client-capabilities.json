@@ -25,9 +25,7 @@
     "$select",
     "$filter",
     "$orderby",
-    "$top",
     "$count",
-    "$skiptoken",
     "bbox",
     "asOf",
     "snapshot",
@@ -71,20 +69,10 @@
       "node": ["ListOptions.orderby"],
       "python": ["BaseRegistryClient.list_records.orderby"]
     },
-    "$top": {
-      "rust": ["BRegListRequest.top"],
-      "node": ["ListOptions.top"],
-      "python": ["BaseRegistryClient.list_records.top"]
-    },
     "$count": {
       "rust": ["BRegListRequest.count"],
       "node": ["ListOptions.count"],
       "python": ["BaseRegistryClient.list_records.count"]
-    },
-    "$skiptoken": {
-      "rust": ["BRegContinuationProjection.skiptoken"],
-      "node": ["ListContinuation.skiptoken"],
-      "python": ["BaseRegistryClient.continue_list.continuation"]
     },
     "bbox": {
       "rust": ["BRegListRequest.bbox", "BRegGeoJsonListRequest.bbox"],
@@ -147,14 +135,14 @@
       "python": ["BaseRegistryClient.list_proposals.query"]
     },
     "cursor": {
-      "rust": ["BRegProposalQuery.cursor"],
-      "node": ["BaseRegistryClient.listProposals.query"],
-      "python": ["BaseRegistryClient.list_proposals.query"]
+      "rust": ["BRegProposalQuery.cursor", "BRegContinuationProjection.cursor"],
+      "node": ["BaseRegistryClient.listProposals.query", "ListContinuation.cursor"],
+      "python": ["BaseRegistryClient.list_proposals.query", "BaseRegistryClient.continue_list.continuation"]
     },
     "limit": {
-      "rust": ["BRegProposalQuery.limit"],
-      "node": ["BaseRegistryClient.listProposals.query"],
-      "python": ["BaseRegistryClient.list_proposals.query"]
+      "rust": ["BRegProposalQuery.limit", "BRegListRequest.limit"],
+      "node": ["BaseRegistryClient.listProposals.query", "ListOptions.limit"],
+      "python": ["BaseRegistryClient.list_proposals.query", "BaseRegistryClient.list_records.limit"]
     },
     "turn": {
       "rust": ["BRegProposalQuery.turn"],

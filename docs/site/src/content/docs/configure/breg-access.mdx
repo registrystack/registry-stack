@@ -292,7 +292,7 @@ An alternative counts as met only when the filter is a top-level `and` of predic
 included, and every field of the alternative has an `eq` predicate with a non-null value. A predicate
 under `or` or `not` does not count, and neither do `ne`, comparisons, `in`, `startswith`, or a test for
 null. Other predicates may sit beside the required ones. `$count` is held to the same rule. A
-`$skiptoken` cursor carries the first page's filter under its signature, so a continuation page
+`cursor` cursor carries the first page's filter under its signature, so a continuation page
 cannot drop or change it.
 
 `bregctl check` refuses a `requiredFilters` that:

@@ -695,14 +695,7 @@ async fn snapshot_route_requires_its_own_current_authority_and_never_calls_live_
     assert_eq!(
         operation["request"]["queryParameters"],
         json!([
-            "$count",
-            "$filter",
-            "$orderby",
-            "$select",
-            "$skiptoken",
-            "$top",
-            "snapshot",
-            "validAt"
+            "$count", "$filter", "$orderby", "$select", "cursor", "limit", "snapshot", "validAt"
         ])
     );
     for (suffix, claims) in [
@@ -3367,10 +3360,10 @@ async fn discovery_surfaces_share_caller_filtered_routes_and_fields() {
             "$filter",
             "$orderby",
             "$select",
-            "$skiptoken",
-            "$top",
             "Accept",
             "accessProfile",
+            "cursor",
+            "limit",
             "traceparent",
         ]
     );
@@ -3399,8 +3392,8 @@ async fn discovery_surfaces_share_caller_filtered_routes_and_fields() {
         .as_array()
         .expect("query parameters are rendered")
         .iter()
-        .find(|parameter| parameter["name"] == "$top")
-        .expect("$top parameter is rendered");
+        .find(|parameter| parameter["name"] == "limit")
+        .expect("limit parameter is rendered");
     assert_eq!(page_size["required"], false);
     assert_eq!(
         page_size["schema"],
@@ -3907,7 +3900,7 @@ async fn real_router_serves_only_authorized_explicit_revision_routes() {
     let extra_query = send_to(
         &app,
         Method::GET,
-        &format!("{list_path}?accessProfile=caseworker&$top=1"),
+        &format!("{list_path}?accessProfile=caseworker&limit=1"),
         Some(caseworker_claims("case-management")),
     )
     .await;
@@ -3916,7 +3909,7 @@ async fn real_router_serves_only_authorized_explicit_revision_routes() {
     assert_eq!(extra_query["code"], "query.invalid");
     // A revision route takes no read query option; the first one sent, in a
     // fixed order, is named.
-    assert_eq!(extra_query["fieldPath"], "$top");
+    assert_eq!(extra_query["fieldPath"], "limit");
     assert_eq!(revisions.calls.load(Ordering::SeqCst), 0);
 
     // A query string that is not `name=value` pairs has no single parameter
@@ -4527,14 +4520,7 @@ async fn workspace_metadata_keeps_route_fields_selectors_and_query_capabilities_
     );
     assert_eq!(
         path["request"]["queryParameters"],
-        json!([
-            "$count",
-            "$filter",
-            "$orderby",
-            "$select",
-            "$skiptoken",
-            "$top"
-        ])
+        json!(["$count", "$filter", "$orderby", "$select", "cursor", "limit"])
     );
     assert_eq!(
         path["query"]["maximumPageSize"],

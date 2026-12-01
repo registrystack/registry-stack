@@ -29,7 +29,7 @@ import { createRegistryClient } from './service.ts'
 
 const registry = createRegistryClient({ baseUrl: '/registry' })
 
-const answer = await registry.facility.list('facility', { accessProfile: 'facility-reader', top: 25 })
+const answer = await registry.facility.list('facility', { accessProfile: 'facility-reader', limit: 25 })
 console.log(answer.items)
 await registry.casework.call('describeCasework')
 ```
@@ -655,7 +655,7 @@ For unkeyed operations, use the route's recovery behavior.
 import { allPages } from './core.ts'
 
 const contacts = await allPages(cursor => client.records_contact_listPage({
-  query: { accessProfile: 'directory-editor', $top: 25 },
+  query: { accessProfile: 'directory-editor', limit: 25 },
 }, cursor))
 ```
 
@@ -664,7 +664,7 @@ responses to `Page<T> { items, nextCursor }`. Use `pages(load, cap)` to iterate 
 `allPages(load, cap)` to collect the items. Both default to 100 pages
 and throw `RangeError` if a cursor repeats or a continuation remains at the
 cap. A null or empty cursor ends iteration. Cursor values are opaque. BReg Record list follow-up requests carry only the
-selected access profile and `$skiptoken` on the same route. The first
+selected access profile and `cursor` on the same route. The first
 request carries filters and page size. Other cursor routes retain their
 query options.
 
@@ -689,11 +689,11 @@ const page = await client.list('licence', {
   accessProfile: 'licence-officer',
   where: { status: ['active', 'suspended'], holderName: { startsWith: 'Dep' } },
   orderBy: 'expiresOn',
-  top: 20,
+  limit: 20,
   count: true,
 })
 if (page.nextCursor !== null) {
-  const next = await client.list('licence', { accessProfile: 'licence-officer', after: page.nextCursor })
+  const next = await client.list('licence', { accessProfile: 'licence-officer', cursor: page.nextCursor })
 }
 ```
 
@@ -703,7 +703,7 @@ if (page.nextCursor !== null) {
   matching operator in the profile. All filters hold together.
 - `orderBy` is one sortable property, or `'property desc'` where allowed.
   `select` lists selectable properties. `count` is allowed only with
-  `allowCount`. `top` runs from 1 to the profile's `maximumPageSize`.
+  `allowCount`. `limit` runs from 1 to the profile's `maximumPageSize`.
 - A list with several query profiles or a route that requires a profile needs
   either the service default or an explicit `accessProfile`. The explicit
   profile takes precedence. The client checks filters against the resolved profile.
@@ -713,10 +713,10 @@ if (page.nextCursor !== null) {
   the resolved profile before it sends anything. A refusal is a `TypeError` naming the property and profile,
   never a filter value.
 - The answer is `{ items, nextCursor }`, plus `count` when the answer carries
-  it. A null cursor ends the list. With `after`, keep the same access profile.
+  it. A null cursor ends the list. With `cursor`, keep the same access profile.
   If the first page used the default, omit `accessProfile` again. If it named
   a profile, repeat that profile.
-  The client refuses `where`, `orderBy`, `select`, `count` and `top` alongside `after`,
+  The client refuses `where`, `orderBy`, `select`, `count` and `limit` alongside `cursor`,
   because the cursor carries them.
   The continuation sends only the access profile and the cursor.
 - Sub-collection lists use `call` by operation ID or their generated page method.

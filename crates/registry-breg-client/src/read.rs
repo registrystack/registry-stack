@@ -31,8 +31,8 @@ macro_rules! collection_request {
             }
 
             /// Set the requested page size from one through 100.
-            pub fn top(mut self, value: u32) -> Result<Self, BRegRequestError> {
-                self.list = self.list.top(value)?;
+            pub fn limit(mut self, value: u32) -> Result<Self, BRegRequestError> {
+                self.list = self.list.limit(value)?;
                 Ok(self)
             }
 
@@ -271,7 +271,7 @@ macro_rules! simple_continuation {
         impl $name {
             pub(crate) fn try_from_parts(
                 route: &str,
-                skiptoken: &str,
+                cursor: &str,
                 format: BRegRecordFormat,
                 access_profile: Option<String>,
                 meta: &RegistryRecordMeta,
@@ -279,7 +279,7 @@ macro_rules! simple_continuation {
                 Ok(Self {
                     collection: BRegContinuation::try_from_parts(
                         route,
-                        skiptoken,
+                        cursor,
                         format,
                         access_profile,
                         meta,
@@ -370,7 +370,7 @@ pub struct BRegAsOfContinuation {
 impl BRegAsOfContinuation {
     pub(crate) fn try_from_parts(
         route: &str,
-        skiptoken: &str,
+        cursor: &str,
         format: BRegRecordFormat,
         access_profile: Option<String>,
         meta: &RegistryRecordMeta,
@@ -380,7 +380,7 @@ impl BRegAsOfContinuation {
         Ok(Self {
             collection: BRegContinuation::try_from_parts(
                 route,
-                skiptoken,
+                cursor,
                 format,
                 access_profile,
                 meta,
@@ -475,7 +475,7 @@ pub struct BRegSnapshotContinuation {
 impl BRegSnapshotContinuation {
     pub(crate) fn try_from_parts(
         route: &str,
-        skiptoken: &str,
+        cursor: &str,
         format: BRegRecordFormat,
         access_profile: Option<String>,
         meta: &RegistryRecordMeta,
@@ -487,7 +487,7 @@ impl BRegSnapshotContinuation {
         Ok(Self {
             collection: BRegContinuation::try_from_parts(
                 route,
-                skiptoken,
+                cursor,
                 format,
                 access_profile,
                 meta,
@@ -596,7 +596,7 @@ impl BRegRelationshipContinuation {
         route: &str,
         root_record_identifier: &str,
         path_route: &str,
-        skiptoken: &str,
+        cursor: &str,
         format: BRegRecordFormat,
         access_profile: Option<String>,
         meta: &RegistryRecordMeta,
@@ -606,7 +606,7 @@ impl BRegRelationshipContinuation {
         Ok(Self {
             collection: BRegContinuation::try_from_parts(
                 route,
-                skiptoken,
+                cursor,
                 format,
                 access_profile,
                 meta,
@@ -745,7 +745,7 @@ fn validate_snapshot_reference(value: &str) -> Result<(), BRegRequestError> {
 fn validate_route(value: &str) -> Result<(), BRegRequestError> {
     let projection = BRegContinuationProjection {
         route: value.to_owned(),
-        skiptoken: "valid".to_owned(),
+        cursor: "valid".to_owned(),
         format: BRegRecordFormat::Json,
         access_profile: None,
         registry_identifier: "registry".to_owned(),
@@ -808,11 +808,11 @@ mod tests {
         let current = BRegCurrentListRequest::default()
             .filter("status eq 'active'")
             .unwrap()
-            .top(10)
+            .limit(10)
             .unwrap();
         assert_eq!(
             crate::query::breg_encoded_query(&current.query_pairs().unwrap()),
-            "$filter=status%20eq%20%27active%27&$top=10"
+            "$filter=status%20eq%20%27active%27&limit=10"
         );
         let as_of = BRegAsOfListRequest::new("2026-09-10T00:00:00Z")
             .unwrap()
@@ -857,7 +857,7 @@ mod tests {
         assert_eq!(restored.valid_at(), continuation.valid_at());
         assert_eq!(
             crate::query::breg_encoded_query(&restored.query_pairs().unwrap()),
-            "accessProfile=reader&$skiptoken=opaque-token"
+            "accessProfile=reader&cursor=opaque-token"
         );
     }
 

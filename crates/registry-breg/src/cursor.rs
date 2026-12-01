@@ -711,7 +711,7 @@ mod tests {
         assert!(registry_breg_client::BRegContinuation::try_from_projection(
             registry_breg_client::BRegContinuationProjection {
                 route: "assets".to_owned(),
-                skiptoken: token,
+                cursor: token,
                 format: registry_breg_client::BRegRecordFormat::Json,
                 access_profile: Some("operator".to_owned()),
                 registry_identifier: "registry".to_owned(),

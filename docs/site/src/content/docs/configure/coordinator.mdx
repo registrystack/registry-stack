@@ -707,7 +707,7 @@ The link carries only the opaque ID, which grants nothing without BReg's own gra
 
 `breg.read-in-force/v1` takes `entity`, a structured `subject` of equality values on declared fields, and a calendar `date`.
 It never accepts a filter string.
-Coordinator sends one BReg `:as-of` read with `asOf` set to the date, an equality filter built from the subject, and `$top=2`, so BReg reads at most two rows.
+Coordinator sends one BReg `:as-of` read with `asOf` set to the date, an equality filter built from the subject, and `limit=2`, so BReg reads at most two rows.
 Only entities whose `temporal` uses date intervals are accepted; compilation refuses other imports with `definition.read-in-force-entity`.
 BReg applies the interval's own semantics, an exclusive end or an inclusive last day, as the record schema's `x-registry-temporal` marker states; Coordinator never evaluates the interval itself.
 

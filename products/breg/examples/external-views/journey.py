@@ -184,12 +184,12 @@ class Journey:
         self.wait_until(lambda: len(self.rows(self.business()) or []) == 2, "the holdings sweep to publish")
 
         reads_before = self.source_calls()
-        response = self.licence_filter("'Lee'", **{"$orderby": "family-name", "$top": "1"})
+        response = self.licence_filter("'Lee'", **{"$orderby": "family-name", "limit": "1"})
         first = records(response)
         expect(len(first) == 1 and response[1].get("count") == 2, "surname filtering or count is incorrect")
         cursor = response[1].get("nextCursor")
         expect(isinstance(cursor, str) and cursor, "surname page has no cursor")
-        second = records(self.view("licence-holder-indexed", "holder", query={"$skiptoken": cursor}))
+        second = records(self.view("licence-holder-indexed", "holder", query={"cursor": cursor}))
         expect(len(second) == 1 and first[0]["rootId"] != second[0]["rootId"], "surname pages overlap")
         unopened = self.licence_filter("'Rivera'")
         expect(len(records(unopened)) == 1 and unopened[1].get("count") == 1, "unopened licence was not indexed")
@@ -249,7 +249,7 @@ class Journey:
         person_refresh(lambda: self.licence_ready("'Ng'", 2), "Person recovery to publish the renamed holder")
         expect(surname_from_label(records(self.business())) == "Ng", "one Person refresh did not update the holding label")
         # A withdrawn key does not end the projection scope, so a cursor stays valid; only a tampered one is refused.
-        tampered = self.view("licence-holder-indexed", "holder", query={"$skiptoken": cursor[:-4] + "AAAA"})
+        tampered = self.view("licence-holder-indexed", "holder", query={"cursor": cursor[:-4] + "AAAA"})
         expect(tampered[0] == 400, f"a tampered cursor was not refused (status {tampered[0]})")
 
         self.control("restore-holder")
