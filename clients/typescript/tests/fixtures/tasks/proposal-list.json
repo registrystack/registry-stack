@@ -18,7 +18,7 @@
       "attachments": {
         "supporting-document": {
           "id": "supporting-document",
-          "required": true,
+          "required": false,
           "maximumBytes": 1048576,
           "contentTypes": [
             "application/pdf"
@@ -110,7 +110,7 @@
       }
     },
     {
-      "id": "9a7ce3fb-c931-4d60-8991-7f6d395f0c44",
+      "id": "a20a1b52-e04e-4ab2-a2e4-e0fba0fedfb7",
       "actionId": "correct-address",
       "actionRevision": "rev-a",
       "state": "submitted",
@@ -138,9 +138,9 @@
               "accessProfile": "facility-correction-author",
               "method": "GET",
               "operation": "download",
-              "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44/attachments/supporting-document?submissionVersion=1",
+              "path": "/v1/proposals/a20a1b52-e04e-4ab2-a2e4-e0fba0fedfb7/attachments/supporting-document?submissionVersion=1",
               "availability": {
-                "observedRevision": 3,
+                "observedRevision": 6,
                 "available": true
               }
             }
@@ -159,7 +159,7 @@
           "accessProfile": "facility-correction-author",
           "method": "GET",
           "operation": "get",
-          "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44",
+          "path": "/v1/proposals/a20a1b52-e04e-4ab2-a2e4-e0fba0fedfb7",
           "availability": {
             "observedRevision": 6,
             "available": true
@@ -169,7 +169,7 @@
           "accessProfile": "facility-correction-author",
           "method": "POST",
           "operation": "edit",
-          "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44/edit",
+          "path": "/v1/proposals/a20a1b52-e04e-4ab2-a2e4-e0fba0fedfb7/edit",
           "ifMatch": "\"etag-6\"",
           "availability": {
             "observedRevision": 6,
@@ -182,7 +182,7 @@
           "accessProfile": "facility-correction-author",
           "method": "POST",
           "operation": "submit",
-          "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44/submit",
+          "path": "/v1/proposals/a20a1b52-e04e-4ab2-a2e4-e0fba0fedfb7/submit",
           "ifMatch": "\"etag-6\"",
           "availability": {
             "observedRevision": 6,
@@ -195,7 +195,7 @@
           "accessProfile": "facility-correction-author",
           "method": "POST",
           "operation": "revise",
-          "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44/revise",
+          "path": "/v1/proposals/a20a1b52-e04e-4ab2-a2e4-e0fba0fedfb7/revise",
           "ifMatch": "\"etag-6\"",
           "availability": {
             "observedRevision": 6,
@@ -206,7 +206,7 @@
           "accessProfile": "facility-correction-author",
           "method": "POST",
           "operation": "cancel",
-          "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44/cancel",
+          "path": "/v1/proposals/a20a1b52-e04e-4ab2-a2e4-e0fba0fedfb7/cancel",
           "ifMatch": "\"etag-6\"",
           "availability": {
             "observedRevision": 6,
@@ -217,7 +217,7 @@
           "accessProfile": "facility-correction-author",
           "method": "POST",
           "operation": "rebase",
-          "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44/rebase",
+          "path": "/v1/proposals/a20a1b52-e04e-4ab2-a2e4-e0fba0fedfb7/rebase",
           "ifMatch": "\"etag-6\"",
           "availability": {
             "observedRevision": 6,
@@ -229,8 +229,13 @@
         "status": "changes-requested",
         "decidedAt": "2026-11-27T11:00:00.000000Z",
         "publicReason": "Please add the licence number."
+      },
+      "effectDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "applicationStatus": {
+        "mode": "manual",
+        "state": "awaiting-review"
       }
     }
   ],
-  "nextCursor": "cursor-2"
+  "nextCursor": "a20a1b52-e04e-4ab2-a2e4-e0fba0fedfb7"
 }

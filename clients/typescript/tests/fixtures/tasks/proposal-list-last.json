@@ -1,29 +1,52 @@
 {
   "items": [
     {
-      "id": "9a7ce3fb-c931-4d60-8991-7f6d395f0c44",
+      "id": "b28e42eb-71d2-48bc-8055-00fc4b960193",
       "actionId": "correct-address",
       "actionRevision": "rev-a",
-      "state": "applied",
-      "status": "applied",
-      "turn": "nobody",
+      "state": "draft",
+      "status": "draft",
+      "turn": "party",
       "submissionVersion": 1,
-      "revision": 8,
+      "revision": 3,
       "title": "Correct address",
       "createdAt": "2026-11-27T10:00:00.000000Z",
       "input": {
         "facilityId": "f-1",
         "city": "Springfield"
       },
-      "attachments": {},
+      "attachments": {
+        "supporting-document": {
+          "id": "supporting-document",
+          "required": false,
+          "maximumBytes": 1048576,
+          "contentTypes": [
+            "application/pdf"
+          ],
+          "classification": "internal",
+          "links": {
+            "upload": {
+              "accessProfile": "facility-correction-author",
+              "method": "PATCH",
+              "operation": "upload",
+              "path": "/v1/proposals/b28e42eb-71d2-48bc-8055-00fc4b960193/attachments/supporting-document",
+              "ifMatch": "\"etag-3\"",
+              "availability": {
+                "observedRevision": 3,
+                "available": true
+              }
+            }
+          }
+        }
+      },
       "links": {
         "self": {
           "accessProfile": "facility-correction-author",
           "method": "GET",
           "operation": "get",
-          "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44",
+          "path": "/v1/proposals/b28e42eb-71d2-48bc-8055-00fc4b960193",
           "availability": {
-            "observedRevision": 8,
+            "observedRevision": 3,
             "available": true
           }
         },
@@ -31,38 +54,34 @@
           "accessProfile": "facility-correction-author",
           "method": "POST",
           "operation": "edit",
-          "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44/edit",
-          "ifMatch": "\"etag-8\"",
+          "path": "/v1/proposals/b28e42eb-71d2-48bc-8055-00fc4b960193/edit",
+          "ifMatch": "\"etag-3\"",
           "availability": {
-            "observedRevision": 8,
-            "available": false,
-            "reason": "already-applied",
-            "recovery": "receipt-only"
+            "observedRevision": 3,
+            "available": true
           }
         },
         "submit": {
           "accessProfile": "facility-correction-author",
           "method": "POST",
           "operation": "submit",
-          "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44/submit",
-          "ifMatch": "\"etag-8\"",
+          "path": "/v1/proposals/b28e42eb-71d2-48bc-8055-00fc4b960193/submit",
+          "ifMatch": "\"etag-3\"",
           "availability": {
-            "observedRevision": 8,
-            "available": false,
-            "reason": "already-applied",
-            "recovery": "receipt-only"
+            "observedRevision": 3,
+            "available": true
           }
         },
         "revise": {
           "accessProfile": "facility-correction-author",
           "method": "POST",
           "operation": "revise",
-          "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44/revise",
-          "ifMatch": "\"etag-8\"",
+          "path": "/v1/proposals/b28e42eb-71d2-48bc-8055-00fc4b960193/revise",
+          "ifMatch": "\"etag-3\"",
           "availability": {
-            "observedRevision": 8,
+            "observedRevision": 3,
             "available": false,
-            "reason": "already-applied",
+            "reason": "stale-revision",
             "recovery": "receipt-only"
           }
         },
@@ -70,26 +89,22 @@
           "accessProfile": "facility-correction-author",
           "method": "POST",
           "operation": "cancel",
-          "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44/cancel",
-          "ifMatch": "\"etag-8\"",
+          "path": "/v1/proposals/b28e42eb-71d2-48bc-8055-00fc4b960193/cancel",
+          "ifMatch": "\"etag-3\"",
           "availability": {
-            "observedRevision": 8,
-            "available": false,
-            "reason": "already-applied",
-            "recovery": "receipt-only"
+            "observedRevision": 3,
+            "available": true
           }
         },
         "rebase": {
           "accessProfile": "facility-correction-author",
           "method": "POST",
           "operation": "rebase",
-          "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44/rebase",
-          "ifMatch": "\"etag-8\"",
+          "path": "/v1/proposals/b28e42eb-71d2-48bc-8055-00fc4b960193/rebase",
+          "ifMatch": "\"etag-3\"",
           "availability": {
-            "observedRevision": 8,
-            "available": false,
-            "reason": "already-applied",
-            "recovery": "receipt-only"
+            "observedRevision": 3,
+            "available": true
           }
         }
       }

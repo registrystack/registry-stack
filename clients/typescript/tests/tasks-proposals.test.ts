@@ -111,14 +111,29 @@ test('list sends the filter and returns plain Proposals with a null cursor on th
   const { seen, commands } = register({
     'GET /v1/proposals': (_s, n) => ok(fixture(n === 1 ? 'proposal-list' : 'proposal-list-last')),
   })
-  const first = await commands.list({ turn: 'party', state: 'draft', action: 'correct-address', limit: 5 })
-  assert.deepEqual(Object.fromEntries(seen[0]!.query), { accessProfile, turn: 'party', state: 'draft', action: 'correct-address', limit: '5' })
+  const filters = { turn: 'party', action: 'correct-address', limit: 2 } as const
+  const query = { accessProfile, turn: 'party', action: 'correct-address', limit: '2' }
+  const first = await commands.list(filters)
+  assert.deepEqual(Object.fromEntries(seen[0]!.query), query)
   assert.equal(first.items.length, 2)
-  assert.equal(first.nextCursor, 'cursor-2')
+  assert.equal(first.nextCursor, first.items[1]?.id)
+  assert.match(first.nextCursor ?? '', /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u)
+  assert.equal(first.items[1]?.state, 'submitted')
   assert.equal(first.items[1]?.sentBack, true)
-  const last = await commands.list({ cursor: first.nextCursor ?? undefined })
-  assert.equal(seen[1]?.query.get('cursor'), 'cursor-2')
+  const last = await commands.list({ ...filters, cursor: first.nextCursor ?? undefined })
+  assert.deepEqual(Object.fromEntries(seen[1]!.query), { ...query, cursor: first.nextCursor })
+  assert.equal(last.items.length, 1)
   assert.equal(last.nextCursor, null)
+  const items = [...first.items, ...last.items]
+  const ids = items.map(item => item.id)
+  assert.deepEqual(ids, [...new Set(ids)].sort())
+  for (const item of items) {
+    assert.equal(item.turn, filters.turn)
+    assert.equal(item.actionId, filters.action)
+    for (const link of Object.values(item.served.links)) {
+      assert.equal(link.path.split('/')[3], item.id)
+    }
+  }
 })
 
 // These helper-only inputs exercise the fallback for older responses without a served status.
@@ -131,10 +146,10 @@ test('proposalStatus follows the derivation row by row', () => {
     ['draft', fixture('proposal-draft-optional'), 'draft'],
     ['party turn', fixture('proposal-sent-back'), 'awaiting-party'],
     ['approved decision', fixture('proposal-approved'), 'approved'],
-    ['official, no application status', submitted, 'in-review'],
+    ['official, no application status', { ...submitted, applicationStatus: undefined }, 'in-review'],
     ['official, awaiting review', { ...submitted, applicationStatus: { mode: 'manual', state: 'awaiting-review' } }, 'in-review'],
     ['official, application pending', { ...submitted, applicationStatus: { mode: 'manual', state: 'pending' } }, 'processing'],
-    ['nobody, no decision', { ...submitted, turn: 'nobody' }, 'processing'],
+    ['nobody, no decision', { ...submitted, turn: 'nobody', applicationStatus: undefined }, 'processing'],
     ['nobody, application applying', { ...submitted, turn: 'nobody', applicationStatus: { mode: 'automatic', state: 'applying' } }, 'processing'],
   ]
   for (const [name, served, status] of rows) {
@@ -543,7 +558,10 @@ test('resubmit is available only while the party is to act, and says so', async 
   await refusal(commands.resubmit(p), 'client.command-unavailable', 'not-awaiting-party')
   assert.equal(writesOf(seen).length, 0)
   const approved = await register({ [`GET ${P}`]: () => ok(fixture('proposal-approved')) }).commands.get(proposalId)
-  assert.equal(approved.can.resubmit.reason, 'not-awaiting-party')
+  assert.deepEqual(
+    [approved.can.resubmit.reason, approved.can.resubmit.recovery],
+    ['application-pending', 'refresh'],
+  )
   const sentBack = await register({ [`GET ${P}`]: () => ok(fixture('proposal-sent-back')) }).commands.get(proposalId)
   assert.equal(sentBack.can.resubmit.available, true)
 })
@@ -1081,7 +1099,6 @@ test('a list that learns a newer revision does not change the condition a comman
 // The register marks Submit unavailable while a required slot is empty. The helper follows the link.
 test('submit follows the register: unavailable with attachment-required refuses before sending', async () => {
   const doc = fixture('proposal-draft')
-  doc.links['submit']!.availability = { available: false, observedRevision: 3, reason: 'attachment-required', recovery: 'correct-input' }
   const { seen, commands } = register({ [`GET ${P}`]: () => ok(doc) })
   const p = await commands.get(proposalId)
   assert.deepEqual([p.can.submit.available, p.can.submit.reason, p.can.submit.recovery], [false, 'attachment-required', 'correct-input'])
@@ -1092,8 +1109,11 @@ test('submit follows the register: unavailable with attachment-required refuses 
 })
 
 test('the helper does not compute a missing required slot: an available submit link is sent', async () => {
+  // Deliberately contradict the server's attachment rule to test link-following only.
+  const doc = fixture('proposal-draft')
+  doc.links['submit']!.availability = { available: true, observedRevision: doc.revision }
   const { seen, commands } = register({
-    [`GET ${P}`]: () => ok(fixture('proposal-draft')),
+    [`GET ${P}`]: () => ok(doc),
     [`POST ${P}/submit`]: () => ok(fixture('proposal-submitted')),
   })
   const p = await commands.get(proposalId)

@@ -3569,6 +3569,19 @@ class CiChangesTest(unittest.TestCase):
             classify(self.workspace, ("docs/site/README.md",))["typescript_clients"]
         )
 
+    def test_typescript_task_fixture_contracts_select_the_client_gate(self) -> None:
+        test = Path("clients/typescript/tests/tasks-response-contracts.test.ts").read_text(
+            encoding="utf-8"
+        )
+        inputs = set(re.findall(r"readJson\('\.\./\.\./\.\./(products/[^']+)\b'\)", test))
+        self.assertEqual(inputs, {
+            "products/breg/generated/facility/generated/openapi.json",
+            "products/documents/generated/registry-documents.openapi.json",
+        })
+        for path in sorted(inputs):
+            with self.subTest(path=path):
+                self.assertTrue(classify(self.workspace, (path,))["typescript_clients"])
+
     def test_typescript_clients_run_in_every_complete_sweep(self) -> None:
         self.assertTrue(classify(self.workspace, (), run_all=True)["typescript_clients"])
         self.assertTrue(
