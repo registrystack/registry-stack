@@ -120,13 +120,11 @@ accessProfiles:
 
 `rstack dev` runs the project on your machine from a development plan. The plan lists the products
 to run and the synthetic people who call them, with the claims each person's test token carries.
-`rstack breg init` wrote a starter `service.yaml`, `dev.yaml` and `dev-journeys.yaml`. Replace `dev.yaml` with this
-plan, which gives the test caller `editor` the claim `zone-a` and `foreign-editor` the claim
-`zone-b`:
+`rstack breg init` already wrote the plan you need, so you do not change any file in this step.
+Open `dev.yaml`. It gives the test caller `editor` the claim `zone-a` and `foreign-editor` the
+claim `zone-b`:
 
-```yaml title="dev.yaml" test-file
-apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
-kind: RStackDev
+```yaml title="dev.yaml" test-excerpt="dev.yaml"
 issuer: https://identity.directory.example.test
 products:
   - {product: breg, project: ., audience: "urn:example:local-directory"}
@@ -137,31 +135,27 @@ people:
     roles: [directory-editor]
     claims:
       breg: {jurisdiction: zone-a}
+    purposes: {breg: directory-administration}
   foreign-editor:
     subject: synthetic-foreign-editor
     client: directory-editor
     roles: [directory-editor]
     claims:
       breg: {jurisdiction: zone-b}
-# Both people match the profile, so each journey step names its person.
-schemaTestPeople:
-  directory-contact:
-    create-contact: editor
-    read-contact: editor
-    conceal-contact-outside-jurisdiction: foreign-editor
-    obtain-email-condition: editor
-    update-contact-email: editor
-    read-updated-contact: editor
-    start-registration: editor
-    submit-registration: editor
+    purposes: {breg: directory-administration}
+# Both people match the editor profile, so each schema-test step names its person.
 journeyFile: dev-journeys.yaml
 ```
 
-The plan's `journeyFile` names the HTTP requests that `rstack dev` sends once the registry is
-running. Replace `dev-journeys.yaml` at the project root with a journey that adds one contact in
-`zone-a` as `editor` and reads it back.
+Each person's `roles` entry refers to a role in `service.yaml`, which selects the
+`directory-editor` access profile for them. Each step in `tests/journeys.yaml` names the person who
+runs it with `actor`.
 
-```yaml title="dev-journeys.yaml" test-file
+The plan's `journeyFile` names the HTTP requests that `rstack dev` sends once the registry is
+running. Open `dev-journeys.yaml` at the project root. Its journey adds one contact in `zone-a` as
+`editor` and reads it back:
+
+```yaml title="dev-journeys.yaml" test-excerpt="dev-journeys.yaml"
 apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
 kind: RStackJourneys
 journeys:
