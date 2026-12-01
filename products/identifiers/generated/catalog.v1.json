@@ -5267,7 +5267,7 @@
       },
       "artifact": {
         "path": "products/adapter/schemas/job-runtime.v1alpha1.schema.json",
-        "sha256": "867bd2e4a48ffa4e639002d8b19522804d6716903c99508c2a4d4436a3b96398",
+        "sha256": "fd12314109d5ecacf116c9489f928fdb22dc7a5459c79096005b0d887f34d2d2",
         "mediaType": "application/schema+json"
       }
     },
@@ -5447,7 +5447,7 @@
       },
       "artifact": {
         "path": "products/adapter/schemas/runtime.v1alpha1.schema.json",
-        "sha256": "99d3b0f61717e804fde996a4f042d375a3957e4f6e07bd9d313ef31c1310529c",
+        "sha256": "114aa69242ef4bda35c5ebdf71530fd9551b5b365890ef8a440d1df23db7028e",
         "mediaType": "application/schema+json"
       }
     },
@@ -5663,7 +5663,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/mcp-runtime/mcp-runtime.schema.json",
-        "sha256": "a1272f3d77f9a8e27425e8613d3a2cf76cb37e60eb90c6473660b9f7e0d3da8c",
+        "sha256": "8b759e11301ca05eadb951aff39dfbb31b05481e68d222b4237c66661edc06f1",
         "mediaType": "application/schema+json"
       }
     },
@@ -5807,7 +5807,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/review-runtime/review-runtime.schema.json",
-        "sha256": "ec5d87d3668095586a821abd7a0f8b998bdad11f10123392188de6808bd129d9",
+        "sha256": "7009f1c4301a93861873dd849b7abbc1193637a2ac2c84fd9b2fbfcd52378e01",
         "mediaType": "application/schema+json"
       }
     },
@@ -5843,7 +5843,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/runtime/runtime.schema.json",
-        "sha256": "d04c498a9cf820332b5d8a9f09b61e215bc0c3dca6d770b49e67cf4844626d9e",
+        "sha256": "e99a03becdfdf693da8cbdd8e37319a4c1ce2f9c1588ec78c4813005e9f0f0c2",
         "mediaType": "application/schema+json"
       }
     },
@@ -5951,7 +5951,7 @@
       },
       "artifact": {
         "path": "products/casework/generated/runtime/runtime.schema.json",
-        "sha256": "43f97b7653608f98df7093fde327d515d76380213350af7c85d027e609c70099",
+        "sha256": "d7119a087c77192b099034d1304922118b9be1a9efa2e04adcab533629fa0f1f",
         "mediaType": "application/schema+json"
       }
     },
@@ -6005,7 +6005,7 @@
       },
       "artifact": {
         "path": "products/coordinator/generated/runtime/runtime.schema.json",
-        "sha256": "24839c55d2b01edab884dcc18ee1324689dbd52fe958fba51fe55cc5b15d2099",
+        "sha256": "e13ad43e7b12338611fc69a0e2c9c0def7dbe42ff7655cdb7180f0c4d719d3c5",
         "mediaType": "application/schema+json"
       }
     },
@@ -6167,7 +6167,7 @@
       },
       "artifact": {
         "path": "products/documents/generated/runtime/runtime.schema.json",
-        "sha256": "d076eeea14926df9c8812c5e01f1a1e6dbfb2556e490404d848203ee67492de7",
+        "sha256": "493af8d7b9a450903138e999f63142e128807e50cfb7a27f429269b50cc013d2",
         "mediaType": "application/schema+json"
       }
     },
@@ -6325,11 +6325,11 @@
       "description": "Evidence OID4VCI delivery runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-evidence-oid4vci/src/schema.rs",
-        "sha256": "a68d455ad4aae15031875f71af0047197cac6224aaa5f62f5c4a8cc936527224"
+        "sha256": "4765ede33c3ad60e6defd1fd4f7fb59180dd0f9ab04280e8d83a0e5f25081a5d"
       },
       "artifact": {
         "path": "products/evidence/generated/oid4vci-runtime/oid4vci-runtime.schema.json",
-        "sha256": "01a20c74693699d6be5c62584edbf3137e49fbf2f3c2c4c5616004a873b5b765",
+        "sha256": "39cf28ae80e6eee04ace9474c6652d52659167d847073d54ff01e72a322150ab",
         "mediaType": "application/schema+json"
       }
     },
@@ -6347,7 +6347,7 @@
       },
       "artifact": {
         "path": "products/evidence/generated/oid4vp-runtime/oid4vp-runtime.schema.json",
-        "sha256": "81d70d9488a0bd7cdbaf897ad016fe9cca86b862b5ee5e6b891279b0197a52d6",
+        "sha256": "b228e4e511c6c6afc2b5ac12edd322a9ee1f977f59f7907586bd81fde567a01b",
         "mediaType": "application/schema+json"
       }
     },
@@ -6419,7 +6419,7 @@
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/store-provision.schema.json",
-        "sha256": "ad586d201fb64370c09ec18bf9c6aa57f3a8833aaecac7ba748f09dc0bc36d51",
+        "sha256": "c89de9234b9e92ef6c92f88a32fa3e91dfaa07dee510f7a2cb03aef1f69f917b",
         "mediaType": "application/schema+json"
       }
     },
@@ -6581,7 +6581,7 @@
       },
       "artifact": {
         "path": "products/messaging/generated/runtime/runtime.schema.json",
-        "sha256": "5f42d3706e2b6ad00a430288c7c637395bbee43b8b7635fc0ceb990bebeb788d",
+        "sha256": "f950af9d9b58006890d657dfd910722ec268e71b9beabc18eede9ab521d0b85a",
         "mediaType": "application/schema+json"
       }
     },
@@ -6653,7 +6653,7 @@
       },
       "artifact": {
         "path": "crates/registry-cli-api/schema/connections.schema.json",
-        "sha256": "9d757eeac7bfd9a08ac7d421d6dd4620344d924becd31a77bcf7aec87d8e6b6c",
+        "sha256": "d826fdedf9db4049195664fc483db6749180dcd0335863ab56d548fddfbd1a45",
         "mediaType": "application/schema+json"
       }
     },
@@ -6667,7 +6667,7 @@
       "description": "Report of the shared `provision` command that creates a product's PostgreSQL roles, database, schemas and extensions.",
       "source": {
         "path": "crates/registry-platform-provision/src/cli.rs",
-        "sha256": "29625dd439514b1351a0d36cba1102895a13416aa65a5675a10435d71bb4549b"
+        "sha256": "d5c59e2cdb955f33a5806c825ae9be6204a11797adf0afb05865e807827293c2"
       },
       "artifact": {
         "path": "crates/registry-platform-provision/schema/provision-report.schema.json",
@@ -6725,7 +6725,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/mcp-runtime/mcp-runtime.schema.json",
-        "sha256": "943bb3a53811c35e5cb9a3457a7c5225586e26dbea99b50b005825e5cd5df86a",
+        "sha256": "ea22c026fe461327a97b37dd2534b78255570b7df9bd75772b31f386a8e883ca",
         "mediaType": "application/schema+json"
       }
     },
@@ -6739,7 +6739,7 @@
       "description": "rstack error report JSON Schema.",
       "source": {
         "path": "crates/registry-rstack/src/cli.rs",
-        "sha256": "c0fe7cb20b590714dd367fffab20a33ef4e3afb4272811d7e34b34bcb7757495"
+        "sha256": "0d9a9654fefbc7fb5ab8bce66129be190c984bfe31aa1e1ac550e62c96d36ffb"
       },
       "artifact": {
         "path": "products/platform/schemas/rstack-dev-error.v1.schema.json",
@@ -6779,7 +6779,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-runtime.schema.json",
-        "sha256": "c80019fe44d6032107978be57e1380b2fb060b527f535a4a1705b733b2517f01",
+        "sha256": "3139024000f51fbd4715b1ed048775e5277a920fe026a23a5cb750ccc5ea1de3",
         "mediaType": "application/schema+json"
       }
     },
@@ -6797,7 +6797,7 @@
       },
       "artifact": {
         "path": "products/platform/schemas/task-connection.schema.json",
-        "sha256": "d1e3b34b174de0afb1cf1c87895f51273541305d451e3fcb9891393448ebd745",
+        "sha256": "f579e5d0289e8d7ead2b442f29c346ff7cece9bb245197cb38616c271562f484",
         "mediaType": "application/schema+json"
       }
     },
@@ -6869,7 +6869,7 @@
       },
       "artifact": {
         "path": "products/render/schemas/runtime.schema.json",
-        "sha256": "f08bea3ff05ebcae08042409cc4616834460308489c220cc06d8e729b7e02bd7",
+        "sha256": "f2d3e0cb18bae70a57b1d6e85b03bdbb0ed8712d06e68744747666b10fff806a",
         "mediaType": "application/schema+json"
       }
     },
@@ -6887,7 +6887,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/dev.v1alpha1.schema.json",
-        "sha256": "88c6a55a99fa1df179ecbf0899a62755831e2052b65ad16d53856776e80d6617",
+        "sha256": "f4d72b0fbb16c1f1205cca3f80ae81a6bb46da44962ec74a5872a37589c50761",
         "mediaType": "application/schema+json"
       }
     },
@@ -6923,7 +6923,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/service.v1alpha1.schema.json",
-        "sha256": "e410d8aec61cc9029f3a22c03e8435476870b6a4c5166b2ae2231f6bd00b4618",
+        "sha256": "113e37bc3da27cf106f96c8ba1d48ab00c238adf3d0eaec02c1aeb0454afb16b",
         "mediaType": "application/schema+json"
       }
     },
@@ -6995,7 +6995,7 @@
       },
       "artifact": {
         "path": "products/scheduling/generated/runtime/runtime.schema.json",
-        "sha256": "a631ed1da44c6778cc9574284c697ea60a824ebd26d338e5ec3e825262cec440",
+        "sha256": "cbcef9c994e7f822c5b3385ed621777cbb1dc27467852943d18ecee04f965839",
         "mediaType": "application/schema+json"
       }
     },
