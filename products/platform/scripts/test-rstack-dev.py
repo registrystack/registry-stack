@@ -1313,7 +1313,8 @@ def spatial_project(root, name):
         "apiVersion": "id.registrystack.org/formats/rstack/dev/v1alpha1",
         "kind": "RStackDev",
         "issuer": "https://spatial-smoke.example.invalid",
-        "products": [{"product": "breg", "project": "registry", "audience": "breg"}],
+        "products": {"breg": {"projects": {"breg": {"path": "registry"}}}},
+        "audiences": {"breg": "breg"},
         "people": people,
         "journey": {
             "id": "spatial-smoke",
@@ -1465,9 +1466,8 @@ def encrypted_project(root, name):
         "apiVersion": "id.registrystack.org/formats/rstack/dev/v1alpha1",
         "kind": "RStackDev",
         "issuer": "https://directory-smoke.example.invalid",
-        "products": [
-            {"product": "breg", "project": "registry", "audience": "directory"}
-        ],
+        "products": {"breg": {"projects": {"breg": {"path": "registry"}}}},
+        "audiences": {"breg": "directory"},
         "people": {
             alias: {
                 "subject": principal,
@@ -1765,13 +1765,13 @@ def verify_offline_plan(root, bin_dir, project):
     )
     shutil.copyfile(NATIVE_REVIEW / "service.yaml", binding / "service.yaml")
     authored = (NATIVE_REVIEW / "dev.yaml").read_text()
-    audience = 'audience: "urn:journey:breg"'
+    audience = 'breg: "urn:journey:breg"'
     assert authored.count(audience) == 1
-    (binding / "dev.yaml").write_text(authored.replace(audience, "audience: registry"))
+    (binding / "dev.yaml").write_text(authored.replace(audience, "breg: registry"))
     refused = dev(bin_dir, check_env, binding, "check", ".", expected=1)
     [diagnostic] = refused["diagnostics"]
     assert refused["status"] == "domain-refusal"
-    assert diagnostic["path"] == "/products/0/audience"
+    assert diagnostic["path"] == "/audiences/breg"
     assert diagnostic["message"].startswith("Casework refuses"), diagnostic
     assert (
         "contextProviders.registry.humanSourceAuthentication.audience: "

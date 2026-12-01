@@ -104,7 +104,7 @@ struct ProductReferences {
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct NamedProjects {
-    /// Projects keyed by service product ID. BReg IDs form the generated client member names.
+    /// Projects keyed by project ID. In a service, BReg IDs form the generated client member names.
     #[cfg_attr(
         feature = "schema",
         schemars(schema_with = "local_index::<ProjectReference>", extend("minProperties" = 1))
@@ -116,7 +116,7 @@ struct NamedProjects {
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct ProjectReference {
-    /// Directory containing the product's native project file, relative to this service file.
+    /// Directory containing the product's native project file, relative to the file that declares it.
     path: PathBuf,
 }
 
@@ -304,7 +304,7 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
                 let entries = dev_inventory(root, &settings)?;
                 project_dev(root, &settings, &entries, &settings)?
             } else {
-                return Err(two_inventories(&settings));
+                return Err(two_inventories(&settings, doc));
             };
             (Some(root.to_owned()), Some(projection.native))
         }
@@ -333,14 +333,16 @@ struct ServiceDocument {
 }
 
 fn read_service(file: &Path, workspace: Option<&Path>) -> Result<ServiceDocument, Report> {
-    let file = file.canonicalize().map_err(|_| unreadable(file))?;
+    // Refusals name the path as written, never where a link resolves.
+    let authored = file;
+    let file = file.canonicalize().map_err(|_| unreadable(authored))?;
     let directory = file.parent().ok_or_else(|| unreadable(&file))?;
     let workspace = match workspace {
         Some(root) => root.canonicalize().map_err(|_| unreadable(root))?,
         None => directory.to_owned(),
     };
     if !file.starts_with(&workspace) || !workspace.is_dir() {
-        return Err(unreadable(&file));
+        return Err(unreadable(authored));
     }
     let decoded = Reader::new(file.display().to_string())
         .with_hook(&mut AuthoredExpressions)
@@ -371,11 +373,11 @@ fn development_inventory(
         .then(|| read_service(&service_file, Some(root)))
         .transpose()?;
     if settings.span_of("/products").is_some() {
-        if service
+        if let Some(service) = service
             .as_ref()
-            .is_some_and(|service| service.decoded.value.products.is_some())
+            .filter(|service| service.decoded.value.products.is_some())
         {
-            return Err(two_inventories(settings));
+            return Err(two_inventories(settings, &service.decoded.document));
         }
         return Ok((settings.clone(), dev_inventory(root, settings)?));
     }
@@ -423,7 +425,7 @@ fn dev_inventory(root: &Path, settings: &Document) -> Result<Vec<Product>, Repor
             "rstack.dev.products-list",
             "/products",
             "The development products are a mapping of product kinds, not a list.",
-            "Write each product as products.<kind>.projects.<member>.path (products.<kind>.path for Casework and Messaging) and move its audience to audiences.<member>.",
+            "Write each product as products.<kind>.projects.<member>.path for breg, coordinator and evidence, or products.<kind>.path for every other kind, and move its audience to audiences.<member>.",
         ));
     }
     let workspace = root.canonicalize().map_err(|_| unreadable(root))?;
@@ -431,14 +433,18 @@ fn dev_inventory(root: &Path, settings: &Document) -> Result<Vec<Product>, Repor
     products(references, settings, &workspace, &workspace)
 }
 
-fn two_inventories(settings: &Document) -> Report {
-    problem(
+fn two_inventories(settings: &Document, service: &Document) -> Report {
+    let mut report = problem(
         settings,
         "rstack.service.dev-products",
         "/products",
         "The service file already declares the development products.",
         "Declare the products in one file: remove them from these development settings, or from service.yaml.",
-    )
+    );
+    if let Some(diagnostic) = report.diagnostics_mut().first_mut() {
+        service.add_related_value(diagnostic, "/products", "the service file's products");
+    }
+    report
 }
 
 fn read_settings(root: &Path) -> Result<Document, Report> {

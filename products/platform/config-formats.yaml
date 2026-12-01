@@ -850,7 +850,7 @@ formats:
       set: /people/operator/roles
       reference: none
       operand: none
-      relativePath: none
+      relativePath: /products/breg/projects/breg/path
     securityMembers:
       - pointer: /issuer
         whenOmitted: refused

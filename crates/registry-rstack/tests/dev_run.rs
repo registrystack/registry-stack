@@ -2043,6 +2043,36 @@ fn old_kind_is_refused_with_the_new_name() {
 }
 
 #[test]
+fn check_refuses_the_retired_product_list_in_dev_yaml() {
+    let scratch = tempfile::tempdir().unwrap();
+    let state = scratch.path().join("state");
+    project(scratch.path(), "");
+    let dev = scratch.path().join("dev.yaml");
+    let mapping = "products:\n  breg: {projects: {breg: {path: .}}}\n";
+    let text = fs::read_to_string(&dev).unwrap();
+    assert!(text.contains(mapping), "{text}");
+    fs::write(
+        &dev,
+        text.replace(
+            mapping,
+            "products:\n  - {product: breg, project: ., audience: registry}\n",
+        ),
+    )
+    .unwrap();
+
+    let result = check(scratch.path(), &state, true);
+
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "rstack.dev.products-list", "{report}");
+    assert_eq!(diagnostic["path"], "/products", "{report}");
+    assert_eq!(diagnostic["source"]["file"], utf8(&dev), "{report}");
+    assert!(diagnostic["source"]["line"].is_u64(), "{report}");
+    assert!(!state.exists());
+}
+
+#[test]
 fn check_renders_both_locations_of_a_duplicate_key() {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
@@ -2568,6 +2598,12 @@ fn check_distinguishes_an_unavailable_casework_helper_from_an_invalid_project() 
     let diagnostic = &report["diagnostics"][0];
     assert_eq!(diagnostic["path"], "/products/casework/path");
     assert_eq!(diagnostic["code"], "rstack.dev.check-unavailable");
+    assert_eq!(
+        diagnostic["source"]["file"],
+        utf8(&scratch.path().join("dev.yaml")),
+        "{report}"
+    );
+    assert!(diagnostic["source"]["line"].is_u64(), "{report}");
     assert!(
         diagnostic["message"]
             .as_str()
@@ -2606,6 +2642,12 @@ fn check_distinguishes_an_unavailable_casework_helper_from_an_invalid_project() 
     let diagnostic = &report["diagnostics"][0];
     assert_eq!(diagnostic["path"], "/products/casework/path");
     assert_eq!(diagnostic["code"], "rstack.dev.check-unavailable");
+    assert_eq!(
+        diagnostic["source"]["file"],
+        utf8(&scratch.path().join("dev.yaml")),
+        "{report}"
+    );
+    assert!(diagnostic["source"]["line"].is_u64(), "{report}");
     assert!(
         diagnostic["message"]
             .as_str()
@@ -4333,6 +4375,38 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
         "{diagnostic}"
     );
     assert!(!state.exists());
+
+    // A preview takes its products from service.yaml, not from dev.yaml.
+    let products = "products:\n  breg:\n    projects:\n      demo: {path: .}\n";
+    assert!(original.contains(products), "{original}");
+    fs::write(&service, original.replace(products, "")).unwrap();
+    fs::write(
+        project.join("dev.yaml"),
+        format!(
+            "{}{preview}",
+            dev.replace(
+                "audiences: {demo: registry}\n",
+                &format!("{products}audiences: {{demo: registry}}\n"),
+            )
+        ),
+    )
+    .unwrap();
+    let refused = check(project, &state, true);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["path"], "/products", "{report}");
+    assert_eq!(
+        diagnostic["source"]["file"],
+        utf8(&project.join("dev.yaml")),
+        "{report}"
+    );
+    assert_eq!(
+        diagnostic["message"],
+        "A browser preview takes its products from the sibling service.yaml."
+    );
+    assert!(!state.exists());
+    fs::write(project.join("dev.yaml"), format!("{dev}{preview}")).unwrap();
     fs::write(&service, original).unwrap();
 
     let started = dev_json(&state, &["start", utf8(project)]);

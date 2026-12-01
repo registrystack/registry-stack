@@ -120,6 +120,12 @@ pub(crate) fn schema() -> schemars::Schema {
         .expect("Plan has a properties mapping");
     properties.insert("products".to_owned(), products.to_value());
     properties.insert("audiences".to_owned(), audiences.to_value());
+    // The native product list item is internal once products is the mapping.
+    schema
+        .get_mut("$defs")
+        .and_then(Value::as_object_mut)
+        .expect("Plan has definitions")
+        .remove("ProductPlan");
     let required = schema
         .get_mut("required")
         .and_then(Value::as_array_mut)
@@ -132,7 +138,7 @@ pub(crate) fn schema() -> schemars::Schema {
             "if": {"required": ["preview"]},
             "then": {
                 "properties": {"issuer": {"const": "run"}},
-                "not": {"required": ["application"]}
+                "not": {"anyOf": [{"required": ["application"]}, {"required": ["products"]}]}
             }
         }]),
     );
@@ -1156,12 +1162,17 @@ fn authored_error(
     };
     match error.downcast::<super::products::InspectionUnavailable>() {
         Ok(unavailable) => {
-            let field = sources
-                .map_or(unavailable.field(), |sources| {
-                    sources.locate(document, unavailable.field()).1
-                })
-                .to_owned();
-            unavailable.at(&field).into()
+            let (source, field) = sources.map_or((document, unavailable.field()), |sources| {
+                sources.locate(document, unavailable.field())
+            });
+            let position = source.span_of(field).map(|span| span.start);
+            let located = registry_platform_yaml::Source {
+                file: source.file().to_owned(),
+                line: position.map(|position| position.line),
+                column: position.map(|position| position.column),
+            };
+            let field = field.to_owned();
+            unavailable.at(&field, located).into()
         }
         Err(error) => error,
     }
@@ -1282,7 +1293,15 @@ fn preview_plan(
     let Some(preview) = &decoded.value.preview else {
         return Ok(None);
     };
-    let build = preview.build_plan(root, &decoded.value, decoded.sources.is_some());
+    if decoded.document.span_of("/products").is_some() {
+        let refusal = SemanticRefusal::new(
+            "/products",
+            "A browser preview takes its products from the sibling service.yaml.",
+            "Declare the one BReg project under products in service.yaml and keep only audiences in dev.yaml.",
+        );
+        return Err(refusal_report(decoded, &refusal).into());
+    }
+    let build = preview.build_plan(root, &decoded.value);
     match build {
         Ok(build) => {
             anyhow::ensure!(
@@ -2313,6 +2332,10 @@ mod tests {
         // The inventory reader opens service.yaml first and refuses the link.
         let error = load(project.path()).err().unwrap().to_string();
         assert!(error.contains("rstack.service.read"), "{error}");
+        assert!(
+            !error.contains(&outside.path().display().to_string()),
+            "{error}"
+        );
     }
 
     fn plan(step: Value) -> (tempfile::TempDir, Plan) {

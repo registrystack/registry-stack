@@ -2602,6 +2602,7 @@ pub(super) struct ProductInspection {
 #[error("{reason}")]
 pub(super) struct InspectionUnavailable {
     field: String,
+    source: Option<registry_platform_yaml::Source>,
     reason: String,
     remedy: String,
 }
@@ -2610,6 +2611,7 @@ impl InspectionUnavailable {
     fn new(field: &str, reason: &str, remedy: &str) -> Self {
         Self {
             field: field.to_owned(),
+            source: None,
             reason: reason.to_owned(),
             remedy: remedy.to_owned(),
         }
@@ -2619,9 +2621,15 @@ impl InspectionUnavailable {
         &self.field
     }
 
+    /// The authored file and position of the field, once located.
+    pub(super) fn source(&self) -> Option<&registry_platform_yaml::Source> {
+        self.source.as_ref()
+    }
+
     /// The same refusal at the authored location of its native plan field.
-    pub(super) fn at(mut self, field: &str) -> Self {
+    pub(super) fn at(mut self, field: &str, source: registry_platform_yaml::Source) -> Self {
         field.clone_into(&mut self.field);
+        self.source = Some(source);
         self
     }
 

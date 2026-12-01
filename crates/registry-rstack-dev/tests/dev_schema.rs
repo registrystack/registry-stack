@@ -430,12 +430,10 @@ fn the_preview_examples_satisfy_the_composed_dev_and_service_schemas() {
         settings["issuer"] = json!("https://example.invalid");
         assert!(!dev.is_valid(&settings), "a preview uses the run issuer");
         settings["issuer"] = json!("run");
-        settings.as_object_mut().unwrap().remove("audiences");
-        settings["products"] =
-            json!([{"product":"breg", "project":"project", "audience":"urn:test:preview"}]);
+        settings["products"] = json!({"breg": {"projects": {"businesses": {"path": "project"}}}});
         assert!(
             !dev.is_valid(&settings),
-            "a preview needs a composed service"
+            "a preview takes its products from service.yaml"
         );
     }
 }

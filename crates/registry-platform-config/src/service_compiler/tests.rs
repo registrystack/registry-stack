@@ -129,6 +129,12 @@ fn two_inventories_in_one_directory_are_refused_at_the_dev_products() {
     assert_eq!(diagnostic.code, "rstack.service.dev-products");
     assert_eq!(diagnostic.path, "/products");
     assert_eq!(source_file(&diagnostic), "dev.yaml");
+    let [related] = diagnostic.related.as_slice() else {
+        panic!("expected the service inventory as the related location");
+    };
+    assert!(related.file.ends_with("service.yaml"), "{}", related.file);
+    assert_eq!(related.path, "/products");
+    assert_eq!(related.line, Some(4));
     assert!(development_product_kinds(&directory.root).is_err());
 }
 
@@ -140,14 +146,13 @@ fn the_retired_product_list_is_refused_with_the_mapping_named() {
     let diagnostic = refusal(directory.plan().err().expect("the list is retired"));
     assert_eq!(diagnostic.code, "rstack.dev.products-list");
     assert_eq!(diagnostic.path, "/products");
-    assert!(
-        diagnostic
-            .suggested_action
-            .contains("products.<kind>.projects.<member>.path")
-            && diagnostic.suggested_action.contains("audiences.<member>"),
-        "{}",
-        diagnostic.suggested_action
+    assert_eq!(
+        diagnostic.suggested_action,
+        "Write each product as products.<kind>.projects.<member>.path for breg, coordinator and evidence, or products.<kind>.path for every other kind, and move its audience to audiences.<member>."
     );
+    let source = diagnostic.source.as_ref().expect("a located diagnostic");
+    assert_eq!((source.line, source.column), (Some(6), Some(3)));
+    assert_eq!(source_file(&diagnostic), "dev.yaml");
 }
 
 #[test]
