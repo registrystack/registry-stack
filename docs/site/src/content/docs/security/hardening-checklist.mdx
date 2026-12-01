@@ -123,10 +123,10 @@ refusal holds in development. Production refuses all of them.
   on a memory-backed volume.
 - **The Helm chart.** The chart stages each secret into a memory volume owned by the runtime user
   at mode `0400`, which the rule accepts. It does not use `fsGroup`. See the chart's README.
-- **Docker Compose.** A Compose file secret keeps the host file's owner and mode on some hosts, and
-  on others Compose ignores the `uid`, `gid`, and `mode` you declare and presents the file
-  world-readable, which production refuses. Prepare a volume or bind-mounted directory with the
-  owner and mode above instead.
+- **Docker Compose.** Set ownership and mode on the host. Mount the directory read-only
+  and verify the resulting numeric IDs and permissions inside the container.
+  Follow the [Messaging Compose setup](../../operate/messaging/#mount-secret-files-with-docker-compose)
+  for a directory bind and replacement procedure.
 
 {/* Evidence: crates/registry-evidence/src/bundle.rs, validate_secret_root;
     deploy/helm/registry-stack/templates/evidence-deployment.yaml, stage-evidence-inputs;

@@ -214,6 +214,74 @@ breaks the join between records written before and after.
     MESSAGING-DEC-17; crates/registry-messaging/src/runtime.rs, assemble() connects with the runtime
     credential only, apply_activation() and erase_expired_as_operator() with the migration one. */}
 
+### Mount secret files with Docker Compose
+
+Use the release image's default UID and GID `65532:65532` on a Linux Docker host.
+Have the secret custodian create a dedicated directory owned by root, group `65532`, mode
+`0750`. Use regular files owned by root, group `65532`, mode `0440`, with exactly one hard link
+each. Restrict group membership and ACLs so only authorised accounts can read the files.
+Verify the numeric IDs as seen inside the container if the Docker host remaps users or groups.
+
+Set `secretProviders.file.root` to `/run/secrets/registry-messaging` and use
+`secret:file/<name>` references. Add the bind to the `messaging` service alongside its runtime,
+package, and writable audit mounts. For the runtime file bind, use a root-owned file at
+mode `0644`. Export `MESSAGING_SECRET_ROOT` with the absolute path of the host secret directory.
+
+```yaml
+services:
+  messaging:
+    read_only: true
+    volumes:
+      - type: bind
+        source: ${MESSAGING_SECRET_ROOT:?set MESSAGING_SECRET_ROOT}
+        target: /run/secrets/registry-messaging
+        read_only: true
+        bind:
+          create_host_path: false
+```
+
+#### Stage a replacement
+
+Have the custodian prepare a complete directory at a distinct host path. Install the replacement
+as a fresh file with the same name, owner, group, and mode. Copy the other serving inputs with
+the same permissions, including the existing audit key. Keep migration credentials in the
+operator's secret directory.
+
+Have the custodian inspect the staged directory and its files with
+`stat -c '%F %u:%g %a %h %n' -- "$MESSAGING_SECRET_ROOT" "$MESSAGING_SECRET_ROOT"/*` after
+exporting the staged path. Check for the expected files and the directory and file permissions
+above, including one link per file. Check that the bind gives the container the same metadata
+and that the runtime user can read the files and search the directory.
+
+Point `MESSAGING_SECRET_ROOT` at the staged directory in your deployment shell and check the
+runtime file and package in a one-off container:
+
+```sh test-skip="requires a Compose service and staged host bind mounts"
+docker compose run --rm --no-deps --pull never -T --entrypoint /usr/local/bin/messagingctl messaging check --production --runtime-config /etc/registry-messaging/runtime.yaml
+```
+
+The check runs offline. It validates the runtime configuration and package, so use the separate
+file checks above to verify staged custody. If either check fails, leave the running service
+on its active directory.
+
+After both checks pass, recreate Messaging with the staged bind source. Keep the previous
+directory and credential valid until readiness succeeds.
+
+```sh test-skip="requires an activated PostgreSQL database and the deployment Compose project"
+docker compose up -d --no-deps --no-build --pull never --force-recreate messaging
+```
+
+From a probe that can reach the private listener, verify that `GET /health` and `GET /ready`
+both return `200` and that the readiness body reports `posture: production`. If readiness
+fails, retain the previous source and investigate the startup logs before retiring it.
+
+{/* Evidence: release/docker/Dockerfile.messaging;
+    crates/registry-platform-config/src/secrets.rs, validate_secret_root, judge, and open_secret_file;
+    crates/registry-platform-config/src/loader.rs, require_trusted_entry;
+    crates/registry-messaging/src/config.rs, check_runtime_file;
+    crates/registry-messaging/src/runtime.rs, resolve_audit_secret;
+    crates/registry-messaging/src/http.rs, ready(). */}
+
 ## Check the runtime file
 
 `check --runtime-config` checks the file and the package at `package.root` offline:
