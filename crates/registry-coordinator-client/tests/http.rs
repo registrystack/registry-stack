@@ -1423,11 +1423,14 @@ async fn invalid_admission_and_recovery_fail_before_io() {
         "",
         "contains\tcontrol",
         "injected\r\nheader",
+        "mañana",
         &"a".repeat(257),
     ] {
         assert!(matches!(
             client.start(&token(), key, &request()).await,
-            Err(CoordinatorClientError::InvalidRequest { .. })
+            Err(CoordinatorClientError::InvalidRequest {
+                reason: "Idempotency-Key must contain 1 to 256 printable ASCII characters",
+            })
         ));
     }
     let mut input = request();
