@@ -2602,6 +2602,10 @@ jobs:
           node "${client_dir}/node_modules/playwright-core/cli.js" install --with-deps chromium
           export RSTACK_PREVIEW_INSTALL_ROOT="${destination}/lib"
           export RSTACK_PREVIEW_BIN_DIR="${destination}/bin"
+          export RSTACK_PREVIEW_EXAMPLES_DIR="${RUNNER_TEMP}/candidate-service-previews"
+          cp -R products/platform/examples/service-previews "${RSTACK_PREVIEW_EXAMPLES_DIR}"
+          node "${GITHUB_WORKSPACE}/products/platform/scripts/prepare-service-preview-locks.mjs" \
+            "${assets}/${web_package}" "${RSTACK_PREVIEW_EXAMPLES_DIR}"
           node "${GITHUB_WORKSPACE}/products/platform/scripts/test-service-previews.mjs" \
             "${destination}/bin/rstack" \
             "${client_dir}/node_modules/playwright-core/index.mjs" \
