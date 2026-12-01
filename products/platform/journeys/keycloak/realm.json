@@ -23,6 +23,9 @@
     {"clientId": "directory-client", "name": "BReg caller", "enabled": true, "protocol": "openid-connect", "publicClient": false,
      "secret": "${JOURNEY_CLIENT_SECRET_BREG}", "standardFlowEnabled": false, "implicitFlowEnabled": false,
      "directAccessGrantsEnabled": false, "serviceAccountsEnabled": true},
+    {"clientId": "foreign-directory-client", "name": "BReg outside-jurisdiction caller", "enabled": true, "protocol": "openid-connect", "publicClient": false,
+     "secret": "${JOURNEY_CLIENT_SECRET_BREG_FOREIGN}", "standardFlowEnabled": false, "implicitFlowEnabled": false,
+     "directAccessGrantsEnabled": false, "serviceAccountsEnabled": true},
 
     {"clientId": "urn:example:casework", "name": "Casework API", "enabled": true, "protocol": "openid-connect", "publicClient": false,
      "standardFlowEnabled": false, "implicitFlowEnabled": false, "directAccessGrantsEnabled": false, "serviceAccountsEnabled": false},
@@ -77,6 +80,8 @@
   ],
   "users": [
     {"username": "service-account-directory-client", "enabled": true, "serviceAccountClientId": "directory-client",
+     "clientRoles": {"urn:breg:local-directory": ["access"]}},
+    {"username": "service-account-foreign-directory-client", "enabled": true, "serviceAccountClientId": "foreign-directory-client",
      "clientRoles": {"urn:breg:local-directory": ["access"]}},
     {"username": "service-account-casework-client", "enabled": true, "serviceAccountClientId": "casework-client",
      "clientRoles": {"urn:example:casework": ["access"]}},

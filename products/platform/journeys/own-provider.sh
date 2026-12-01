@@ -28,6 +28,9 @@
 # through the admin API at setup and made a default scope of its caller. Each
 # product counts three identity-provider changes: its caller client, its
 # audience and its scope.
+# BReg's disposable fixture binds exact scopes to two callers and sets its
+# authored principal, purpose and jurisdiction with built-in static mappers.
+# A token issued before the mappers are installed must still be refused.
 #
 # What the harness does that the reader does not type, and so is not counted:
 # - the secret folder of every product is the run's secrets/ folder, so each
@@ -434,6 +437,9 @@ CASEWORK_SUBJECT=''
 DOCUMENTS_SUBJECT=''
 COORDINATOR_SUBJECT=''
 BREG_HOOK_PORT=''
+BREG_SCOPE_UNLINKS=0
+# shellcheck disable=SC2034 # Read by name through the token and HTTP helpers.
+BREG_CONTROL_TOKEN=''
 ADAPTER_SOURCE_PORT=''
 REACHED_AUTH_PRODUCTS=()
 THUNDERID_SESSION_IDS=()
@@ -506,6 +512,47 @@ keycloak_default_scope() {
 		journey_harness_failure "Keycloak refused to add scope $scope to client $client (HTTP $KC_STATUS)"
 }
 
+# Keep the built-in scopes that do not appear in the access token's scope
+# claim. The BReg schema test compares the caller's entire issued scope set.
+breg_keycloak_exact_scope() {
+	local client=$1 uuid defaults scopes scope_id
+	keycloak_client_uuid "$client" uuid
+	keycloak_admin GET "/clients/$uuid/default-client-scopes"
+	[[ "$KC_STATUS" == 200 ]] || journey_harness_failure "Keycloak cannot list the default scopes of $client"
+	defaults=$KC_BODY
+	# Keycloak omits attributes from the per-client scope listing.
+	keycloak_admin GET /client-scopes
+	[[ "$KC_STATUS" == 200 ]] || journey_harness_failure "Keycloak cannot read scope attributes"
+	scopes=$(jq -r --argjson defaults "$defaults" --arg scope "$SCOPE" '
+		.[] | .id as $id | select(any($defaults[]; .id == $id))
+		| select(.name != $scope and .attributes["include.in.token.scope"] != "false") | .id' <<<"$KC_BODY") ||
+		journey_harness_failure "Keycloak returned an invalid default scope inventory"
+	while IFS= read -r scope_id; do
+		[[ -n "$scope_id" ]] || continue
+		keycloak_admin DELETE "/clients/$uuid/default-client-scopes/$scope_id"
+		[[ "$KC_STATUS" == 204 ]] || journey_harness_failure "Keycloak refused to unlink a default scope from $client"
+		BREG_SCOPE_UNLINKS=$((BREG_SCOPE_UNLINKS + 1))
+	done <<<"$scopes"
+}
+
+breg_keycloak_mappers() {
+	jq -cn --arg principal "$1" --arg jurisdiction "$2" '
+		{registry_principal: $principal, registry_purpose: "directory-administration", jurisdiction: $jurisdiction}
+		| to_entries | map({name: .key, protocol: "openid-connect", protocolMapper: "oidc-hardcoded-claim-mapper",
+		config: {"claim.name": .key, "claim.value": .value, "jsonType.label": "String", "access.token.claim": "true",
+			"id.token.claim": "false", "userinfo.token.claim": "false", "introspection.token.claim": "false"}})'
+}
+
+breg_keycloak_add_mappers() {
+	local uuid mappers mapper
+	keycloak_client_uuid "$1" uuid
+	mappers=$(breg_keycloak_mappers "$2" "$3" | jq -c '.[]') || journey_harness_failure "cannot assemble BReg's static mappers"
+	while IFS= read -r mapper; do
+		keycloak_admin POST "/clients/$uuid/protocol-mappers/models" "$mapper"
+		[[ "$KC_STATUS" == 201 ]] || journey_harness_failure "Keycloak refused a static BReg mapper (HTTP $KC_STATUS)"
+	done <<<"$mappers"
+}
+
 # keycloak_service_account_subject CLIENT_ID VAR: the `sub` of the client's
 # service account, which a Coordinator policy names.
 keycloak_service_account_subject() {
@@ -529,6 +576,8 @@ start_keycloak() {
 	done
 	journey_secret_new client-documents-wrong-kind 24
 	secret_envs+=(--secret-env JOURNEY_CLIENT_SECRET_DOCUMENTS_WRONG_KIND=client-documents-wrong-kind)
+	journey_secret_new client-breg-foreign 24
+	secret_envs+=(--secret-env JOURNEY_CLIENT_SECRET_BREG_FOREIGN=client-breg-foreign)
 	journey_container_run kc --port 8080 \
 		--env=KC_BOOTSTRAP_ADMIN_USERNAME=admin \
 		--secret-env KC_BOOTSTRAP_ADMIN_PASSWORD=keycloak-admin "${secret_envs[@]}" \
@@ -1029,14 +1078,12 @@ step_prepare() {
 		edit "$RUNTIME_FILE" "    root: /var/lib/breg/secrets" "    root: $SECRETS" secret-file
 		edit "$RUNTIME_FILE" "  root: /var/lib/breg/package" "  root: $WORK/build/package" package
 		edit "$RUNTIME_FILE" "  path: /var/log/breg/audit.jsonl" "  path: $WORK/audit.jsonl"
-		if [[ "$ISSUER_KIND" == thunderid ]]; then
-			free_port BREG_HOOK_PORT
-			local hook_decl hook_dest
-			hook_decl=$(printf '    hooks:\n      - id: contact-created\n        phase: after\n        trigger: created\n        projection: [name, email, jurisdiction]\n        handler: {type: url, destinationId: contact-sink}')
-			edit "$PROJECT/registry.yaml" $'\nactions:\n' $'\n'"$hook_decl"$'\n\nactions:\n'
-			hook_dest=$(printf 'destinations:\n  hooks:\n    contact-sink:\n      origin: http://127.0.0.1:%s\n      path: /events\n      networkProfile: loopback-http\n      dnsFamily: dual-stack-strict\n      allowedPrivateCidrs: []\n      hmacSha256KeyRef: secret:file/contact-sink-hmac\n      classificationCeiling: internal\n      deliveryCeilings:\n        attemptTimeoutMilliseconds: 2000\n        maximumAttempts: 5\n' "$BREG_HOOK_PORT")
-			printf '\n%s' "$hook_dest" >>"$RUNTIME_FILE"
-		fi
+		free_port BREG_HOOK_PORT
+		local hook_decl hook_dest
+		hook_decl=$(printf '    hooks:\n      - id: contact-created\n        phase: after\n        trigger: created\n        projection: [name, email, jurisdiction]\n        handler: {type: url, destinationId: contact-sink}')
+		edit "$PROJECT/registry.yaml" $'\nactions:\n' $'\n'"$hook_decl"$'\n\nactions:\n'
+		hook_dest=$(printf 'destinations:\n  hooks:\n    contact-sink:\n      origin: http://127.0.0.1:%s\n      path: /events\n      networkProfile: loopback-http\n      dnsFamily: dual-stack-strict\n      allowedPrivateCidrs: []\n      hmacSha256KeyRef: secret:file/contact-sink-hmac\n      classificationCeiling: internal\n      deliveryCeilings:\n        attemptTimeoutMilliseconds: 2000\n        maximumAttempts: 5\n' "$BREG_HOOK_PORT")
+		printf '\n%s' "$hook_dest" >>"$RUNTIME_FILE"
 		;;
 	casework)
 		reader_command prepare --concepts project -- "$TOOL_BIN" init "$PROJECT"
@@ -1295,9 +1342,10 @@ step_issuer() {
 	case "$product" in
 	breg)
 		edit "$RUNTIME_FILE" "        allowedAlgorithm: EdDSA" "        allowedAlgorithm: RS256"
-		if [[ "$ISSUER_KIND" == thunderid ]]; then
-			edit "$RUNTIME_FILE" "        allowedClients: [directory-client]" \
-				"        allowedClients: [directory-client, foreign-directory-client]"
+		edit "$RUNTIME_FILE" "        allowedClients: [directory-client]" \
+			"        allowedClients: [directory-client, foreign-directory-client]"
+		if [[ "$ISSUER_KIND" == keycloak ]]; then
+			journey_count identity-provider-changes "$((2 + BREG_SCOPE_UNLINKS))"
 		fi
 		reader_command issuer -- "$TOOL_BIN" --format json check "$PROJECT" --runtime-config "$RUNTIME_FILE"
 		;;
@@ -1414,82 +1462,94 @@ write_product_secrets() {
 	done < <(secret_references "$RUNTIME_FILE")
 }
 
-# breg_schema_test_credentials: acquire real client tokens for BReg's schema
-# rehearsal and write a schema-test credential binding document covering every
-# step of tests/journeys.yaml.
+# Get a client-credentials token into the caller's variable. Keep the token
+# response and the client secret out of the step output.
+breg_keycloak_token() {
+	local client=$1 ref=$2 variable=$3 secret_file response issued
+	journey_secret_path "$ref" secret_file
+	response=$(curl --silent --show-error --fail --max-time 30 \
+		--data grant_type=client_credentials --data "client_id=$client" \
+		--data-urlencode "client_secret@$secret_file" "$KC_ISSUER/protocol/openid-connect/token") ||
+		journey_harness_failure "Keycloak refused the BReg client credentials of $client"
+	issued=$(jq -er '.access_token | strings | select(length > 0)' <<<"$response") ||
+		journey_harness_failure "Keycloak returned no BReg access token for $client"
+	printf -v "$variable" '%s' "$issued"
+	local label=${variable,,}
+	journey_secret_register "$ref-token-${label//_/-}" "$variable"
+}
+
+# Check issuer-provided identity and the exact scope before BReg sees a token.
+# An empty principal represents the control issued before mapper installation.
+breg_keycloak_token_matches() {
+	local variable=$1 client=$2 subject=$3 principal=$4 jurisdiction=$5
+	printf '%s' "${!variable}" | perl -MMIME::Base64 -e '
+		local $/; my $token = <STDIN>;
+		my $payload = (split /\./, $token)[1] // "";
+		$payload =~ tr{-_}{+/};
+		$payload .= "=" x ((4 - length($payload) % 4) % 4);
+		print decode_base64($payload);' |
+		jq -e --arg issuer "$KC_ISSUER" --arg client "$client" --arg subject "$subject" \
+			--arg audience "$AUDIENCE" --arg scope "$SCOPE" --arg principal "$principal" --arg zone "$jurisdiction" '
+			{issuer: (.iss == $issuer), client: (.azp == $client), subject: (.sub == $subject),
+			 audience: (([.aud] | flatten | index($audience)) != null), scope: (.scope == $scope),
+			 profile: (if $principal == "" then
+				(has("registry_principal") or has("registry_purpose") or has("jurisdiction") | not)
+			 else
+				.registry_principal == $principal and .registry_purpose == "directory-administration" and .jurisdiction == $zone
+			 end)} as $checks
+			| ($checks | to_entries | map(select(.value | not) | .key)) as $mismatches
+			| if ($mismatches | length) == 0 then true else
+				"Unexpected Keycloak token fields: \($mismatches | join(", ")); issued scope: \(.scope // "<absent>")\n" | halt_error(1)
+			  end' >/dev/null
+}
+
+# Acquire exact credentials for every step in the unmodified BReg fixture suite.
 breg_schema_test_credentials() {
-	local credentials_file=$1 secret_file response token
+	local credentials_file=$1 primary_subject foreign_subject
+	# shellcheck disable=SC2034 # Read by name through token fetch and secret helpers.
+	local breg_schema_token='' breg_foreign_schema_token=''
 	if [[ "$ISSUER_KIND" == thunderid ]]; then
-		# shellcheck disable=SC2034 # read by name in write_own_secret and thunderid_fetch_token
-		local breg_schema_token='' breg_foreign_schema_token=''
 		thunderid_fetch_token "$TID_ROOT" "$TID_REGISTRATION" "$CLIENT" breg_schema_token "$AUDIENCE"
 		thunderid_fetch_token "$TID_ROOT" "$TID_REGISTRATION" foreign-directory-client breg_foreign_schema_token "$AUDIENCE"
-		write_own_secret breg-schema-token breg_schema_token
-		write_own_secret breg-foreign-schema-token breg_foreign_schema_token
-		journey_write_file "$credentials_file" --concepts client,grant,scopes,secret-file < <(
-			perl -MJSON::PP -e '
-				my ($path) = @ARGV;
-				open my $fh, "<", $path or die "cannot read $path: $!\n";
-				my ($journey, $step, @bindings);
-				while (my $line = <$fh>) {
-					if ($line =~ /^  - id: (\S+)/) {
-						$journey = $1;
-						$step = undef;
-					} elsif (defined $journey && $line =~ /^      - id: (\S+)/) {
-						$step = $1;
-						push @bindings, {
-							journeyId => $journey,
-							stepId => $step,
-							credential => {
-								type => "bearer",
-								tokenRef => "secret:file/breg-schema-token",
-							},
-						};
-					} elsif (@bindings && $line =~ /jurisdiction:\s*zone-b/) {
-						$bindings[-1]{credential}{tokenRef} = "secret:file/breg-foreign-schema-token";
-					}
-				}
-				die "no journey steps found in $path\n" unless @bindings;
-				print JSON::PP->new->utf8->canonical->pretty->encode({
-					apiVersion => "id.registrystack.org/formats/breg/schema-test-credentials/v1",
-					kind => "BRegSchemaTestCredentials",
-					bindings => \@bindings,
-				});' "$PROJECT/tests/journeys.yaml"
-		)
-		return 0
+	else
+		keycloak_service_account_subject "$CLIENT" primary_subject
+		keycloak_service_account_subject foreign-directory-client foreign_subject
+		breg_keycloak_token "$CLIENT" client-breg BREG_CONTROL_TOKEN
+		breg_keycloak_token_matches BREG_CONTROL_TOKEN "$CLIENT" "$primary_subject" '' '' ||
+			journey_harness_failure "Keycloak no-mapper control did not issue the exact stock BReg scope and caller"
+		breg_keycloak_add_mappers "$CLIENT" synthetic-directory-editor zone-a
+		breg_keycloak_add_mappers foreign-directory-client synthetic-foreign-editor zone-b
+		journey_count identity-provider-changes 6
+		breg_keycloak_token "$CLIENT" client-breg breg_schema_token
+		breg_keycloak_token foreign-directory-client client-breg-foreign breg_foreign_schema_token
+		breg_keycloak_token_matches breg_schema_token "$CLIENT" "$primary_subject" synthetic-directory-editor zone-a ||
+			journey_harness_failure "Keycloak did not issue the exact BReg editor claims and scope"
+		breg_keycloak_token_matches breg_foreign_schema_token foreign-directory-client "$foreign_subject" synthetic-foreign-editor zone-b ||
+			journey_harness_failure "Keycloak did not issue the exact BReg foreign editor claims and scope"
 	fi
-	journey_secret_path "client-breg" secret_file
-	response=$(curl --silent --show-error --max-time 30 \
-		--data grant_type=client_credentials \
-		--data "client_id=$CLIENT" \
-		--data-urlencode "client_secret@$secret_file" \
-		"$KC_ISSUER/protocol/openid-connect/token") ||
-		journey_harness_failure "Keycloak did not answer for $CLIENT while preparing bregctl test"
-	token=$(printf '%s' "$response" | jq -r '.access_token // empty') ||
-		journey_harness_failure "Keycloak answered non-JSON for $CLIENT while preparing bregctl test"
-	[[ -n "$token" ]] ||
-		journey_harness_failure "Keycloak refused client credentials for $CLIENT while preparing bregctl test"
-	# shellcheck disable=SC2034 # read by name in write_own_secret and journey_secret_register
-	BREG_SCHEMA_TOKEN=$token
-	journey_secret_register breg-schema-token BREG_SCHEMA_TOKEN
-	write_own_secret breg-schema-token BREG_SCHEMA_TOKEN
+	write_own_secret breg-schema-token breg_schema_token
+	write_own_secret breg-foreign-schema-token breg_foreign_schema_token
 	journey_write_file "$credentials_file" --concepts client,grant,scopes,secret-file < <(
 		perl -MJSON::PP -e '
 			my ($path) = @ARGV;
 			open my $fh, "<", $path or die "cannot read $path: $!\n";
-			my ($journey, @bindings);
+			my ($journey, $step, @bindings);
 			while (my $line = <$fh>) {
 				if ($line =~ /^  - id: (\S+)/) {
 					$journey = $1;
+					$step = undef;
 				} elsif (defined $journey && $line =~ /^      - id: (\S+)/) {
+					$step = $1;
 					push @bindings, {
 						journeyId => $journey,
-						stepId => $1,
+						stepId => $step,
 						credential => {
 							type => "bearer",
 							tokenRef => "secret:file/breg-schema-token",
 						},
 					};
+				} elsif (@bindings && $line =~ /jurisdiction:\s*zone-b/) {
+					$bindings[-1]{credential}{tokenRef} = "secret:file/breg-foreign-schema-token";
 				}
 			}
 			die "no journey steps found in $path\n" unless @bindings;
@@ -1563,42 +1623,35 @@ step_database() {
 	breg)
 		local credentials=$WORK/schema-test-credentials.json receipt=$WORK/schema-test-receipt.json build=$WORK/build
 		breg_schema_test_credentials "$credentials"
-		if [[ "$ISSUER_KIND" == thunderid ]]; then
-			# bregctl test records an initial activation in its target database, so
-			# run schema rehearsal against a separate breg_test database while keeping
-			# the serving breg database empty for bregctl apply --initial.
-			local test_rt=$WORK/test-runtime.yaml test_pkg=$WORK/test-package
-			# shellcheck disable=SC2034 # read by name in write_own_secret
-			local mig_pw run_pw test_url
-			journey_secret_new breg-test-mig-pw 24
-			journey_secret_new breg-test-run-pw 24
-			read_secret breg-test-mig-pw mig_pw
-			read_secret breg-test-run-pw run_pw
-			test_url="postgresql://breg_test_migration:$mig_pw@127.0.0.1:$PG_PORT/breg_test"
-			write_own_secret breg-test-migration-database-url test_url
-			# shellcheck disable=SC2034 # read by name in write_own_secret
-			test_url="postgresql://breg_test_runtime:$run_pw@127.0.0.1:$PG_PORT/breg_test"
-			write_own_secret breg-test-runtime-database-url test_url
-			mkdir -p -- "$test_pkg"
-			copy_file "$RUNTIME_FILE" "$test_rt"
-			harness_edit "$test_rt" "  databaseId: local-directory-db" "  databaseId: local-directory-test-db"
-			harness_edit "$test_rt" "  runtimeUrlRef: secret:file/breg-runtime-database-url" "  runtimeUrlRef: secret:file/breg-test-runtime-database-url"
-			harness_edit "$test_rt" "  migrationUrlRef: secret:file/breg-migration-database-url" "  migrationUrlRef: secret:file/breg-test-migration-database-url"
-			harness_edit "$test_rt" "    migration: breg_migration" "    migration: breg_test_migration"
-			harness_edit "$test_rt" "    runtime: breg_runtime" "    runtime: breg_test_runtime"
-			harness_edit "$test_rt" "  root: $build/package" "  root: $test_pkg"
-			reader_command database.connect -- "$TOOL_BIN" provision --runtime-config "$test_rt" --admin-url-file "$ADMIN_URL_FILE"
-			[[ $CELL_OVER -eq 0 ]] || return 0
-			reader_command database.connect \
-				--typed "$TOOL test $PROJECT --runtime-config $test_rt --credentials $credentials --output $receipt" -- \
-				"$TOOL_BIN" --format json test "$PROJECT" --runtime-config "$test_rt" --credentials "$credentials" --output "$receipt"
-			[[ $CELL_OVER -eq 0 ]] || return 0
-		else
-			reader_command database.connect \
-				--typed "$TOOL test $PROJECT --runtime-config $RUNTIME_FILE --credentials $credentials --output $receipt" -- \
-				"$TOOL_BIN" --format json test "$PROJECT" --runtime-config "$RUNTIME_FILE" --credentials "$credentials" --output "$receipt"
-			[[ $CELL_OVER -eq 0 ]] || return 0
-		fi
+		# bregctl test records an initial activation in its target database, so
+		# run schema rehearsal against a separate breg_test database while keeping
+		# the serving breg database empty for bregctl apply --initial.
+		local test_rt=$WORK/test-runtime.yaml test_pkg=$WORK/test-package
+		# shellcheck disable=SC2034 # read by name in write_own_secret
+		local mig_pw run_pw test_url
+		journey_secret_new breg-test-mig-pw 24
+		journey_secret_new breg-test-run-pw 24
+		read_secret breg-test-mig-pw mig_pw
+		read_secret breg-test-run-pw run_pw
+		test_url="postgresql://breg_test_migration:$mig_pw@127.0.0.1:$PG_PORT/breg_test"
+		write_own_secret breg-test-migration-database-url test_url
+		# shellcheck disable=SC2034 # read by name in write_own_secret
+		test_url="postgresql://breg_test_runtime:$run_pw@127.0.0.1:$PG_PORT/breg_test"
+		write_own_secret breg-test-runtime-database-url test_url
+		mkdir -p -- "$test_pkg"
+		copy_file "$RUNTIME_FILE" "$test_rt"
+		harness_edit "$test_rt" "  databaseId: local-directory-db" "  databaseId: local-directory-test-db"
+		harness_edit "$test_rt" "  runtimeUrlRef: secret:file/breg-runtime-database-url" "  runtimeUrlRef: secret:file/breg-test-runtime-database-url"
+		harness_edit "$test_rt" "  migrationUrlRef: secret:file/breg-migration-database-url" "  migrationUrlRef: secret:file/breg-test-migration-database-url"
+		harness_edit "$test_rt" "    migration: breg_migration" "    migration: breg_test_migration"
+		harness_edit "$test_rt" "    runtime: breg_runtime" "    runtime: breg_test_runtime"
+		harness_edit "$test_rt" "  root: $build/package" "  root: $test_pkg"
+		reader_command database.connect -- "$TOOL_BIN" provision --runtime-config "$test_rt" --admin-url-file "$ADMIN_URL_FILE"
+		[[ $CELL_OVER -eq 0 ]] || return 0
+		reader_command database.connect \
+			--typed "$TOOL test $PROJECT --runtime-config $test_rt --credentials $credentials --output $receipt" -- \
+			"$TOOL_BIN" --format json test "$PROJECT" --runtime-config "$test_rt" --credentials "$credentials" --output "$receipt"
+		[[ $CELL_OVER -eq 0 ]] || return 0
 		reader_command database.connect --concepts package \
 			--typed "$TOOL package $PROJECT --test-receipt $receipt --output $build" -- \
 			"$TOOL_BIN" --format json package "$PROJECT" --test-receipt "$receipt" --output "$build"
@@ -1967,6 +2020,14 @@ step_call() {
 			REACHED_AUTH_PRODUCTS+=("$CELL")
 		fi
 		check_wrong_kind
+		if [[ "$CELL" == breg && "$ISSUER_KIND" == keycloak ]]; then
+			journey_http call --expect-status 401 --bearer BREG_CONTROL_TOKEN GET "http://127.0.0.1:$PORT$CALL_PATH" &&
+				[[ "$JOURNEY_HTTP_PROBLEM_CODE" == authentication.refused ]] ||
+				journey_harness_failure "BReg's no-mapper control returned HTTP $JOURNEY_HTTP_STATUS ($JOURNEY_HTTP_PROBLEM_CODE)"
+			refresh_server_log
+			grep -Eq 'failed_check"?[:=][[:space:]]*"token-claims"' "$SERVER_LOG_OUT" "$SERVER_LOG_ERR" ||
+				journey_harness_failure "BReg did not refuse the no-mapper control at the authored claims check"
+		fi
 		journey_pass call
 		[[ "$CALL_METHOD" != GET ]] || journey_reached t1
 		return 0
@@ -2204,6 +2265,19 @@ breg_hook() {
 	journey_stop hook breg-hook-receiver || journey_harness_failure "the BReg hook receiver ignored SIGTERM"
 	journey_step hook -- assert_signed_hook_acceptance "$receiver_out" /events contact-created ||
 		journey_harness_failure "the BReg signed hook acceptance record did not confirm HMAC receiver authority without inbound credential headers"
+	if [[ "$ISSUER_KIND" == keycloak ]]; then
+		# shellcheck disable=SC2034 # Read by name through the secret and HTTP helpers.
+		local foreign_token=''
+		read_secret breg-foreign-schema-token foreign_token
+		journey_http hook --expect-status 200 --bearer ACCESS_TOKEN GET "$origin/v1/records/contacts/$record_id" ||
+			journey_harness_failure "the BReg editor could not read the contact named by the signed hook"
+		# shellcheck disable=SC2016 # jq binds its own variables.
+		journey_step hook -- jq -e --arg record "$record_id" '.data.recordId == $record' "$JOURNEY_STEP_STDOUT" ||
+			journey_harness_failure "the BReg editor did not receive the exact contact"
+		journey_http hook --expect-status 404 --bearer foreign_token GET "$origin/v1/records/contacts/$record_id" &&
+			[[ "$JOURNEY_HTTP_PROBLEM_CODE" == resource.not-found ]] ||
+			journey_harness_failure "the BReg foreign caller was not concealed from the exact contact"
+	fi
 }
 
 # composed_scheduling_hook: exercise a real BReg + Casework + Scheduling
@@ -2722,13 +2796,8 @@ JSON
 step_hook() {
 	case "$CELL" in
 	breg)
-		if [[ "$ISSUER_KIND" == thunderid ]]; then
-			breg_hook
-			journey_pass hook
-		else
-			journey_unreached hook "The product delivers hooks, and this journey does not start a hook receiver yet."
-			CELL_OVER=1
-		fi
+		breg_hook
+		journey_pass hook
 		;;
 	scheduling)
 		[[ $scheduling_catalogue_ok -eq 1 ]] ||
@@ -2894,6 +2963,11 @@ if [[ ${#PRIMARY[@]} -gt 0 ]]; then
 				recipe "$product"
 				keycloak_default_scope "$CLIENT" "$SCOPE"
 				case "$product" in
+				breg)
+					keycloak_default_scope foreign-directory-client "$SCOPE"
+					breg_keycloak_exact_scope "$CLIENT"
+					breg_keycloak_exact_scope foreign-directory-client
+					;;
 				casework)
 					keycloak_default_scope "$CLIENT" casework:staff
 					keycloak_service_account_subject "$CLIENT" CASEWORK_SUBJECT
@@ -2908,12 +2982,13 @@ if [[ ${#PRIMARY[@]} -gt 0 ]]; then
 		fi
 		jq -n --arg issuer "$ISSUER_KIND" --arg image "$KEYCLOAK_IMAGE" --arg realm "$REALM" \
 			--arg issuerUrl "$KC_ISSUER" --arg postgres "$POSTGRES_IMAGE" --arg pgPort "$PG_PORT" \
-			--arg port "$PORT" --arg metricsPort "$METRICS_PORT" \
+			--arg port "$PORT" --arg metricsPort "$METRICS_PORT" --args \
 			'def opt: if . == "" then null else . end;
 			 {schema: "registry.journey-own-provider/v1", issuer: $issuer, issuerImage: $image, realm: $realm,
 			  issuerUrl: ($issuerUrl | opt), postgresImage: $postgres, postgresPort: ($pgPort | opt | if . == null then null else tonumber end),
 			  productPort: ($port | tonumber), productMetricsPort: ($metricsPort | tonumber),
-			  containers: {issuer: "kc", postgres: "pg"}}' >"$JOURNEY_OUT/own-provider.json" ||
+			  fixtureOnlyProducts: [$ARGS.positional[] | select(. == "breg")],
+			  containers: {issuer: "kc", postgres: "pg"}}' "${PRIMARY[@]}" >"$JOURNEY_OUT/own-provider.json" ||
 			journey_harness_failure "cannot write $JOURNEY_OUT/own-provider.json"
 	else
 		jq -n --arg issuer "$ISSUER_KIND" --arg image "$THUNDERID_IMAGE" \

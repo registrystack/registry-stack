@@ -152,6 +152,12 @@ field() {
 # promote starts from the files the assists left.
 input_outcome() {
 	local value
+	# Fixture-only inputs carry authorization setup specific to the rehearsal.
+	if [[ -f "$FROM/own-provider.json" ]] && jq -e --arg product "$1" \
+		'(.fixtureOnlyProducts // []) | index($product) != null' "$FROM/own-provider.json" >/dev/null; then
+		printf -v "$2" '%s' fixture-only
+		return
+	fi
 	value=$(jq -r --arg product "$1" '[.cells[] | select(.product == $product)] | if length != 1 then "missing"
 		elif .[0].outcome == "pass" or (.[0].outcome == "unreached" and .[0].toT1 != null) then "finished"
 		else .[0].outcome end' "$FROM/summary.json") ||
@@ -493,7 +499,11 @@ walk_product() {
 	# input
 	input_outcome "$product" outcome
 	if [[ "$outcome" != finished ]]; then
-		printf 'promote: the %s journey did not finish for %s (cell outcome %s); nothing to promote\n' "$INPUT_JOURNEY" "$product" "$outcome" >&2
+		if [[ "$outcome" == fixture-only ]]; then
+			printf 'promote: the %s input for %s is scoped to its own-provider fixture\n' "$INPUT_JOURNEY" "$product" >&2
+		else
+			printf 'promote: the %s journey did not finish for %s (cell outcome %s); nothing to promote\n' "$INPUT_JOURNEY" "$product" "$outcome" >&2
+		fi
 		journey_fail input journey.promote.no-input
 		journey_cell_end
 		return 0
