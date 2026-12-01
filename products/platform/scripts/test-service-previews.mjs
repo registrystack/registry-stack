@@ -77,7 +77,7 @@ async function renewal(page, url) {
     return items[0]
   }
   const before = await licence()
-  assert.equal(before.revisionIdentifier, '1')
+  assert.equal(before.revisionId, '1')
   assert.equal(before.domainData.licenceNumber, 'MED-2026-001')
   assert.equal(before.domainData.expiresOn, '2027-06-30')
 
@@ -117,7 +117,7 @@ async function renewal(page, url) {
   assert.deepEqual(routeErrors, [])
   const committed = await licence()
   assert.equal(committed.recordId, before.recordId)
-  assert.equal(committed.revisionIdentifier, '2')
+  assert.equal(committed.revisionId, '2')
   assert.equal(committed.domainData.expiresOn, '2028-06-30')
   assert.equal(committed.domainData.renewableUntil, '2031-06-30')
 
@@ -141,7 +141,7 @@ async function renewal(page, url) {
     assert.equal(call.method, 'POST')
     assert.ok(call.status >= 200 && call.status < 300)
   }
-  return { revisions: [before, committed, after].map(record => Number(record.revisionIdentifier)) }
+  return { revisions: [before, committed, after].map(record => Number(record.revisionId)) }
 }
 
 async function business(page, url, expectedName = 'Harbour Bicycle Cooperative') {
@@ -168,12 +168,12 @@ async function business(page, url, expectedName = 'Harbour Bicycle Cooperative')
   const recordUrl = registryUrl(url, 'businesses', 'businesses', 'business-registrar', recordId)
   const { data: record } = await registryGet(recordUrl)
   assert.equal(record.recordId, recordId)
-  assert.equal(record.revisionIdentifier, '1')
+  assert.equal(record.revisionId, '1')
   assert.deepEqual(record.domainData, { legalName: expectedName, registrationNumber, registeringOffice: 'central', status: 'registered' })
   const records = await matching()
   assert.equal(records.length, 1)
   assert.equal(records[0].recordId, recordId)
-  return { matchingRecords: records.length, revision: Number(record.revisionIdentifier) }
+  return { matchingRecords: records.length, revision: Number(record.revisionId) }
 }
 
 async function exercise(browser, url, journey) {
