@@ -1794,7 +1794,12 @@ class Evidence:
         current.move_project_to_current_shape()
         project_path = current.project / "evidence.yaml"
         project = load_yaml(project_path)
-        if move_evidence_key(project, "selectorProfiles", "lookups"):
+        changed = move_evidence_key(project, "selectorProfiles", "lookups")
+        changed |= move_evidence_key(project, "functions", "derivations")
+        for definition in project.get("assertionDefinitions", {}).values():
+            if "derive" in definition:
+                changed |= move_evidence_key(definition["derive"], "function", "derivation")
+        if changed:
             dump_yaml(project_path, project)
 
         target_path = current.target / "target.yaml"

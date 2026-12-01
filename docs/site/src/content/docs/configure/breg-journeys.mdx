@@ -54,7 +54,7 @@ bregctl explain actions facility
 ```text test-excerpt
   correct-address (proposal)
     inputs  facility, address-line, city, postal-code
-    plan function  plans/correct-address.rhai
+    Action Plan  plans/correct-address.rhai
     write ceiling: patch facility, fields address-line, city, postal-code
     commit guard facility: revision unchanged
 ```

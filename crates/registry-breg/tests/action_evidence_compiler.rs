@@ -296,7 +296,7 @@ fn plan_capabilities_are_not_an_authored_grant() {
         assert!(diagnostic.suggested_action.contains("Action's Evidence"));
         assert!(diagnostic
             .suggested_action
-            .contains("Function's `capabilities`"));
+            .contains("Action Plan's `capabilities`"));
     }
 }
 
@@ -309,7 +309,7 @@ fn function_capabilities_are_a_closed_value_free_vocabulary() {
     let diagnostic = report
         .diagnostics()
         .iter()
-        .find(|diagnostic| diagnostic.path == "/functions/register-plan/capabilities/0")
+        .find(|diagnostic| diagnostic.path == "/actionPlans/register-plan/capabilities/0")
         .unwrap_or_else(|| panic!("expected the Function capability refusal: {report:?}"));
     assert_eq!(diagnostic.code, "config.unknown-variant");
     assert!(diagnostic.message.contains("evidence"));

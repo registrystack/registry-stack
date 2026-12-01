@@ -1442,7 +1442,7 @@ fn missing_action_script_identifies_action_and_safe_relative_path() {
         .find(|diagnostic| diagnostic["code"] == "breg.source.planner-asset-missing")
         .unwrap_or_else(|| panic!("the missing planner asset is reported: {report}"));
     assert_eq!(diagnostic["code"], "breg.source.planner-asset-missing");
-    assert_eq!(diagnostic["path"], "/functions/register-person-plan/source");
+    assert_eq!(diagnostic["path"], "/actionPlans/register-person-plan/source");
     assert_eq!(
         diagnostic["source"]["file"],
         project.path().join("registry.yaml").display().to_string()
@@ -1517,7 +1517,7 @@ fn capture_failure_shares_the_registry_warning_budget() {
     assert!(capture < 100, "{report}");
     assert_eq!(
         diagnostics[capture]["path"],
-        "/functions/register-person-plan/source"
+        "/actionPlans/register-person-plan/source"
     );
     let stopped = report["diagnostics"]
         .as_array()

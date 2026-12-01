@@ -1232,6 +1232,11 @@ class EvidencePackageTest(unittest.TestCase):
             {"subjects": [{"role": "subject", profile: "record-reference"}]}]}}}
         project = {**self.CURRENT_PROJECT, ("selectorProfiles" if legacy else "lookups"): {
             "record-reference": {}}}
+        if not legacy:
+            project["derivations"] = project.pop("functions")
+        reference = "function" if legacy else "derivation"
+        project["assertionDefinitions"] = {"record-status": {"derive": {
+            reference: "derive-record-status", "parameters": {"mode": "read"}}}}
         dump_json(evidence.target / "target.yaml", target)
         dump_json(evidence.target / "authority.yaml", authority)
         dump_json(evidence.project / "evidence.yaml", project)
@@ -1249,6 +1254,12 @@ class EvidencePackageTest(unittest.TestCase):
                 migrated_project = MODULE.load_yaml(current.project / "evidence.yaml")
                 self.assertEqual(migrated_project["lookups"], {"record-reference": {}})
                 self.assertNotIn("selectorProfiles", migrated_project)
+                self.assertEqual(migrated_project["derivations"], {
+                    "derive-record-status": {"source": "functions/derive.rhai"}})
+                self.assertNotIn("functions", migrated_project)
+                self.assertEqual(migrated_project["assertionDefinitions"], {
+                    "record-status": {"derive": {"derivation": "derive-record-status",
+                                                "parameters": {"mode": "read"}}}})
                 migrated_target = MODULE.load_yaml(current.target / "target.yaml")
                 oidc = migrated_target["authentication"]["oidc"]
                 self.assertEqual(oidc["requiredScopes"], ["evidence:request"])
@@ -1275,13 +1286,20 @@ class EvidencePackageTest(unittest.TestCase):
                     self.assertEqual((current.target / "authority.yaml").read_bytes(),
                                      (evidence.target / "authority.yaml").read_bytes())
 
-    def test_dual_lookup_or_issuer_keys_are_refused(self) -> None:
-        for section in ("project", "target", "authority"):
+    def test_dual_migration_keys_are_refused(self) -> None:
+        for section in ("project", "derivation-map", "derivation-reference", "target", "authority"):
             with self.subTest(section=section):
                 evidence = self.deployment()
                 project, target, authority = self.authored(evidence, True)
                 if section == "project":
                     project["lookups"] = {}
+                    dump_json(evidence.project / "evidence.yaml", project)
+                if section == "derivation-map":
+                    project["derivations"] = {}
+                    dump_json(evidence.project / "evidence.yaml", project)
+                if section == "derivation-reference":
+                    derive = project["assertionDefinitions"]["record-status"]["derive"]
+                    derive["derivation"] = "ambiguous"
                     dump_json(evidence.project / "evidence.yaml", project)
                 if section == "target":
                     target["authentication"]["oidc"]["issuers"] = {}

@@ -1010,11 +1010,11 @@ fn handler_rejects_ambiguous_sources_and_binds_governed_semantics() {
     let action = compile(project(), &valid).unwrap();
     for (pointer, value) in [
         (
-            "/functions/register-person-plan/abi",
+            "/actionPlans/register-person-plan/abi",
             json!("registry.action-handler/v2"),
         ),
         (
-            "/functions/register-person-plan/source",
+            "/actionPlans/register-person-plan/source",
             json!("../outside.rhai"),
         ),
         ("/actions/register-person/plan/writes/0/id", json!("friend")),

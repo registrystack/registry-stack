@@ -1181,7 +1181,7 @@ fn compiler_scopes_refusal_labels_by_action_across_project_and_module() {
 
 #[test]
 fn function_capability_duplicates_are_not_collapsed() {
-    let path = "/functions/correct-address-plan/capabilities";
+    let path = "/actionPlans/correct-address-plan/capabilities";
     let mut source = facility();
     source["actionPlans"]["correct-address-plan"]["capabilities"] = json!(["evidence", "evidence"]);
     refusal(&source, &format!("{path}/1"), "config.duplicate-item");
@@ -1214,7 +1214,7 @@ fn function_capability_duplicates_are_not_collapsed() {
 #[test]
 fn nested_union_refusals_keep_the_member_path_line_and_column() {
     for path in [
-        "/functions/correct-address-plan",
+        "/actionPlans/correct-address-plan",
         "/actions/register-facility/execution",
         "/actions/correct-address/plan",
         "/actions/deactivate-facility/execution/proposal/review",
@@ -1265,7 +1265,7 @@ fn resource_bounds_and_signed_comparison_thresholds_have_distinct_semantics() {
             source["actionPlans"]["correct-address-plan"]["limits"] = json!({key:value});
             refusal(
                 &source,
-                &format!("/functions/correct-address-plan/limits/{key}"),
+                &format!("/actionPlans/correct-address-plan/limits/{key}"),
                 "config.out-of-range",
             );
         }
