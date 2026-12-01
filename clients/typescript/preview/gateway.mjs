@@ -1,4 +1,5 @@
-import { lstat, readFile, readdir } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { lstat, open, readdir } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { extname, join } from 'node:path'
 import { healthPath, localId, loopbackOrigin } from './config.mjs'
@@ -76,9 +77,26 @@ export async function collectStaticFiles(directory) {
       if (entry.isDirectory()) {
         await walk(path, route)
       } else if (entry.isFile() && contentTypes.has(extname(entry.name))) {
-        size += (await lstat(path)).size
-        if (size > maxStaticSize) throw new Error('The preview output exceeds 32 MiB.')
-        files.set(route, { data: await readFile(path), type: contentTypes.get(extname(entry.name)) })
+        const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+        try {
+          const info = await file.stat()
+          if (!info.isFile()) throw new Error('The preview output needs regular files.')
+          if (info.size > maxStaticSize - size) throw new Error('The preview output exceeds 32 MiB.')
+          const chunks = []
+          let length = 0
+          for (;;) {
+            const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, maxStaticSize - size + 1))
+            const { bytesRead } = await file.read(chunk)
+            if (bytesRead === 0) break
+            size += bytesRead
+            length += bytesRead
+            if (size > maxStaticSize) throw new Error('The preview output exceeds 32 MiB.')
+            chunks.push(chunk.subarray(0, bytesRead))
+          }
+          files.set(route, { data: Buffer.concat(chunks, length), type: contentTypes.get(extname(entry.name)) })
+        } finally {
+          await file.close()
+        }
       }
     }
   }
