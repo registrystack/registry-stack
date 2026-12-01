@@ -465,10 +465,10 @@ impl HttpAdapters {
     }
 }
 
-/// A service function host never holds the key of another connection, even
-/// under another secret reference: a JWK is compared by its RFC 7638
-/// thumbprint, any other key by a digest of its bytes. The refusal names the
-/// two connections and no key value.
+/// A service function host never holds a key this runtime file gives
+/// something else, even under another secret reference: a JWK is compared by
+/// its RFC 7638 thumbprint, any other key by a digest of its bytes. The
+/// refusal names the two locations and no key value.
 fn distinct_function_keys(
     config: &RuntimeConfig,
     secrets: &registry_platform_config::SecretResolver,
@@ -489,7 +489,6 @@ fn distinct_function_keys(
         })
     };
     let mut functions = Vec::new();
-    let mut others = Vec::new();
     for (name, configured) in &config.connections {
         if let Some(function) = configured.service_function() {
             for reference in function
@@ -501,38 +500,23 @@ fn distinct_function_keys(
             {
                 functions.push((name, identity(reference)?));
             }
-            continue;
         }
-        let mut references = Vec::new();
-        if let Some(product) = configured.product_binding() {
-            references.push(&product.authorization.signing_key_ref);
-            references.extend(
-                product
-                    .observation_authorization
-                    .map(|auth| &auth.signing_key_ref),
-            );
-        } else if let Some(external) = configured.external_http() {
-            references.extend(
-                external
-                    .authorization
-                    .as_ref()
-                    .map(|auth| &auth.signing_key_ref),
-            );
-        } else if let Some(reference) = configured.decision().and_then(|d| d.token_ref()) {
-            references.push(reference);
-        }
-        for reference in references {
-            others.push((name, identity(reference)?));
-        }
+    }
+    if functions.is_empty() {
+        return Ok(());
+    }
+    let mut others = Vec::new();
+    for (location, reference) in config.other_key_references() {
+        others.push((location, identity(reference)?));
     }
     for (function, key) in &functions {
         if let Some((other, _)) = others.iter().find(|(_, value)| value == key) {
             return Err(CoordinatorError::new(
                 "coordinator.runtime-config.refused",
-                format!("connections {function} and {other} resolve to the same key; a service function host must hold a key no other connection uses"),
+                format!("connections {function} and {other} resolve to the same key; a service function host must hold a key nothing else in this runtime uses"),
             )
             .at("runtime.yaml", format!("/connections/{function}"))
-            .suggest(format!("Give connections.{function} its own key, distinct from connections.{other}.")));
+            .suggest(format!("Give connections.{function} its own key, distinct from {other}.")));
         }
     }
     Ok(())

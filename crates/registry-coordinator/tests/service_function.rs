@@ -761,3 +761,183 @@ async fn a_busy_answer_on_the_final_attempt_holds_instead_of_retrying() {
     );
     host.verify().await;
 }
+
+/// The diagnostics `check` reports for a runtime document, with their
+/// related locations.
+fn checked(document: &Value) -> Vec<registry_platform_yaml::Diagnostic> {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().canonicalize().unwrap();
+    let mut document = document.clone();
+    document["secretProviders"]["file"] = json!({"root":directory});
+    let path = directory.join("runtime.yaml");
+    std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    RuntimeConfig::check_file(&path, true).diagnostics
+}
+
+/// The one diagnostic at `path`, which must name `related` as the colliding
+/// location.
+fn collision(document: &Value, path: &str, related: &str) {
+    let diagnostics = checked(document);
+    let found = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.path == path)
+        .unwrap_or_else(|| panic!("no diagnostic at {path}: {diagnostics:#?}"));
+    assert!(
+        found.related.iter().any(|other| other.path == related),
+        "{path} names {related}: {found:#?}"
+    );
+}
+
+#[test]
+fn a_credential_collision_names_the_colliding_member_as_related() {
+    let mut document = runtime_document();
+    document["connections"]["notices"]["authorization"]["resource"] = json!("urn:example:registry");
+    collision(
+        &document,
+        "/connections/notices/authorization/resource",
+        "/connections/registry/authorization/resource",
+    );
+}
+
+#[test]
+fn a_function_resource_is_compared_with_any_trailing_slash_and_urn_case() {
+    let mut document = runtime_document();
+    document["connections"]["registry"]["authorization"]["resource"] =
+        json!("https://breg.example.org/v1");
+    resource_refusal(document.clone(), "https://breg.example.org/v1/");
+    document["connections"]["registry"]["authorization"]["resource"] =
+        json!("urn:example:registry");
+    resource_refusal(document.clone(), "URN:Example:registry");
+    // The namespace-specific part of a URN keeps its case.
+    document["connections"]["notices"]["authorization"]["resource"] = json!("urn:example:REGISTRY");
+    load(&document).unwrap();
+}
+
+fn evaluation_connection(token: &str) -> Value {
+    json!({
+        "type":"evaluation", "protocol":"system-one", "baseUrl":"http://127.0.0.1:9024/",
+        "model":"synthetic-model",
+        "authorization":{"bearer":{"tokenRef":token, "principal":"coordinator"}}
+    })
+}
+
+#[test]
+fn a_host_key_is_never_an_evaluation_completion_or_event_key() {
+    let mut document = host_key_document("http://127.0.0.1:9020/");
+    document["connections"]["decide"] = evaluation_connection("secret:file/function-host-key");
+    collision(
+        &document,
+        "/connections/notices/hostKeyRef",
+        "/connections/decide/authorization/bearer/tokenRef",
+    );
+
+    let mut document = host_key_document("http://127.0.0.1:9020/");
+    document["connections"]["review"] = json!({
+        "type":"casework-review-producer", "baseUrl":"http://127.0.0.1:9025",
+        "profile":"producer", "producer":"coordinator",
+        "authorization":{
+            "tokenEndpoint":"http://127.0.0.1:9999/token",
+            "clientAssertionAudience":"http://127.0.0.1:9999",
+            "clientId":"coordinator-review", "signingKeyRef":"secret:file/review-client-key",
+            "resource":"urn:example:casework", "scopes":["casework:review"]
+        },
+        "completion":{"recipientBinding":"coordinator-v1", "hmacSha256KeyRef":"secret:file/function-host-key"}
+    });
+    collision(
+        &document,
+        "/connections/notices/hostKeyRef",
+        "/connections/review/completion/hmacSha256KeyRef",
+    );
+
+    let mut document = host_key_document("http://127.0.0.1:9020/");
+    document["eventSources"] = json!({"registry-events": {
+        "source":"https://events.example.org",
+        "triggers":{"notice-draft":{"on-change":{"hmacSha256KeyRef":"secret:file/function-host-key"}}}
+    }});
+    collision(
+        &document,
+        "/connections/notices/hostKeyRef",
+        "/eventSources/registry-events/triggers/notice-draft/on-change/hmacSha256KeyRef",
+    );
+}
+
+#[test]
+fn a_host_key_is_never_a_deployment_key() {
+    let example =
+        include_str!("../../../products/coordinator/examples/delayed-follow-up/runtime.yaml");
+    let function = "  drafts:\n    type: service-function\n    baseUrl: http://127.0.0.1:9020/\n    function: draft-notice\n    hostKeyRef: KEY\n    responseSchema: {type: object}\n";
+    for (key, related) in [
+        ("secret:file/audit-key", "/deployment/auditKeyRef"),
+        ("secret:file/state-key-1", "/deployment/stateKeys/1/keyRef"),
+        ("secret:file/admission-key", "/deployment/admissionKeyRef"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap().join("runtime.yaml");
+        std::fs::write(
+            &path,
+            example.replacen(
+                "connections:\n",
+                &format!("connections:\n{}", function.replace("KEY", key)),
+                1,
+            ),
+        )
+        .unwrap();
+        let diagnostics = RuntimeConfig::check_file(&path, true).diagnostics;
+        let found = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.path == "/connections/drafts/hostKeyRef")
+            .unwrap_or_else(|| panic!("{key}: {diagnostics:#?}"));
+        assert!(
+            found.related.iter().any(|other| other.path == related),
+            "{key}: {found:#?}"
+        );
+    }
+}
+
+#[test]
+fn rotating_the_host_key_keeps_the_binding_and_changing_the_credential_kind_does_not() {
+    let document = host_key_document("http://127.0.0.1:9020/");
+    let digest = load(&document).unwrap().binding_digest().unwrap();
+    let mut rotated = document.clone();
+    rotated["connections"]["notices"]["hostKeyRef"] = json!("secret:file/function-host-key-2");
+    assert_eq!(load(&rotated).unwrap().binding_digest().unwrap(), digest);
+    assert_ne!(
+        load(&runtime_document()).unwrap().binding_digest().unwrap(),
+        digest
+    );
+}
+
+#[test]
+fn the_same_host_key_or_jwk_under_another_form_is_refused_at_startup() {
+    const HOST_KEY: &str = "synthetic-function-host-key-canary";
+    let mut document = host_key_document("http://127.0.0.1:9020/");
+    document["connections"]["decide"] = evaluation_connection("secret:file/decision-token");
+    let (_root, config) = with_secrets(
+        &document,
+        &[
+            ("function-host-key", HOST_KEY),
+            ("decision-token", HOST_KEY),
+            ("registry-client-key", KEY),
+        ],
+    );
+    let error = registry_coordinator::adapters::HttpAdapters::new(&config)
+        .err()
+        .expect("one host key behind two references is refused");
+    assert!(error.message.contains("decide"), "{error:?}");
+
+    // The same JWK written again with its members in another order and
+    // spacing is the same key.
+    let parsed: serde_json::Map<String, Value> = serde_json::from_str(KEY).unwrap();
+    let reordered =
+        serde_json::to_string_pretty(&parsed.into_iter().rev().collect::<serde_json::Map<_, _>>())
+            .unwrap();
+    assert_ne!(reordered, KEY);
+    let (_root, config) = with_secrets(
+        &runtime_document(),
+        &[
+            ("function-client-key", &reordered),
+            ("registry-client-key", KEY),
+        ],
+    );
+    assert!(registry_coordinator::adapters::HttpAdapters::new(&config).is_err());
+}

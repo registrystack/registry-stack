@@ -71,7 +71,7 @@ test('preview generation splits page and function bindings and keeps request cre
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 const generated = pathToFileURL(process.argv[2] + '/')
-const { startFunctionHost } = await import(pathToFileURL(process.argv[3]))
+const { coordinatorBearer, functionHostAuthorizer, startFunctionHost } = await import(pathToFileURL(process.argv[3]))
 globalThis.location = { origin: 'http://127.0.0.1:12345' }
 const calls = []
 const networkFetch = globalThis.fetch
@@ -177,6 +177,39 @@ assert.deepEqual(calls.slice(3).map(([url, headers]) => {
   ['http://127.0.0.1:54322/v1/records/licences', 'licence-holder', 'Bearer hosted-holder'],
   ['http://127.0.0.1:54322/v1/records/licences', 'licence-officer', 'Bearer hosted-officer'],
 ])
+
+// A Coordinator call presents the run host key as its bearer. The host admits
+// it and hands the binding a fixed non-secret placeholder instead, so the key
+// never leaves the host and the registry refuses the placeholder.
+const hostKey = 'synthetic-run-function-host-key-0123456789'
+const coordinatorHosted = []
+const coordinatorHandler = defineFunction(async (request, licences) => {
+  coordinatorHosted.push([request.headers.has('authorization'), request.headers.get('cookie'),
+    request.headers.get('proxy-authorization'), request.headers.get('idempotency-key')])
+  await licences.list('licence', { accessProfile: 'licence-officer' })
+  return new Response(null, { status: 204 })
+})({ products: { 'licence-registry': { baseUrl: 'http://127.0.0.1:54323' } } })
+const coordinatorHost = await startFunctionHost(new Map([['renew', coordinatorHandler]]), {
+  authorize: functionHostAuthorizer(hostKey),
+})
+const before = calls.length
+try {
+  const response = await networkFetch(coordinatorHost.origin + '/functions/renew', {
+    method: 'POST', body: '{}',
+    headers: {
+      authorization: 'Bearer ' + hostKey, 'content-type': 'application/json', 'idempotency-key': 'frozen-key',
+      cookie: 'session=browser', 'proxy-authorization': 'Basic cHJveHk6cHJveHk=',
+    },
+  })
+  assert.equal(response.status, 204)
+} finally {
+  await coordinatorHost.close()
+}
+assert.deepEqual(coordinatorHosted, [[false, null, null, 'frozen-key']])
+const upstream = calls.slice(before)
+assert.equal(upstream.length, 1)
+assert.equal(upstream[0][1].get('authorization'), coordinatorBearer)
+assert.ok(!JSON.stringify(upstream.map(([url, headers]) => [url, [...headers]])).includes(hostKey))
 ` })
   assert.equal(run.status, 0, run.stderr)
 })

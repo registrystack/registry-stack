@@ -71,9 +71,9 @@ pub struct ServiceFunctionConfig {
     /// The one function this connection binds.
     pub function: LocalId,
     /// An OAuth client credential for the function host. Its client, key and
-    /// resource are the function host's own and are never a product
-    /// connection's, so the token carries no product authority. Exactly one of
-    /// `authorization` and `hostKeyRef` is required.
+    /// resource must differ from every product, external and evaluation
+    /// credential this runtime file declares. Exactly one of `authorization`
+    /// and `hostKeyRef` is required.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(extend("not" = serde_json::json!({"required":["taskAuthority"]}))))]
     pub authorization: Option<AuthorizationConfig>,

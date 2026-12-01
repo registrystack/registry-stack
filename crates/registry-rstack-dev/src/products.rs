@@ -2205,7 +2205,8 @@ fn coordinator_issuer_listener(state: Option<&Path>) -> Result<TcpListener> {
     )
 }
 
-const FUNCTION_HOST_KEY: &str = "preview-function-host-key";
+/// The run file holding the preview function host key.
+pub(super) const FUNCTION_HOST_KEY: &str = "preview-function-host-key";
 
 /// A loopback listener whose port is kept in the project state, so a resumed
 /// run binds the same address its live workflows name.

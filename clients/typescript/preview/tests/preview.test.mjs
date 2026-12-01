@@ -1,12 +1,12 @@
 import { strict as assert } from 'node:assert'
-import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer, request } from 'node:http'
 import { test } from 'node:test'
-import { functionHostAuthorizer, startFunctionHost } from '../host.mjs'
+import { coordinatorBearer, functionHostAuthorizer, startFunctionHost } from '../host.mjs'
 import { collectStaticFiles, previewPolicy, startPreviewGateway } from '../gateway.mjs'
-import { prepareRuntimeConfig } from '../config.mjs'
+import { configure, prepareRuntimeConfig, readHostKey } from '../config.mjs'
 import { buildPreview } from '../build.mjs'
 import { createHash } from 'node:crypto'
 
@@ -215,9 +215,9 @@ test('the function host binds its reserved port and admits only the run host key
   const authorize = functionHostAuthorizer(key)
   const call = headers => new Request('http://127.0.0.1/functions/renew', { method: 'POST', headers })
   // The gateway relays the page's principal with the host key header.
-  assert.equal(authorize(call({ authorization: 'Bearer page.token', 'x-registry-preview-function': key })), true)
+  assert.equal(authorize(call({ authorization: 'Bearer page.token', 'x-registry-preview-function': key })), 'gateway')
   // Coordinator presents the host key itself as its bearer credential.
-  assert.equal(authorize(call({ authorization: 'Bearer ' + key })), true)
+  assert.equal(authorize(call({ authorization: 'Bearer ' + key })), 'coordinator')
   for (const headers of [
     { authorization: 'Bearer page.token' },
     { authorization: 'Bearer ' + key + 'x' },
@@ -245,6 +245,46 @@ test('the function host binds its reserved port and admits only the run host key
   assert.equal((await fetch(route, { method: 'POST', headers: { authorization: 'Bearer other.token' } })).status, 401)
   const answer = await fetch(route, { method: 'POST', headers: { authorization: 'Bearer ' + key } })
   assert.equal(await answer.text(), 'renewed')
-  // The function receives the host key, which no product accepts.
-  assert.equal(seen, 'Bearer ' + key)
+  // The function receives a fixed placeholder, never the host key.
+  assert.equal(seen, coordinatorBearer)
+})
+
+test('the run host key file must be owner-only, in the run directory, and well formed', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-key-'))
+  t.after(() => rm(root, { recursive: true }))
+  const deployment = join(root, 'service.yaml')
+  await writeFile(deployment, 'service declaration')
+  const declarationDigest = createHash('sha256').update('service declaration').digest('hex')
+  const artifact = { declarationDigest, product: { id: 'licenses', member: 'licenses', audience: 'urn:preview', profile: 'holder' } }
+  const authorizationFile = join(root, 'authorization')
+  await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
+  const keyFile = join(root, 'function-host-key')
+  const key = 'synthetic-function-host-key-0123456789abcdefghij'
+  const runFile = join(root, 'application-run.json')
+  await writeFile(runFile, JSON.stringify({
+    schema: 'registry-stack.local-service-preview/v1',
+    runId: 'fixture-run', origin: 'http://127.0.0.1:23456', port: 23456, insecureLocal: true,
+    breg: { baseUrl: 'http://127.0.0.1:34567', audience: 'urn:preview' },
+    preview: {
+      productId: 'licenses', profile: 'holder', authorizationFile, declarationDigest,
+      functionHost: { port: 45678, keyFile },
+    },
+  }))
+  await writeFile(keyFile, key + '\n', { mode: 0o600 })
+  await configure({ artifact, deployment, runFile })
+  assert.equal(await readHostKey(keyFile), key)
+
+  await chmod(keyFile, 0o640)
+  await assert.rejects(configure({ artifact, deployment, runFile }), /owner-only/u)
+  await chmod(keyFile, 0o600)
+  await rm(keyFile)
+  await writeFile(join(root, 'elsewhere'), key, { mode: 0o600 })
+  await symlink(join(root, 'elsewhere'), keyFile)
+  await assert.rejects(configure({ artifact, deployment, runFile }), /owner-only/u)
+  await rm(keyFile)
+  for (const malformed of ['short', key + ' extra', 'Bearer ' + key]) {
+    await writeFile(keyFile, malformed, { mode: 0o600 })
+    await assert.rejects(readHostKey(keyFile), /host key/u)
+    await rm(keyFile)
+  }
 })

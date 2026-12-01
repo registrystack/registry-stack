@@ -484,7 +484,7 @@
             },
             "authorization": {
               "$ref": "#/$defs/AuthorizationConfig",
-              "description": "An OAuth client credential for the function host. Its client, key and\nresource are the function host's own and are never a product\nconnection's, so the token carries no product authority. Exactly one of\n`authorization` and `hostKeyRef` is required.",
+              "description": "An OAuth client credential for the function host. Its client, key and\nresource must differ from every product, external and evaluation\ncredential this runtime file declares. Exactly one of `authorization`\nand `hostKeyRef` is required.",
               "not": {
                 "required": [
                   "taskAuthority"

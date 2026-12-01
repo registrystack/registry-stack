@@ -217,8 +217,10 @@ HTTP requires numeric loopback.
 
 Add one connection for each function a workflow calls.
 The credential is for the function host alone.
-The runtime refuses a `resource` equal to a product or external connection's resource, a task authority `bootstrapResource` or `exchangeAudience`, or the Coordinator's own issuer audience, comparing URLs with the scheme and host in lower case, no default port and no lone trailing `/`.
-It also refuses a `clientId`, `signingKeyRef` or `hostKeyRef` another connection uses, and at startup a key whose material another connection holds under another reference.
+The runtime refuses a `resource` equal to a product or external connection's resource, a task authority `bootstrapResource` or `exchangeAudience`, or the Coordinator's own issuer audience, comparing URLs with the scheme and host in lower case, no default port and no trailing `/`, and URNs with the `urn:` scheme and namespace identifier in lower case.
+It also refuses a `clientId` or key reference that a product, external or evaluation connection, a review completion, an event source or the deployment's own keys use.
+At startup it refuses a key whose material one of those holds under another reference.
+Other `service-function` connections are not compared, so two function connections may share a function host credential.
 Each refusal names the colliding connection.
 Bind every function host as `service-function`: an `external-http` connection gets none of these checks.
 A record change stays a separate BReg step in the workflow.
@@ -250,7 +252,7 @@ connections:
 The function host must pass the `Idempotency-Key` it receives to any effect the function makes, as an external provider must deduplicate on it.
 
 {/* Evidence: crates/registry-coordinator/src/external_http.rs ServiceFunctionConfig;
-    crates/registry-coordinator/src/runtime.rs function_credential_findings;
+    crates/registry-coordinator/src/runtime.rs function_credential_collisions, other_key_references;
     crates/registry-coordinator/tests/service_function.rs. */}
 
 ### Payment connections

@@ -890,17 +890,21 @@ Enforcement:
   live Run cannot be moved to another function.
 - The connection holds exactly one credential: an OAuth `authorization` without `taskAuthority`,
   or a `hostKeyRef` key only the function host accepts.
-  `rstack dev` generates a per-run host key for the preview function host.
+  `rstack dev` generates a per-run host key for the preview function host, and that host hands
+  a Coordinator-called function a fixed placeholder bearer, never the key.
 - The credential is distinct from every credential and product audience the runtime file declares.
   The runtime refuses a function `resource` equal to a product or external connection's
   `resource`, a task authority `bootstrapResource` or `exchangeAudience`, or the Coordinator's own
   `deployment.authentication.issuers.*.audience`.
   URL resources are compared with the scheme and host in lower case, the default port dropped and a
-  lone `/` path removed.
-  It refuses a `clientId`, `signingKeyRef` or `hostKeyRef` such a connection uses.
-  Each refusal names the colliding connection and no value.
+  trailing `/` removed, and URNs with the scheme and namespace identifier in lower case.
+  It refuses a `clientId` such a connection uses, and a `signingKeyRef` or `hostKeyRef` equal to
+  any product, external or evaluation credential, review completion key, event source key, or the
+  deployment's audit, state or admission key.
+  Each refusal names the colliding member as its related location, and no value.
   At startup the resolved keys are compared too, a JWK by its RFC 7638 thumbprint and any other key
   by its bytes, so the same key under another reference is refused.
+  Other `service-function` connections are not compared.
 - The call is an external command in every other respect (COORDINATOR-INV-03).
   The request id is frozen before the first send and sent as `Idempotency-Key`, redirects are never
   followed, bodies and responses are bounded, an ambiguous exchange holds the run, and only the
@@ -916,7 +920,7 @@ Also refused: a function the connection does not bind, a function connection wit
 two, a function credential matching a product, external or task authority credential or the
 Coordinator's audience, and task authority on a function connection.
 
-{/* Evidence: crates/registry-coordinator/src/runtime.rs function_credential_findings,
+{/* Evidence: crates/registry-coordinator/src/runtime.rs function_credential_collisions, other_key_references,
     normalised_resource, validate_workflow_effect_bindings;
     crates/registry-coordinator/src/adapters.rs distinct_function_keys;
     crates/registry-coordinator/src/external_http.rs ServiceFunctionConfig;
@@ -937,7 +941,13 @@ Coordinator's audience, and task authority on a function connection.
     a_taskauthority_refusal_names_the_service_function_remedy,
     the_same_signing_key_under_another_reference_is_refused_at_startup,
     the_runtime_routes_a_function_call_with_its_oauth_token_and_frozen_request_id,
-    a_lost_acknowledgement_is_uncertain_and_the_same_request_id_is_sent_again.
+    a_lost_acknowledgement_is_uncertain_and_the_same_request_id_is_sent_again,
+    a_credential_collision_names_the_colliding_member_as_related,
+    a_function_resource_is_compared_with_any_trailing_slash_and_urn_case,
+    a_host_key_is_never_an_evaluation_completion_or_event_key,
+    a_host_key_is_never_a_deployment_key,
+    rotating_the_host_key_keeps_the_binding_and_changing_the_credential_kind_does_not,
+    the_same_host_key_or_jwk_under_another_form_is_refused_at_startup.
     crates/registry-coordinator/tests/service_function_project.rs
     a_missing_function_name_is_refused_at_the_operation,
     only_the_service_function_operation_names_a_function,
@@ -1326,7 +1336,7 @@ Each residual names the condition under which it applies, its consequence, and t
   Register the function host resource only for the function host, and never list it as a product
   audience.
 
-{/* Evidence: crates/registry-coordinator/src/runtime.rs function_credential_findings;
+{/* Evidence: crates/registry-coordinator/src/runtime.rs function_credential_collisions, other_key_references;
     crates/registry-coordinator/tests/service_function.rs
     a_service_function_credential_is_never_a_product_credential. */}
 
@@ -1341,7 +1351,7 @@ Each residual names the condition under which it applies, its consequence, and t
   Bind function hosts as `service-function`.
   A later release is planned to refuse product credentials on `external-http` connections too.
 
-{/* Evidence: crates/registry-coordinator/src/runtime.rs function_credential_findings. */}
+{/* Evidence: crates/registry-coordinator/src/runtime.rs function_credential_collisions, other_key_references. */}
 
 ## Report a vulnerability
 
