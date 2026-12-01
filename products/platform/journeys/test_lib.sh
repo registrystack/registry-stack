@@ -398,8 +398,8 @@ driver_binaries() {
 
 # The cell of PRODUCT as CELL_<product> describes it: pass, fail:STEP:CODE,
 # needs:STEP:THING, poll:STEP (a journey_poll that runs out of time),
-# unreached:STEP, blocker:STEP:CODE:ASSIST or harness:STEP. The default is the
-# product's row in the synthetic table.
+# unreached:STEP, unexercised:STEP, blocker:STEP:CODE:ASSIST or harness:STEP.
+# The default is the product's row in the synthetic table.
 driver_cell() {
 	local product=$1 plan_name plan kind stop code assist step
 	plan_name="CELL_$product"
@@ -420,6 +420,10 @@ driver_cell() {
 			unreached)
 				journey_unreached "$step" "runs beside its parent"
 				break
+				;;
+			unexercised)
+				journey_unexercised "$step"
+				continue
 				;;
 			fail)
 				if ! journey_step "$step" -- "$alpha" fail; then
@@ -1874,6 +1878,16 @@ case_modes() {
 	begin_case ratchet-unreached-elsewhere
 	drive 1 CELL_gamma=unreached:start -- "${run_args[@]}" --expected "$table"
 	check_equal "unreached at another step is a mismatch" mismatch "$(json '.cells[] | select(.product == "gamma") | .verdict' "$out/summary.json")"
+
+	begin_case unexercised-step
+	drive 0 CELL_alpha=unexercised:call -- "${run_args[@]}" --product alpha --expected "$table" --strict
+	check "the skipped step is recorded" has $'alpha\tcall\tunexercised\t-' "$out/cells.tsv"
+	check "later steps still run" has $'alpha\tstop\tpass\t-' "$out/cells.tsv"
+	check "the log identifies the unexercised step" has "alpha call: unexercised" "$last_err"
+
+	begin_case final-step-must-run
+	drive 3 CELL_alpha=unexercised:stop -- "${run_args[@]}" --product alpha
+	check "the required final step cannot be skipped" has "the final step of alpha cannot be marked unexercised" "$last_err"
 
 	begin_case ratchet-stale
 	drive 0 CELL_beta=pass -- "${run_args[@]}" --expected "$table"
