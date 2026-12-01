@@ -57,20 +57,20 @@ def documented_codes(openapi: dict, key: tuple[str, str]) -> set[str]:
 class PublishedPathTests(unittest.TestCase):
     def test_public_path_names_match_required_parameters(self) -> None:
         openapi = json.loads((ROOT / GENERATOR.OUTPUT).read_text())
-        GENERATOR.publish_path_parameters(openapi)
         expected = {
-            "/v1/holds/{holdId}": "holdId",
-            "/v1/appointments/{appointmentId}": "appointmentId",
-            "/v1/appointments/{appointmentId}/reschedule": "appointmentId",
-            "/v1/appointments/{appointmentId}/cancel": "appointmentId",
-            "/v1/appointments/{appointmentId}/attendance": "appointmentId",
-            "/v1/appointments/{appointmentId}/history": "appointmentId",
+            "/v1/holds/{holdId}": ("delete", "holdId"),
+            "/v1/appointments/{appointmentId}": ("get", "appointmentId"),
+            "/v1/appointments/{appointmentId}/reschedule": ("post", "appointmentId"),
+            "/v1/appointments/{appointmentId}/cancel": ("post", "appointmentId"),
+            "/v1/appointments/{appointmentId}/attendance": ("put", "appointmentId"),
+            "/v1/appointments/{appointmentId}/history": ("get", "appointmentId"),
         }
         self.assertEqual(set(expected), {path for path in openapi["paths"] if "{" in path})
-        for path, name in expected.items():
-            for operation in openapi["paths"][path].values():
-                parameters = [item for item in operation["parameters"] if item["in"] == "path"]
-                self.assertEqual([(item["name"], item["required"]) for item in parameters], [(name, True)])
+        for path, (method, name) in expected.items():
+            self.assertEqual(set(openapi["paths"][path]), {method}, path)
+            parameters = [item for item in openapi["paths"][path][method]["parameters"] if item["in"] == "path"]
+            actual = [(item["name"], item["required"], item["schema"]) for item in parameters]
+            self.assertEqual(actual, [(name, True, {"type": "string", "format": "uuid"})], path)
 
 
 class BusySchemasTests(unittest.TestCase):

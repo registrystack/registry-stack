@@ -24,7 +24,6 @@ def contract():
 class PublishedReleaseContractTests(unittest.TestCase):
     def test_public_path_names_match_required_parameters(self):
         document = json.loads(GEN.OUTPUT.read_text())
-        GEN.publish_path_parameters(document)
         expected_names = {
             "policyId", "requestId", "askId", "taskId", "grantId", "eventId",
             "teamId", "absenceId", "holidayId", "holidayRevision",
