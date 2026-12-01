@@ -553,3 +553,30 @@ fn saved_connections_add_show_use_reread_credentials_and_acquire_private_key_jwt
         b"failure"
     );
 }
+
+#[test]
+fn a_saved_connection_file_refuses_the_compose_mount_policy() {
+    let _lock = ENVIRONMENT_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let temporary = TempDir::new().unwrap();
+    let file = temporary.path().join("connections.yaml");
+    let strict = "apiVersion: id.registrystack.org/formats/platform/cli-connections/v1alpha1\nkind: PlatformCliConnections\nconnections:\n  - product: breg\n    name: offline\n    baseUrl: https://registry.example.test/api\n    secretProviders:\n      file:\n        root: /run/registry-cli\n    auth:\n      type: bearer\n      tokenRef: secret:file/token\n";
+    let check = |text: &str| {
+        fs::write(&file, text).unwrap();
+        run_connection(
+            "breg",
+            ConnectionCommand::Check(CheckConnectionArgs {
+                file: file.clone(),
+                deny_warnings: false,
+            }),
+        )
+    };
+    check(strict).expect("the strict provider block passes the offline check");
+    let stated = strict.replace(
+        "        root: /run/registry-cli\n",
+        "        root: /run/registry-cli\n        mountPolicy: compose-native\n",
+    );
+    let error = check(&stated).expect_err("a saved connection file has no mountPolicy");
+    assert_eq!(error.exit_code(), 1);
+}
