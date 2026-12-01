@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
 from urllib.error import HTTPError
@@ -245,6 +246,43 @@ def verify_public_check(workspace: Path, binaries: dict[str, Path],
     }
 
 
+class DevCleanupPending(RuntimeError):
+    """Keep the private launcher state available for recovery."""
+
+
+def start_development(command: list[str], env: dict[str, str]):
+    interrupted = None
+    with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          start_new_session=True) as process:
+        try:
+            # The released launcher owns the first deadline (360 seconds).
+            stdout, stderr = process.communicate(timeout=390)
+        except (KeyboardInterrupt, subprocess.TimeoutExpired) as error:
+            interrupted = error
+            process.send_signal(signal.SIGINT)
+            try:
+                stdout, stderr = process.communicate(timeout=30)
+            except (KeyboardInterrupt, subprocess.TimeoutExpired) as cleanup:
+                process.kill()
+                process.wait()
+                raise DevCleanupPending("launcher cancellation did not settle") from cleanup
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr), interrupted
+
+
+@contextmanager
+def dev_workspace(parent: Path):
+    scratch = Path(tempfile.mkdtemp(prefix="licence-run-", dir=parent))
+    preserve = False
+    try:
+        yield scratch
+    except DevCleanupPending as error:
+        preserve = True
+        raise DevCleanupPending(f"{error}. Private recovery state: {scratch}") from error
+    finally:
+        if not preserve:
+            shutil.rmtree(scratch)
+
+
 @contextmanager
 def managed_product(binaries: dict[str, Path], state: Path, project: Path, product: str):
     env = dict(os.environ)
@@ -257,27 +295,45 @@ def managed_product(binaries: dict[str, Path], state: Path, project: Path, produ
     command = [str(binaries["rstack"]), "--install-root", str(state.parent / "install"),
                "--format", "json", "dev"]
 
-    def dev(*args: object) -> dict:
-        result = subprocess.run(
-            [*command, *map(str, args)], env=env, capture_output=True, timeout=180, check=False,
-        )
+    def decode(result: subprocess.CompletedProcess, action: str) -> dict:
         report = json.loads(result.stdout)
         if result.returncode:
-            detail = report.get("error", {}).get("message") if args[0] != "token" else None
-            raise RuntimeError(f"{product} dev {args[0]} exited {result.returncode}: {detail}")
+            detail = report.get("error", {}).get("message") if action != "token" else None
+            raise RuntimeError(f"{product} dev {action} exited {result.returncode}: {detail}")
         return report
 
-    started = dev("start", project, "--ttl", "5m")
-    run_id = started["run_id"]
+    def dev(action: str, *args: object) -> dict:
+        result = subprocess.run(
+            [*command, action, *map(str, args)], env=env, capture_output=True, timeout=180, check=False,
+        )
+        return decode(result, action)
+
+    start, interrupted = start_development([*command, "start", str(project), "--ttl", "5m"], env)
+    if interrupted is not None and start.returncode:
+        if start.returncode < 0:
+            raise DevCleanupPending(f"{product} launcher exited on a signal") from interrupted
+        raise interrupted
     try:
+        started = decode(start, "start")
+        run_id = started["run_id"]
+    except (ValueError, KeyError) as error:
+        raise DevCleanupPending(f"{product} launcher returned no recoverable run ID") from error
+
+    try:
+        if interrupted is not None:
+            # Readiness can race cancellation. Stop a run whose ID was returned.
+            raise interrupted
         assert started["status"] == "ready"
         origin = started["products"][product]
         assert origin.startswith("http://127.0.0.1:")
         yield origin, lambda alias: dev("token", run_id, "--as", alias)
     finally:
-        clean = ["--clean"] if started["database"]["mode"] == "managed" else []
-        stopped = dev("stop", run_id, *clean)
-        assert stopped["status"] == "stopped"
+        try:
+            clean = ["--clean"] if started["database"]["mode"] == "managed" else []
+            stopped = dev("stop", run_id, *clean)
+            assert stopped["status"] == "stopped"
+        except (Exception, KeyboardInterrupt) as error:
+            raise DevCleanupPending(f"{product} run {run_id} could not be confirmed stopped") from error
 
 
 def verify_live_public_check(workspace: Path, binaries: dict[str, Path]) -> dict:
@@ -345,8 +401,7 @@ def verify_live_public_check(workspace: Path, binaries: dict[str, Path]) -> dict
             ]
     write(fixture_path, fixture)
 
-    with tempfile.TemporaryDirectory(prefix="licence-run-", dir=workspace) as work:
-        scratch = Path(work)
+    with dev_workspace(workspace.parent) as scratch:
         local = scratch / "evidence"
         shutil.copytree(project, local)
         with managed_product(binaries, scratch / "breg-state", registry, "breg") as (origin, token):
