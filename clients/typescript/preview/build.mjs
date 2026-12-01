@@ -41,16 +41,21 @@ async function copySource(path, target, exclude) {
 }
 
 async function runGenerator(plan, staged) {
-  const { id, member, project } = plan.product
+  const { id, member, profile } = plan.product
+  const project = plan.sourceProject ?? plan.product.project
   try {
     await runFile(process.execPath, [
       join(clientPackage, 'registry-generate.js'),
       '--register', member + '=' + project,
       '--route-prefix', member + '=/registry/' + id,
+      '--author-profile', member + '=' + profile,
       '--preview', ...plan.preview.functions.flatMap(name => ['--preview-function', name]),
       '--output', join(staged, 'generated', 'service.ts'),
     ], { cwd: staged, timeout: 90_000, maxBuffer: 1024 * 1024 })
-  } catch {
+  } catch (error) {
+    if (/cannot start Proposals/u.test(String(error.stderr ?? ''))) {
+      throw new Error('The preview actor cannot start Proposals in this project. Select a preview actor whose BReg profile can start Proposals.')
+    }
     throw new Error('Preview client generation failed. Check the native project and install matching BReg tools.')
   }
 }
@@ -146,6 +151,13 @@ export async function buildPreview(plan, directory) {
   }
   const workspace = await realpath(plan.workspaceRoot)
   if (plan.product.project !== workspace) await checkedSource(workspace, plan.product.project)
+  if (plan.sourceProject !== undefined) {
+    const run = await realpath(dirname(directory))
+    if (plan.sourceProject !== join(run, 'breg-preview-source')) {
+      throw new Error('The preview needs its run-owned BReg source.')
+    }
+    await checkedSource(run, plan.sourceProject)
+  }
   const { entries, pageEntry, publicInput, staged, staticOutput, policy } = await stagePreview(plan, directory)
   await runGenerator(plan, staged)
   typecheck([pageEntry, ...entries.map(([, path]) => path)], staged)

@@ -1,4 +1,8 @@
 {
+  "name": "medical-renewal",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "dependencies": {
+    "@registrystack/client": "file:registry-preview-client.tgz"
+  }
 }

@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: Apache-2.0
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { connect } from 'node:net'
+import { readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { promisify } from 'node:util'
+
+const execute = promisify(execFile)
+const functionDirectory = ['functions', 'register-business']
+
+export async function editAfterBuild(project) {
+  const authorFile = join(project, 'project', 'registry.yaml')
+  const original = await readFile(authorFile, 'utf8')
+  const invalidYaml = '\npreview edit: [\n'
+  const helper = join(project, 'node_modules', '@registrystack', 'client', 'preview', 'cli.mjs')
+  const source = await readFile(helper, 'utf8')
+  const buildLine = '    await buildPreview(await readJson(args[1]), args[2])'
+  const edited = source.replace(buildLine,
+    buildLine + '\n    await (await import("node:fs/promises")).appendFile('
+    + JSON.stringify(authorFile) + ', ' + JSON.stringify(invalidYaml) + ')')
+  assert.notEqual(source, edited)
+  await writeFile(helper, edited)
+  return async () => {
+    assert.equal(await readFile(authorFile, 'utf8'), original + invalidYaml)
+    await writeFile(authorFile, original)
+  }
+}
+
+async function assertClosed(origin) {
+  const { hostname, port, protocol } = new URL(origin)
+  assert.equal(hostname, '127.0.0.1')
+  assert.equal(protocol, 'http:')
+  assert.ok(port)
+  await assert.rejects(new Promise((resolve, reject) => {
+    const socket = connect({ host: hostname, port: Number(port) })
+    socket.once('connect', () => { socket.destroy(); resolve() })
+    socket.once('error', reject)
+    socket.setTimeout(2_000, () => { socket.destroy(); reject(new Error('Listener close check timed out.')) })
+  }), { code: 'ECONNREFUSED' })
+}
+
+export async function failedStart({
+  project, state, env, start, stop, docker, afterBreg,
+}) {
+  const entry = join(project, ...functionDirectory, 'index.ts')
+  const source = await readFile(entry, 'utf8')
+  const marker = join(project, 'observed-startup.json')
+  if (afterBreg) {
+    // The real runtime loads this authored module after BReg is ready. Arm a
+    // loopback listener on the reserved application port and leave it owned
+    // by the failing process, so the parent can test socket cleanup directly.
+    await writeFile(join(dirname(entry), 'fail-startup.mjs'), `
+import { createServer } from 'node:http'
+import { readFile, stat, writeFile } from 'node:fs/promises'
+const config = JSON.parse(await readFile(process.env.RSTACK_PREVIEW_CONFIG, 'utf8'))
+const { origin, port, runId, breg, preview } = config
+const ready = await fetch(new URL('/ready', breg.baseUrl), { signal: AbortSignal.timeout(2_000) })
+if (!ready.ok) throw new Error('BReg was not ready.')
+await ready.body?.cancel()
+const authorization = await stat(preview.authorizationFile)
+if (!authorization.isFile() || (authorization.mode & 0o077) !== 0) throw new Error('Expected private authorization.')
+const server = createServer((_request, response) => response.writeHead(503).end())
+await new Promise((resolve, reject) => {
+  server.once('error', reject)
+  server.listen(port, '127.0.0.1', resolve)
+})
+server.unref()
+await writeFile(${JSON.stringify(marker)}, JSON.stringify({
+  origin, breg: breg.baseUrl, runId, authorizationFile: preview.authorizationFile,
+}), { flag: 'wx' })
+throw new Error('Synthetic preview initialization refusal.')
+`)
+    await writeFile(join(dirname(entry), 'fail-startup.d.mts'), 'export {}\n')
+    await writeFile(entry, "import './fail-startup.mjs'\n" + source)
+  } else {
+    await writeFile(entry, source + '\nconst syntheticBuildRefusal: string = 1\n')
+  }
+
+  let stdout
+  try {
+    ({ stdout } = await execute(start[0], start.slice(1), { env, timeout: 240_000 }))
+  } catch (error) {
+    assert.equal(typeof error.code, 'number', 'Preview start did not exit with a refusal.')
+    stdout = error.stdout
+  }
+  const report = JSON.parse(stdout)
+  if (report.status === 'ready') await stop(report.run_id)
+  assert.equal(report.status, 'refused')
+  assert.equal(report.run_id, undefined, 'Startup returned a run that still needs recovery.')
+  for (const key of ['application', 'preview', 'products', 'database']) assert.equal(report[key], undefined)
+  assert.ok(!JSON.stringify(report).includes('http://127.0.0.1:'), 'Refusal disclosed a loopback URL.')
+  assert.match(report.error.message, afterBreg
+    ? /application exited before readiness/
+    : /application-preview-build refused/)
+  assert.match(report.error.message, /owner-only run log|logs were kept|logs kept/i)
+
+  const [runId, ...otherFailures] = await readdir(join(state, 'failed'))
+  assert.match(runId, /^[A-Za-z0-9-]+$/u)
+  assert.deepEqual(otherFailures, [])
+  const logs = join(state, 'failed', runId, 'logs')
+  const stage = afterBreg ? 'application-runtime' : 'application-preview-build'
+  const detail = await readFile(join(logs, stage + '.log'), 'utf8')
+  assert.ok((afterBreg
+    ? /Cannot initialize preview function register-business/
+    : /TS2322|not assignable to type 'string'/).test(detail),
+  'The owner-only log did not contain the expected diagnostic.')
+
+  if (afterBreg) {
+    const observed = JSON.parse(await readFile(marker, 'utf8'))
+    assert.equal(observed.runId, runId)
+    assert.equal(dirname(observed.authorizationFile), join(state, runId))
+    await assert.rejects(stat(observed.authorizationFile), { code: 'ENOENT' })
+    await Promise.all([assertClosed(observed.origin), assertClosed(observed.breg)])
+  }
+  await assert.rejects(stat(join(state, runId)), { code: 'ENOENT' })
+  const stateEntries = await readdir(state, { withFileTypes: true })
+  assert.ok(!stateEntries.some(entry => entry.isDirectory() && entry.name.startsWith('development-project-')),
+    'Failed startup retained a new project state directory.')
+  const [volumes, containers] = await Promise.all([
+    docker('volume', 'ls', '-q', '--filter', 'label=org.registrystack.rstack.state-root=' + state),
+    docker('ps', '-aq', '--filter', 'label=org.registrystack.rstack.dev-run=' + runId),
+  ])
+  assert.equal(volumes.trim(), '', 'A failed start retained a new managed volume.')
+  assert.equal(containers.trim(), '', 'A failed start retained a managed PostgreSQL container.')
+  return { name: afterBreg ? 'post-breg-startup-refusal' : 'preview-build-refusal', readyUrl: false,
+    listenersClosed: afterBreg ? 2 : 0, authorizationFile: false, newDatabaseState: false }
+}

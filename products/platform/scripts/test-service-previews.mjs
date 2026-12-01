@@ -7,8 +7,11 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { previewClientArchive, stagePreviewClient } from './prepare-service-preview-locks.mjs'
+import { editAfterBuild, failedStart } from './service-preview-supervisor-probes.mjs'
+
 const execute = promisify(execFile)
-const examples = fileURLToPath(new URL('../examples/service-previews/', import.meta.url))
+const sourceExamples = fileURLToPath(new URL('../examples/service-previews/', import.meta.url))
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu
 
 async function command(program, args, env = process.env) {
@@ -209,6 +212,16 @@ async function main() {
   assert.ok(inputs.length === 3 && inputs.every(isAbsolute),
     'Usage: node test-service-previews.mjs /absolute/rstack /absolute/playwright/index.mjs /absolute/client.tgz')
   const [rstack, browserModule, clientTarball] = inputs
+  const examples = process.env.RSTACK_PREVIEW_EXAMPLES_DIR ?? sourceExamples
+  const roots = [process.env.RSTACK_PREVIEW_INSTALL_ROOT, process.env.RSTACK_PREVIEW_BIN_DIR]
+  const managed = roots.some(value => value !== undefined)
+  assert.ok(!managed || roots.every(value => value && isAbsolute(value)),
+    'Set RSTACK_PREVIEW_INSTALL_ROOT and RSTACK_PREVIEW_BIN_DIR together to absolute paths.')
+  assert.ok(isAbsolute(examples), 'RSTACK_PREVIEW_EXAMPLES_DIR must be absolute.')
+  assert.ok(!managed || process.env.RSTACK_PREVIEW_EXAMPLES_DIR,
+    'Managed candidate smoke requires RSTACK_PREVIEW_EXAMPLES_DIR with delivered locks.')
+  const globalFlags = managed ? ['--install-root', roots[0], '--bin-dir', roots[1]] : []
+  const archive = await previewClientArchive(clientTarball)
   assert.ok((await stat(clientTarball)).isFile(), 'Supply a matching @registrystack/client tarball.')
   const { chromium } = await import(pathToFileURL(browserModule).href)
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM })
@@ -218,8 +231,23 @@ async function main() {
   const env = { ...process.env, RSTACK_DEV_STATE_DIR: state }
   delete env.RSTACK_DEV_DATABASE_URL
   delete env.RSTACK_DEV_DATABASE_CA
-  const dev = async (...args) => JSON.parse(await command(rstack, ['dev', ...args, '--format', 'json'], env))
-  async function runProject(project, functionName, journey) {
+  if (managed) {
+    delete env.RSTACK_BREG_BIN
+    delete env.RSTACK_BREGCTL_BIN
+  }
+  const devArgs = (...args) => [...globalFlags, 'dev', ...args, '--format', 'json']
+  const dev = async (...args) => JSON.parse(await command(rstack, devArgs(...args), env))
+  async function installProject(name, destination = name) {
+    const project = join(scratch, destination)
+    await cp(join(examples, name), project, { recursive: true,
+      filter: file => file !== join(examples, name, 'node_modules') })
+    await stagePreviewClient(project, archive, { pin: !process.env.RSTACK_PREVIEW_EXAMPLES_DIR })
+    const before = await treeDigest(project)
+    await command('npm', ['ci', '--prefix', project, '--ignore-scripts', '--no-audit', '--no-fund'])
+    assert.equal(await treeDigest(project), before, 'npm ci modified the delivered example.')
+    return project
+  }
+  async function runProject(project, functionName, journey, onReady) {
     const before = await treeDigest(project)
     // Keep recovery state if startup times out and the driver never sees a run ID.
     keepScratch = true
@@ -228,6 +256,7 @@ async function main() {
     let privateOrigin
     let result
     try {
+      await onReady?.()
       assert.equal(report.status, 'ready')
       assert.equal(report.database.mode, 'managed')
       const status = await dev('status', report.run_id)
@@ -245,6 +274,14 @@ async function main() {
       })
       assert.equal(anonymous.status, 401, 'The private function must require a caller.')
       await anonymous.body?.cancel()
+      const wrongOrigin = await fetch(new URL(`/api/functions/${functionName}`, url), {
+        method: 'POST',
+        headers: { Origin: 'https://other.invalid', 'Registry-Client': 'page' },
+        signal: AbortSignal.timeout(2_000),
+        redirect: 'error',
+      })
+      assert.equal(wrongOrigin.status, 403, 'The preview gateway allowed a different browser origin.')
+      await wrongOrigin.body?.cancel()
       result = await exercise(browser, url, journey)
     } finally {
       const stopped = await dev('stop', report.run_id, '--clean')
@@ -264,41 +301,54 @@ async function main() {
 
   try {
     await mkdir(state, { mode: 0o700 })
-    const medicalProject = join(scratch, 'medical-renewal')
-    const businessProject = join(scratch, 'business-registration')
-    await cp(join(examples, 'medical-renewal'), medicalProject, { recursive: true })
-    await cp(join(examples, 'business-registration'), businessProject, { recursive: true })
-    for (const project of [medicalProject, businessProject]) {
-      const npmOptions = ['--prefix', project, '--ignore-scripts', '--no-audit', '--no-fund']
-      await command('npm', ['install', ...npmOptions, '--package-lock-only', '--save-exact', clientTarball])
-      await command('npm', ['ci', ...npmOptions])
-    }
+    const medicalProject = await installProject('medical-renewal')
+    const businessProject = await installProject('business-registration')
     const medical = await runProject(medicalProject, 'renew', renewal)
     const registered = await runProject(businessProject, 'register-business', business)
     assert.notEqual(medical.volume, registered.volume)
 
-    const entry = join(businessProject, 'functions', 'register-business', 'index.ts')
-    const source = await readFile(entry, 'utf8')
-    // Keep the normal function binding and use distinctive data to prove the edit was built.
-    const edited = source.replace(
-      "businesses.invoke('register-business', input,",
-      "businesses.invoke('register-business', { ...input, legalName: 'Rebuilt Service Cooperative' },",
-    )
-    assert.notEqual(source, edited)
-    await writeFile(entry, edited)
-    const editedRun = await runProject(businessProject, 'register-business',
-      (page, url) => business(page, url, 'Rebuilt Service Cooperative'))
+    const results = [
+      { name: 'medical-renewal', ...medical.result, directAnonymousStatus: 401, wrongOriginStatus: 403 },
+      { name: 'business-registration', ...registered.result, directAnonymousStatus: 401, wrongOriginStatus: 403 },
+    ]
 
-    console.log(JSON.stringify([
-      { name: 'medical-renewal', ...medical.result, directAnonymousStatus: 401 },
-      { name: 'business-registration', ...registered.result, directAnonymousStatus: 401 },
-      { name: 'business-registration', rebuiltSource: true, ...editedRun.result, directAnonymousStatus: 401 },
-    ]))
+    if (!managed) {
+      const entry = join(businessProject, 'functions', 'register-business', 'index.ts')
+      const source = await readFile(entry, 'utf8')
+      // Keep the normal function binding and use distinctive data to prove the edit was built.
+      const edited = source.replace(
+        "businesses.invoke('register-business', input,",
+        "businesses.invoke('register-business', { ...input, legalName: 'Rebuilt Service Cooperative' },",
+      )
+      assert.notEqual(source, edited)
+      await writeFile(entry, edited)
+      const restoreNativeSource = await editAfterBuild(businessProject)
+      const editedRun = await runProject(businessProject, 'register-business',
+        (page, url) => business(page, url, 'Rebuilt Service Cooperative'), restoreNativeSource)
+      results.push({ name: 'business-registration', rebuiltSource: true, capturedNativeSource: true,
+        ...editedRun.result, directAnonymousStatus: 401, wrongOriginStatus: 403 })
+
+      for (const [phase, afterBreg] of [['preview-build', false], ['post-breg', true]]) {
+        const project = await installProject('business-registration', phase)
+        const failureState = join(scratch, phase + '-state')
+        await mkdir(failureState, { mode: 0o700 })
+        const failureEnv = { ...env, RSTACK_DEV_STATE_DIR: failureState }
+        keepScratch = true
+        results.push(await failedStart({
+          project, state: failureState, env: failureEnv, afterBreg,
+          start: [rstack, ...devArgs('start', project, '--ttl', '5m')],
+          stop: run => command(rstack, devArgs('stop', run, '--clean'), failureEnv),
+          docker: (...args) => command('docker', args, failureEnv),
+        }))
+        keepScratch = false
+      }
+    }
+    console.log(JSON.stringify(results))
   } finally {
     try {
       await browser.close()
     } finally {
-      if (keepScratch) console.error(`Preview recovery state was kept at ${state}.`)
+      if (keepScratch) console.error(`Preview recovery state was kept at ${scratch}.`)
       else await rm(scratch, { recursive: true, force: true })
     }
   }

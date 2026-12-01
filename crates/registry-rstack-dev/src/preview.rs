@@ -55,7 +55,7 @@ pub(super) struct BuildPlan {
 pub(super) struct PreviewProduct {
     pub id: LocalId,
     member: String,
-    project: PathBuf,
+    pub project: PathBuf,
     audience: String,
     pub profile: String,
 }
@@ -328,5 +328,69 @@ pub(super) fn application_plan() -> plan::ApplicationPlan {
         config_schema: CONFIG_SCHEMA.into(),
         config_environment: CONFIG_ENVIRONMENT.into(),
         prepare_version: VERSION.into(),
+    }
+}
+
+pub(super) const NATIVE_SOURCE: &str = "breg-preview-source";
+
+/// Capture the native inputs once, before the owning tool reads them for build,
+/// rehearsal or packaging. Ignore VCS metadata and installed UI dependencies.
+pub(super) fn capture_native_project(source: &Path, run: &Path) -> Result<PathBuf> {
+    let source = source.canonicalize()?;
+    ensure!(
+        !run.canonicalize()?.starts_with(&source),
+        "Keep preview run state outside the BReg project to capture its source."
+    );
+    let captured = run.join(NATIVE_SOURCE);
+    copy_native_directory(&source, &captured)?;
+    Ok(captured)
+}
+
+fn copy_native_directory(source: &Path, destination: &Path) -> Result<()> {
+    use std::fs;
+
+    fs::create_dir(destination)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if matches!(name.to_str(), Some(".git" | "node_modules")) {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        let destination = destination.join(name);
+        if kind.is_dir() {
+            copy_native_directory(&entry.path(), &destination)?;
+        } else {
+            ensure!(
+                kind.is_file(),
+                "The preview BReg source must contain only regular files and directories."
+            );
+            fs::copy(entry.path(), destination)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn native_edit_after_capture_cannot_change_generation_or_activation() {
+        let scratch = tempfile::tempdir().unwrap();
+        let authored = scratch.path().join("authored");
+        let run = scratch.path().join("run");
+        fs::create_dir_all(authored.join("modules")).unwrap();
+        fs::create_dir(&run).unwrap();
+        let relative = "modules/facility.yaml";
+        fs::write(authored.join(relative), "checked revision").unwrap();
+
+        let captured = capture_native_project(&authored, &run).unwrap();
+        fs::write(authored.join(relative), "edited revision").unwrap();
+        assert_eq!(
+            fs::read_to_string(captured.join(relative)).unwrap(),
+            "checked revision"
+        );
     }
 }

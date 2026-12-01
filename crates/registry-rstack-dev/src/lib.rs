@@ -1508,6 +1508,7 @@ fn worker(root: &Path, output: &mut dyn Write) -> Result<()> {
         .map(|_| root.join("application-preview"));
     let mut preview_signer = None;
     let prepared = catch_startup(|| {
+        products.capture_preview_project()?;
         products.check()?;
         if let Some(artifact) = &preview_artifact {
             products.build_preview(artifact)?;
@@ -4264,6 +4265,7 @@ EOF
             plan: plan::legacy_test_plan(&fs::read(project.join("dev.yaml")).unwrap()),
             scenarios: Vec::new(),
             scenario_digest: String::new(),
+            preview: None,
             authored_digests: plan::AuthoredDigests {
                 dev: String::new(),
                 service: None,
