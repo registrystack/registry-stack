@@ -1387,8 +1387,8 @@ fn check_assembles_products_from_service_without_writing_a_dev_plan() {
 fn check_rejects_competing_native_and_composed_product_lists() {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
-    composed_project(scratch.path());
     project(scratch.path(), "audiences: {demo: registry}\n");
+    fs::write(scratch.path().join("service.yaml"), DIRECT_SERVICE).unwrap();
 
     let output = check(scratch.path(), &state, true);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -1398,6 +1398,31 @@ fn check_rejects_competing_native_and_composed_product_lists() {
         "{report}"
     );
     assert_eq!(report["diagnostics"][0]["path"], "/products", "{report}");
+    assert_eq!(
+        report["diagnostics"][0]["source"]["file"],
+        utf8(&scratch.path().join("dev.yaml")),
+        "{report}"
+    );
+    assert!(!state.exists());
+
+    let started = start(scratch.path(), &state);
+    assert_eq!(started.status.code(), Some(1), "{started:?}");
+    let report: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+    assert_error_envelope(&report, "domain");
+    let message = report["error"]["message"].as_str().unwrap();
+    let source = message.lines().next().unwrap();
+    assert!(
+        source.starts_with("error[rstack.service.dev-products]"),
+        "{report}"
+    );
+    assert!(
+        source.contains("dev.yaml:") && source.ends_with(" /products"),
+        "{report}"
+    );
+    assert!(
+        message.contains("The service file supplies the development products."),
+        "{report}"
+    );
     assert!(!state.exists());
 }
 
