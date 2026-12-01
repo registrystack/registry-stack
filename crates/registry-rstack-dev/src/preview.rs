@@ -331,6 +331,8 @@ pub(super) fn application_plan() -> plan::ApplicationPlan {
     }
 }
 
+pub(super) const NATIVE_SOURCE: &str = "breg-preview-source";
+
 /// Capture the native inputs once, before the owning tool reads them for build,
 /// rehearsal or packaging. Ignore VCS metadata and installed UI dependencies.
 pub(super) fn capture_native_project(source: &Path, run: &Path) -> Result<PathBuf> {
@@ -339,7 +341,7 @@ pub(super) fn capture_native_project(source: &Path, run: &Path) -> Result<PathBu
         !run.canonicalize()?.starts_with(&source),
         "Keep preview run state outside the BReg project to capture its source."
     );
-    let captured = run.join("breg-preview-source");
+    let captured = run.join(NATIVE_SOURCE);
     copy_native_directory(&source, &captured)?;
     Ok(captured)
 }
