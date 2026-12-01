@@ -197,12 +197,12 @@ sessionApps:
     postLogoutRedirectUris: [https://app.example.org/session/signed-out]
     products: [breg]
     tokenAttributes: [registry_actor_kind]
-    grants:
-      - product: breg
-        accessProfiles: [case-read]
+    roles: [citizen-reader]
 ```
 
-Use the access-profile names and required claims from your products' identity facts.
+In the sibling `service.yaml`, declare `citizen-reader` as a human role and select BReg's
+`case-read` profile under `accessProfiles.breg`. Use the profile names and claim names in
+your products' identity facts.
 The product must admit the session application's client id.
 Provision the same client secret for the identity application and the service's secret reference.
 The generator configures authorisation-code and refresh-token grants for session applications.

@@ -8,6 +8,7 @@ people:
   reader:
     subject: starter-reader
     client: starter-reader
-    grants:
-      coordinator: {profile: starter-reader, scopes: ["coordinator:start"]}
+    roles: [starter-reader]
+    tokenFixtures:
+      coordinator: {omitClaims: [registry_actor_kind]}
 journeyFile: dev-journeys.yaml

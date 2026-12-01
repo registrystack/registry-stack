@@ -10,25 +10,17 @@ people:
   clerk-a:
     subject: synthetic-clerk-a
     client: clerk-a
-    grants:
-      breg:
-        profile: application-clerk
-        scopes: ["registry:applications:write"]
-        claims:
-          registry_actor_kind: service
-          registry_purpose: application-administration
-          jurisdiction: zone-a
+    roles: [application-clerk]
+    claims:
+      breg: {jurisdiction: zone-a}
+    purposes: {breg: application-administration}
   clerk-b:
     subject: synthetic-clerk-b
     client: clerk-b
-    grants:
-      breg:
-        profile: application-clerk
-        scopes: ["registry:applications:write"]
-        claims:
-          registry_actor_kind: service
-          registry_purpose: application-administration
-          jurisdiction: zone-b
+    roles: [application-clerk]
+    claims:
+      breg: {jurisdiction: zone-b}
+    purposes: {breg: application-administration}
 # Both people match the application-clerk profile, so each schema-test step
 # names its person.
 journeyFile: dev-journeys.yaml

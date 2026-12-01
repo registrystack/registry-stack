@@ -1,0 +1,534 @@
+//! Resolve authored development people before constructing a private run snapshot.
+
+use std::{collections::BTreeMap, path::Path};
+
+use anyhow::Result;
+use registry_platform_config::{
+    identity_facts::{IdentityFacts, ACTOR_KIND_CLAIM},
+    service_roles::{assign_roles, decode_service_roles, derive_roles_with_purposes, ServiceRoles},
+};
+use registry_platform_yaml::{escape_pointer_segment, Document, Report, Severity};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use super::plan::{Grant, Plan, Product, TestPerson};
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct AuthoredPerson {
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "registry_platform_yaml::ExternalId")
+    )]
+    subject: String,
+    #[serde(
+        default,
+        deserialize_with = "registry_platform_yaml::optional_display_text"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "super::plan::display_name_schema")
+    )]
+    display_name: Option<String>,
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "registry_platform_yaml::ExternalId")
+    )]
+    client: String,
+    /// Job identifiers declared in the roles section of service.yaml.
+    #[cfg_attr(feature = "schema", schemars(schema_with = "role_ids_schema"))]
+    roles: Vec<String>,
+    /// Values of claim names declared by the person's roles, grouped by product.
+    #[serde(default)]
+    claims: BTreeMap<Product, BTreeMap<String, Value>>,
+    /// Choose a purpose from the purposes the selected product profiles supply.
+    #[serde(default)]
+    purposes: BTreeMap<Product, String>,
+    /// Synthetic-only variations that keep refusal and observability fixtures reproducible.
+    #[serde(default)]
+    token_fixtures: BTreeMap<Product, TokenFixture>,
+}
+
+#[cfg(feature = "schema")]
+fn role_ids_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": generator.subschema_for::<registry_platform_yaml::LocalId>(),
+    })
+}
+
+#[derive(Default, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TokenFixture {
+    #[serde(default)]
+    omit_claims: Vec<String>,
+    purpose: Option<String>,
+    evidence_requester_tag: Option<String>,
+    scopes: Option<Vec<String>>,
+}
+
+fn refusal(document: &Document, field: &str, message: &str) -> Report {
+    document.report_with([document.diagnostic_at_value(
+        Severity::Error,
+        "rstack.dev.invalid-role-assignment",
+        field,
+        message,
+        "Check the person's roles against service.yaml and the product's identity facts.",
+    )])
+}
+
+pub(super) fn resolve(
+    root: &Path,
+    document: &Document,
+    authored: Plan<AuthoredPerson>,
+) -> Result<(Plan, Option<String>)> {
+    let Plan {
+        issuer,
+        external_jwks_uri,
+        external_breg,
+        products,
+        person_audience,
+        people,
+        journey_file,
+        bindings,
+        schema_test_people,
+        application,
+    } = authored;
+    let (roles, service_digest) = if people.is_empty() {
+        (ServiceRoles::new(), None)
+    } else {
+        let service = super::plan::resolve_file_inside(
+            root,
+            Path::new("service.yaml"),
+            "/people",
+            "sibling service.yaml",
+        )
+        .map_err(|error| refusal(document, "/people", &error.to_string()))?;
+        let bytes = super::plan::read(
+            &service,
+            registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64 + 1,
+        )
+        .map_err(|_| {
+            refusal(
+                document,
+                "/people",
+                "A readable sibling service.yaml is required for roles.",
+            )
+        })?;
+        let roles = decode_service_roles(&service.to_string_lossy(), &bytes)?;
+        (roles, Some(registry_platform_config::sha256_uri(&bytes)))
+    };
+    for (name, person) in &people {
+        assign_roles(&roles, &person.roles).map_err(|error| {
+            refusal(
+                document,
+                &format!("/people/{}/roles", escape_pointer_segment(name)),
+                &error.to_string(),
+            )
+        })?;
+    }
+    let facts = if people.is_empty() {
+        BTreeMap::new()
+    } else {
+        super::dev_facts::load(
+            root,
+            &issuer,
+            external_jwks_uri.as_deref(),
+            &products,
+            &people
+                .values()
+                .map(|person| person.client.clone())
+                .collect(),
+        )?
+    };
+    for role in roles.values() {
+        for (product, profiles) in &role.access_profiles {
+            for id in profiles {
+                if !facts.get(product).is_some_and(|facts| {
+                    facts
+                        .facts
+                        .access_profiles
+                        .iter()
+                        .any(|profile| profile.id == *id)
+                }) {
+                    return Err(refusal(
+                        document,
+                        "/people",
+                        "A profile in service.yaml has no product identity facts.",
+                    )
+                    .into());
+                }
+            }
+        }
+    }
+    let mut resolved = BTreeMap::new();
+    for (name, person) in people {
+        let field = format!("/people/{}/roles", escape_pointer_segment(&name));
+        let person = resolve_person(person, &roles, &facts, external_jwks_uri.is_none())
+            .map_err(|message| refusal(document, &field, &message))?;
+        resolved.insert(name, person);
+    }
+    let plan = Plan {
+        issuer,
+        external_jwks_uri,
+        external_breg,
+        products,
+        person_audience,
+        people: resolved,
+        journey_file,
+        bindings,
+        schema_test_people,
+        application,
+    };
+    super::dev_facts::validate_holders(root, &plan)?;
+    Ok((plan, service_digest))
+}
+
+fn resolve_person(
+    mut person: AuthoredPerson,
+    roles: &ServiceRoles,
+    facts: &BTreeMap<String, super::dev_facts::DevFacts>,
+    synthetic: bool,
+) -> Result<TestPerson, String> {
+    let assignment = assign_roles(roles, &person.roles).map_err(|error| error.to_string())?;
+    if !synthetic && !person.token_fixtures.is_empty() {
+        return Err("Token fixtures require the synthetic development issuer.".to_owned());
+    }
+    let mut grants = BTreeMap::new();
+    for (name, profiles) in assignment.profiles {
+        let product = Product::from_name(name).ok_or("A role names an unsupported product.")?;
+        let source = facts
+            .get(name)
+            .ok_or("A role's product has no identity facts.")?;
+        let mut claims = person.claims.remove(&product).unwrap_or_default();
+        let mut product_roles: ServiceRoles = person
+            .roles
+            .iter()
+            .filter_map(|id| {
+                let mut role = roles.get(id)?.clone();
+                role.access_profiles.retain(|product, _| product == name);
+                (!role.access_profiles.is_empty()).then(|| (id.clone(), role))
+            })
+            .collect();
+
+        // The issuer supplies the selected profile's principal from the authored
+        // subject. Validate against that value without letting the holder replace it.
+        let principal_claims: std::collections::BTreeSet<_> = profiles
+            .iter()
+            .filter_map(|id| source.principal_claims.get(*id))
+            .collect();
+        if principal_claims.len() > 1 {
+            return Err(
+                "A person's profiles for a product must share its principal claim.".to_owned(),
+            );
+        }
+        if let Some(principal) = principal_claims
+            .first()
+            .filter(|name| name.as_str() != "sub")
+        {
+            if claims
+                .insert((*principal).clone(), json!(person.subject))
+                .is_some()
+            {
+                return Err("The holder cannot replace a product's principal claim.".to_owned());
+            }
+            for role in product_roles.values_mut() {
+                role.claims.push((*principal).clone());
+            }
+        }
+        if product == Product::Evidence {
+            let tags: std::collections::BTreeSet<_> = source
+                .facts
+                .access_profiles
+                .iter()
+                .filter(|profile| profiles.contains(profile.id.as_str()))
+                .filter_map(|profile| profile.selected_by.get("evidence_tags"))
+                .flatten()
+                .cloned()
+                .collect();
+            if !tags.is_empty() {
+                if claims
+                    .insert("evidence_tags".to_owned(), json!(tags))
+                    .is_some()
+                {
+                    return Err("The holder cannot replace Evidence requester tags.".to_owned());
+                }
+                for role in product_roles.values_mut() {
+                    role.claims.push("evidence_tags".to_owned());
+                }
+            }
+        }
+        let role_ids: Vec<_> = product_roles.keys().cloned().collect();
+        let purpose = person.purposes.remove(&product);
+        let authority = derive_roles_with_purposes(
+            &product_roles,
+            &role_ids,
+            &person.client,
+            &claims,
+            |_| Some(&source.facts),
+            |_| purpose.as_deref(),
+        )
+        .map_err(|error| error.to_string())?;
+        let mut authority = authority
+            .products
+            .into_values()
+            .next()
+            .expect("one product");
+        let primary = authority
+            .profiles
+            .first()
+            .expect("a role has a profile")
+            .clone();
+        authority.claims.insert(
+            ACTOR_KIND_CLAIM.to_owned(),
+            json!(assignment.actor_kind.as_str()),
+        );
+        let mut purpose = match purpose {
+            Some(purpose) if authority.purposes.contains(&purpose) => Some(purpose),
+            Some(_) => {
+                return Err(
+                    "The requested purpose is absent from the assigned profiles' facts.".to_owned(),
+                )
+            }
+            None if product == Product::Evidence => None,
+            None if authority.purposes.len() == 1 => authority.purposes.first().cloned(),
+            None if authority.purposes.is_empty() => None,
+            None => return Err("Choose one purpose supplied by the assigned profiles.".to_owned()),
+        };
+        if let Some(fixture) = person.token_fixtures.remove(&product) {
+            if fixture.omit_claims.iter().any(|claim| {
+                principal_claims.iter().any(|principal| *principal == claim)
+                    || (product == Product::Evidence
+                        && matches!(claim.as_str(), ACTOR_KIND_CLAIM | "evidence_tags"))
+            }) {
+                return Err(
+                    "A synthetic token fixture cannot omit a signer-owned claim.".to_owned(),
+                );
+            }
+            apply_fixture(
+                &source.facts,
+                product,
+                &person.client,
+                &fixture,
+                &mut authority.claims,
+                &mut authority.scopes,
+                &mut purpose,
+            )?;
+        }
+        for id in &profiles {
+            if let Some(principal) = source.principal_claims.get(*id) {
+                authority.claims.remove(principal);
+            }
+        }
+        if let Some(purpose) = purpose {
+            authority
+                .claims
+                .insert("registry_purpose".to_owned(), json!(purpose));
+        }
+        grants.insert(
+            product,
+            Grant {
+                profile: primary,
+                additional_profiles: authority.profiles.into_iter().skip(1).collect(),
+                scopes: authority.scopes,
+                claims: authority.claims.into_iter().collect(),
+            },
+        );
+    }
+    if !person.claims.is_empty() || !person.purposes.is_empty() || !person.token_fixtures.is_empty()
+    {
+        return Err("Holder claim values, purposes and token fixtures require an assigned profile for the product.".to_owned());
+    }
+    Ok(TestPerson {
+        subject: person.subject,
+        display_name: person.display_name,
+        client: person.client,
+        grants,
+    })
+}
+
+fn apply_fixture(
+    facts: &IdentityFacts,
+    product: Product,
+    client: &str,
+    fixture: &TokenFixture,
+    claims: &mut BTreeMap<String, Value>,
+    scopes: &mut Vec<String>,
+    purpose: &mut Option<String>,
+) -> Result<(), String> {
+    if let Some(narrowed) = &fixture.scopes {
+        let distinct = narrowed.iter().collect::<std::collections::BTreeSet<_>>();
+        if distinct.len() != narrowed.len() || narrowed.iter().any(|scope| !scopes.contains(scope))
+        {
+            return Err("A synthetic token fixture may only narrow derived scopes.".to_owned());
+        }
+        for profile in &facts.access_profiles {
+            for (claim, selected) in &profile.selected_by {
+                if !profile.scopes.is_empty()
+                    && profile
+                        .scopes
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>()
+                        == selected.iter().collect()
+                    && claims
+                        .get(claim)
+                        .and_then(Value::as_array)
+                        .is_some_and(|values| {
+                            values.iter().any(|value| {
+                                value.as_str().is_none_or(|scope| {
+                                    !narrowed.iter().any(|allowed| allowed == scope)
+                                })
+                            })
+                        })
+                {
+                    return Err(
+                        "A narrowed fixture cannot retain a broader alternate scope claim."
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+        scopes.clone_from(narrowed);
+    }
+    if facts.access_profiles.iter().any(|candidate| {
+        candidate
+            .requester_clients
+            .as_ref()
+            .is_none_or(|ids| ids.iter().any(|id| id == client))
+            && candidate.scopes.iter().all(|scope| scopes.contains(scope))
+            && fixture
+                .omit_claims
+                .iter()
+                .any(|claim| candidate.refused_claims.contains(claim))
+    }) {
+        return Err("Omitting a refused claim could admit another profile.".to_owned());
+    }
+    for claim in &fixture.omit_claims {
+        if claims.remove(claim).is_none() {
+            return Err(
+                "A synthetic token fixture may omit only a claim the role supplies.".to_owned(),
+            );
+        }
+    }
+    if let Some(context) = &fixture.purpose {
+        if purpose.is_some()
+            || !super::plan::identifier(context)
+            || facts.access_profiles.iter().any(|candidate| {
+                candidate.purposes.contains(context)
+                    && candidate.scopes.iter().all(|scope| scopes.contains(scope))
+                    && candidate
+                        .requester_clients
+                        .as_ref()
+                        .is_none_or(|ids| ids.iter().any(|id| id == client))
+                    && candidate
+                        .required_claims
+                        .iter()
+                        .all(|claim| claim == "registry_purpose" || claims.contains_key(claim))
+            })
+        {
+            return Err("A synthetic purpose may only add context when it cannot satisfy another product profile.".to_owned());
+        }
+        *purpose = Some(context.clone());
+    }
+    if let Some(tag) = &fixture.evidence_requester_tag {
+        let unknown_tag = facts.access_profiles.iter().all(|candidate| {
+            candidate.id != *tag
+                && candidate
+                    .selected_by
+                    .values()
+                    .all(|values| !values.contains(tag))
+        });
+        if product != Product::Evidence || !super::plan::identifier(tag) || !unknown_tag {
+            return Err("A synthetic Evidence refusal needs a requester tag absent from the product's facts.".to_owned());
+        }
+        claims.insert("evidence_tags".to_owned(), json!([tag]));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod token_shapes;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use registry_platform_config::identity_facts::{Admission, ClaimType};
+
+    fn facts() -> IdentityFacts {
+        let mut facts = IdentityFacts::new(
+            "breg",
+            "https://issuer.example.test",
+            "urn:test:breg",
+            Admission::Unrestricted,
+        );
+        facts
+            .claims
+            .insert("district".to_owned(), ClaimType::String);
+        facts.access_profiles = serde_json::from_value(json!([{
+            "id": "publisher", "scopes": ["statistics:publish"]
+        }, {
+            "id": "operator", "scopes": [], "purposes": ["statistics"], "requiredClaims": ["district"]
+        }])).unwrap();
+        facts
+    }
+
+    #[test]
+    fn synthetic_context_needs_disjoint_profile_admission_and_preserves_exact_scopes() {
+        let facts = facts();
+        let fixture = TokenFixture {
+            purpose: Some("statistics".to_owned()),
+            ..Default::default()
+        };
+        let mut claims = BTreeMap::new();
+        let mut scopes = vec!["statistics:publish".to_owned()];
+        let mut purpose = None;
+        apply_fixture(
+            &facts,
+            Product::Breg,
+            "publisher",
+            &fixture,
+            &mut claims,
+            &mut scopes,
+            &mut purpose,
+        )
+        .unwrap();
+        assert_eq!(scopes, ["statistics:publish"]);
+        assert_eq!(purpose.as_deref(), Some("statistics"));
+
+        claims.insert("district".to_owned(), json!("fixture"));
+        assert!(apply_fixture(
+            &facts,
+            Product::Breg,
+            "publisher",
+            &fixture,
+            &mut claims,
+            &mut scopes,
+            &mut None
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn a_synthetic_scope_fixture_can_never_add_a_non_derived_scope() {
+        let fixture = TokenFixture {
+            scopes: Some(vec!["statistics:read".to_owned()]),
+            ..Default::default()
+        };
+        let mut scopes = vec!["statistics:publish".to_owned()];
+        assert!(apply_fixture(
+            &facts(),
+            Product::Breg,
+            "publisher",
+            &fixture,
+            &mut BTreeMap::new(),
+            &mut scopes,
+            &mut None
+        )
+        .is_err());
+        assert_eq!(scopes, ["statistics:publish"]);
+    }
+}

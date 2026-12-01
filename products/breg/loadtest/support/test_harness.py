@@ -162,7 +162,8 @@ class BaseRegistryEngineHarnessTests(unittest.TestCase):
             plan = (project / "dev.yaml").read_text(encoding="utf-8")
             self.assertIn("kind: RStackDev", plan)
             self.assertIn("loadtest-driver:", plan)
-            self.assertIn("profile: business-operator", plan)
+            self.assertIn("roles: [business-operator]", plan)
+            self.assertIn("accessProfiles: {breg: [business-operator]}", (project / "service.yaml").read_text())
             self.assertIn("journeyFile: dev-journeys.yaml", plan)
             self.assertIn("kind: RStackJourneys", (project / "dev-journeys.yaml").read_text(encoding="utf-8"))
             self.assertNotIn(

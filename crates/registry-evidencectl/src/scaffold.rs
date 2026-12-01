@@ -158,6 +158,12 @@ fn create(
                 if !starter_files.iter().any(|file| file.relative == journey) {
                     append_starter_file(&starter, &journey, &mut starter_files, &mut bytes)?;
                 }
+                push_starter_file(
+                    &starter,
+                    Path::new("service.yaml"),
+                    &mut starter_files,
+                    &mut bytes,
+                )?;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
@@ -524,8 +530,8 @@ fn starter_journey_path(root: &Path, bytes: &[u8]) -> Result<PathBuf> {
         "journeyFile must name a relative path inside the starter"
     );
     anyhow::ensure!(
-        relative != Path::new("dev.yaml"),
-        "journeyFile cannot name the development plan"
+        relative != Path::new("dev.yaml") && relative != Path::new("service.yaml"),
+        "journeyFile cannot name the development plan or service file"
     );
 
     let mut ancestor = root.to_path_buf();
@@ -578,7 +584,7 @@ fn append_starter_file(
 }
 
 fn starter_relative_path(relative: &Path) -> bool {
-    if relative == Path::new("dev.yaml") {
+    if relative == Path::new("dev.yaml") || relative == Path::new("service.yaml") {
         return true;
     }
     let text = relative.to_string_lossy();

@@ -38,6 +38,7 @@ const STARTERS: &[Starter] = &[
         id: DEFAULT_TEMPLATE,
         replacements: &[],
         files: &[
+            ("service.yaml", include_bytes!("../../../products/breg/examples/minimal/service.yaml")),
             ("dev.yaml", include_bytes!("../../../products/breg/examples/minimal/dev.yaml")),
             ("dev-journeys.yaml", include_bytes!("../../../products/breg/examples/minimal/dev-journeys.yaml")),
             (
@@ -95,6 +96,7 @@ const STARTERS: &[Starter] = &[
             },
         ],
         files: &[
+            ("service.yaml", include_bytes!("../../../products/breg/examples/facility/service.yaml")),
             ("dev.yaml", include_bytes!("../../../products/breg/examples/facility/dev.yaml")),
             ("dev-journeys.yaml", include_bytes!("../../../products/breg/examples/facility/dev-journeys.yaml")),
             (

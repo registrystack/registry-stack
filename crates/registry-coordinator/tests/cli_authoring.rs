@@ -142,6 +142,7 @@ fn init_check_and_explain_work_without_database_or_signing_keys() {
     assert_eq!(
         result["created"],
         serde_json::json!([
+            "service.yaml",
             "dev.yaml",
             "dev-journeys.yaml",
             "workflow.yaml",

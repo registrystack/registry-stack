@@ -166,15 +166,13 @@ people:
   caller:
     subject: "urn:registrystack:evidence:local:client:example-caller"
     client: example-caller
-    grants:
-      evidence:
-        profile: standalone-service
-        scopes: ["evidence:request"]
-        claims: {evidence_audience: "urn:example:audience:standalone-app"}
+    roles: [standalone-service]
+    claims:
+      evidence: {evidence_audience: "urn:example:audience:standalone-app"}
 journeyFile: dev-journeys.yaml
 ```
 
-The run is its own token issuer, so it needs no Docker and no database. `journeyFile` names one
+The starter's `service.yaml` assigns the `standalone-service` profile to the role of the same name. The run derives its token scopes from the profile's identity facts. It needs no Docker and no database. `journeyFile` names one
 journey that asks for adult status as `caller` before the run reports ready. Check the plan, then
 start the run. [Run a project with rstack dev](../../configure/run-a-project-with-rstack-dev/)
 explains the options and how to recover a failed run:

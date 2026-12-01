@@ -216,10 +216,10 @@ you continue.
 
 ## Describe the test callers
 
-The derivation wrote an `operator` and a `reader` access profile. `rstack dev` runs the project from
-a development plan that names the synthetic people who call it. Each person's test token carries
-the scope and purpose their access profile requires. Replace the generated
-`household-registry/dev.yaml` with this plan:
+The derivation wrote `operator` and `reader` access profiles and corresponding roles in
+`household-registry/service.yaml`. The development issuer derives the scopes and purposes from
+the product facts for those profiles. Replace `household-registry/dev.yaml` to choose the
+people who hold those roles.
 
 ```yaml title="household-registry/dev.yaml" test-file
 apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
@@ -231,23 +231,11 @@ people:
   operator:
     subject: household-registry-operator
     client: household-operator
-    grants:
-      breg:
-        profile: operator
-        scopes: ["registry:household-registry:operate"]
-        claims:
-          registry_actor_kind: human
-          registry_purpose: registry-operations
+    roles: [operator]
   reader:
     subject: household-registry-reader
     client: household-reader
-    grants:
-      breg:
-        profile: reader
-        scopes: ["registry:household-registry:read"]
-        claims:
-          registry_actor_kind: human
-          registry_purpose: registry-reporting
+    roles: [reader]
 journeyFile: dev-journeys.yaml
 ```
 

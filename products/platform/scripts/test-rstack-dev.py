@@ -1258,7 +1258,8 @@ def verify_native_handoff(root, bin_dir, env):
     checkout.mkdir()
     for product in ("registry", "casework"):
         shutil.copytree(NATIVE_REVIEW / product, checkout / product)
-    shutil.copyfile(NATIVE_REVIEW / "dev.yaml", checkout / "dev.yaml")
+    for name in ("dev.yaml", "service.yaml"):
+        shutil.copyfile(NATIVE_REVIEW / name, checkout / name)
     shutil.copyfile(
         NATIVE_REVIEW / "dev-journeys.yaml", checkout / "dev-journeys.yaml"
     )
@@ -1283,24 +1284,23 @@ def spatial_project(root, name):
     shutil.copytree(SPATIAL, registry)
     fixture = json.loads((registry / "tests/journeys.yaml").read_text())
     people = {}
+    roles = {}
     for journey in fixture["journeys"]:
         for step in journey["steps"]:
             profile = step["accessProfile"]
             claims = step["claims"]
+            direct_claims = claims.get("directClaims", {})
+            roles[profile] = {
+                "actorKind": claims.get("actorKind", "human"),
+                "claims": sorted(direct_claims),
+                "accessProfiles": {"breg": [profile]},
+            }
             people[profile] = {
                 "subject": claims["principal"],
                 "client": "spatial-smoke",
-                "grants": {
-                    "breg": {
-                        "profile": profile,
-                        "scopes": claims["scopes"],
-                        "claims": {
-                            **claims.get("directClaims", {}),
-                            "registry_actor_kind": claims.get("actorKind", "human"),
-                            "registry_purpose": claims["purpose"],
-                        },
-                    }
-                },
+                "roles": [profile],
+                "claims": {"breg": direct_claims},
+                "purposes": {"breg": claims["purpose"]},
             }
     with (registry / "fixtures/seed-service-sites.jsonl").open() as records:
         site = json.loads(next(records))["data"]
@@ -1342,12 +1342,17 @@ def spatial_project(root, name):
             ],
         },
     }
-    write_plan(checkout, plan)
+    write_plan(checkout, plan, roles)
     return checkout, registry, bbox
 
 
-def write_plan(checkout, plan):
+def write_plan(checkout, plan, roles):
     """Write the plan and its separate development journeys file."""
+    (checkout / "service.yaml").write_text(json.dumps({
+        "apiVersion": "id.registrystack.org/formats/rstack/service/v1alpha1",
+        "kind": "RStackService",
+        "roles": roles,
+    }))
     journey = plan.pop("journey")
     (checkout / "dev-journeys.yaml").write_text(
         json.dumps(
@@ -1467,17 +1472,9 @@ def encrypted_project(root, name):
             alias: {
                 "subject": principal,
                 "client": "directory-smoke",
-                "grants": {
-                    "breg": {
-                        "profile": "directory-editor",
-                        "scopes": ["registry:directory:write"],
-                        "claims": {
-                            "jurisdiction": jurisdiction,
-                            "registry_actor_kind": "human",
-                            "registry_purpose": "directory-administration",
-                        },
-                    }
-                },
+                "roles": ["directory-editor"],
+                "claims": {"breg": {"jurisdiction": jurisdiction}},
+                "purposes": {"breg": "directory-administration"},
             }
             for principal, (alias, jurisdiction) in people.items()
         },
@@ -1521,7 +1518,13 @@ def encrypted_project(root, name):
             ],
         },
     }
-    write_plan(checkout, plan)
+    write_plan(checkout, plan, {
+        "directory-editor": {
+            "actorKind": "human",
+            "claims": ["jurisdiction"],
+            "accessProfiles": {"breg": ["directory-editor"]},
+        },
+    })
     return checkout, body
 
 
@@ -1718,18 +1721,31 @@ def verify_offline_plan(root, bin_dir, project):
     assert report["diagnostics"] == []
     assert not state.exists()
 
+    retired = root / "offline-retired-grants"
+    retired.mkdir()
+    (retired / "dev.yaml").write_text(json.dumps({
+        "apiVersion": "id.registrystack.org/formats/rstack/dev/v1alpha1",
+        "kind": "RStackDev",
+        "people": {"intake": {"grants": {}}},
+    }))
+    refused = dev(bin_dir, check_env, retired, "check", ".", expected=1)
+    diagnostic = next(item for item in refused["diagnostics"] if item["code"] == "config.removed-key")
+    assert diagnostic["path"] == "/people/intake/grants", diagnostic
+    assert "roles" in diagnostic["suggestedAction"] and "service.yaml" in diagnostic["suggestedAction"]
+    assert not state.exists()
+
     invalid = root / "offline-invalid"
     shutil.copytree(project, invalid)
-    plan = invalid / "dev.yaml"
+    plan = invalid / "service.yaml"
     authored = plan.read_text()
-    profile = "profile: intake"
+    profile = "casework: [intake]"
     unknown = "missing-check-profile"
     assert authored.count(profile) == 1
-    plan.write_text(authored.replace(profile, f"profile: {unknown}"))
+    plan.write_text(authored.replace(profile, f"casework: [{unknown}]"))
     refused = dev(bin_dir, check_env, invalid, "check", ".", expected=1)
     [diagnostic] = refused["diagnostics"]
     assert refused["status"] == "domain-refusal"
-    assert diagnostic["path"] == "/people/intake/grants/casework/profile"
+    assert diagnostic["path"] == "/people"
     assert diagnostic["suggestedAction"]
     assert unknown not in diagnostic["message"] + diagnostic["suggestedAction"]
     assert not state.exists()
@@ -1743,6 +1759,7 @@ def verify_offline_plan(root, bin_dir, project):
     shutil.copyfile(
         NATIVE_REVIEW / "dev-journeys.yaml", binding / "dev-journeys.yaml"
     )
+    shutil.copyfile(NATIVE_REVIEW / "service.yaml", binding / "service.yaml")
     authored = (NATIVE_REVIEW / "dev.yaml").read_text()
     audience = 'audience: "urn:journey:breg"'
     assert authored.count(audience) == 1

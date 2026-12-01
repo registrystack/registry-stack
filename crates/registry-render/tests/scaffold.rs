@@ -553,6 +553,7 @@ fn package_excludes_development_companions() {
     );
     let sums = std::fs::read_to_string(package.join("SHA256SUMS")).unwrap();
     for companion in [
+        "service.yaml",
         "dev.yaml",
         "dev-journeys.yaml",
         "copy-of-dev.yml",

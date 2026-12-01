@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  operator-editor:
+    actorKind: service
+    claims: [jurisdiction]
+    accessProfiles:
+      breg: [operator-editor]
+  facility-registrar:
+    actorKind: service
+    claims: [jurisdiction]
+    accessProfiles:
+      breg: [facility-registrar]
+  facility-reader:
+    actorKind: service
+    claims: [jurisdiction]
+    accessProfiles:
+      breg: [facility-reader]
+  facility-correction-author:
+    actorKind: human
+    claims: [jurisdiction]
+    accessProfiles:
+      breg: [facility-correction-author]
+  facility-correction-applier:
+    actorKind: human
+    claims: [jurisdiction]
+    accessProfiles:
+      breg: [facility-correction-applier]
+  proposal-reviewer:
+    actorKind: human
+    claims: [jurisdiction]
+    accessProfiles:
+      breg: [proposal-reviewer]
+  directory-editor:
+    actorKind: service
+    claims: [jurisdiction]
+    accessProfiles:
+      breg: [directory-editor]

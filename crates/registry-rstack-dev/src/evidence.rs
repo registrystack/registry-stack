@@ -345,7 +345,7 @@ impl ProductRunner<'_> {
 
 /// Points the target's sole issuer entry at the issuer and resource of this
 /// run. An external issuer keeps its authored token and claim settings.
-fn configure_run_oidc(
+pub(crate) fn configure_run_oidc(
     oidc: &mut Value,
     issuer: &str,
     jwks_uri: &str,

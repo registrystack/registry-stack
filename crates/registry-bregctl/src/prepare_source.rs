@@ -221,7 +221,7 @@ pub(super) fn run(args: PrepareSourceArgs) -> Result<Value> {
     let _lock = private::lock(&run.state.join("prepare-source.lock"))?;
     let journal = run.state.join("source-preparation.json");
     if journal.exists() {
-        let pending = Pending::decode(&private::read(&journal, 8 * MAX_BYTES)?)?;
+        let pending = Pending::decode(&private::read(&journal, 13 * MAX_BYTES)?)?;
         pending.finish(&run, &journal)?;
         return Ok(pending.report);
     }
@@ -267,14 +267,11 @@ pub(super) fn run(args: PrepareSourceArgs) -> Result<Value> {
         return Ok(report);
     }
     let authored_plan = read_authoring(&run.dev_yaml)?;
-    let plan = Reader::new("dev.yaml")
-        .scan(&authored_plan)
-        .map_err(|_| anyhow::anyhow!("The development plan is not valid YAML."))?
-        .context("The development plan is empty.")?
-        .to_json_value();
+    let authored_service = read_authoring(&run.dev_yaml.with_file_name("service.yaml"))?;
+    let plan = authored_mapping("dev.yaml", &authored_plan)?;
     ensure!(
-        run.plan_matches(&plan)?,
-        "The development plan changed after the run started."
+        run.plan_matches(&authored_plan, &authored_service)?,
+        "The development plan or service file changed after the run started."
     );
     let pending = prepare_successor(
         &args,
@@ -288,6 +285,7 @@ pub(super) fn run(args: PrepareSourceArgs) -> Result<Value> {
         },
         &authored_plan,
         plan,
+        &authored_service,
         report,
     )?;
     if args.apply {
@@ -313,6 +311,7 @@ fn prepare_successor(
     baseline: SuccessorBaseline<'_>,
     authored_plan: &[u8],
     mut plan: Value,
+    authored_service: &[u8],
     mut report: Value,
 ) -> Result<Pending> {
     let compiled = baseline.registry;
@@ -375,7 +374,7 @@ fn prepare_successor(
         }
     }
     let mut row_boundaries = vec![];
-    let mut claims = BTreeMap::from([("registry_purpose".into(), json!("evidence-source-read"))]);
+    let mut claims = BTreeMap::<String, Value>::new();
     let row_scope = if let Some(field) = &args.row_field {
         let claim = args.row_claim.as_ref().context("row claim missing")?;
         if !row_claim_name(claim) {
@@ -459,15 +458,34 @@ fn prepare_successor(
                 .all(|person| person["client"] != args.client),
         "The development client already exists. Choose a fresh client."
     );
-    people.insert(
-        args.client.clone(),
-        json!({
-            "subject":args.client, "client":args.client,
-            "grants":{"breg":{"profile":args.access_profile, "scopes":[scope], "claims":claims}}
-        }),
+    let mut service = authored_mapping("service.yaml", authored_service)?;
+    let roles = service["roles"]
+        .as_object_mut()
+        .context("The service file has no roles mapping.")?;
+    ensure!(
+        !roles.contains_key(&args.access_profile),
+        "The service role already exists. Choose a fresh access profile ID."
     );
+    let mut role = json!({
+        "actorKind": "service",
+        "accessProfiles": {"breg": [args.access_profile]},
+    });
+    let mut person = json!({
+        "subject": args.client,
+        "client": args.client,
+        "roles": [args.access_profile],
+    });
+    if !claims.is_empty() {
+        role["claims"] = json!(claims.keys().collect::<Vec<_>>());
+        person["claims"] = json!({"breg": claims});
+    }
+    roles.insert(args.access_profile.clone(), role);
+    people.insert(args.client.clone(), person);
     let registry_after = yaml_with_comments(registry, &files["registry.yaml"])?;
     let plan_after = yaml_with_comments(&plan, authored_plan)?;
+    let service_after = yaml_with_comments(&service, authored_service)?;
+    registry_platform_config::service_roles::decode_service_roles("service.yaml", &service_after)
+        .map_err(|error| anyhow::anyhow!("The generated service roles are invalid: {error}"))?;
     let candidate = tempfile::tempdir_in(baseline.scratch)?;
     for (relative, bytes) in files {
         let path = candidate.path().join(relative);
@@ -513,6 +531,7 @@ fn prepare_successor(
     Ok(Pending {
         registry: Edit::new(&files["registry.yaml"], registry_after),
         plan: Edit::new(authored_plan, plan_after),
+        service: Some(Edit::new(authored_service, service_after)),
         report,
     })
 }
@@ -549,6 +568,8 @@ impl Edit {
 struct Pending {
     registry: Edit,
     plan: Edit,
+    #[serde(default)]
+    service: Option<Edit>,
     report: Value,
 }
 
@@ -556,7 +577,9 @@ impl Pending {
     fn decode(bytes: &[u8]) -> Result<Self> {
         let pending: Self = serde_json::from_slice(bytes)?;
         ensure!(
-            pending.report["lookup"].is_string() && pending.report.get("selectorProfile").is_none(),
+            pending.service.is_some()
+                && pending.report["lookup"].is_string()
+                && pending.report.get("selectorProfile").is_none(),
             "Complete the pending source preparation with the bregctl release that wrote it."
         );
         Ok(pending)
@@ -564,18 +587,36 @@ impl Pending {
 
     fn finish(&self, run: &BregRun, journal: &Path) -> Result<()> {
         let registry = run.project.join("registry.yaml");
+        let service_path = run.dev_yaml.with_file_name("service.yaml");
+        let service = self
+            .service
+            .as_ref()
+            .context("The pending source preparation has no service role edit.")?;
         let registry_pending = self.registry.pending(&registry)?;
+        let service_pending = service.pending(&service_path)?;
         let plan_pending = self.plan.pending(&run.dev_yaml)?;
-        if plan_pending {
-            replace_authoring(&run.dev_yaml, &self.plan.after)?;
-        }
+        // Publish the holder last, after both declarations it references.
         if registry_pending {
             replace_authoring(&registry, &self.registry.after)?;
+        }
+        if service_pending {
+            replace_authoring(&service_path, &service.after)?;
+        }
+        if plan_pending {
+            replace_authoring(&run.dev_yaml, &self.plan.after)?;
         }
         fs::remove_file(journal)?;
         fs::File::open(&run.state)?.sync_all()?;
         Ok(())
     }
+}
+
+fn authored_mapping(name: &str, bytes: &[u8]) -> Result<Value> {
+    let document = Reader::new(name)
+        .scan(bytes)
+        .map_err(|_| anyhow::anyhow!("{name} is not valid YAML."))?
+        .with_context(|| format!("{name} is empty."))?;
+    Ok(document.to_json_value())
 }
 
 fn read_authoring(path: &Path) -> Result<Vec<u8>> {
