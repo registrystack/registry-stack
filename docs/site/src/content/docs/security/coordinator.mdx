@@ -885,10 +885,12 @@ Enforcement:
   A connection of another type cannot carry the call.
   The function name is part of the Operation revision and the connection's binding digest, so a
   live Run cannot be moved to another function.
-- The connection requires its own `authorization` and refuses `taskAuthority`.
-  The runtime refuses a `resource`, `clientId` or `signingKeyRef` equal to any product or external
-  connection's credential (`coordinator.runtime-config.refused` at that member), so the function
-  host token is never one a product accepts.
+- The connection requires exactly one credential: an OAuth `authorization` without `taskAuthority`,
+  or a `hostKeyRef` key only the function host accepts.
+  `rstack dev` generates a per-run host key for the preview function host.
+  The runtime refuses a `resource`, `clientId`, `signingKeyRef` or `hostKeyRef` equal to any
+  product, external or evaluation connection's credential (`coordinator.runtime-config.refused` at
+  that member), so the function host credential is never one a product accepts.
   A function that forwards that token to BReg is refused by BReg; any record change is a separate
   BReg Action or Proposal step under the run's own connection.
 - The call is an external command in every other respect (COORDINATOR-INV-03): the request id is
@@ -910,7 +912,10 @@ connection; task authority on a function connection.
     the_function_name_is_one_local_identifier,
     the_bound_function_is_part_of_the_binding_digest,
     a_service_function_connection_requires_its_own_credential,
-    a_service_function_credential_is_never_a_product_credential;
+    a_service_function_credential_is_never_a_product_credential,
+    a_host_key_credential_is_sent_as_the_bearer_to_the_bound_function,
+    a_function_connection_names_exactly_one_credential,
+    a_host_key_is_never_a_product_signing_key;
     crates/registry-coordinator/tests/service_function_project.rs
     a_missing_function_name_is_refused_at_the_operation,
     only_the_service_function_operation_names_a_function,

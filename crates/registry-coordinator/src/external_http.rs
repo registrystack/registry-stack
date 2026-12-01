@@ -19,6 +19,7 @@ use serde_json::Value;
 use url::{Host, Url};
 
 use crate::{protocol::CallOutcome, runtime::AuthorizationConfig, CoordinatorError, Result};
+use registry_platform_config::SecretReference;
 
 /// The reviewed directory contract and environment-specific destination.
 #[derive(Clone, Serialize, Deserialize)]
@@ -68,11 +69,18 @@ pub struct ServiceFunctionConfig {
     pub base_url: Url,
     /// The one function this connection binds, as `service.yaml` declares it.
     pub function: LocalId,
-    /// The function host credential. Its client, key and resource are the
-    /// function host's own and are never a product connection's, so the token
-    /// carries no product authority.
+    /// An OAuth client credential for the function host. Its client, key and
+    /// resource are the function host's own and are never a product
+    /// connection's, so the token carries no product authority. Exactly one of
+    /// `authorization` and `hostKeyRef` is required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(extend("not" = serde_json::json!({"required":["taskAuthority"]}))))]
-    pub authorization: AuthorizationConfig,
+    pub authorization: Option<AuthorizationConfig>,
+    /// A static key only the function host accepts, sent as the bearer token.
+    /// `rstack dev` generates one for each run; an operator recipe supplies
+    /// its own. Exactly one of `authorization` and `hostKeyRef` is required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_key_ref: Option<SecretReference>,
     /// Local JSON Schema for the complete {status, body} response.
     #[cfg_attr(feature = "schema", schemars(extend("x-registry-foreign" = "json-schema-2020-12")))]
     pub response_schema: ForeignValue,
@@ -93,7 +101,7 @@ impl ServiceFunctionConfig {
             base_url: self.base_url.clone(),
             paths: UniqueList::new(vec![route.clone()]).expect("one path is unique"),
             query_parameters: None,
-            authorization: Some(self.authorization.clone()),
+            authorization: self.authorization.clone(),
             command_path: Some(route),
             response_schema: self.response_schema.clone(),
             attempt_timeout_milliseconds: self.attempt_timeout_milliseconds,
@@ -277,12 +285,20 @@ impl ExternalHttpConnection {
     }
 
     /// The connection to one bound service function. Calls reach it only
-    /// through [`Self::command`], under the function host credential.
+    /// through [`Self::command`], under the function host credential: the
+    /// OAuth client's tokens or the static host key.
     pub fn service_function(
         config: &ServiceFunctionConfig,
         tokens: Arc<dyn TokenProvider>,
     ) -> Result<Self> {
-        Self::new(&config.transport(), Some(tokens))
+        let transport = config.transport();
+        let oauth = transport
+            .authorization
+            .is_some()
+            .then(|| Arc::clone(&tokens));
+        let mut connection = Self::new(&transport, oauth)?;
+        connection.tokens = Some(tokens);
+        Ok(connection)
     }
 
     /// One attempt at the configured read. Before the final attempt, a busy or

@@ -849,10 +849,31 @@ impl RuntimeConfig {
                     }
                 } else if let Some(function) = binding.service_function() {
                     errors.extend(function.findings(&field));
-                    errors.extend(function.authorization.secret_reference_finding(
-                        &format!("{field}.authorization"),
-                        &self.secret_providers,
-                    ));
+                    match (&function.authorization, &function.host_key_ref) {
+                        (Some(authorization), None) => {
+                            errors.extend(authorization.secret_reference_finding(
+                                &format!("{field}.authorization"),
+                                &self.secret_providers,
+                            ));
+                        }
+                        (None, Some(reference)) => {
+                            let member = format!("{field}.hostKeyRef");
+                            if self
+                                .secret_providers
+                                .check_reference(&member, reference.as_str())
+                                .is_err()
+                            {
+                                errors.push(config_error(
+                                    &member,
+                                    "enable the secret provider named by the function host key reference",
+                                ));
+                            }
+                        }
+                        _ => errors.push(config_error(
+                            &field,
+                            "give the service function connection exactly one credential: authorization for an OAuth client, or hostKeyRef for a key only the function host accepts",
+                        )),
+                    }
                     errors.extend(self.function_credential_findings(&field, function));
                 } else if let Some(binding) = binding.decision() {
                     errors.extend(binding.findings(&field));
@@ -1060,38 +1081,44 @@ impl RuntimeConfig {
         field: &str,
         function: &crate::external_http::ServiceFunctionConfig,
     ) -> Vec<CoordinatorError> {
-        let own = &function.authorization;
         let mut others = Vec::new();
+        let mut other_keys = Vec::new();
         for binding in self.connections.values() {
             if let Some(product) = binding.product_binding() {
                 others.push(product.authorization);
                 others.extend(product.observation_authorization);
             } else if let Some(external) = binding.external_http() {
                 others.extend(external.authorization.as_ref());
+            } else if let Some(reference) = binding.decision().and_then(|d| d.token_ref()) {
+                other_keys.push(reference);
             }
         }
+        other_keys.extend(others.iter().map(|other| &other.signing_key_ref));
+        let action = "give the service function host its own resource, client and key; a product or external connection's credential would let the function act with product authority";
         let mut errors = Vec::new();
-        for (member, reused) in [
-            (
-                "resource",
-                others.iter().any(|other| other.resource == own.resource),
-            ),
-            (
-                "clientId",
-                others.iter().any(|other| other.client_id == own.client_id),
-            ),
-            (
-                "signingKeyRef",
-                others
-                    .iter()
-                    .any(|other| other.signing_key_ref == own.signing_key_ref),
-            ),
-        ] {
-            if reused {
-                errors.push(config_error(
-                    &format!("{field}.authorization.{member}"),
-                    "give the service function host its own resource, client and signing key; a product or external connection's credential would let the function act with product authority",
-                ));
+        if let Some(own) = &function.authorization {
+            for (member, reused) in [
+                (
+                    "resource",
+                    others.iter().any(|other| other.resource == own.resource),
+                ),
+                (
+                    "clientId",
+                    others.iter().any(|other| other.client_id == own.client_id),
+                ),
+                ("signingKeyRef", other_keys.contains(&&own.signing_key_ref)),
+            ] {
+                if reused {
+                    errors.push(config_error(
+                        &format!("{field}.authorization.{member}"),
+                        action,
+                    ));
+                }
+            }
+        }
+        if let Some(reference) = &function.host_key_ref {
+            if other_keys.contains(&reference) {
+                errors.push(config_error(&format!("{field}.hostKeyRef"), action));
             }
         }
         errors
@@ -1290,6 +1317,13 @@ impl RuntimeConfig {
                         .and_then(serde_json::Value::as_array_mut)
                     {
                         scopes.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+                    }
+                }
+                // Rotating the host key changes no binding, as rotating a
+                // signing key does not.
+                if let Some(binding) = identity.as_object_mut() {
+                    if binding.remove("hostKeyRef").is_some() {
+                        binding.insert("credential".into(), json!("host-key"));
                     }
                 }
                 identity["product"] = json!("service-function");

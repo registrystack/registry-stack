@@ -251,3 +251,107 @@ fn a_service_function_credential_is_never_a_product_credential() {
         );
     }
 }
+
+/// A runtime whose function connection carries a static host key instead of
+/// an OAuth client, the way `rstack dev` and an operator recipe supply one.
+fn host_key_document(base: &str) -> Value {
+    let mut document = runtime_document();
+    let notices = &mut document["connections"]["notices"];
+    notices["baseUrl"] = json!(base);
+    notices.as_object_mut().unwrap().remove("authorization");
+    notices["hostKeyRef"] = json!("secret:file/function-host-key");
+    document
+}
+
+#[tokio::test]
+async fn a_host_key_credential_is_sent_as_the_bearer_to_the_bound_function() {
+    const HOST_KEY: &str = "synthetic-function-host-key-canary";
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/functions/draft-notice"))
+        .and(header(
+            "authorization",
+            format!("Bearer {HOST_KEY}").as_str(),
+        ))
+        .and(header("idempotency-key", REQUEST_ID))
+        .and(body_json(body()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"draftId":"draft-001"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().canonicalize().unwrap();
+    let key = directory.join("function-host-key");
+    std::fs::write(&key, HOST_KEY).unwrap();
+    std::fs::set_permissions(&key, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let mut document = host_key_document(&format!("{}/", server.uri()));
+    document["connections"]
+        .as_object_mut()
+        .unwrap()
+        .remove("registry");
+    document["secretProviders"]["file"] = json!({"root":directory});
+    let path = directory.join("runtime.yaml");
+    std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    let config = RuntimeConfig::load(&path).unwrap();
+    let adapters = registry_coordinator::adapters::HttpAdapters::new(&config).unwrap();
+    let request = registry_coordinator::protocol::CallRequest {
+        connection: "notices".into(),
+        operation: Operation::InvokeServiceFunction,
+        input: body(),
+        idempotency_key: Some(REQUEST_ID.into()),
+        operation_contract: None,
+    };
+    let outcome =
+        registry_coordinator::protocol::AdapterSet::call_attempt(&adapters, &request, None, false)
+            .await;
+    assert!(
+        matches!(&outcome, CallOutcome::Success(reply) if reply["status"] == 200),
+        "{}",
+        describe(&outcome)
+    );
+    server.verify().await;
+}
+
+#[test]
+fn a_function_connection_names_exactly_one_credential() {
+    assert!(load(&host_key_document("http://127.0.0.1:9020/")).is_ok());
+
+    let mut both = host_key_document("http://127.0.0.1:9020/");
+    both["connections"]["notices"]["authorization"] = function_authorization();
+    let error = load(&both).err().expect("two credentials are refused");
+    assert!(
+        error
+            .field
+            .as_deref()
+            .unwrap_or_default()
+            .contains("/connections/notices"),
+        "{error:?}"
+    );
+
+    let mut neither = host_key_document("http://127.0.0.1:9020/");
+    neither["connections"]["notices"]
+        .as_object_mut()
+        .unwrap()
+        .remove("hostKeyRef");
+    assert!(
+        load(&neither).is_err(),
+        "an anonymous function connection is refused"
+    );
+}
+
+#[test]
+fn a_host_key_is_never_a_product_signing_key() {
+    let mut document = host_key_document("http://127.0.0.1:9020/");
+    document["connections"]["notices"]["hostKeyRef"] = json!("secret:file/registry-client-key");
+    let error = load(&document)
+        .err()
+        .expect("a product signing key reused as a host key is refused");
+    assert!(
+        error
+            .field
+            .as_deref()
+            .unwrap_or_default()
+            .contains("/connections/notices/hostKeyRef"),
+        "{error:?}"
+    );
+}

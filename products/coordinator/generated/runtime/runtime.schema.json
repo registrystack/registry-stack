@@ -484,7 +484,7 @@
             },
             "authorization": {
               "$ref": "#/$defs/AuthorizationConfig",
-              "description": "The function host credential. Its client, key and resource are the\nfunction host's own and are never a product connection's, so the token\ncarries no product authority.",
+              "description": "An OAuth client credential for the function host. Its client, key and\nresource are the function host's own and are never a product\nconnection's, so the token carries no product authority. Exactly one of\n`authorization` and `hostKeyRef` is required.",
               "not": {
                 "required": [
                   "taskAuthority"
@@ -498,6 +498,10 @@
             "function": {
               "$ref": "#/$defs/LocalId",
               "description": "The one function this connection binds, as `service.yaml` declares it."
+            },
+            "hostKeyRef": {
+              "$ref": "#/$defs/SecretReference",
+              "description": "A static key only the function host accepts, sent as the bearer token.\n`rstack dev` generates one for each run; an operator recipe supplies\nits own. Exactly one of `authorization` and `hostKeyRef` is required."
             },
             "maximumResponseBytes": {
               "default": 65536,
@@ -519,7 +523,6 @@
             "type",
             "baseUrl",
             "function",
-            "authorization",
             "responseSchema"
           ],
           "type": "object"

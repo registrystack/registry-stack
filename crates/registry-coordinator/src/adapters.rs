@@ -216,16 +216,35 @@ impl HttpAdapters {
                 continue;
             }
             if let Some(binding) = configured.service_function() {
-                let auth = &binding.authorization;
-                let key_bytes = secrets
-                    .resolve_reference(&auth.signing_key_ref)
-                    .map_err(|_| config_error())?;
-                let key_text =
-                    std::str::from_utf8(key_bytes.expose_secret()).map_err(|_| config_error())?;
-                let key = PrivateJwk::parse(key_text).map_err(|_| config_error())?;
-                let provider = Arc::new(
-                    tokens(auth, key, &auth.resource, &auth.scopes).map_err(|_| config_error())?,
-                );
+                let provider: Arc<dyn TokenProvider> =
+                    match (&binding.authorization, &binding.host_key_ref) {
+                        (Some(auth), None) => {
+                            let key_bytes = secrets
+                                .resolve_reference(&auth.signing_key_ref)
+                                .map_err(|_| config_error())?;
+                            let key_text = std::str::from_utf8(key_bytes.expose_secret())
+                                .map_err(|_| config_error())?;
+                            let key = PrivateJwk::parse(key_text).map_err(|_| config_error())?;
+                            Arc::new(
+                                tokens(auth, key, &auth.resource, &auth.scopes)
+                                    .map_err(|_| config_error())?,
+                            )
+                        }
+                        (None, Some(reference)) => {
+                            let key = secrets
+                                .resolve_reference(reference)
+                                .map_err(|_| config_error())?;
+                            let text = std::str::from_utf8(key.expose_secret())
+                                .map_err(|_| config_error())?;
+                            Arc::new(
+                                registry_platform_httputil::client::StaticToken::new(
+                                    text.trim_end_matches('\n'),
+                                )
+                                .map_err(|_| config_error())?,
+                            )
+                        }
+                        _ => return Err(config_error()),
+                    };
                 let connection = crate::external_http::ExternalHttpConnection::service_function(
                     binding, provider,
                 )?;
