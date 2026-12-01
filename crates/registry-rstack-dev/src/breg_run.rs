@@ -29,14 +29,19 @@ pub fn breg_test_actor_token(
             input.run_id == run_id && !input.issuer_only,
             "The rehearsal run does not match."
         );
-        let project_entry = input
-            .plan
-            .products
-            .iter()
-            .find(|entry| entry.product == Product::Breg)
-            .context("This development run does not contain BReg.")?;
+        let rehearsal_project = if input.preview.is_some() {
+            root.join(super::preview::NATIVE_SOURCE)
+        } else {
+            let project_entry = input
+                .plan
+                .products
+                .iter()
+                .find(|entry| entry.product == Product::Breg)
+                .context("This development run does not contain BReg.")?;
+            input.project.join(&project_entry.project)
+        };
         ensure!(
-            input.project.join(&project_entry.project).canonicalize()? == project.canonicalize()?,
+            rehearsal_project.canonicalize()? == project.canonicalize()?,
             "This run serves a different BReg project."
         );
         ensure!(
