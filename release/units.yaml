@@ -153,6 +153,16 @@
       "artifact_patterns": ["scheduling-v*-*", "scheduling-install.sh", "schedulingctl-v*-*"],
       "dependencies": [],
       "candidate": null
+    },
+    "session": {
+      "display_name": "Registry Session",
+      "status": "held",
+      "tag_prefix": "session/",
+      "asset_prefix": "registry-session",
+      "members": ["registry-session"],
+      "artifact_patterns": ["registry-session-v*-*"],
+      "dependencies": [],
+      "candidate": null
     }
   }
 }

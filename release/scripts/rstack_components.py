@@ -82,7 +82,7 @@ PRODUCTS = {
 
 # These release binaries are consumed directly and are deliberately not
 # installed as product components by rstack.
-DISTRIBUTION_ONLY_BINARIES = {"registry-language-server"}
+DISTRIBUTION_ONLY_BINARIES = {"registry-language-server", "registry-session"}
 
 
 def _binary_name(asset_name: str, tag: str) -> tuple[str, str]:

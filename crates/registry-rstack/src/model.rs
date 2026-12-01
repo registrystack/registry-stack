@@ -11,7 +11,7 @@ const RELEASE_SCHEMAS: [&str; 2] = [
 const PLATFORMS: [&str; 3] = ["linux-amd64", "linux-arm64", "macos-arm64"];
 // Binaries published as standalone release assets that rstack never installs.
 // Mirrors DISTRIBUTION_ONLY_BINARIES in release/scripts/rstack_components.py.
-const DISTRIBUTION_ONLY_BINARIES: [&str; 1] = ["registry-language-server"];
+const DISTRIBUTION_ONLY_BINARIES: [&str; 2] = ["registry-language-server", "registry-session"];
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
