@@ -976,6 +976,17 @@ test('project generator: packed installed package runs generator with yaml and k
   const help = spawnSync(bin, ['--help'], { encoding: 'utf8' })
   assert.equal(help.status, 0, help.stderr)
 
+  const sessionOutput = join(app, 'session.ts')
+  for (const [option, value] of [
+    ['--session-routes', join(app, 'checked-routes.json')],
+    ['--session-route', 'medicalLicences=medical-licences'],
+  ]) {
+    const refused = spawnSync(bin, [option!, value!, '--output', sessionOutput], { encoding: 'utf8' })
+    assert.equal(refused.status, 1)
+    assert.match(refused.stderr, /Checked Session route generation is unavailable.*--route-prefix/u)
+    assert.ok(!existsSync(sessionOutput))
+  }
+
   const project = join(dir, 'explicit-adapter')
   mkdirSync(join(project, 'generated'), { recursive: true })
   writeFileSync(join(project, 'project.yaml'), '{apiVersion: id.registrystack.org/formats/adapter/project/v1alpha1, ? kind: AdapterProject}\n')

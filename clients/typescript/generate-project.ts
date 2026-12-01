@@ -171,6 +171,8 @@ function generateProject(): void {
     register: { type: 'string', multiple: true },
     products: { type: 'string' },
     'author-profile': { type: 'string', multiple: true },
+    'session-routes': { type: 'string' },
+    'session-route': { type: 'string', multiple: true },
     'route-prefix': { type: 'string', multiple: true },
     preview: { type: 'boolean' },
     'preview-function': { type: 'string', multiple: true },
@@ -178,6 +180,9 @@ function generateProject(): void {
     help: { type: 'boolean' },
   } })
   if (values.help) { console.log(usage); return }
+  if (values['session-routes'] !== undefined || values['session-route'] !== undefined) {
+    throw new Error('Checked Session route generation is unavailable. Use --register with --route-prefix member=/prefix and the public path in the Session runtime configuration.')
+  }
   if (!values.register?.length || !values.output?.endsWith('.ts') || values.output.endsWith('.d.ts')) {
     throw new Error(usage)
   }

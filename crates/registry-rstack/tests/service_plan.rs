@@ -369,32 +369,41 @@ fn changing_casework_path_projects_both_products_and_keeps_native_bindings() {
 }
 
 #[test]
-fn a_service_using_session_only_generates_clients_after_checked_routes_are_supplied() {
+fn client_generate_refuses_session_with_or_without_checked_routes() {
     let fixture = Fixture::new();
     let plan = fixture.plan("service.yaml", &[]);
     assert!(plan.get("clientArguments").is_none(), "{plan}");
-    let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
-        .current_dir(&fixture.root)
-        .args([
-            "client",
-            "generate",
-            "--service",
-            "service.yaml",
-            "--output",
-            "web/service.ts",
-            "--format",
-            "json",
-        ])
-        .output()
-        .unwrap();
-    assert_refusal(output, "rstack.service.checked-routes", "/session");
+    for routes in [&[][..], &["--session-routes", "checked-routes.json"][..]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
+            .current_dir(&fixture.root)
+            .args([
+                "client",
+                "generate",
+                "--service",
+                "service.yaml",
+                "--output",
+                "web/service.ts",
+                "--format",
+                "json",
+            ])
+            .args(routes)
+            .output()
+            .unwrap();
+        assert_refusal(output, "rstack.service.checked-routes", "/session");
+        assert!(!fixture.root.join("web/service.ts").exists());
+    }
 }
 
 #[test]
-fn client_generate_uses_the_service_reference_and_defaults_to_the_product_route_id() {
+fn client_generate_uses_the_service_reference_without_session() {
     use std::os::unix::fs::symlink;
 
     let fixture = Fixture::new();
+    fs::write(
+        fixture.root.join("service.yaml"),
+        SERVICE.replace("session: session.yaml\n", ""),
+    )
+    .unwrap();
     let bin = fixture.root.join("bin");
     fs::create_dir(&bin).unwrap();
     symlink("/bin/sh", bin.join("node")).unwrap();
@@ -422,8 +431,6 @@ fn client_generate_uses_the_service_reference_and_defaults_to_the_product_route_
             "generate",
             "--service",
             "service.yaml",
-            "--session-routes",
-            "checked-routes.json",
             "--output",
             "web/service.ts",
         ])
@@ -440,10 +447,6 @@ fn client_generate_uses_the_service_reference_and_defaults_to_the_product_route_
                 "medicalLicences={}",
                 fixture.root.join("registry").display()
             ),
-            "--session-routes",
-            fixture.root.join("checked-routes.json").to_str().unwrap(),
-            "--session-route",
-            "medicalLicences=medical-licences",
             "--output",
             "web/service.ts",
         ],
