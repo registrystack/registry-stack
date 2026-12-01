@@ -227,8 +227,8 @@ command again using the same connection after restarting configured services.
 `identity_generate::generate_to_directory(deployment, facts, output)` derives
 hosted ThunderID configuration from the products' identity facts
 (`PlatformIdentityFacts`, one per product, written by each product's
-`generate identity-facts` command) and one operator file
-(`PlatformIdentityDeployment`). `identity_generate::generate` is the same
+`generate identity-facts` command), `PlatformIdentityDeployment`, and the
+sibling `service.yaml` that defines the assigned roles. `identity_generate::generate` is the same
 function over bytes: it opens no file, reads no environment variable and
 resolves no secret.
 
@@ -238,10 +238,12 @@ resolves no secret.
   deployment file declares it as `personAudience` (see below); any other
   shared audience is refused (`identity.facts.duplicate-audience`).
 - The deployment file states the organization unit, each client's public JWKS
-  file and grants, browser applications, session applications, users with
-  explicit claims, extension user types, and a `secret:env/NAME` reference for
-  every secret. A grant to a client a product does not admit, an unknown
-  claim, or a JWK carrying `d`, `p`, `q`, `dp`, `dq` or `qi` is refused.
+  file, browser applications, session applications, users with holder claims,
+  extension user types, and a `secret:env/NAME` reference for every secret.
+  Every principal lists role IDs. Define each role’s actor kind, holder claim
+  names, and product access profiles in `service.yaml`. The product facts
+  determine admitted clients, scopes and purposes. The generator refuses a
+  profile with missing facts, an unknown claim, and a JWK with private members.
 - `personAudience` (an absolute URI) names the one audience that the products
   a person calls from a page may share. Only `breg` and `documents` may join
   (`identity.person-audience.not-a-member-product`). They become one resource
@@ -364,7 +366,7 @@ HTTP on their private network (`http_only: true`).
 A token attribute that decides access comes from a source the deployment
 controls: users and their claims stated in the deployment file by
 administrators, a declared federated issuer, or the generator itself (the
-actor kind and the purpose). Every generated user type carries
+actor kind from the assigned roles and the purpose from the products’ facts). Every generated user type carries
 `allowSelfRegistration: false` and every browser and session application
 `isRegistrationFlowEnabled: false`, and the deployment file has no member that
 turns either on. Adding self-registration later needs a per-attribute

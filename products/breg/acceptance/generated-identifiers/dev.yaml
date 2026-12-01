@@ -31,12 +31,4 @@ people:
           jurisdiction: zone-b
 # Both people match the application-clerk profile, so each schema-test step
 # names its person.
-schemaTestPeople:
-  generated-application-numbers:
-    create-zone-a-first: clerk-a
-    create-zone-a-second: clerk-a
-    create-zone-b: clerk-b
-    read-zone-a-first: clerk-a
-    start-proposal: clerk-a
-    submit-proposal: clerk-a
 journeyFile: dev-journeys.yaml

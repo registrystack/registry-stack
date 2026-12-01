@@ -11,11 +11,8 @@ organizationUnit:
 clients:
   - id: case-portal
     publicJwksFile: keys/case-portal.jwks.json
-    grants:
-      - product: breg
-        accessProfiles: [case-read]
+    roles: [case-reader-service]
     claims:
-      registry_actor_kind: service
       registry_principal: case-portal
       ouHandle: south
 browserApps:
@@ -25,18 +22,13 @@ browserApps:
     redirectUris: [https://staff.registry.example/auth/callback]
     product: breg
     tokenAttributes: [registry_actor_kind, registry_principal]
-    grants:
-      - product: breg
-        accessProfiles: [case-read]
+    roles: [case-officer]
 users:
   - id: officer-one
     username: officer-one
     email: officer.one@agency.example
     passwordRef: secret:env/OFFICER_ONE_PASSWORD
     claims:
-      registry_actor_kind: human
       registry_principal: officer-one
       ouHandle: north
-    grants:
-      - product: breg
-        accessProfiles: [case-read]
+    roles: [case-officer]

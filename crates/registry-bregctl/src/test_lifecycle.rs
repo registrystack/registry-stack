@@ -57,8 +57,14 @@ static TEST_OUTPUT_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub(crate) struct TestLifecycleRequest<'a> {
     pub candidate: CapturedPackageCandidate,
     pub runtime_config: &'a Path,
-    pub credentials: &'a Path,
+    pub credentials: TestCredentials<'a>,
     pub output: OutputTarget,
+}
+
+#[derive(Debug)]
+pub(crate) enum TestCredentials<'a> {
+    File(&'a Path),
+    DevelopmentRun { run_id: &'a str, project: &'a Path },
 }
 
 #[derive(Debug)]
@@ -255,7 +261,20 @@ pub(crate) fn run(
             });
         }
     };
-    let credentials = load_credentials(request.credentials, &config, &suite)?;
+    let credentials = match request.credentials {
+        TestCredentials::File(path) => load_credentials(path, &config, &suite)?,
+        TestCredentials::DevelopmentRun { run_id, project } => {
+            load_actor_credentials(&suite, |actor, profile| {
+                registry_rstack_dev::breg_test_actor_token(
+                    run_id,
+                    request.runtime_config,
+                    project,
+                    actor,
+                    profile,
+                )
+            })?
+        }
+    };
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -371,6 +390,32 @@ fn load_test_runtime_config(
         return Err(TestLifecycleError::RuntimeConfigPath);
     }
     load_runtime_config(path, posture).map_err(TestLifecycleError::RuntimeConfig)
+}
+
+fn load_actor_credentials(
+    suite: &registry_breg::fixtures::ValidatedFixtureJourneys,
+    issue: impl Fn(&str, &str) -> anyhow::Result<Zeroizing<String>>,
+) -> Result<SchemaTestCredentialBindings, TestLifecycleError> {
+    let mut bindings = Vec::new();
+    for (journey, step, profile, actor) in suite.actor_steps() {
+        let path = || format!("journeys.{journey}.steps.{step}.actor");
+        let actor = actor.ok_or_else(|| {
+            credentials_refusal(path(), "name the development person for this step in actor")
+        })?;
+        let token = issue(actor, profile).map_err(|_| {
+            credentials_refusal(
+                path(),
+                "the run could not issue a bearer for this actor; use the development run for this project and name a person whose roles admit the step's access profile",
+            )
+        })?;
+        bindings.push(SchemaTestCredentialBinding::bearer(journey, step, token));
+    }
+    SchemaTestCredentialBindings::new(suite, bindings).map_err(|_| {
+        credentials_refusal(
+            "devRun",
+            "the run did not issue exactly one well-formed bearer per step",
+        )
+    })
 }
 
 fn load_credentials(
@@ -776,6 +821,40 @@ mod tests {
     static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     #[test]
+    fn development_credentials_issue_only_for_the_exact_authored_actor_and_profile() {
+        let project =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/breg/examples/minimal");
+        let registry = crate::compile(&project, crate::ProfileArg::Production, "test")
+            .unwrap_or_else(|_| panic!("the minimal registry compiles for a schema test"));
+        let source = fs::read_to_string(project.join("tests/journeys.yaml")).unwrap();
+        let suite = validate_fixture_journeys(source.as_bytes(), &registry).unwrap();
+        let issued = std::cell::RefCell::new(Vec::new());
+        load_actor_credentials(&suite, |actor, profile| {
+            issued
+                .borrow_mut()
+                .push((actor.to_owned(), profile.to_owned()));
+            Ok(Zeroizing::new("synthetic.opaque.bearer".to_owned()))
+        })
+        .unwrap();
+        assert_eq!(
+            issued.borrow()[0],
+            ("editor".to_owned(), "directory-editor".to_owned())
+        );
+        assert!(issued
+            .borrow()
+            .iter()
+            .any(|(actor, _)| actor == "foreign-editor"));
+
+        let without_actor = source.replacen("        actor: editor\n", "", 1);
+        assert_ne!(without_actor, source);
+        let suite = validate_fixture_journeys(without_actor.as_bytes(), &registry).unwrap();
+        let error = load_actor_credentials(&suite, |_, _| panic!("cannot issue an unnamed actor"))
+            .unwrap_err();
+        assert!(matches!(error, TestLifecycleError::Credentials { path, .. }
+            if path.ends_with(".actor")));
+    }
+
+    #[test]
     fn candidate_prevalidation_keeps_its_cause_in_test_and_measure_reports() {
         let temporary = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(temporary.path()).unwrap();
@@ -841,7 +920,7 @@ mod tests {
                     TestLifecycleRequest {
                         candidate: candidate.clone(),
                         runtime_config: &runtime,
-                        credentials: &root.join("credentials-canary.yaml"),
+                        credentials: TestCredentials::File(&root.join("credentials-canary.yaml")),
                         output,
                     },
                 )

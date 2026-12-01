@@ -8695,7 +8695,7 @@ fn test_help_requires_test_inputs_and_exposes_no_package_or_apply_authority() {
     let help = bregctl(&["test", "--help"]);
     assert!(help.status.success(), "{help:?}");
     let rendered = String::from_utf8(help.stdout).expect("help is UTF-8");
-    for required in ["--runtime-config", "--credentials", "--output"] {
+    for required in ["--runtime-config", "--credentials", "--dev-run", "--output"] {
         assert!(rendered.contains(required), "help omits {required}");
     }
     for forbidden in [
@@ -8755,6 +8755,41 @@ fn test_help_requires_test_inputs_and_exposes_no_package_or_apply_authority() {
     assert_eq!(
         json_stdout(&package_reads_the_receipt_fingerprint)["diagnostics"][0]["code"],
         "package.test-receipt.missing"
+    );
+}
+
+#[test]
+fn test_dev_run_is_a_development_only_alternative_to_credentials() {
+    let common = [
+        "--format",
+        "json",
+        "test",
+        ".",
+        "--runtime-config",
+        "/missing-runtime.yaml",
+        "--output",
+        "/missing-directory/receipt.json",
+    ];
+    let production = bregctl(&[common.as_slice(), &["--dev-run", "fake-run"]].concat());
+    assert_eq!(
+        json_stdout(&production)["diagnostics"][0]["code"],
+        "test.credentials.refused",
+    );
+    let mixed = bregctl(
+        &[
+            common.as_slice(),
+            &[
+                "--dev-run",
+                "fake-run",
+                "--credentials",
+                "/missing-credentials.yaml",
+            ],
+        ]
+        .concat(),
+    );
+    assert_eq!(
+        json_stdout(&mixed)["diagnostics"][0]["code"],
+        "usage.invalid"
     );
 }
 

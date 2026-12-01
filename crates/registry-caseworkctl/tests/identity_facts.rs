@@ -498,11 +498,7 @@ organizationUnit:
 clients:
   - id: batch-client
     publicJwksFile: keys/batch-client.jwks.json
-    grants:
-      - product: casework
-        accessProfiles: [requester]
-    claims:
-      registry_actor_kind: service
+    roles: [requester]
 browserApps:
   - id: staff-app
     clientSecretRef: secret:env/STAFF_APP_CLIENT_SECRET
@@ -510,20 +506,30 @@ browserApps:
     redirectUris: [https://staff.casework.example/auth/callback]
     product: casework
     tokenAttributes: [registry_actor_kind]
-    grants:
-      - product: casework
-        accessProfiles: [staff]
+    roles: [staff]
 users:
   - id: officer-one
     username: officer-one
     email: officer.one@agency.example
     passwordRef: secret:env/OFFICER_ONE_PASSWORD
-    claims:
-      registry_actor_kind: human
-    grants:
-      - product: casework
-        accessProfiles: [staff]
+    roles: [staff]
 ";
+    let service = GenerateSource {
+        label: "service.yaml",
+        bytes: b"\
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  requester:
+    actorKind: service
+    accessProfiles:
+      casework: [requester]
+  staff:
+    actorKind: human
+    accessProfiles:
+      casework: [staff]
+",
+    };
     let facts_source = [GenerateSource {
         label: "casework.yaml",
         bytes: &mixed_bytes,
@@ -533,6 +539,7 @@ users:
             label: "deployment.yaml",
             bytes: accepted_deployment.as_bytes(),
         },
+        service,
         facts: &facts_source,
         public_jwks: &public_jwks,
     })
@@ -554,25 +561,20 @@ browserApps:
     redirectUris: [https://batch.casework.example/auth/callback]
     product: casework
     tokenAttributes: [registry_actor_kind]
-    grants:
-      - product: casework
-        accessProfiles: [staff]
+    roles: [staff]
 users:
   - id: officer-one
     username: officer-one
     email: officer.one@agency.example
     passwordRef: secret:env/OFFICER_ONE_PASSWORD
-    claims:
-      registry_actor_kind: human
-    grants:
-      - product: casework
-        accessProfiles: [staff]
+    roles: [staff]
 ";
     let error = identity_generate::generate(&GenerateInputs {
         deployment: GenerateSource {
             label: "deployment.yaml",
             bytes: refused_deployment.as_bytes(),
         },
+        service,
         facts: &facts_source,
         public_jwks: &BTreeMap::new(),
     })

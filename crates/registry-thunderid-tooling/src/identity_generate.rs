@@ -19,6 +19,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use registry_platform_config::service_roles::{assign_roles, decode_service_roles, RoleAssignment};
 use registry_platform_yaml::{Diagnostic, Document, Severity};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -29,7 +30,7 @@ use crate::description::{
     TokenExchangeClient, DEFAULT_OU_HANDLE, DEFAULT_OU_ID, PRIVATE_JWK_MEMBERS,
 };
 use crate::identity_deployment::{
-    self as deployment_file, relative_path, ClaimValue, Grant, IdentityDeployment, Side,
+    self as deployment_file, relative_path, ClaimValue, IdentityDeployment, Side,
 };
 use crate::identity_facts::{
     self as facts_file, https_url, AccessProfile, ActorKind, Admission, AssertionMapping,
@@ -58,6 +59,7 @@ pub struct Source<'a> {
 #[derive(Debug, Clone, Copy)]
 pub struct Inputs<'a> {
     pub deployment: Source<'a>,
+    pub service: Source<'a>,
     pub facts: &'a [Source<'a>],
     /// The bytes of each public key file, by the path the deployment writes.
     pub public_jwks: &'a BTreeMap<String, Vec<u8>>,
@@ -150,25 +152,25 @@ fn resolve_grants<'a>(
     findings: &mut Findings<'_>,
     facts: &'a MergedFacts,
     pointer: &str,
-    grants: &'a [Grant],
+    assignment: Option<&RoleAssignment<'_>>,
     reaching: &dyn Fn(&str) -> Vec<String>,
 ) -> Granted<'a> {
     let mut resolved = Vec::new();
-    for (index, grant) in grants.iter().enumerate() {
-        let at = format!("{pointer}/grants/{index}");
-        let Some((product, product_facts)) = facts.products.get_key_value(&grant.product) else {
+    for (product, profiles) in assignment.into_iter().flat_map(|role| &role.profiles) {
+        let at = format!("{pointer}/roles");
+        let Some((product, product_facts)) = facts.products.get_key_value(*product) else {
             findings.error(
-                &format!("{at}/product"),
+                &at,
                 "identity.deployment.unknown-product",
                 "the grant names a product no identity facts document describes",
                 "Supply the product's identity facts, or name another product.",
             );
             continue;
         };
-        for (position, id) in grant.access_profiles.iter().enumerate() {
-            let Some(profile) = product_facts.access_profiles.get(id) else {
+        for id in profiles {
+            let Some(profile) = product_facts.access_profiles.get(*id) else {
                 findings.error(
-                    &format!("{at}/accessProfiles/{position}"),
+                    &at,
                     "identity.deployment.unknown-profile",
                     "the product declares no access profile with this id",
                     "Name an access profile the product's identity facts declare. A product leaves out a profile that only a delegated or task-grant token reaches; its facts command names each one.",
@@ -180,7 +182,7 @@ fn resolve_grants<'a>(
                 product_facts.allowed_clients.admits(client) && requester_allows(profile, client)
             }) {
                 findings.error(
-                    &format!("{at}/accessProfiles/{position}"),
+                    &at,
                     "identity.deployment.client-not-admitted",
                     "the product does not admit the client that would present this profile",
                     "Admit the client in the product's configuration and regenerate its facts, name the client in the profile's requesterClients, or remove the grant.",
@@ -253,60 +255,17 @@ pub fn selects(
         })
 }
 
-/// The actor kinds a profile asks of the principal that holds it: the values
-/// that select it by `registry_actor_kind`, and the kind it requires of
-/// whoever holds it. An exchange profile selects on the exchanged token,
-/// whose claims come from the assertion, so only the kind it requires of the
-/// client's own bootstrap token counts.
-fn named_kinds(profile: &AccessProfile) -> impl Iterator<Item = &str> {
-    profile
-        .selected_by
-        .get(ACTOR_KIND)
-        .filter(|_| profile.exchange.is_none())
-        .into_iter()
-        .flatten()
-        .map(String::as_str)
-        .chain(profile.actor_kind.map(ActorKind::as_str))
-}
-
-/// The actor kind a machine client's granted profiles require, when they
-/// agree on one; machine clients are services otherwise. `Err` names the
-/// product and profile that require `human`, which no machine client is.
-fn machine_actor_kind(granted: &Granted<'_>) -> Result<String, String> {
-    let required: BTreeSet<&str> = granted
-        .iter()
-        .flat_map(|(_, profile)| named_kinds(profile))
-        .collect();
-    let kind = match required.iter().next() {
-        Some(kind) if required.len() == 1 => (*kind).to_owned(),
-        _ => "service".to_owned(),
-    };
-    if kind != HUMAN {
-        return Ok(kind);
-    }
-    let (product, profile) = granted
-        .iter()
-        .find(|(_, profile)| named_kinds(profile).any(|kind| kind == HUMAN))
-        .expect("a human kind was required by some granted profile");
-    Err(format!("{product}/{}", profile.id))
-}
-
-/// Every granted profile that requires an actor kind must get it, and every
-/// granted profile that admits only some kinds must get one of them: a
-/// product that resolves a profile and then checks the kind refuses a token
-/// of any other kind. An exchange profile's kind is required of the
-/// client's own bootstrap token. Run after the kind is settled.
+/// Verify the profile's actor-kind constraints after the role fixes the kind.
 fn check_required_actor_kind(
     findings: &mut Findings<'_>,
     pointer: &str,
     granted: &Granted<'_>,
-    claims: &BTreeMap<String, Value>,
+    carried: &str,
 ) {
-    let carried = claims.get(ACTOR_KIND).and_then(Value::as_str);
-    for (product, profile) in granted {
-        let at = format!("{pointer}/grants/{product}/{}", profile.id);
+    for (_, profile) in granted {
+        let at = format!("{pointer}/roles");
         if let Some(required) = profile.actor_kind {
-            if carried != Some(required.as_str()) {
+            if carried != required.as_str() {
                 findings.error(
                     &at,
                     "identity.deployment.profile-requires-actor-kind",
@@ -319,7 +278,7 @@ fn check_required_actor_kind(
             && !profile
                 .admitted_actor_kinds
                 .iter()
-                .any(|kind| carried == Some(kind.as_str()))
+                .any(|kind| carried == kind.as_str())
         {
             findings.error(
                 &at,
@@ -390,13 +349,8 @@ fn check_refused_claims(
     }
 }
 
-/// Settle `registry_purpose` from the principal's grants, for a user as for
-/// a machine client: an explicit purpose must be one a granted profile
-/// lists, and when none is stated the one purpose the grants list is
-/// derived. Several purposes and no explicit choice are refused. Only the
-/// profiles of products that read the claim count: Evidence, for one, takes
-/// its purpose from the request. Declares nothing when no product reads the
-/// claim.
+/// A hosted holder has one static purpose attribute. Each assigned product
+/// that reads it must agree on the value, selected from its own profiles.
 fn settle_purpose(
     findings: &mut Findings<'_>,
     facts: &MergedFacts,
@@ -404,38 +358,44 @@ fn settle_purpose(
     granted: &Granted<'_>,
     claims: &mut BTreeMap<String, Value>,
 ) {
-    let purposes: BTreeSet<&String> = granted
-        .iter()
-        .filter(|(product, profile)| {
-            profile.exchange.is_none() && reads_purpose(&facts.products[*product])
-        })
-        .flat_map(|(_, profile)| &profile.purposes)
-        .collect();
-    match claims.get(PURPOSE).and_then(Value::as_str) {
-        Some(explicit) if !purposes.is_empty() && !purposes.iter().any(|p| p.as_str() == explicit) => {
-            findings.error(
-                &format!("{pointer}/claims"),
-                "identity.deployment.purpose-not-granted",
-                "the registry_purpose claim names a purpose none of the granted profiles carries",
-                "Choose one of the purposes the granted access profiles list.",
-            );
+    let mut by_product: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (product, profile) in granted {
+        if profile.exchange.is_none() && reads_purpose(&facts.products[*product]) {
+            by_product
+                .entry(product)
+                .or_default()
+                .extend(profile.purposes.iter().map(String::as_str));
         }
+    }
+    let mut products = by_product.values();
+    let mut common = products.next().cloned().unwrap_or_default();
+    for purposes in products {
+        common.retain(|purpose| purposes.contains(purpose));
+    }
+    match claims.get(PURPOSE).and_then(Value::as_str) {
+        Some(explicit) if !common.contains(explicit) => findings.error(
+            &format!("{pointer}/claims"),
+            "identity.deployment.purpose-not-granted",
+            "the stated registry_purpose does not come from every assigned product that reads it",
+            "Use a purpose shared by the assigned products, or use separate principals.",
+        ),
         Some(_) => {}
-        None => match purposes.len() {
-            0 => {}
-            1 => {
-                claims.insert(
-                    PURPOSE.to_owned(),
-                    json!(purposes.iter().next().expect("one purpose")),
-                );
-            }
-            _ => findings.error(
-                &format!("{pointer}/claims"),
-                "identity.deployment.ambiguous-purpose",
-                "the granted profiles carry several purposes and no registry_purpose claim chooses one",
-                "State the registry_purpose claim, or grant profiles of one purpose.",
-            ),
-        },
+        None if common.len() == 1 => {
+            claims.insert(PURPOSE.to_owned(), json!(common.first()));
+        }
+        None if !common.is_empty() => findings.error(
+            &format!("{pointer}/claims"),
+            "identity.deployment.ambiguous-purpose",
+            "the assigned products share several purposes and no registry_purpose claim chooses one",
+            "Choose one of the shared purposes.",
+        ),
+        None if by_product.values().any(|purposes| !purposes.is_empty()) => findings.error(
+            &format!("{pointer}/roles"),
+            "identity.deployment.incompatible-product-purposes",
+            "the assigned products cannot share a static registry_purpose claim",
+            "Use separate principals or assign profiles that share a purpose.",
+        ),
+        None => {}
     }
 }
 
@@ -448,46 +408,91 @@ fn reads_purpose(product: &ProductFacts) -> bool {
 /// machine client is not, and an operator value that contradicts either is
 /// refused. Declares nothing when no product reads the claim. `false` means
 /// no kind could be derived, so the selection check would only repeat it.
+fn check_role_claims<'a>(
+    findings: &mut Findings<'_>,
+    pointer: &str,
+    assignment: Option<&RoleAssignment<'_>>,
+    facts: &MergedFacts,
+    granted: &Granted<'_>,
+    claims: impl Iterator<Item = (&'a String, ClaimType)>,
+) {
+    if let Some(assignment) = assignment {
+        let scope_claims = scope_claims(facts);
+        for (claim, kind) in claims {
+            // Unit placement is an issuer input. Actor kind and purpose are
+            // settled separately, including existing explicit purpose choices.
+            if !matches!(claim.as_str(), UNIT_CLAIM | ACTOR_KIND | PURPOSE)
+                && !assignment.claims.contains(claim.as_str())
+                && !scope_claims.contains_key(claim.as_str())
+            {
+                findings.error(
+                    &format!("{pointer}/claims"),
+                    "identity.deployment.claim-not-in-role",
+                    "a holder claim is missing from its assigned roles",
+                    "List this claim name in the holder's role in service.yaml, or remove the holder value.",
+                );
+            } else if !matches!(claim.as_str(), UNIT_CLAIM | ACTOR_KIND | PURPOSE)
+                && !scope_claims.contains_key(claim.as_str())
+                && facts.claims.get(claim) == Some(&kind)
+                && !granted
+                    .iter()
+                    .any(|(product, _)| facts.products[*product].claims.contains_key(claim))
+            {
+                findings.error(
+                    &format!("{pointer}/claims"),
+                    "identity.deployment.claim-outside-role-products",
+                    "no product reached by the holder's assigned profiles declares this token claim",
+                    "Remove the holder claim, or assign a profile of the product that declares it.",
+                );
+            }
+        }
+    }
+}
+
 fn settle_actor_kind(
     findings: &mut Findings<'_>,
     facts: &MergedFacts,
     pointer: &str,
     human: bool,
+    assignment: Option<&RoleAssignment<'_>>,
     granted: &Granted<'_>,
     claims: &mut BTreeMap<String, Value>,
 ) -> bool {
-    if facts.claims.get(ACTOR_KIND) != Some(&ClaimType::String) {
-        return true;
-    }
-    match claims.get(ACTOR_KIND).and_then(Value::as_str) {
-        Some(stated) if (stated == HUMAN) != human => findings.error(
-            &format!("{pointer}/claims"),
-            "identity.deployment.actor-kind-mismatch",
-            "registry_actor_kind contradicts the kind of principal: users are human, machine clients are not",
-            "Remove the claim so it follows the principal, or state a kind that fits it.",
-        ),
-        Some(_) => {}
-        None => {
-            let kind = if human {
-                HUMAN.to_owned()
-            } else {
-                match machine_actor_kind(granted) {
-                    Ok(kind) => kind,
-                    Err(profile) => {
-                        findings.error(
-                            &format!("{pointer}/grants/{profile}"),
-                            "identity.deployment.machine-requires-human",
-                            "a machine client is granted an access profile that only human principals can be selected for",
-                            "Grant this profile to a user, or remove it from the machine client.",
-                        );
-                        return false;
-                    }
-                }
-            };
-            claims.insert(ACTOR_KIND.to_owned(), json!(kind));
+    let Some(assignment) = assignment else {
+        return false;
+    };
+    let kind = assignment.actor_kind.as_str();
+    if !human {
+        if granted.iter().any(|(_, profile)| {
+            profile.actor_kind == Some(ActorKind::Human)
+                || (profile.exchange.is_none()
+                    && profile
+                        .selected_by
+                        .get(ACTOR_KIND)
+                        .is_some_and(|kinds| kinds == &[HUMAN]))
+        }) {
+            findings.error(
+                &format!("{pointer}/roles"),
+                "identity.deployment.machine-requires-human",
+                "a machine client is assigned an access profile that only human principals can use",
+                "Assign the profile to a human role, or remove the role from this client.",
+            );
+            return false;
         }
     }
-    check_required_actor_kind(findings, pointer, granted, claims);
+    if (kind == HUMAN) != human || claims.contains_key(ACTOR_KIND) {
+        findings.error(
+            &format!("{pointer}/roles"),
+            "identity.deployment.actor-kind-mismatch",
+            "actor kind must come from an assigned role of the matching principal kind",
+            "Assign roles whose actorKind fits the principal and omit the existing registry_actor_kind claim.",
+        );
+        return false;
+    }
+    if facts.claims.get(ACTOR_KIND) == Some(&ClaimType::String) {
+        claims.insert(ACTOR_KIND.to_owned(), json!(kind));
+    }
+    check_required_actor_kind(findings, pointer, granted, kind);
     true
 }
 
@@ -554,7 +559,7 @@ fn check_selection(
                     continue;
                 }
                 findings.error(
-                    &format!("{pointer}/grants"),
+                    &format!("{pointer}/roles"),
                     "identity.deployment.profile-not-selectable",
                     "the claims cannot select a granted access profile",
                     "State the claim values the profile requires, or remove the grant.",
@@ -600,20 +605,39 @@ fn check_scope_claims(
         let Some(Value::Array(carried)) = claims.get(name) else {
             continue;
         };
-        let given: BTreeSet<&str> = granted
-            .iter()
-            .filter(|(product, profile)| products.contains(*product) && profile.exchange.is_none())
-            .flat_map(|(_, profile)| profile.scopes.iter().map(String::as_str))
-            .collect();
-        if carried
-            .iter()
-            .any(|scope| scope.as_str().is_none_or(|scope| !given.contains(scope)))
-        {
+        let mut by_product: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for (product, profile) in granted {
+            if products.contains(*product) && profile.exchange.is_none() {
+                by_product
+                    .entry(product)
+                    .or_default()
+                    .extend(profile.scopes.iter().map(String::as_str));
+            }
+        }
+        if carried.iter().any(|scope| {
+            scope.as_str().is_none_or(|scope| {
+                by_product.is_empty() || by_product.values().any(|given| !given.contains(scope))
+            })
+        }) {
             findings.error(
                 &format!("{pointer}/claims"),
                 "identity.deployment.scope-claim-exceeds-grants",
-                "a scope claim carries a scope the principal's grants do not give",
-                "Remove the extra scopes, or grant the access profile that gives them.",
+                "a scope claim carries a scope outside the profiles of an assigned product",
+                "Use the exact scopes of each product that reads this claim, or use separate principals.",
+            );
+        } else if by_product.values().any(|given| {
+            carried.len() != given.len()
+                || &carried
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<BTreeSet<_>>()
+                    != given
+        }) {
+            findings.error(
+                &format!("{pointer}/claims"),
+                "identity.deployment.scope-claim-incomplete-role-union",
+                "a scope claim must equal the exact scopes derived from the assigned profiles",
+                "Use the complete set of scopes the assigned profiles give.",
             );
         }
     }
@@ -950,7 +974,7 @@ fn check_permission_bound(
         .any(|(_, scopes)| scopes.len() > MAXIMUM_PERMISSIONS_PER_SERVER)
     {
         findings.error(
-            &format!("{pointer}/grants"),
+            &format!("{pointer}/roles"),
             "identity.deployment.too-many-permissions",
             "the grants resolve to more than 32 permissions on one resource server, which a role cannot hold",
             "Grant fewer access profiles, or give a product its own audience.",
@@ -1137,6 +1161,28 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
         document: &document,
         found: Vec::new(),
     };
+    let service_roles =
+        decode_service_roles(inputs.service.label, inputs.service.bytes).map_err(|report| {
+            ToolingError::FileRefused {
+                what: "the service file",
+                fix: "Correct the roles in service.yaml.",
+                report: Box::new(report),
+            }
+        })?;
+    let assign = |findings: &mut Findings<'_>, pointer: &str, ids: &[String]| {
+        assign_roles(&service_roles, ids).map_or_else(
+            |error| {
+                findings.error(
+                    &format!("{pointer}/roles"),
+                    "identity.deployment.invalid-role-assignment",
+                    &error.to_string(),
+                    "Assign compatible roles declared in service.yaml.",
+                );
+                None
+            },
+            Some,
+        )
+    };
     let sid = deployment_session_id(&facts.issuer);
 
     let unit = &deployment.organization_unit;
@@ -1282,7 +1328,14 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
         let pointer = format!("/clients/{index}");
         let reaching = |_: &str| vec![client.id.clone()];
         let found_before = findings.found.len();
-        let granted = resolve_grants(&mut findings, &facts, &pointer, &client.grants, &reaching);
+        let assignment = assign(&mut findings, &pointer, &client.roles);
+        let granted = resolve_grants(
+            &mut findings,
+            &facts,
+            &pointer,
+            assignment.as_ref(),
+            &reaching,
+        );
         let resolved = findings.found.len() == found_before;
         let jwks_bytes = inputs.public_jwks.get(&client.public_jwks_file);
         let jwks = read_jwks(
@@ -1292,6 +1345,19 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
         );
         if let Some(bytes) = jwks_bytes {
             jwks_digests.insert(client.id.clone(), digest_of(bytes));
+        }
+        if resolved {
+            check_role_claims(
+                &mut findings,
+                &pointer,
+                assignment.as_ref(),
+                &facts,
+                &granted,
+                client
+                    .claims
+                    .iter()
+                    .map(|(name, value)| (name, claim_kind(value))),
+            );
         }
         let mut attributes: BTreeMap<String, Value> = BTreeMap::new();
         for (name, value) in &client.claims {
@@ -1314,6 +1380,7 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
             &facts,
             &pointer,
             false,
+            assignment.as_ref(),
             &granted,
             &mut attributes,
         );
@@ -1348,7 +1415,7 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
         let mut token_exchange = None;
         if !exchanges.is_empty() && client.side != Some(Side::Registry) {
             findings.error(
-                &format!("{pointer}/grants"),
+                &format!("{pointer}/roles"),
                 "identity.deployment.exchange-on-host-client",
                 "an exchange profile is granted to a client that does not declare side: registry, and a client holding the token-exchange grant can re-audience any live person token",
                 "Declare side: registry on a client of the Registry Stack, or remove the exchange grant from the host's client.",
@@ -1357,7 +1424,7 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
         if let Some(exchange) = exchanges.iter().next() {
             if exchanges.len() > 1 {
                 findings.error(
-                    &format!("{pointer}/grants"),
+                    &format!("{pointer}/roles"),
                     "identity.deployment.conflicting-exchange",
                     "the granted exchange profiles name different assertion issuers or bootstrap permissions",
                     "Grant exchange profiles that share one assertion issuer and bootstrap scope, or split the client.",
@@ -1370,7 +1437,7 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
                 .any(|(server, _)| *server == bootstrap)
             {
                 findings.error(
-                    &format!("{pointer}/grants"),
+                    &format!("{pointer}/roles"),
                     "identity.deployment.exchange-bootstrap-overlap",
                     "a directly granted profile shares the bootstrap resource of an exchange profile",
                     "Remove the overlapping grant; an exchange client holds only its bootstrap permission there.",
@@ -1441,13 +1508,31 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
     for (index, app) in deployment.browser_apps.iter().enumerate() {
         let pointer = format!("/browserApps/{index}");
         let reaching = |_: &str| vec![app.id.clone()];
-        let granted = resolve_grants(&mut findings, &facts, &pointer, &app.grants, &reaching);
+        let assignment = assign(&mut findings, &pointer, &app.roles);
+        let granted = resolve_grants(
+            &mut findings,
+            &facts,
+            &pointer,
+            assignment.as_ref(),
+            &reaching,
+        );
+        if let Some(role) = &assignment {
+            if role.actor_kind != ActorKind::Human {
+                findings.error(
+                    &format!("{pointer}/roles"),
+                    "identity.deployment.actor-kind-mismatch",
+                    "an interactive client must use roles for the humans who sign in",
+                    "Assign human roles to the interactive client.",
+                );
+            }
+            check_required_actor_kind(&mut findings, &pointer, &granted, role.actor_kind.as_str());
+        }
         if granted
             .iter()
             .any(|(_, profile)| profile.exchange.is_some())
         {
             findings.error(
-                &format!("{pointer}/grants"),
+                &format!("{pointer}/roles"),
                 "identity.deployment.exchange-not-interactive",
                 "an exchange profile cannot be granted to a browser application",
                 "Grant exchange profiles to a machine client.",
@@ -1462,6 +1547,19 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
             );
             continue;
         };
+        for name in assignment.iter().flat_map(|role| role.profiles.keys()) {
+            if let Some(other) = facts.products.get(*name) {
+                // Products in the shared person audience may use this token.
+                if other.audience != product.audience {
+                    findings.error(
+                        &format!("{pointer}/roles"),
+                        "identity.deployment.grant-outside-products",
+                        "the role names a product outside the browser application's audience",
+                        "Assign a role that uses the application's product or a product in its shared person audience.",
+                    );
+                }
+            }
+        }
         let token_attributes = project_token_attributes(
             &mut findings,
             &facts,
@@ -1513,22 +1611,40 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
     for (index, app) in deployment.session_apps.iter().enumerate() {
         let pointer = format!("/sessionApps/{index}");
         let reaching = |_: &str| vec![app.id.clone()];
-        let granted = resolve_grants(&mut findings, &facts, &pointer, &app.grants, &reaching);
+        let assignment = assign(&mut findings, &pointer, &app.roles);
+        let granted = resolve_grants(
+            &mut findings,
+            &facts,
+            &pointer,
+            assignment.as_ref(),
+            &reaching,
+        );
+        if let Some(role) = &assignment {
+            if role.actor_kind != ActorKind::Human {
+                findings.error(
+                    &format!("{pointer}/roles"),
+                    "identity.deployment.actor-kind-mismatch",
+                    "an interactive client must use roles for the humans who sign in",
+                    "Assign human roles to the interactive client.",
+                );
+            }
+            check_required_actor_kind(&mut findings, &pointer, &granted, role.actor_kind.as_str());
+        }
         if granted
             .iter()
             .any(|(_, profile)| profile.exchange.is_some())
         {
             findings.error(
-                &format!("{pointer}/grants"),
+                &format!("{pointer}/roles"),
                 "identity.deployment.exchange-not-interactive",
                 "an exchange profile cannot be granted to a session application",
                 "Grant exchange profiles to a machine client.",
             );
         }
-        for (position, grant) in app.grants.iter().enumerate() {
-            if !app.products.contains(&grant.product) {
+        for product in assignment.iter().flat_map(|role| role.profiles.keys()) {
+            if !app.products.iter().any(|name| name == product) {
                 findings.error(
-                    &format!("{pointer}/grants/{position}/product"),
+                    &format!("{pointer}/roles"),
                     "identity.deployment.grant-outside-products",
                     "the grant names a product the session application does not list, so its tokens never reach it",
                     "List the product in the application's products, or remove the grant.",
@@ -1645,17 +1761,34 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
         let pointer = format!("/users/{index}");
         let reaching = |product: &str| user_reaching(product);
         let found_before = findings.found.len();
-        let granted = resolve_grants(&mut findings, &facts, &pointer, &user.grants, &reaching);
+        let assignment = assign(&mut findings, &pointer, &user.roles);
+        let granted = resolve_grants(
+            &mut findings,
+            &facts,
+            &pointer,
+            assignment.as_ref(),
+            &reaching,
+        );
         let resolved = findings.found.len() == found_before;
         if granted
             .iter()
             .any(|(_, profile)| profile.exchange.is_some())
         {
             findings.error(
-                &format!("{pointer}/grants"),
+                &format!("{pointer}/roles"),
                 "identity.deployment.exchange-not-interactive",
                 "an exchange profile cannot be granted to a user",
                 "Grant exchange profiles to a machine client.",
+            );
+        }
+        if resolved {
+            check_role_claims(
+                &mut findings,
+                &pointer,
+                assignment.as_ref(),
+                &facts,
+                &granted,
+                user.claims.keys().map(|name| (name, ClaimType::String)),
             );
         }
         for name in user.claims.keys() {
@@ -1683,6 +1816,7 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
             &facts,
             &pointer,
             true,
+            assignment.as_ref(),
             &granted,
             &mut user_claims,
         );
@@ -1873,6 +2007,7 @@ pub fn generate(inputs: &Inputs<'_>) -> Result<Generated, ToolingError> {
     let required_environment = deployment.required_environment();
     let mut inputs_receipt = json!({
         "deployment": {"digest": digest_of(inputs.deployment.bytes)},
+        "service": {"digest": digest_of(inputs.service.bytes)},
         "facts": {},
         "publicJwks": {},
     });
@@ -2012,6 +2147,11 @@ pub fn generate_to_directory_with_expected_issuer(
     let (parsed, _): (IdentityDeployment, _) =
         deployment_file::read(&deployment_label, &deployment_bytes)?;
     let base = deployment.parent().unwrap_or_else(|| Path::new("."));
+    let service_path = base.join("service.yaml");
+    let service_bytes = read_bounded(&service_path).map_err(|_| ToolingError::Filesystem {
+        reason: "the identity deployment requires a readable sibling service.yaml",
+    })?;
+    let service_label = service_path.display().to_string();
     let public_jwks = read_public_jwks(base, &parsed);
     let labels: Vec<String> = facts
         .iter()
@@ -2030,6 +2170,10 @@ pub fn generate_to_directory_with_expected_issuer(
         deployment: Source {
             label: &deployment_label,
             bytes: &deployment_bytes,
+        },
+        service: Source {
+            label: &service_label,
+            bytes: &service_bytes,
         },
         facts: &sources,
         public_jwks: &public_jwks,

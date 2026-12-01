@@ -251,6 +251,9 @@ Product names are always in English, including on future translated pages.
   <dt id="rhai">Rhai</dt>
   <dd>The bounded scripting language for adopter-authored Functions, run under fixed operation and size limits. Registry Evidence Functions extract facts and derive outputs; Base Registry Engine Functions compute an Action's effects; Registry Coordinator Functions route a `choose` step or compute a mapped call input.</dd>
 
+  <dt id="role">role</dt>
+  <dd>An authored job identifier under `roles` in an `RStackService` `service.yaml`. A role names an actor kind, holder claim names, and the <a href="#access-profile">access profiles</a> the job uses in each product. Products own the permissions and state the scopes and purposes in their identity facts.</dd>
+
   <dt id="row-boundary">row boundary</dt>
   <dd>A rule in a Base Registry Engine <a href="#access-profile">access profile</a> that binds one record field to a verified token claim with `equals` or `in`, so a request reaches only matching rows.</dd>
 

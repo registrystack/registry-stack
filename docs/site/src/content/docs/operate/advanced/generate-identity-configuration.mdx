@@ -28,22 +28,24 @@ file, and renders the result.
 - **The issuer** comes from the `issuer` of the products' issuer entries and is written as
   `server.public_url`.
   The products must agree; the deployment file never states it.
+- **The service file** (`RStackService`) defines each [role](../../../reference/glossary/#role)
+  under `roles` in `service.yaml`. A role names an `actorKind`, holder claim names under `claims`,
+  and `accessProfiles` grouped by product. The generator reads scopes and purposes from the product
+  facts for those profiles.
 - **The deployment file** (`PlatformIdentityDeployment`) holds the organisation unit, each client's
-  public key file and grants, browser applications, users, and the environment variable name for
-  each secret. A grant to a client a product does not admit is refused. A user reaches a product
-  only through that product's browser applications that sign in the user's type: an application
-  admits users with no type and users of a type its `userTypes` lists. A grant to a user that no
-  such application can present is refused. Claims that select an access profile the principal was
-  not granted are refused, except for a profile the product or the profile's requester clients
-  never admit for any client the principal signs in through. A development session allows at most
-  8 browser applications and 32 users; a deployment file allows 256 of each.
+  public key file, browser applications, users, and the environment variable name for each secret.
+  Set `roles` on every principal and give holder claim values in the deployment. The generator
+  refuses the retired `grants` key, profiles with missing facts, and a profile the product does
+  not admit through the client or the applications that carry a user's token. It also refuses
+  claims that select an unassigned profile the principal could use. A deployment file allows
+  up to 256 users and 256 browser applications.
 - **Browser application tokens** carry `registry_actor_kind` whenever a product reads it, whether
   or not `tokenAttributes` lists it: every user is given the kind `human`, and the Base Registry
   Engine (BReg) refuses a user token without it. They also carry `registry_purpose` when the
   application's product reads it and has an access profile that requires a purpose. A user's
-  purpose follows its grants as a machine client's does: a single granted purpose is set for it,
-  several need an explicit `registry_purpose` claim, and a purpose no grant gives is refused. Only
-  the purposes of products that read the claim count; Evidence takes its purpose from the request.
+  purpose follows its profiles as a machine client's does. If the assigned products share one
+  purpose, the issuer uses it. If they share several, choose one with `registry_purpose`. Only
+  products that read the claim contribute to this choice. Evidence reads the request's purpose.
   An application without room for these claims within 16 token attributes is refused.
 - **Product settings the generator does not derive** are refused when the facts are written. BReg
   refuses an `authentication.authorityClaims.purpose` other than `registry_purpose`. Casework
@@ -62,17 +64,11 @@ file, and renders the result.
   Generate their facts from the runtime file the server runs.
   The Document Store requires each access profile to have its own scope and apply the scope token grammar.
   Its project reader also reserves standard scope names. These rules apply to service profiles too.
-- **Actor kinds a product pins** are stated in its facts with `actorKind`. Casework's task status
-  profile requires a service and its assertion profile an agent. On a profile reached by token
-  exchange, `actorKind` applies to the client's own token, the one it requests the assertion with.
-  A machine client that states no `registry_actor_kind` is given the one kind its granted profiles
-  require, and a client of another kind is refused with
-  `identity.deployment.profile-requires-actor-kind`. An explicit `registry_actor_kind`, on a client,
-  a user or a `selectedBy` value, must be `human`, `agent` or `service`, the kinds every product
-  parses, whatever the profile states. A profile that admits only some kinds without requiring one
-  lists them under `admittedActorKinds`: an Evidence standing profile that names no kind admits a
-  human or a service, so an agent granted it, by a stated or a derived kind, is refused with
-  `identity.deployment.profile-refuses-actor-kind`.
+- **Actor kinds a product pins** are stated in its facts with `actorKind`. All roles assigned to
+  one principal must agree on `actorKind` and meet each profile's requirements. A user holds
+  `human` roles. On an exchange profile, the required kind applies to the client's own token,
+  which it uses to request the assertion. A product can also list the kinds it accepts under
+  `admittedActorKinds`.
 - **Claims that refuse a profile** are listed under `refusedClaims`. Evidence lists its actor claim
   on every profile that is not delegated, because it never selects such a profile for a token that
   names an actor; a client or user granted the profile with that claim is refused with
@@ -114,8 +110,8 @@ file, and renders the result.
   write the facts.
 - The configuration file for each selected product. Include a project or package where its
   flags require one.
-- The deployment file and the public key files it names, for example
-  `identity-deployment.yaml` and `keys/case-portal.jwks.json`.
+- The deployment file, its companion `service.yaml`, and the public key files the deployment
+  names, for example `identity-deployment.yaml` and `keys/case-portal.jwks.json`.
 
 ## Check the inputs
 
@@ -128,7 +124,8 @@ rstack identity check breg-facts.yaml
 ```
 
 Pass the products' facts files with `--facts` to check a deployment against them as well. The
-cross-file rules, such as a grant to a client no product admits, run in memory and write nothing.
+cross-file rules include refusing role assignments that name profiles the client cannot use.
+The check runs in memory and writes nothing.
 
 ```bash
 rstack identity check identity-deployment.yaml --facts breg-facts.yaml --facts messaging-facts.yaml
@@ -174,7 +171,8 @@ BReg MCP and Registry MCP facts describe inbound caller admission from
 `delegatedReaders` in Casework, are configured outside hosted generation. BReg facts cover
 the target resource that `breg-review` calls. The review service signs people in with a
 confidential `private_key_jwt` client. Evidence OID4VCI facts describe inbound offer callers.
-Declare the adapter's outbound machine client and its Evidence grants in the deployment file.
+Declare the adapter's outbound machine client in the deployment file and assign an Evidence
+role from `service.yaml`.
 Set the adapter's connection and key reference in its runtime `tokenClient` block.
 
 {/* Evidence: crates/registry-mcp-edge/src/config.rs, identity_facts();

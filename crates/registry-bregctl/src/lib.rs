@@ -914,13 +914,17 @@ struct TestArgs {
     #[command(flatten)]
     posture: PostureArgs,
 
-    /// Absolute schema-test credential binding document. Required unless --fingerprint-only is given.
+    /// Absolute schema-test credential binding document. Use this for production or an external issuer.
     #[arg(
         long,
         value_name = "ABSOLUTE_FILE",
-        required_unless_present = "fingerprint_only"
+        required_unless_present_any = ["fingerprint_only", "dev_run"]
     )]
     credentials: Option<PathBuf>,
+
+    /// Development run that issues the bearer for each journey step's named actor.
+    #[arg(long, value_name = "RUN_ID", conflicts_with = "credentials")]
+    dev_run: Option<String>,
 
     /// New canonical schema-test receipt file. Required unless --fingerprint-only is given.
     #[arg(
@@ -933,7 +937,7 @@ struct TestArgs {
     /// Only measure the schema fingerprint a fresh install of the candidate produces, the target a reviewed migration declares. Runs no fixtures and writes no receipt.
     #[arg(
         long,
-        conflicts_with_all = ["baseline_package", "reviewed_migrations", "credentials", "output"]
+        conflicts_with_all = ["baseline_package", "reviewed_migrations", "credentials", "dev_run", "output"]
     )]
     fingerprint_only: bool,
 }
@@ -6747,8 +6751,21 @@ fn package_lifecycle_refusal(error: PackageLifecycleError, project: &Path) -> Re
 }
 
 fn test(posture: DeclaredPosture, args: &TestArgs) -> Result<SchemaTestSuccessReport, Refusal> {
-    let (Some(credentials), Some(output)) = (&args.credentials, &args.output) else {
-        unreachable!("clap requires --credentials and --output unless --fingerprint-only is set")
+    let output = args.output.as_deref().expect("clap requires --output");
+    let credentials = match (args.credentials.as_deref(), args.dev_run.as_deref()) {
+        (Some(path), None) => test_lifecycle::TestCredentials::File(path),
+        (None, Some(_)) if posture.posture != Posture::Development => {
+            return Err(test_lifecycle_failure(TestLifecycleError::Credentials {
+                path: "devRun".to_owned(),
+                message: "--dev-run requires development posture; use --credentials for production schema tests".to_owned(),
+            })
+            .into());
+        }
+        (None, Some(run_id)) => test_lifecycle::TestCredentials::DevelopmentRun {
+            run_id,
+            project: &args.candidate.project,
+        },
+        _ => unreachable!("clap requires exactly one schema-test credential source"),
     };
     let output = test_lifecycle::preflight_output(output).map_err(test_lifecycle_failure)?;
     let candidate = capture_candidate(&args.candidate, "test", true, posture, false)?;

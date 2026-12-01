@@ -332,8 +332,8 @@ To adapt a plan to your own project, change these parts and leave the structure 
   changes nothing at run time. Every other audience must stay distinct.
 - `people` declares synthetic test people, each with a subject and one grant per product. A grant
   selects an access profile of that product's project, its scopes, and extra claims. A BReg grant
-  must name a profile the BReg project declares. When several people could fill a BReg schema-test
-  step, `schemaTestPeople` names the one that does.
+  must name a profile the BReg project declares. Set `actor` on each step in BReg's
+  `tests/journeys.yaml` to choose a person by ID.
 - `journeyFile` names the project-relative file (for example `dev-journeys.yaml`) whose
   journeys run after the products start. Move any inline `journey` steps into this file.
   Follow the [journey step rules](#journey-steps). Keep `..` and backslashes out of the file path.
@@ -571,7 +571,8 @@ A grant selects the access profile, scopes, and additional claims.
 Each selected profile gets the test person's subject in its principal claim.
 The products enforce their ordinary permissions.
 Every product keeps its own audience. `personAudience` records the audience that products a person calls from a page will share. Only BReg can take it, by setting its `audience` to the same value.
-If several people match a step in the BReg project's `tests/journeys.yaml`, select its alias under `schemaTestPeople.<journey-id>.<step-id>`.
+Set `actor` on each step in the BReg project's `tests/journeys.yaml` to choose the test person by ID.
+When each step names its actor and the run uses its own issuer, the rehearsal obtains each bearer in memory.
 The run obtains the normal schema-test receipt before packaging.
 
 Every BReg grant must name an access profile the BReg project declares, including a profile that carries only proposal permissions and so belongs to no entity.

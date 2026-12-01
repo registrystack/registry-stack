@@ -5,6 +5,7 @@ journeys:
   - id: source-creates-one-bounded-subscription
     steps:
       - id: create-subscription
+        actor: alert-administrator
         action: create-alert-subscription
         accessProfile: alert-administration
         claims:

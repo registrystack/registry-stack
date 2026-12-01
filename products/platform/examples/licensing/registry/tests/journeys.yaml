@@ -4,6 +4,7 @@ journeys:
   - id: submit-application
     steps:
       - id: submit
+        actor: applicant
         recordType: application
         accessProfile: applicant
         claims:

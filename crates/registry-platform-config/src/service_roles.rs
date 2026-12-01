@@ -1,0 +1,386 @@
+//! Roles authored in the service file and resolved against product identity facts.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Read as _,
+    path::Path,
+};
+
+use registry_platform_yaml::{
+    ApiVersion, Document, EnvelopeRule, Expect, FormatSpec, LocalId, Reader, Report, Severity,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::identity_facts::{ActorKind, ClaimType, IdentityFacts, ACTOR_KIND_CLAIM};
+
+pub const API_VERSION: &str = "id.registrystack.org/formats/rstack/service/v1alpha1";
+pub const KIND: &str = "RStackService";
+
+const FORMAT: FormatSpec<'static> = FormatSpec {
+    kind: KIND,
+    envelope: EnvelopeRule::ApiVersionKind {
+        api_versions: &[ApiVersion::current(API_VERSION)],
+        retired_api_versions: &[],
+    },
+    removed_keys: &[],
+};
+
+pub type ServiceRoles = BTreeMap<String, ServiceRole>;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceRole {
+    pub actor_kind: ActorKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claims: Vec<String>,
+    pub access_profiles: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReadRolesError {
+    #[error("cannot read the service file")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Invalid(#[from] Report),
+}
+
+pub fn read_service_roles(path: &Path) -> Result<ServiceRoles, ReadRolesError> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(decode_service_roles(&path.to_string_lossy(), &bytes)?)
+}
+
+/// Check the service envelope and decode its roles. The service compiler owns
+/// the rest of the document and can use [`roles_from_document`] directly.
+pub fn decode_service_roles(file: &str, bytes: &[u8]) -> Result<ServiceRoles, Report> {
+    let mut hook = crate::AuthoredExpressions;
+    let document = Reader::new(file)
+        .with_hook(&mut hook)
+        .read(bytes, &Expect::one(&FORMAT))?;
+    roles_from_document(&document)
+}
+
+/// Validate the roles section of a service document read by a caller.
+pub fn roles_from_document(document: &Document) -> Result<ServiceRoles, Report> {
+    let roles: ServiceRoles = document.decode_at("/roles")?;
+    let invalid = |field: &str, message: &str, remedy: &str| {
+        document.report_with([document.diagnostic_at_value(
+            Severity::Error,
+            "rstack.service.invalid-roles",
+            field,
+            message,
+            remedy,
+        )])
+    };
+    if roles.is_empty() {
+        return Err(invalid(
+            "/roles",
+            "The service has no roles.",
+            "Declare at least one role.",
+        ));
+    }
+    for (id, role) in &roles {
+        let field = format!(
+            "/roles/{}",
+            registry_platform_yaml::escape_pointer_segment(id)
+        );
+        if LocalId::new(id).is_err() {
+            return Err(invalid(
+                &field,
+                "The role id is invalid.",
+                "Use a lowercase local identifier.",
+            ));
+        }
+        let claims: BTreeSet<_> = role.claims.iter().collect();
+        if claims.len() != role.claims.len() || claims.iter().any(|name| !holder_claim_name(name)) {
+            return Err(invalid(
+                &format!("{field}/claims"),
+                "Role claim names must be distinct holder claims.",
+                "List distinct holder claim names. Actor kind, scopes and purpose are derived.",
+            ));
+        }
+        if role.access_profiles.is_empty()
+            || role.access_profiles.iter().any(|(product, profiles)| {
+                LocalId::new(product).is_err()
+                    || profiles.is_empty()
+                    || profiles
+                        .iter()
+                        .any(|profile| LocalId::new(profile).is_err())
+                    || profiles.iter().collect::<BTreeSet<_>>().len() != profiles.len()
+            })
+        {
+            return Err(invalid(
+                &format!("{field}/accessProfiles"),
+                "Each role must list distinct profiles under their product ids.",
+                "Use local identifiers for products and profiles.",
+            ));
+        }
+    }
+    Ok(roles)
+}
+
+fn holder_claim_name(name: &str) -> bool {
+    crate::identity_facts::valid_claim_name(name)
+        && !crate::identity_facts::protected_attribute(name)
+        && !matches!(
+            name,
+            ACTOR_KIND_CLAIM | "registry_purpose" | "registry_scopes"
+        )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct RoleAssignment<'a> {
+    pub actor_kind: ActorKind,
+    pub claims: BTreeSet<&'a str>,
+    pub profiles: BTreeMap<&'a str, BTreeSet<&'a str>>,
+}
+
+/// Collect the profile and claim names referenced by a holder's role ids.
+pub fn assign_roles<'a>(
+    roles: &'a ServiceRoles,
+    ids: &[String],
+) -> Result<RoleAssignment<'a>, RoleError> {
+    let mut assigned = None;
+    let mut seen = BTreeSet::new();
+    for id in ids {
+        if !seen.insert(id) {
+            return Err(RoleError("A role may be assigned only once."));
+        }
+        let role = roles
+            .get(id)
+            .ok_or(RoleError("A role is missing from service.yaml."))?;
+        let assignment = assigned.get_or_insert_with(|| RoleAssignment {
+            actor_kind: role.actor_kind,
+            claims: BTreeSet::new(),
+            profiles: BTreeMap::new(),
+        });
+        if assignment.actor_kind != role.actor_kind {
+            return Err(RoleError("A holder's roles must agree on actorKind."));
+        }
+        assignment
+            .claims
+            .extend(role.claims.iter().map(String::as_str));
+        for (product, profiles) in &role.access_profiles {
+            assignment
+                .profiles
+                .entry(product)
+                .or_default()
+                .extend(profiles.iter().map(String::as_str));
+        }
+    }
+    assigned.ok_or(RoleError("Assign at least one role from service.yaml."))
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct RoleError(&'static str);
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct RoleAuthority {
+    pub actor_kind: ActorKind,
+    pub products: BTreeMap<String, ProductAuthority>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct ProductAuthority {
+    pub profiles: Vec<String>,
+    pub scopes: Vec<String>,
+    pub purposes: Vec<String>,
+    pub claims: BTreeMap<String, Value>,
+}
+
+/// Resolve one holder of direct tokens. The caller supplies facts produced by
+/// the owning product for the issuer and audience in use. Holder claims are
+/// projected only to products that declare them. A hosted exchange profile
+/// has a different issuance path and cannot be resolved as a direct token.
+pub fn derive_roles<'a>(
+    roles: &ServiceRoles,
+    ids: &[String],
+    client: &str,
+    claims: &BTreeMap<String, Value>,
+    facts: impl Fn(&str) -> Option<&'a IdentityFacts>,
+) -> Result<RoleAuthority, RoleError> {
+    let assignment = assign_roles(roles, ids)?;
+    if !claims
+        .keys()
+        .all(|claim| assignment.claims.contains(claim.as_str()))
+    {
+        return Err(RoleError(
+            "A holder claim is missing from the assigned roles.",
+        ));
+    }
+    let mut products = BTreeMap::new();
+    let mut declared_claims = BTreeSet::new();
+    for (product, profiles) in assignment.profiles {
+        let facts = facts(product)
+            .filter(|facts| facts.product == product)
+            .ok_or(RoleError("A role's product has no identity facts."))?;
+        if !facts.allowed_clients.admits(client) {
+            return Err(RoleError(
+                "The product's identity facts do not admit this client.",
+            ));
+        }
+        let usable_claims = claims
+            .iter()
+            .filter_map(|(name, value)| {
+                facts
+                    .claims
+                    .get(name)
+                    .map(|kind| (name.as_str(), value, kind))
+            })
+            .map(|(name, value, kind)| {
+                if !valid_claim(value, *kind) {
+                    return Err(RoleError(
+                        "A holder claim has the wrong type for the product.",
+                    ));
+                }
+                declared_claims.insert(name);
+                Ok((name, value))
+            })
+            .collect::<Result<BTreeMap<_, _>, _>>()?;
+        let admits = |profile: &crate::identity_facts::AccessProfile| {
+            profile.exchange.is_none()
+                && profile
+                    .requester_clients
+                    .as_ref()
+                    .is_none_or(|clients| clients.iter().any(|candidate| candidate == client))
+                && profile
+                    .actor_kind
+                    .is_none_or(|kind| kind == assignment.actor_kind)
+                && (profile.admitted_actor_kinds.is_empty()
+                    || profile
+                        .admitted_actor_kinds
+                        .contains(&assignment.actor_kind))
+        };
+        let mut scopes = BTreeSet::new();
+        let mut purposes = BTreeSet::new();
+        let mut selected = Vec::new();
+        for id in profiles {
+            let profile = facts
+                .access_profiles
+                .iter()
+                .find(|profile| profile.id == id)
+                .ok_or(RoleError("A role's access profile has no identity facts."))?;
+            if profile.exchange.is_some() {
+                return Err(RoleError(
+                    "An exchange profile cannot issue a direct role token.",
+                ));
+            }
+            if !admits(profile) {
+                return Err(RoleError(
+                    "The access profile does not admit this client or actor kind.",
+                ));
+            }
+            scopes.extend(profile.scopes.iter().cloned());
+            purposes.extend(profile.purposes.iter().cloned());
+            selected.push(profile);
+        }
+
+        for (claim, value) in &usable_claims {
+            let is_scope_claim = facts.access_profiles.iter().any(|profile| {
+                !profile.scopes.is_empty()
+                    && profile.selected_by.get(*claim).is_some_and(|required| {
+                        required.iter().collect::<BTreeSet<_>>() == profile.scopes.iter().collect()
+                    })
+            });
+            if is_scope_claim
+                && value.as_array().is_some_and(|carried| {
+                    carried
+                        .iter()
+                        .any(|scope| scope.as_str().is_none_or(|scope| !scopes.contains(scope)))
+                })
+            {
+                return Err(RoleError(
+                    "A holder claim carries a scope outside the assigned profiles.",
+                ));
+            }
+        }
+        let matches = |claim: &str, expected: &[String]| {
+            if claim == ACTOR_KIND_CLAIM {
+                return expected
+                    .iter()
+                    .all(|value| value == assignment.actor_kind.as_str());
+            }
+            if claim == "registry_purpose" {
+                return purposes.len() == 1
+                    && expected.iter().all(|value| purposes.contains(value));
+            }
+            match usable_claims.get(claim) {
+                Some(Value::String(value)) => expected.iter().all(|expected| expected == value),
+                Some(Value::Array(values)) => expected
+                    .iter()
+                    .all(|expected| values.iter().any(|value| value.as_str() == Some(expected))),
+                _ => false,
+            }
+        };
+        let carried = |claim: &str| {
+            claim == ACTOR_KIND_CLAIM
+                || (claim == "registry_purpose" && purposes.len() == 1)
+                || usable_claims.contains_key(claim)
+        };
+        let compatible = |profile: &crate::identity_facts::AccessProfile| {
+            profile
+                .selected_by
+                .iter()
+                .all(|(claim, expected)| matches(claim, expected))
+                && profile.required_claims.iter().all(|claim| carried(claim))
+                && !profile.refused_claims.iter().any(|claim| carried(claim))
+        };
+        for profile in &selected {
+            if !compatible(profile) {
+                return Err(RoleError(
+                    "The holder's token claims cannot be used with the access profile.",
+                ));
+            }
+        }
+        if facts.access_profiles.iter().any(|profile| {
+            !profile.selected_by.is_empty()
+                && admits(profile)
+                && compatible(profile)
+                && !selected.contains(&profile)
+        }) {
+            return Err(RoleError(
+                "The holder's token claims select an access profile outside the assigned roles.",
+            ));
+        }
+        products.insert(
+            product.to_owned(),
+            ProductAuthority {
+                profiles: selected.iter().map(|profile| profile.id.clone()).collect(),
+                scopes: scopes.into_iter().collect(),
+                purposes: purposes.into_iter().collect(),
+                claims: usable_claims
+                    .into_iter()
+                    .map(|(name, value)| (name.to_owned(), value.clone()))
+                    .collect(),
+            },
+        );
+    }
+    if claims
+        .keys()
+        .any(|name| !declared_claims.contains(name.as_str()))
+    {
+        return Err(RoleError("No assigned product declares a holder claim."));
+    }
+    Ok(RoleAuthority {
+        actor_kind: assignment.actor_kind,
+        products,
+    })
+}
+
+fn valid_claim(value: &Value, kind: ClaimType) -> bool {
+    let nonempty = |value: &Value| value.as_str().is_some_and(|value| !value.is_empty());
+    match kind {
+        ClaimType::String => nonempty(value),
+        ClaimType::StringArray => value
+            .as_array()
+            .is_some_and(|items| !items.is_empty() && items.iter().all(nonempty)),
+    }
+}
+
+#[cfg(test)]
+mod tests;

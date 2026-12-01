@@ -61,10 +61,4 @@ people:
         claims:
           registry_actor_kind: service
           registry_purpose: permit-administration
-schemaTestPeople:
-  every-reference-needs-authority:
-    register-transfer-with-both-authorities-allowed: transfer-clerk
-    refuse-one-reference-outside-claim: north-only-transfer-clerk
-    refuse-source-reference-outside-claim: south-only-transfer-clerk
-    refuse-missing-array-claim: transfer-clerk-without-claim
 journeyFile: dev-journeys.yaml

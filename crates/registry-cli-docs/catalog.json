@@ -5815,7 +5815,16 @@
             },
             {
               "display": "--credentials <ABSOLUTE_FILE>",
-              "description": "Absolute schema-test credential binding document. Required unless --fingerprint-only is given. A symbolic link at any component of this path is refused.",
+              "description": "Absolute schema-test credential binding document. Use this for production or an external issuer. A symbolic link at any component of this path is refused.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--dev-run <RUN_ID>",
+              "description": "Development run that issues the bearer for each journey step's named actor",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -5885,6 +5894,22 @@
               "when": null,
               "arguments": [
                 "--credentials <ABSOLUTE_FILE>",
+                "--dev-run <RUN_ID>"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--credentials <ABSOLUTE_FILE>",
+                "--fingerprint-only"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--dev-run <RUN_ID>",
                 "--fingerprint-only"
               ]
             },

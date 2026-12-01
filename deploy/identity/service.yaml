@@ -1,0 +1,13 @@
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  directory-edit-service:
+    actorKind: service
+    claims: [registry_principal, jurisdiction]
+    accessProfiles:
+      breg: [directory-editor]
+  directory-editor:
+    actorKind: human
+    claims: [registry_principal, jurisdiction]
+    accessProfiles:
+      breg: [directory-editor]
