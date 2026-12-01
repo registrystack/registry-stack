@@ -415,6 +415,38 @@
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
     },
+    "Preview": {
+      "additionalProperties": false,
+      "properties": {
+        "actor": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Synthetic development identity whose checked BReg grant is used on the server."
+        },
+        "breg": {
+          "$ref": "#/$defs/Routes",
+          "description": "BReg paths exposed to the page, grouped by method."
+        },
+        "functions": {
+          "description": "Declared functions to expose on the loopback preview origin.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "page": {
+          "description": "Initial page on the loopback preview origin.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "actor",
+        "page",
+        "breg",
+        "functions"
+      ],
+      "type": "object"
+    },
     "Product": {
       "description": "A product the development run can start.",
       "enum": [
@@ -507,6 +539,28 @@
         "resource",
         "scopes"
       ],
+      "type": "object"
+    },
+    "Routes": {
+      "additionalProperties": false,
+      "properties": {
+        "get": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "post": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
       "type": "object"
     },
     "RunInitiator": {
@@ -643,7 +697,43 @@
   "$id": "https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "preview"
+        ]
+      },
+      "then": {
+        "not": {
+          "required": [
+            "application"
+          ]
+        },
+        "properties": {
+          "issuer": {
+            "const": "run"
+          }
+        },
+        "required": [
+          "audiences"
+        ]
+      }
+    }
+  ],
   "description": "The development plan: the products to start, the test people who call them, and the journeys to run.",
+  "oneOf": [
+    {
+      "required": [
+        "products"
+      ]
+    },
+    {
+      "required": [
+        "audiences"
+      ]
+    }
+  ],
   "properties": {
     "apiVersion": {
       "const": "id.registrystack.org/formats/rstack/dev/v1alpha1",
@@ -653,6 +743,17 @@
     "application": {
       "$ref": "#/$defs/ApplicationPlan",
       "description": "A built local application this run prepares, starts, checks and stops. Its artifact root is supplied to `rstack dev start`."
+    },
+    "audiences": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ExternalId"
+      },
+      "description": "Token audiences keyed by the product IDs declared in service.yaml.",
+      "minProperties": 1,
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
     },
     "bindings": {
       "$ref": "#/$defs/Bindings",
@@ -676,7 +777,7 @@
           "const": "run"
         }
       ],
-      "description": "The issuer name written into every test token. Use an HTTPS URL that the products' trusted issuers and producers name. Set `run` instead only when the plan declares an `application` or a paired BReg and Casework `runIssuerBinding`: each of those requires `run`, and `run` requires one of them."
+      "description": "The issuer name written into every test token. Set `run` for `preview`, `application`, or a paired BReg and Casework `runIssuerBinding`. Evidence also supports the run issuer. Use a configured issuer for the other plans."
     },
     "journeyFile": {
       "description": "Project-relative path to the authored Stack journeys file. Required: a development run exists to run journeys.",
@@ -704,6 +805,10 @@
       "minLength": 1,
       "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[A-Za-z0-9._~:/?\\[\\]@!$&'()*+,;=%-]+$",
       "type": "string"
+    },
+    "preview": {
+      "$ref": "#/$defs/Preview",
+      "description": "Local browser preview for a composed service and one synthetic actor."
     },
     "products": {
       "description": "The products to start, each with its project directory and token audience. List each product at most once.",
@@ -741,7 +846,6 @@
     "apiVersion",
     "kind",
     "issuer",
-    "products",
     "people",
     "journeyFile"
   ],

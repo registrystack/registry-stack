@@ -1,0 +1,16 @@
+[hidden],
+#error:empty,
+#status:empty {
+  display: none;
+}
+
+.govbb-summary-list__value {
+  flex: 1;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.govbb-btn:disabled {
+  opacity: 0.7;
+  cursor: default;
+}

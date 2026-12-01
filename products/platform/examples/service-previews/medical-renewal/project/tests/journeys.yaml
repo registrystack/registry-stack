@@ -1,0 +1,102 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: medical-licence-renewal
+    steps:
+      - id: officer-issues-medical-licence
+        actor: officer
+        action: issue
+        accessProfile: licence-officer
+        claims:
+          principal: 00000000-0000-4000-8000-000000000102
+          scopes: [registry:licence:officer]
+          actorKind: human
+          requesterClient: licence-officer
+          directClaims: {jurisdiction: north}
+        request:
+          type: invoke
+          idempotencyKey: issue-med-2026-001
+          input:
+            licenceNumber: MED-2026-001
+            holderRef: synthetic-doctor-holder
+            holderName: Dr Amina Demo
+            profession: doctor
+            jurisdiction: north
+            issuedOn: '2026-07-01'
+            expiresOn: '2027-06-30'
+        expect: {outcome: success, status: 200}
+        captureResults: {licence: medical-licence}
+      - id: holder-reads-medical-licence
+        actor: holder
+        recordType: licence
+        accessProfile: licence-holder
+        claims:
+          principal: 00000000-0000-4000-8000-000000000101
+          scopes: [registry:licence:holder]
+          actorKind: human
+          requesterClient: licence-holder
+          directClaims: {holder_ref: synthetic-doctor-holder}
+        request: {type: get, recordCapture: medical-licence}
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            licenceNumber: MED-2026-001
+            holderRef: synthetic-doctor-holder
+            profession: doctor
+            status: active
+            expiresOn: '2027-06-30'
+            renewableUntil: '2030-06-30'
+      - id: holder-reads-renewal-condition
+        actor: holder
+        action: renew
+        accessProfile: licence-holder
+        claims:
+          principal: 00000000-0000-4000-8000-000000000101
+          scopes: [registry:licence:holder]
+          actorKind: human
+          requesterClient: licence-holder
+          directClaims: {holder_ref: synthetic-doctor-holder}
+        request:
+          type: target-conditions
+          input: {licenceId: {recordCapture: medical-licence}}
+        expect: {outcome: success, status: 200}
+        capture: medical-licence-condition
+      - id: holder-renews-medical-licence
+        actor: holder
+        action: renew
+        accessProfile: licence-holder
+        claims:
+          principal: 00000000-0000-4000-8000-000000000101
+          scopes: [registry:licence:holder]
+          actorKind: human
+          requesterClient: licence-holder
+          directClaims: {holder_ref: synthetic-doctor-holder}
+        request:
+          type: invoke
+          idempotencyKey: renew-med-2026-001-to-2028
+          input:
+            licenceId: {recordCapture: medical-licence}
+            newExpiresOn: '2028-06-30'
+          preconditions:
+            licenceId: {conditionCapture: medical-licence-condition}
+        expect: {outcome: success, status: 200}
+      - id: holder-reads-renewed-medical-licence
+        actor: holder
+        recordType: licence
+        accessProfile: licence-holder
+        claims:
+          principal: 00000000-0000-4000-8000-000000000101
+          scopes: [registry:licence:holder]
+          actorKind: human
+          requesterClient: licence-holder
+          directClaims: {holder_ref: synthetic-doctor-holder}
+        request: {type: get, recordCapture: medical-licence}
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            licenceNumber: MED-2026-001
+            expiresOn: '2028-06-30'
+            renewableUntil: '2031-06-30'

@@ -848,6 +848,7 @@ mod tests {
             project: PathBuf::from("/tmp/project"),
             application_root: None,
             application_node: None,
+            preview: None,
             plan,
             scenarios: vec![journey],
             scenario_digest: String::new(),

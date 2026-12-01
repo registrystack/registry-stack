@@ -15,10 +15,16 @@ test('the browser package is publishable at the unified client release version',
   assert.equal(manifest.exports['.'].default, './dist/browser.js')
   assert.deepEqual(manifest.exports['./mcp'], { types: './dist/mcp.d.ts', default: './dist/mcp.js' })
   assert.equal(manifest.license, 'Apache-2.0')
-  assert.deepEqual(manifest.bin, { 'registry-generate': './registry-generate.js' })
-  assert.deepEqual(lock.packages[''].bin, { 'registry-generate': 'registry-generate.js' })
-  assert.deepEqual(manifest.dependencies, { yaml: '2.9.1' })
-  assert.deepEqual(lock.packages[''].dependencies, { yaml: '2.9.1' })
-  assert.equal(lock.packages['node_modules/yaml']?.version, '2.9.1')
-  assert.deepEqual(manifest.files, ['dist', 'registry-generate.js', 'LICENSE'])
+  const binaries = { 'registry-generate': './registry-generate.js', 'registry-preview': './preview/cli.mjs' }
+  assert.deepEqual(manifest.bin, binaries)
+  assert.deepEqual(lock.packages[''].bin, Object.fromEntries(
+    Object.entries(binaries).map(([name, path]) => [name, path.slice(2)]),
+  ))
+  const dependencies = { esbuild: '0.25.12', srvx: '1.0.8', typescript: '5.9.3', yaml: '2.9.1' }
+  assert.deepEqual(manifest.dependencies, dependencies)
+  assert.deepEqual(lock.packages[''].dependencies, dependencies)
+  for (const [name, version] of Object.entries(dependencies)) {
+    assert.equal(lock.packages['node_modules/' + name]?.version, version)
+  }
+  assert.deepEqual(manifest.files, ['dist', 'registry-generate.js', 'preview/*.mjs', 'LICENSE'])
 })

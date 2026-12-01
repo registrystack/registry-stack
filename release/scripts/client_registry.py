@@ -69,6 +69,7 @@ CLIENTS = {
 }
 WEB_NPM_NAME = "@registrystack/client"
 CLIENT_NPM_SPLIT_RELEASE = (0, 49, 0)
+SERVICE_PREVIEW_FIRST_RELEASE = (0, 50, 0)
 NPM_PLATFORM_NAMES = ("darwin-arm64", "linux-arm64-gnu", "linux-x64-gnu")
 WHEEL_PLATFORMS = (
     "manylinux_2_17_x86_64.manylinux2014_x86_64",
@@ -485,13 +486,17 @@ def validate_web_npm(directory: Path, version: str) -> Path:
         raise ClientRegistryError(f"web npm package is outside the release roster for {version}")
     path = directory / filename
     metadata, names = npm_package_metadata(path)
+    preview = release_version(version) >= SERVICE_PREVIEW_FIRST_RELEASE
+    bins = {"registry-generate": "./registry-generate.js"}
+    if preview:
+        bins["registry-preview"] = "./preview/cli.mjs"
     if (
         metadata.get("name") != WEB_NPM_NAME
         or metadata.get("version") != version
         or metadata.get("private")
         or metadata.get("license") != "Apache-2.0"
         or metadata.get("types") != "./dist/browser.d.ts"
-        or metadata.get("bin") != {"registry-generate": "./registry-generate.js"}
+        or metadata.get("bin") != bins
     ):
         raise ClientRegistryError(f"npm package {path.name} has invalid web client metadata")
     required = {
@@ -500,6 +505,11 @@ def validate_web_npm(directory: Path, version: str) -> Path:
         "package/registry-generate.js", "package/dist/generate-project.js",
         "package/dist/generate.js", "package/dist/generate-service.js",
     }
+    if preview:
+        required.update(
+            f"package/preview/{name}.mjs"
+            for name in ("build", "cli", "config", "configure", "gateway", "host", "run")
+        )
     if not required.issubset(names) or any(
         not name.startswith("package/dist/") or not name.endswith((".js", ".d.ts"))
         for name in names - required

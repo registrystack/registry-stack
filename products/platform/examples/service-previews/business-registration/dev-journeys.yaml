@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+kind: RStackJourneys
+journeys:
+  - id: seed-startup-business
+    steps:
+      # This exercises startup without consuming the registration number used
+      # by the browser proof.
+      - id: registrar-registers-startup-business
+        product: breg
+        as: registrar
+        method: POST
+        path: /v1/actions/register-business
+        headers: {Idempotency-Key: seed-business-startup-2026-001}
+        body:
+          input:
+            legalName: Registry Stack Startup Cooperative
+            registrationNumber: BR-STARTUP-2026-001
+        expect: {status: 200}
+        capture:
+          business: {type: pointer, pointer: /results/business/recordId}
+      - id: registrar-reads-startup-business
+        product: breg
+        as: registrar
+        method: GET
+        path: "/v1/records/businesses/{{business}}"
+        expect:
+          status: 200
+          json:
+            /data/domainData/legalName: Registry Stack Startup Cooperative
+            /data/domainData/registrationNumber: BR-STARTUP-2026-001

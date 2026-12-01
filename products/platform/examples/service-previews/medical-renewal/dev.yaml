@@ -1,0 +1,28 @@
+apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
+kind: RStackDev
+issuer: run
+audiences:
+  licences: "urn:example:licence-registry"
+people:
+  holder:
+    subject: 00000000-0000-4000-8000-000000000101
+    client: licence-holder
+    roles: [holder]
+    claims:
+      breg: {holder_ref: synthetic-doctor-holder}
+  officer:
+    subject: 00000000-0000-4000-8000-000000000102
+    client: licence-officer
+    roles: [officer]
+    claims:
+      breg: {jurisdiction: north}
+journeyFile: dev-journeys.yaml
+preview:
+  actor: holder
+  page: /check.html
+  breg:
+    get:
+      - /v1/records/licences
+      - /v1/records/licences/{recordId}
+    post: [/v1/actions/renew/target-conditions]
+  functions: [renew]

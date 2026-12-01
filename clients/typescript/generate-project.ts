@@ -7,14 +7,17 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { validRegisterRoutePrefix } from './core.ts'
 import { generate } from './generate.ts'
-import { checkRegisterMember, generateService, type RegisterDescription, type ServiceSettings } from './generate-service.ts'
+import {
+  checkRegisterMember, generatePreviewFunctionBinding, generatePreviewRoutes, generateService,
+  type RegisterDescription, type ServiceSettings,
+} from './generate-service.ts'
 import { compatibleClientVersions } from './version.ts'
 import { checkInstalledClient, packageFile, packageVersion } from './generator-package.ts'
 import { MAXIMUM_MANIFEST_BYTES, parseYamlManifestHeader, type YamlManifestHeader } from './manifest-yaml.ts'
 
 const packageRoot = dirname(realpathSync(fileURLToPath(packageFile)))
 const usage = 'Usage: registry-generate --register member=/path/to/project [--register member=/other/project] '
-  + '[--products documents,casework] [--author-profile member=profile] [--route-prefix member=/prefix] --output service.ts'
+  + '[--products documents,casework] [--author-profile member=profile] [--route-prefix member=/prefix] [--preview [--preview-function id] ...] --output service.ts'
 
 function assignment(value: string): [string, string] {
   const equal = value.indexOf('=')
@@ -169,6 +172,8 @@ function generateProject(): void {
     products: { type: 'string' },
     'author-profile': { type: 'string', multiple: true },
     'route-prefix': { type: 'string', multiple: true },
+    preview: { type: 'boolean' },
+    'preview-function': { type: 'string', multiple: true },
     output: { type: 'string' },
     help: { type: 'boolean' },
   } })
@@ -202,8 +207,29 @@ function generateProject(): void {
   }
   const products = values.products ? values.products.split(',') : []
   const output = resolve(values.output)
+  const previewFunctions = values['preview-function'] ?? []
+  if (!values.preview && previewFunctions.length > 0) throw new Error('--preview-function requires --preview.')
+  const [previewMember, previewRegister] = [...requested][0]!
+  const previewProduct = values.preview && /^\/registry\/([a-z][a-z0-9_-]{0,63})$/u.exec(previewRegister.routePrefix ?? '')?.[1]
+  if (values.preview && (!previewProduct || requested.size !== 1 || previewRegister.source.kind !== 'breg'
+    || products.length > 0 || basename(output) !== 'service.ts')) {
+    throw new Error('Preview generation requires one BReg register, its /registry/<id> prefix and a service.ts output.')
+  }
+  const functionIds = new Set<string>()
+  for (const id of previewFunctions) {
+    if (!/^[a-z][a-z0-9_-]{0,63}$/u.test(id)) throw new Error('Invalid preview function ID.')
+    if (functionIds.has(id)) throw new Error('Duplicate preview function ID: ' + id)
+    functionIds.add(id)
+  }
+  const previewServer = join(dirname(output), 'server.ts')
+  const previewRoutes = join(dirname(output), 'routes.ts')
   outsidePackage(output)
   for (const member of requested.keys()) outsidePackage(output.slice(0, -3) + '.' + member + '.ts')
+
+  if (previewProduct) {
+    outsidePackage(previewServer)
+    outsidePackage(previewRoutes)
+  }
 
   checkInstalledClient(physicalPath(output))
   const bregCompiler = process.env.RSTACK_BREGCTL_BIN || 'bregctl'
@@ -258,7 +284,17 @@ function generateProject(): void {
     }
     const service = generateService({ registers, products }, {
       registers: settings,
+      entry: previewProduct ? 'preview-page' : undefined,
     })
+    if (previewProduct) {
+      const member = settings[previewMember]!
+      const server = generateService({ registers, products }, {
+        registers: { [previewMember]: { ...member, routePrefix: undefined } },
+        entry: 'preview-server',
+      })
+      generated.set(previewServer, server + '\n' + generatePreviewFunctionBinding(previewProduct, previewMember))
+      generated.set(previewRoutes, generatePreviewRoutes(previewFunctions))
+    }
     const parent = dirname(output)
     mkdirSync(parent, { recursive: true })
     const staging = mkdtempSync(join(parent, '.registry-client-'))

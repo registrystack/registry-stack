@@ -1,0 +1,177 @@
+# A cut-down professional licence register. Authority lives here: who may
+# read which licence, who may issue and renew, and the renewal limit.
+#
+# The Supabase lab sends committed issue and renewal events to a durable
+# webhook receiver. This isolated rstack dev project deliberately omits those
+# asynchronous hooks because it does not operate that receiver. Issue, read,
+# target-condition and renew behavior is unchanged.
+apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+kind: BRegProject
+project:
+  id: licence-registry
+  canonicalBaseIri: https://licence-registry.example.gov
+  version: 0.1.0
+  defaultLanguage: en
+  display:
+    label: Professional licence register
+    description: Professional licences issued by jurisdiction officers and renewed by officers or holders.
+
+package:
+  sourceRevision: licence-registry-0.1.0
+
+datasets:
+  licences:
+    display:
+      label: Professional licences
+      description: Authoritative professional licence records.
+
+recordTypes:
+  licence:
+    route: licences
+    primaryDataset: licences
+    mutationMode: mutable
+    display:
+      label: Licence
+      titleField: licence-number
+      description: A professional licence held by one person in one jurisdiction.
+    fields:
+      - {id: licence-number, apiName: licenceNumber, type: string, required: true, minimumLength: 1, maximumLength: 32, classification: internal}
+      - {id: holder-ref, apiName: holderRef, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
+      - {id: holder-name, apiName: holderName, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
+      - {id: profession, type: string, required: true, minimumLength: 1, maximumLength: 80, classification: internal}
+      - {id: jurisdiction, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - {id: status, type: vocabulary-code, vocabulary: licence-status, required: true, classification: internal}
+      - {id: issued-on, apiName: issuedOn, type: date, required: true, classification: internal}
+      - {id: expires-on, apiName: expiresOn, type: date, required: true, classification: internal}
+      # The latest expiry a renewal may set: three years after the current
+      # expiry. The plans keep it in step with expires-on and the renew guard
+      # compares the requested expiry with it.
+      - {id: renewable-until, apiName: renewableUntil, type: date, required: true, classification: internal}
+    constraints:
+      - {type: unique, fields: [licence-number]}
+    indexes:
+      - {id: by-jurisdiction, fields: [jurisdiction]}
+      - {id: by-holder, fields: [holder-ref]}
+
+functions:
+  issue-plan:
+    runtime: rhai
+    source: plans/issue.rhai
+    entrypoint: plan
+    abi: registry.action-plan/v1
+    capabilities: []
+    limits: {maximumOperations: 10000, maximumOutputBytes: 8192}
+  renew-plan:
+    runtime: rhai
+    source: plans/renew.rhai
+    entrypoint: plan
+    abi: registry.action-plan/v1
+    capabilities: []
+    limits: {maximumOperations: 10000, maximumOutputBytes: 8192}
+
+actions:
+  issue:
+    display:
+      label: Issue licence
+      description: Issue a new active licence in the officer's own jurisdiction.
+    execution: {mode: immediate}
+    inputs:
+      - {id: licence-number, apiName: licenceNumber, type: string, required: true, minimumLength: 1, maximumLength: 32, classification: internal}
+      - {id: holder-ref, apiName: holderRef, type: string, required: true, minimumLength: 1, maximumLength: 64, classification: internal}
+      - {id: holder-name, apiName: holderName, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
+      - {id: profession, type: string, required: true, minimumLength: 1, maximumLength: 80, classification: internal}
+      - {id: jurisdiction, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - {id: issued-on, apiName: issuedOn, type: date, required: true, classification: internal}
+      - {id: expires-on, apiName: expiresOn, type: date, required: true, classification: internal}
+    plan:
+      type: function
+      function: issue-plan
+      inputs: [licence-number, holder-ref, holder-name, profession, jurisdiction, issued-on, expires-on]
+      writes:
+        - id: licence
+          target: {recordType: licence}
+          operation: create
+          fields: [licence-number, holder-ref, holder-name, profession, jurisdiction, status, issued-on, expires-on, renewable-until]
+      refusals:
+        - {code: expiry-not-after-issue, label: The expiry date must be after the issue date}
+  renew:
+    display:
+      label: Renew licence
+      description: Move an active licence's expiry later, by at most three years.
+    execution: {mode: immediate}
+    inputs:
+      - {id: licence, apiName: licenceId, type: reference, target: licence, required: true, classification: internal}
+      - {id: new-expires-on, apiName: newExpiresOn, type: date, required: true, classification: internal}
+    commitGuards:
+      targets:
+        - {input: licence, field: status, equals: active, reason: licence-not-active}
+        - {input: licence, field: expires-on, atMostFromInput: new-expires-on, reason: renewal-shortens-validity}
+        - {input: licence, field: renewable-until, atLeastFromInput: new-expires-on, reason: renewal-exceeds-three-years}
+    plan:
+      type: function
+      function: renew-plan
+      inputs: [licence, new-expires-on]
+      writes:
+        - id: licence
+          target: {fromInput: licence}
+          operation: patch
+          fields: [expires-on, renewable-until]
+
+accessProfiles:
+  licence-officer:
+    actorKind: human
+    requesterClients: [licence-officer]
+    display:
+      label: Licence officer
+      description: Reads, issues and renews licences in the officer's own jurisdiction.
+    principalClaim: sub
+    requiredScopes: ["registry:licence:officer"]
+    permissions:
+      records:
+        - recordType: licence
+          operations: [get, list]
+          readableFields: [licence-number, holder-ref, holder-name, profession, jurisdiction, status, issued-on, expires-on, renewable-until]
+          rowBoundaries:
+            - {field: jurisdiction, claim: jurisdiction, operator: equals}
+      actions:
+        - action: issue
+          operations: [invoke]
+          targets:
+            - recordType: licence
+              rowBoundaries:
+                - {field: jurisdiction, claim: jurisdiction, operator: equals}
+          results: [licence]
+        - action: renew
+          operations: [invoke]
+          targets:
+            - recordType: licence
+              rowBoundaries:
+                - {field: jurisdiction, claim: jurisdiction, operator: equals}
+          results: [licence]
+  licence-holder:
+    actorKind: human
+    requesterClients: [licence-holder]
+    display:
+      label: Licence holder
+      description: Reads and renews only the holder's own licences.
+    principalClaim: sub
+    requiredScopes: ["registry:licence:holder"]
+    permissions:
+      records:
+        - recordType: licence
+          operations: [get, list]
+          readableFields: [licence-number, holder-ref, holder-name, profession, jurisdiction, status, issued-on, expires-on, renewable-until]
+          rowBoundaries:
+            - {field: holder-ref, claim: holder_ref, operator: equals}
+      actions:
+        - action: renew
+          operations: [invoke]
+          targets:
+            - recordType: licence
+              rowBoundaries:
+                - {field: holder-ref, claim: holder_ref, operator: equals}
+          results: [licence]
+
+vocabularies:
+  licence-status:
+    values: [active, suspended]

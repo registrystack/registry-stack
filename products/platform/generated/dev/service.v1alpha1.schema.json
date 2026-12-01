@@ -14,6 +14,79 @@
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
     },
+    "ManifestReference": {
+      "additionalProperties": false,
+      "properties": {
+        "manifest": {
+          "description": "Path to the publication manifest, relative to this service file.",
+          "type": "string"
+        },
+        "publicService": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Identifier of the public service in the manifest."
+        }
+      },
+      "required": [
+        "manifest",
+        "publicService"
+      ],
+      "type": "object"
+    },
+    "NamedProjects": {
+      "additionalProperties": false,
+      "properties": {
+        "projects": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ProjectReference"
+          },
+          "description": "Projects keyed by service product ID. BReg IDs form the generated client member names.",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "projects"
+      ],
+      "type": "object"
+    },
+    "ProductReferences": {
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "breg": {
+          "$ref": "#/$defs/NamedProjects"
+        },
+        "casework": {
+          "$ref": "#/$defs/ProjectReference"
+        },
+        "coordinator": {
+          "$ref": "#/$defs/NamedProjects"
+        },
+        "evidence": {
+          "$ref": "#/$defs/NamedProjects"
+        },
+        "messaging": {
+          "$ref": "#/$defs/ProjectReference"
+        }
+      },
+      "type": "object"
+    },
+    "ProjectReference": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "description": "Directory containing the product's native project file, relative to this service file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
     "ServiceRole": {
       "additionalProperties": false,
       "properties": {
@@ -47,6 +120,24 @@
         "accessProfiles"
       ],
       "type": "object"
+    },
+    "UiReference": {
+      "additionalProperties": false,
+      "properties": {
+        "output": {
+          "description": "Build output directory relative to the frontend project, such as `dist`.",
+          "type": "string"
+        },
+        "project": {
+          "description": "Directory containing the frontend project, relative to this service file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "output"
+      ],
+      "type": "object"
     }
   },
   "$id": "https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json",
@@ -58,21 +149,46 @@
       "description": "The format and version this file is written in.",
       "type": "string"
     },
+    "functions": {
+      "default": [],
+      "description": "Function IDs. A function named `renew` points to `functions/renew/index.ts`.",
+      "items": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "array",
+      "uniqueItems": true
+    },
     "kind": {
       "const": "RStackService",
       "description": "The kind of document this file is.",
       "type": "string"
     },
+    "products": {
+      "$ref": "#/$defs/ProductReferences",
+      "description": "Native product projects assembled by this service."
+    },
     "roles": {
       "additionalProperties": {
         "$ref": "#/$defs/ServiceRole"
       },
-      "description": "Jobs that development people and deployment principals can hold.",
+      "description": "Service role declarations shared with the identity deployment checker.",
       "minProperties": 1,
       "propertyNames": {
         "$ref": "#/$defs/LocalId"
       },
       "type": "object"
+    },
+    "service": {
+      "$ref": "#/$defs/ManifestReference",
+      "description": "Publication manifest and the public service it describes."
+    },
+    "session": {
+      "description": "Path to the Session configuration, relative to this service file.",
+      "type": "string"
+    },
+    "ui": {
+      "$ref": "#/$defs/UiReference",
+      "description": "Frontend project and its build output directory."
     }
   },
   "required": [

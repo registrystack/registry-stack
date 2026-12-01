@@ -70,6 +70,7 @@ members = [
     "crates/registry-manifest-cli",
     "crates/registry-rstack",
     "crates/registry-rstack-dev",
+    "crates/registry-rstack-service",
     "crates/registry-record",
     "crates/registry-render",
     "crates/registry-render-client",
@@ -163,6 +164,7 @@ registry-manifest-core = { path = "crates/registry-manifest-core", version = "0.
 registry-manifest-cli = { path = "crates/registry-manifest-cli", version = "0.50.0" }
 registry-rstack = { path = "crates/registry-rstack", version = "0.50.0" }
 registry-rstack-dev = { path = "crates/registry-rstack-dev", version = "0.50.0" }
+registry-rstack-service = { path = "crates/registry-rstack-service", version = "0.50.0" }
 registry-session = { path = "crates/registry-session", version = "0.50.0" }
 registry-record = { path = "crates/registry-record", version = "0.50.0" }
 registry-render = { path = "crates/registry-render", version = "0.50.0" }
