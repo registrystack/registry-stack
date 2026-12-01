@@ -91,7 +91,7 @@ class PreparationTest(TestCase):
 
         self.assertEqual(
             packages,
-            {"ca-certificates", "curl", "git", "python3", "python3-yaml", "xz-utils"},
+            {"ca-certificates", "curl", "git", "jq", "python3", "python3-yaml", "xz-utils"},
         )
 
     def test_container_installs_no_rust_toolchain(self):
