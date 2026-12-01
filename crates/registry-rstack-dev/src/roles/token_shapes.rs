@@ -120,6 +120,7 @@ fn capture(
         project: project.to_path_buf(),
         application_root: None,
         application_node: None,
+        preview: None,
         plan,
         scenarios: Vec::new(),
         scenario_digest: String::new(),

@@ -2132,16 +2132,21 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn read_snapshot_fixture_plan(root: &Path) -> Result<registry_platform_yaml::Decoded<Plan>> {
+    fn read_snapshot_fixture_plan(root: &Path) -> Result<AuthoredPlan> {
         let path = root.join("dev.yaml");
         let bytes = fs::read(&path)?;
         let mut format = FORMAT;
         format.removed_keys = &FORMAT.removed_keys[1..];
-        Ok(Reader::new(path.display().to_string())
+        let decoded = Reader::new(path.display().to_string())
             .with_hook(&mut LiteralText {
                 remedy: WRITE_THE_VALUE,
             })
-            .decode::<Plan>(&bytes, &Expect::one(&format))?)
+            .decode::<Plan>(&bytes, &Expect::one(&format))?;
+        Ok(AuthoredPlan {
+            value: decoded.value,
+            document: decoded.document,
+            sources: None,
+        })
     }
 
     #[test]

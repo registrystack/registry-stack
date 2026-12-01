@@ -4265,6 +4265,7 @@ EOF
             plan: plan::legacy_test_plan(&fs::read(project.join("dev.yaml")).unwrap()),
             scenarios: Vec::new(),
             scenario_digest: String::new(),
+            preview: None,
             authored_digests: plan::AuthoredDigests {
                 dev: String::new(),
                 service: None,
