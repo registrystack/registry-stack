@@ -8,21 +8,17 @@ people:
   reader:
     subject: starter-reader
     client: civil-registry-app
-    grants:
-      documents: {profile: custodian-app, scopes: ["documents:custody"], claims: {registry_actor_kind: service}}
+    roles: [custodian-app]
   citizen:
     subject: starter-citizen
     client: citizen-portal
-    grants:
-      documents: {profile: citizen, scopes: ["documents:own"], claims: {registry_actor_kind: human}}
+    roles: [citizen]
   staff:
     subject: starter-staff
     client: case-portal
-    grants:
-      documents: {profile: staff, scopes: ["documents:staff"], claims: {registry_actor_kind: human}}
+    roles: [staff]
   partner:
     subject: starter-partner
     client: partner-portal
-    grants:
-      documents: {profile: reader, scopes: ["documents:read"], claims: {registry_actor_kind: human}}
+    roles: [reader]
 journeyFile: dev-journeys.yaml

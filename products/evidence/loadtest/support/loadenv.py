@@ -187,11 +187,9 @@ def dev_plan(clients: int) -> str:
                 f"  {client}:",
                 f'    subject: "urn:registrystack:evidence:local:client:{client}"',
                 f"    client: {client}",
-                "    grants:",
-                "      evidence:",
-                "        profile: standalone-service",
-                '        scopes: ["evidence:request"]',
-                '        claims: {evidence_audience: "urn:example:audience:standalone-app"}',
+                "    roles: [standalone-service]",
+                "    claims:",
+                '      evidence: {evidence_audience: "urn:example:audience:standalone-app"}',
             ]
         )
     lines.append("journeyFile: dev-journeys.yaml")
@@ -275,6 +273,7 @@ def local_project(
     )
     shutil.copyfile(source_openapi, project / "source.openapi.yaml")
     _write_new(project / "dev.yaml", dev_plan(clients))
+    shutil.copyfile(tracked / "service.yaml", project / "service.yaml")
     _write_new(project / "dev-journeys.yaml", journeys_plan())
 
     mocks = project / "mocks"

@@ -37,14 +37,17 @@ people:
   loadtest-driver:
     subject: synthetic-business-operator
     client: loadtest-driver
-    grants:
-      breg:
-        profile: business-operator
-        scopes: ["registry:business:operate"]
-        claims:
-          registry_actor_kind: human
-          registry_purpose: business-administration
+    roles: [business-operator]
+    purposes: {breg: business-administration}
 journeyFile: dev-journeys.yaml
+"""
+
+SERVICE_PLAN = """apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  business-operator:
+    actorKind: human
+    accessProfiles: {breg: [business-operator]}
 """
 
 # The authored journeys carry the fixture's checks. This one read proves the
@@ -138,6 +141,7 @@ def local_project(fixture: Path, project: Path) -> None:
         encoding="utf-8",
     )
     (project / "dev.yaml").write_text(DEV_PLAN, encoding="utf-8")
+    (project / "service.yaml").write_text(SERVICE_PLAN, encoding="utf-8")
     (project / "dev-journeys.yaml").write_text(DEV_JOURNEYS, encoding="utf-8")
 
 

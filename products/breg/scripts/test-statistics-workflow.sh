@@ -75,10 +75,9 @@ registry = project / "registry.yaml"
 definition = json.loads(registry.read_text())
 definition["accessProfiles"]["facility-operator"]["requiredScopes"] = [scope]
 registry.write_text(json.dumps(definition, indent=2) + "\n")
-for name in ("dev.yaml", "tests/journeys.yaml"):
-    path = project / name
-    text = path.read_text()
-    path.write_text(text.replace("scopes: []", f"scopes: {json.dumps([scope])}"))
+path = project / "tests/journeys.yaml"
+text = path.read_text()
+path.write_text(text.replace("scopes: []", f"scopes: {json.dumps([scope])}"))
 PYTHON
 
 export CARGO_INCREMENTAL=0
@@ -131,8 +130,8 @@ checkpoint "acquiring client credentials from the run's local issuer"
 for person in facility-operator statistics-publisher statistics-reader; do
   "$rstack" "${rstack_args[@]}" --format json dev token "$run_id" --as "$person" \
     >"$temporary_root/$person-token.json"
-  python3 - "$temporary_root/$person-token.json" "$temporary_root/$person-token" <<'PY'
-import json, os, sys
+  python3 - "$temporary_root/$person-token.json" "$temporary_root/$person-token" "$person" <<'PY'
+import base64, json, os, sys
 report = json.load(open(sys.argv[1], encoding="utf-8"))
 credentials = report.get("credentials", [])
 if len(credentials) != 1:
@@ -141,6 +140,18 @@ line = open(credentials[0]["header_file"], encoding="ascii").read().strip()
 prefix = "Authorization: Bearer "
 if not line.startswith(prefix) or len(line[len(prefix):].split(".")) != 3:
     raise SystemExit("the dev issuer did not return a compact bearer token")
+# Check the synthetic token shape without writing claim values to diagnostics.
+payload = line[len(prefix):].split(".")[1]
+claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+expected_scope = {
+    "facility-operator": "registry:facility:operate",
+    "statistics-publisher": "registry:facility:statistics:publish",
+    "statistics-reader": "registry:facility:statistics:read",
+}[sys.argv[3]]
+if claims.get("scope", "").split() != [expected_scope]:
+    raise SystemExit("the dev issuer did not issue exactly the profile's scope")
+if claims.get("registry_purpose") != "facility-registry":
+    raise SystemExit("the synthetic statistics token is missing its audit and cursor context")
 with open(sys.argv[2], "w", encoding="ascii") as output:
     output.write(line[len(prefix):])
 os.chmod(sys.argv[2], 0o600)

@@ -13,16 +13,11 @@ people:
   case-system:
     subject: case-system
     client: case-system
-    grants:
-      messaging:
-        profile: case-notices
-        scopes: ["messaging:send"]
-        claims: {registry_actor_kind: service}
+    roles: [case-notices]
   operator:
     subject: operator
     client: operations-console
-    grants:
-      messaging:
-        profile: operations
-        scopes: ["messaging:operate"]
+    roles: [operations]
+    tokenFixtures:
+      messaging: {omitClaims: [registry_actor_kind]}
 journeyFile: dev-journeys.yaml

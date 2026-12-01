@@ -1,0 +1,72 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
+kind: RStackDev
+issuer: https://issuer.example.test
+products:
+  - {product: breg, project: registry, audience: "urn:journey:breg"}
+  - {product: casework, project: casework, audience: "urn:journey:casework"}
+bindings:
+  bregReviewAuthority: {id: casework, producer: registry, identity: producer}
+  caseworkContextProvider: {id: registry, identity: context-status, action: correct-status}
+people:
+  operator:
+    subject: generic-registry-operator
+    client: operator
+    grants:
+      breg:
+        profile: operator
+        scopes: ["registry:generic:operate"]
+        claims: {registry_actor_kind: human, registry_purpose: registry-operations}
+  source:
+    subject: evidence-source
+    client: source
+    grants:
+      breg:
+        profile: evidence-source
+        scopes: ["registry:evidence:lookup"]
+        claims: {registry_actor_kind: service, registry_purpose: evidence-source-read}
+  applier:
+    subject: applier
+    client: applier
+    grants:
+      breg:
+        profile: applier
+        scopes: ["registry:apply"]
+        claims: {registry_actor_kind: human, registry_purpose: registry-operations}
+  reviewer:
+    subject: staff
+    client: staff
+    grants:
+      breg:
+        profile: reviewer
+        scopes: ["registry:review"]
+        claims: {registry_actor_kind: human, registry_purpose: registry-operations}
+      casework:
+        profile: staff
+        scopes: ["casework:staff"]
+        claims: {registry_actor_kind: human, registry_purpose: registry-operations}
+  administrator:
+    subject: administrator
+    client: administrator
+    grants:
+      casework:
+        profile: administrator
+        scopes: ["casework:admin"]
+        claims: {registry_actor_kind: human}
+  producer:
+    subject: producer
+    client: producer
+    grants:
+      casework:
+        profile: requester
+        scopes: ["casework:request"]
+        claims: {registry_actor_kind: service}
+  context-status:
+    subject: context-status
+    client: context-status
+    grants:
+      breg:
+        profile: review-status
+        scopes: ["registry:review-status"]
+        claims: {registry_actor_kind: service, registry_purpose: registry-operations}
+journeyFile: dev-journeys.yaml

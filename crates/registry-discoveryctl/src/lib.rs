@@ -525,6 +525,7 @@ fn run(
             registry_rstack_dev::write_starter(&directory, &[
                 ("origins.yaml", include_bytes!("../../../products/discovery/examples/starter/origins.yaml")),
                 ("mappings/adult-status.yaml", include_bytes!("../../../products/discovery/examples/starter/mappings/adult-status.yaml")),
+                ("service.yaml", include_bytes!("../../../products/discovery/examples/starter/service.yaml")),
                 ("dev.yaml", include_bytes!("../../../products/discovery/examples/starter/dev.yaml")),
                 ("dev-journeys.yaml", include_bytes!("../../../products/discovery/examples/starter/dev-journeys.yaml")),
             ]).map_err(|error| format!("discoveryctl init: {error:#}"))?;

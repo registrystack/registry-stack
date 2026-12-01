@@ -115,7 +115,7 @@ fn project_dev_with_studio_identifiers() -> Value {
         .remove("applicant")
         .expect("the licensing example has an applicant");
     plan["people"]["date_of_birth"] = applicant;
-    plan["people"]["date_of_birth"]["grants"]["breg"]["profile"] = json!("date_of_birth");
+    plan["people"]["date_of_birth"]["roles"] = json!(["date_of_birth"]);
     plan["schemaTestPeople"] = json!({
         "review_flow": {"read.v1": "date_of_birth"}
     });

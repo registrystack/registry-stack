@@ -10,48 +10,27 @@ people:
   officer:
     subject: synthetic-licensing-officer
     client: officer
-    grants:
-      breg:
-        profile: officer
-        scopes:
-          - registry:licensing:read
-        claims:
-          registry_actor_kind: human
-          registry_purpose: licensing
-          jurisdiction: zone-a
+    roles: [officer]
+    claims:
+      breg: {jurisdiction: zone-a}
+    purposes: {breg: licensing}
   restricted:
     subject: synthetic-licensing-restricted
     client: restricted
-    grants:
-      breg:
-        profile: local-facts
-        scopes:
-          - registry:licensing:read
-        claims:
-          registry_actor_kind: human
-          registry_purpose: licensing
-          jurisdiction: zone-a
+    roles: [local-facts]
+    claims:
+      breg: {jurisdiction: zone-a}
+    purposes: {breg: licensing}
   staff-app:
     subject: synthetic-licensing-staff-app
     client: staff-app
-    grants:
-      breg:
-        profile: staff-refresh
-        scopes:
-          - registry:licensing:staff-refresh
-        claims:
-          registry_purpose: licensing
-          jurisdiction: zone-a
-          registry_actor_kind: service
+    roles: [staff-refresh]
+    claims:
+      breg: {jurisdiction: zone-a}
+    purposes: {breg: licensing}
   fixture-editor:
     subject: synthetic-licensing-editor
     client: fixture-editor
-    grants:
-      breg:
-        profile: fixture-editor
-        scopes:
-          - registry:licensing:write
-        claims:
-          registry_purpose: licensing
-          registry_actor_kind: service
+    roles: [fixture-editor]
+    purposes: {breg: licensing}
 journeyFile: dev-journeys.yaml

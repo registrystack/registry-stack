@@ -79,16 +79,25 @@ class BRegQuickstartTests(unittest.TestCase):
             registry = yaml.safe_load((project / "registry.yaml").read_text())
             journeys = yaml.safe_load((project / "tests/journeys.yaml").read_text())
             people = yaml.safe_load((project / "dev.yaml").read_text())["people"]
+            roles = yaml.safe_load((project / "service.yaml").read_text())["roles"]
         self.assertTrue(registry["package"]["sourceRevision"])
         self.assertNotIn("instanceId", registry["package"])
         profiles = {step["accessProfile"] for journey in journeys["journeys"] for step in journey["steps"]}
         self.assertIn("map-reader", profiles)
         self.assertIn("directory-reader", profiles)
         for profile in profiles:
-            self.assertEqual(sum(person["grants"]["breg"]["profile"] == profile for person in people.values()), 1, profile)
-        map_grant = people["installation-map-reader"]["grants"]["breg"]
-        self.assertEqual(map_grant["claims"]["service_zones"], "central")
-        self.assertEqual(map_grant["scopes"], ["service-sites:map:read"])
+            self.assertEqual(
+                sum(profile in roles[role]["accessProfiles"]["breg"]
+                    for person in people.values() for role in person["roles"]),
+                1,
+                profile,
+            )
+        map_reader = people["installation-map-reader"]
+        self.assertEqual(map_reader["claims"]["breg"]["service_zones"], "central")
+        self.assertEqual(
+            registry["accessProfiles"]["installation-map-reader"]["requiredScopes"],
+            ["service-sites:map:read"],
+        )
 
     def test_create_record_reads_record_identifier_from_registry_record_envelope(self) -> None:
         helper = load_helper()

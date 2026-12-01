@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  alert-administration:
+    actorKind: service
+    claims: [alert_source]
+    accessProfiles:
+      breg: [alert-administration]
+  alert-workflow:
+    actorKind: service
+    claims: [alert_source]
+    accessProfiles:
+      breg: [alert-workflow]

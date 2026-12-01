@@ -1277,6 +1277,7 @@ mod tests {
             assert!(next.contains("rstack dev start"), "{template}: {next}");
             assert!(!next.contains("caseworkctl dev"), "{template}: {next}");
             assert!(next.contains("dev.yaml"), "{template}: {next}");
+            assert!(project.join("service.yaml").is_file(), "{template}");
             assert!(!project.join("dev-clients.yaml").exists(), "{template}");
             assert!(
                 !project

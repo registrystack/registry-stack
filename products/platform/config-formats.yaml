@@ -815,7 +815,7 @@ formats:
       integer: none
       boolean: none
       idList: none
-      set: /people/operator/grants/breg/scopes
+      set: /people/operator/roles
       reference: none
       operand: none
       relativePath: none
@@ -846,17 +846,13 @@ formats:
         whenOmitted: refused
       - pointer: /products/*/audience
         whenOmitted: refused
-      - pointer: /people/*/grants/breg/profile
+      - pointer: /people/*/roles
         whenOmitted: refused
-      - pointer: /people/*/grants/breg/scopes
-        whenOmitted: refused
-      - pointer: /people/*/grants/breg/claims
+      - pointer: /people/*/claims
         whenOmitted: closed
-      - pointer: /people/*/grants/casework/profile
-        whenOmitted: refused
-      - pointer: /people/*/grants/casework/scopes
-        whenOmitted: refused
-      - pointer: /people/*/grants/casework/claims
+      - pointer: /people/*/purposes
+        whenOmitted: closed
+      - pointer: /people/*/tokenFixtures
         whenOmitted: closed
       - pointer: /bindings/bregReviewAuthority/runIssuerBinding
         whenOmitted: closed
@@ -864,7 +860,7 @@ formats:
         whenOmitted: refused
       - pointer: /bindings/bregReviewAuthority/runIssuerBinding/initiator
         whenOmitted: closed
-    restrictingMembers: [/issuer, /application/client, /application/callbackPath, /products/*/audience, /people/*/grants/breg/profile, /people/*/grants/casework/profile]
+    restrictingMembers: [/issuer, /application/client, /application/callbackPath, /products/*/audience, /people/*/roles]
   - id: rstack/journeys
     product: rstack
     title: Registry Stack authored development journeys

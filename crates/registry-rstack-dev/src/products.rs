@@ -43,7 +43,7 @@ use super::{
 };
 
 #[path = "evidence.rs"]
-mod evidence;
+pub(super) mod evidence;
 #[path = "messaging.rs"]
 mod messaging;
 
@@ -1393,19 +1393,26 @@ impl<'a> ProductRunner<'a> {
                     .context("coordinator workflow does not name an id")?;
                 let checksum =
                     registry_platform_config::sha256_uri(&fs::read(package.join("SHA256SUMS"))?);
-                let mut profiles = serde_json::Map::new();
-                for person in self.input.plan.people.values() {
-                    if let Some(grant) = person.grants.get(&product) {
-                        let profile = profiles.entry(grant.profile.clone()).or_insert_with(|| json!({
-                            "requesterClients": [person.client], "subjects": [], "requiredScopes": grant.scopes, "workflows": [workflow_id],
-                            "actions": ["status", "start"]
-                        }));
-                        let subjects = profile["subjects"].as_array_mut().expect("subjects array");
-                        if !subjects.contains(&json!(person.subject)) {
-                            subjects.push(json!(person.subject));
+                let profiles = if self.input.authored_digests.is_some() {
+                    super::dev_facts::coordinator_profiles_for_run(&runtime, &self.input.plan)?
+                } else {
+                    // Older captured runs retain their resolved policy.
+                    let mut profiles = serde_json::Map::new();
+                    for person in self.input.plan.people.values() {
+                        if let Some(grant) = person.grants.get(&product) {
+                            let profile = profiles.entry(grant.profile.clone()).or_insert_with(|| json!({
+                                "requesterClients": [person.client], "subjects": [], "requiredScopes": grant.scopes, "workflows": [workflow_id],
+                                "actions": ["status", "start"]
+                            }));
+                            let subjects =
+                                profile["subjects"].as_array_mut().expect("subjects array");
+                            if !subjects.contains(&json!(person.subject)) {
+                                subjects.push(json!(person.subject));
+                            }
                         }
                     }
-                }
+                    Value::Object(profiles)
+                };
                 oidc["allowedClients"] = json!("from-access-profiles");
                 let mut authentication = issuer_set(oidc);
                 authentication["accessProfiles"] = json!(profiles);
@@ -2410,7 +2417,7 @@ impl InspectionUnavailable {
 /// inspection whose reason keeps the cause; the cause comes from spawning the
 /// tool, its timeout, temporary files and the report parse, and none of those
 /// messages carries a configured value.
-fn inspection_failed(
+pub(super) fn inspection_failed(
     product: Product,
     field: &str,
     action: &str,
@@ -2706,7 +2713,7 @@ fn casework_principals(
             "Install the matching Casework tools or provide RSTACK_CASEWORKCTL_BIN, then run the check again.",
         )
     })?;
-    let facts = match explain_casework_facts(&tool, &project.root, terminate) {
+    let mut facts = match explain_casework_facts(&tool, &project.root, terminate) {
         Ok(facts) => facts,
         Err(error) if error.is::<InvalidCaseworkProject>() => {
             let findings = error
@@ -2745,6 +2752,31 @@ fn casework_principals(
     }
     if let Some(binding) = &plan.bindings.casework_context_provider {
         check_casework_binding(&tool, &project, plan, binding, terminate)?;
+    }
+    if !facts.profiles.contains_key("task-status")
+        && plan.people.values().any(|person| {
+            person
+                .grants
+                .get(&Product::Casework)
+                .is_some_and(|grant| grant.profile == "task-status")
+        })
+    {
+        if let Some(authority) = super::dev_facts::casework_task_authority(&project.root)? {
+            let status_clients = authority["statusClients"].as_object();
+            if plan.people.values().all(|person| {
+                person
+                    .grants
+                    .get(&Product::Casework)
+                    .is_none_or(|grant| grant.profile != "task-status")
+                    || status_clients.is_some_and(|clients| clients.contains_key(&person.client))
+            }) {
+                // The native facts writer validates exact status scopes and
+                // admission; the endpoint takes its principal from the subject.
+                facts
+                    .profiles
+                    .insert("task-status".to_owned(), "sub".to_owned());
+            }
+        }
     }
     Ok(casework_principals_from_facts(plan, &facts)?)
 }
@@ -3179,7 +3211,10 @@ pub(super) fn child_command(binary: &Path) -> Command {
     command
 }
 
-fn wait_for_tool(child: &mut Child, active: impl Fn() -> Result<()>) -> Result<ExitStatus> {
+pub(super) fn wait_for_tool(
+    child: &mut Child,
+    active: impl Fn() -> Result<()>,
+) -> Result<ExitStatus> {
     loop {
         if let Err(error) = active() {
             guard::stop_direct_child(child)?;
@@ -3282,7 +3317,7 @@ fn schema_assignment_pointer(journey: &str, step: &str) -> String {
     )
 }
 
-fn fixture_file_refusal<T>(plan: &Plan, field: &str) -> plan::SemanticResult<T> {
+fn fixture_file_refusal<T, Person>(plan: &Plan<Person>, field: &str) -> plan::SemanticResult<T> {
     if plan.schema_test_people.is_empty() {
         plan::refuse(
             field,
@@ -3296,6 +3331,32 @@ fn fixture_file_refusal<T>(plan: &Plan, field: &str) -> plan::SemanticResult<T> 
             "Create a readable tests/journeys.yaml inside the BReg product project, or remove schemaTestPeople.",
         )
     }
+}
+
+/// Keep the fixture path diagnostic ahead of the owning product compiler.
+pub(super) fn preflight_schema_file<Person>(
+    root: &Path,
+    plan: &Plan<Person>,
+) -> plan::SemanticResult<()> {
+    for (index, entry) in plan.products.iter().enumerate() {
+        if entry.product != Product::Breg {
+            continue;
+        }
+        let project = root.join(&entry.project);
+        let fixture = project.join("tests/journeys.yaml");
+        if fixture.symlink_metadata().is_ok()
+            && plan::resolve_file_inside(
+                &project,
+                Path::new("tests/journeys.yaml"),
+                "",
+                "BReg fixture journeys file",
+            )
+            .is_err()
+        {
+            return fixture_file_refusal(plan, &format!("/products/{index}/project"));
+        }
+    }
+    Ok(())
 }
 
 /// One step of `tests/journeys.yaml`, with the members the runner uses to bind
@@ -3457,14 +3518,14 @@ pub(super) fn schema_people(
     for step in steps {
         let eligible = |person: &plan::TestPerson| {
             person.grants.get(&Product::Breg).is_some_and(|grant| {
-                grant.profile == step.access_profile
-                    && step.scopes.as_ref().is_none_or(|scopes| {
-                        scopes.iter().collect::<BTreeSet<_>>() == grant.scopes.iter().collect()
-                    })
-                    && step.purpose.as_ref().is_none_or(|purpose| {
-                        grant.claims.get("registry_purpose").and_then(Value::as_str)
-                            == Some(purpose)
-                    })
+                grant.holds(&step.access_profile)
+                    && (plan.jwks_uri().is_some()
+                        || (step.scopes.as_ref().is_none_or(|scopes| {
+                            scopes.iter().collect::<BTreeSet<_>>() == grant.scopes.iter().collect()
+                        }) && step.purpose.as_ref().is_none_or(|purpose| {
+                            grant.claims.get("registry_purpose").and_then(Value::as_str)
+                                == Some(purpose)
+                        })))
             })
         };
         let authored = plan
@@ -4220,14 +4281,10 @@ mod tests {
 
     #[test]
     fn run_issuer_runtime_configs_keep_authentication_and_both_bindings_on_the_allocated_url() {
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../products/breg/acceptance/reviewed-evidence-journey")
-            .canonicalize()
-            .unwrap();
         let scratch = tempfile::tempdir().unwrap();
         let terminate = AtomicBool::new(false);
         let mut input = breg_input(false);
-        input.plan = plan::load(&fixture).unwrap().plan;
+        input.plan = plan::paired_test_plan();
         let fixed_issuer = input.plan.issuer.clone();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let allocated_issuer = format!("http://{}", listener.local_addr().unwrap());
@@ -5297,6 +5354,7 @@ mod tests {
 
     fn breg_input(encrypts_fields: bool) -> RunInput {
         RunInput {
+            authored_digests: None,
             run_id: "0123456789abcdef0123456789abcdef".to_owned(),
             project: PathBuf::from("/tmp/project"),
             application_root: None,

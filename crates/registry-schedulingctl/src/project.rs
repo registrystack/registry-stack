@@ -916,6 +916,7 @@ mod tests {
                 "records.yaml",
                 "fixtures/household-morning.yaml",
                 "fixtures/household-afternoon.yaml",
+                "service.yaml",
                 "dev.yaml",
                 "dev-journeys.yaml"
             ])

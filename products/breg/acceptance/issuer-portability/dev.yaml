@@ -11,12 +11,8 @@ people:
   clerk-service:
     subject: urn:institution:service-clerk
     client: clerk-service
-    grants:
-      breg:
-        profile: clerk
-        scopes: ["registry:read"]
-        claims:
-          registry_actor_kind: service
-          registry_purpose: registry-administration
-          districts: district-a
+    roles: [clerk]
+    claims:
+      breg: {districts: district-a}
+    purposes: {breg: registry-administration}
 journeyFile: dev-journeys.yaml

@@ -13,32 +13,18 @@ people:
   operator:
     subject: generic-registry-operator
     client: operator
-    grants:
-      breg:
-        profile: operator
-        scopes: ["registry:generic:operate"]
-        claims:
-          registry_actor_kind: service
-          registry_purpose: registry-operations
+    roles: [operator]
+    purposes: {breg: registry-operations}
   reader:
     subject: generic-registry-reader
     client: reader
-    grants:
-      breg:
-        profile: record-reader
-        scopes: ["registry:generic:read"]
-        claims:
-          registry_actor_kind: service
-          registry_purpose: registry-reporting
-          registry_record_status: active
+    roles: [record-reader]
+    claims:
+      breg: {registry_record_status: active}
+    purposes: {breg: registry-reporting}
   source:
     subject: generic-registry-source
     client: source
-    grants:
-      breg:
-        profile: evidence-source
-        scopes: ["registry:evidence:lookup"]
-        claims:
-          registry_actor_kind: service
-          registry_purpose: evidence-source-read
+    roles: [evidence-source]
+    purposes: {breg: evidence-source-read}
 journeyFile: dev-journeys.yaml

@@ -10,23 +10,13 @@ people:
   alert-administrator:
     subject: alert-administrator
     client: alert-administrator
-    grants:
-      breg:
-        profile: alert-administration
-        scopes:
-          - alerts:manage
-        claims:
-          registry_actor_kind: service
-          alert_source: earlier-alert-source
+    roles: [alert-administration]
+    claims:
+      breg: {alert_source: earlier-alert-source}
   earlier-alert-coordinator:
     subject: earlier-alert-coordinator
     client: earlier-alert-coordinator
-    grants:
-      breg:
-        profile: alert-workflow
-        scopes:
-          - alerts:workflow
-        claims:
-          registry_actor_kind: service
-          alert_source: earlier-alert-source
+    roles: [alert-workflow]
+    claims:
+      breg: {alert_source: earlier-alert-source}
 journeyFile: dev-journeys.yaml

@@ -290,8 +290,12 @@ pub(super) fn init(project: &Path, template: &str) -> Result<Value> {
         )?,
     )?;
     let policy = load_and_check_policy(stage.path())?;
-    let (plan, journeys) = development_plan(&policy)?;
-    for (relative, content) in [("dev.yaml", plan), ("dev-journeys.yaml", journeys)] {
+    let (service, plan, journeys) = development_plan(&policy)?;
+    for (relative, content) in [
+        ("service.yaml", service),
+        ("dev.yaml", plan),
+        ("dev-journeys.yaml", journeys),
+    ] {
         fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -305,7 +309,7 @@ pub(super) fn init(project: &Path, template: &str) -> Result<Value> {
     )
 }
 
-fn development_plan(project: &CaseworkProject) -> Result<(String, String)> {
+fn development_plan(project: &CaseworkProject) -> Result<(String, String, String)> {
     let staff = project
         .access_profiles
         .iter()
@@ -314,19 +318,37 @@ fn development_plan(project: &CaseworkProject) -> Result<(String, String)> {
     // A logical HTTPS issuer for the run. The starter's producer pins may
     // identify a different teaching issuer and stay in the authored policy.
     let issuer = "https://identity.casework.example.test";
-    let people = project.access_profiles.iter().map(|profile| {
-        let producer = project.trusted_producers.iter().find(|producer| producer.profile == profile.id);
+    let mut people = BTreeMap::new();
+    let mut roles = BTreeMap::new();
+    for profile in &project.access_profiles {
+        let producer = project
+            .trusted_producers
+            .iter()
+            .find(|producer| producer.profile == profile.id);
         let subject = producer.map_or(profile.id.as_str(), |producer| producer.subject.as_str());
-        let claims = if profile.acts_as == CaseworkActsAs::Requester {
-            json!({})
-        } else {
-            json!({"registry_actor_kind": "human"})
-        };
-        (profile.id.clone(), json!({
-            "subject": subject, "client": profile.id,
-            "grants": {"casework": {"profile": profile.id, "scopes": profile.required_scopes, "claims": claims}},
-        }))
-    }).collect::<BTreeMap<_, _>>();
+        let requester = profile.acts_as == CaseworkActsAs::Requester;
+        roles.insert(
+            profile.id.clone(),
+            json!({
+                "actorKind": if requester { "service" } else { "human" },
+                "accessProfiles": {"casework": [profile.id]},
+            }),
+        );
+        let mut person = json!({
+            "subject": subject,
+            "client": profile.id,
+            "roles": [profile.id],
+        });
+        if requester {
+            person["tokenFixtures"] = json!({"casework": {"omitClaims": ["registry_actor_kind"]}});
+        }
+        people.insert(profile.id.clone(), person);
+    }
+    let service = serde_norway::to_string(&json!({
+        "apiVersion": registry_platform_config::service_roles::API_VERSION,
+        "kind": registry_platform_config::service_roles::KIND,
+        "roles": roles,
+    }))?;
     let plan = serde_norway::to_string(&json!({
         "apiVersion": "id.registrystack.org/formats/rstack/dev/v1alpha1",
         "kind": "RStackDev",
@@ -342,6 +364,7 @@ fn development_plan(project: &CaseworkProject) -> Result<(String, String)> {
         }]}],
     }))?;
     Ok((
+        format!("# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json\n{service}"),
         format!("# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json\n{plan}"),
         format!("# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json\napiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\n{journeys}"),
     ))

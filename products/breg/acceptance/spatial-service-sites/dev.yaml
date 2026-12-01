@@ -10,57 +10,38 @@ people:
   operator:
     subject: synthetic-service-site-admin
     client: operator
-    grants:
-      breg:
-        profile: service-site-admin
-        scopes: ["service-sites:seed"]
-        claims: {registry_actor_kind: human, registry_purpose: service-site-administration}
+    roles: [service-site-admin]
+    purposes: {breg: service-site-administration}
   installation-map-reader:
     subject: synthetic-qgis-installation
     client: installation-map-reader
-    grants:
-      breg:
-        profile: installation-map-reader
-        scopes: ["service-sites:map:read"]
-        claims: {registry_actor_kind: human, registry_purpose: service-site-map, service_zones: central}
+    roles: [installation-map-reader]
+    claims:
+      breg: {service_zones: central}
+    purposes: {breg: service-site-map}
   hidden-geometry-reader:
     subject: synthetic-directory-reader
     client: hidden-geometry-reader
-    grants:
-      breg:
-        profile: hidden-geometry-reader
-        scopes: ["service-sites:directory:read"]
-        claims: {registry_actor_kind: human, registry_purpose: service-site-directory}
+    roles: [hidden-geometry-reader]
+    purposes: {breg: service-site-directory}
   get-only-map-reader:
     subject: synthetic-site-reader
     client: get-only-map-reader
-    grants:
-      breg:
-        profile: get-only-map-reader
-        scopes: ["service-sites:site:read"]
-        claims: {registry_actor_kind: human, registry_purpose: service-site-map}
+    roles: [get-only-map-reader]
+    purposes: {breg: service-site-map}
   public-map-reader:
     subject: synthetic-public-map
     client: public-map-reader
-    grants:
-      breg:
-        profile: map-reader
-        scopes: ["service-sites:public:read"]
-        claims: {registry_actor_kind: human, registry_purpose: service-site-public-map}
+    roles: [map-reader]
+    purposes: {breg: service-site-public-map}
   public-area-map-reader:
     subject: synthetic-public-area-map
     client: public-area-map-reader
-    grants:
-      breg:
-        profile: area-map-reader
-        scopes: ["service-areas:public:read"]
-        claims: {registry_actor_kind: human, registry_purpose: service-area-public-map}
+    roles: [area-map-reader]
+    purposes: {breg: service-area-public-map}
   public-directory-reader:
     subject: synthetic-public-directory
     client: public-directory-reader
-    grants:
-      breg:
-        profile: directory-reader
-        scopes: ["service-sites:public:read"]
-        claims: {registry_actor_kind: human, registry_purpose: service-site-public-directory}
+    roles: [directory-reader]
+    purposes: {breg: service-site-public-directory}
 journeyFile: dev-journeys.yaml

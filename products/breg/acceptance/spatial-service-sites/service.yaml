@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  service-site-admin:
+    actorKind: human
+    accessProfiles:
+      breg: [service-site-admin]
+  installation-map-reader:
+    actorKind: human
+    claims: [service_zones]
+    accessProfiles:
+      breg: [installation-map-reader]
+  hidden-geometry-reader:
+    actorKind: human
+    accessProfiles:
+      breg: [hidden-geometry-reader]
+  get-only-map-reader:
+    actorKind: human
+    accessProfiles:
+      breg: [get-only-map-reader]
+  map-reader:
+    actorKind: human
+    accessProfiles:
+      breg: [map-reader]
+  area-map-reader:
+    actorKind: human
+    accessProfiles:
+      breg: [area-map-reader]
+  directory-reader:
+    actorKind: human
+    accessProfiles:
+      breg: [directory-reader]

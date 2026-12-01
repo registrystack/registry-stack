@@ -631,6 +631,31 @@ class Journey:
         coord_dir = issuer_dir / "coordinator"
         coord_dir.mkdir(mode=0o700)
         shutil.copy2(Path(coordinator_project) / "workflow.yaml", coord_dir / "workflow.yaml")
+        private(coord_dir / "runtime.yaml", {
+            "apiVersion": "id.registrystack.org/formats/coordinator/runtime/v1alpha1",
+            "kind": "CoordinatorRuntimeConfig",
+            "connections": {},
+            "deployment": {"authentication": {"accessProfiles": {
+                "coordinator-producer": {
+                    "requesterClients": ["coordinator-producer"],
+                    "subjects": ["coordinator-producer"],
+                    "requiredScopes": ["coordinator:start", "coordinator:operate"],
+                    "workflows": [json.loads((coord_dir / "workflow.yaml").read_text())["project"]["id"]],
+                    "actions": ["start", "status", "inspect", "reconcile", "retry-same", "cancel"],
+                    "operator": True,
+                },
+            }}},
+        })
+        private(issuer_dir / "casework/runtime.yaml", {
+            "apiVersion": "id.registrystack.org/formats/casework/runtime/v1alpha1",
+            "kind": "CaseworkRuntimeConfig",
+            "taskAuthority": {
+                "issuer": AUTHORITY,
+                "exchangeAudience": "https://dev-issuer.local.test",
+                "signingKeyRef": "secret:file/task-authority-signing-key",
+                "statusClients": {"status-client": self.issuer_resource},
+            },
+        })
         private(issuer_dir / "dev-journeys.yaml", {
             "apiVersion": "id.registrystack.org/formats/rstack/journeys/v1alpha1",
             "kind": "RStackJourneys",
@@ -646,6 +671,28 @@ class Journey:
                 }],
             }],
         })
+        authorities = {
+            "seed-client": ("seed-client", "service", {"breg": ["seeder"]}, {"breg": {"tenant_claim": "tenant-a"}}),
+            "application-reader": ("application-reader", "service", {"breg": ["follow-up-reader"]}, {"breg": {"tenant_claim": "tenant-a"}}),
+            "review-producer": (CASEWORK_PRINCIPALS["review-producer"], "service", {"casework": ["coordinator-producer"]}, {}),
+            "staff": (CASEWORK_PRINCIPALS["staff"], "human", {"casework": ["staff"], "breg": ["reviewer"]}, {"breg": {"tenant_claim": "tenant-a"}}),
+            "administrator": (CASEWORK_PRINCIPALS["administrator"], "human", {"casework": ["administrator"]}, {}),
+            "case-system": ("case-system", "service", {"messaging": ["case-system"]}, {}),
+            "coordinator-producer": ("coordinator-producer", "service", {"coordinator": ["coordinator-producer"]}, {}),
+            "status-client": ("status-client", "service", {"casework": ["task-status"]}, {}),
+        }
+        private(issuer_dir / "service.yaml", {
+            "apiVersion": "id.registrystack.org/formats/rstack/service/v1alpha1",
+            "kind": "RStackService",
+            "roles": {
+                alias: {
+                    "actorKind": kind,
+                    "claims": sorted({name for values in claims.values() for name in values}),
+                    "accessProfiles": profiles,
+                }
+                for alias, (_, kind, profiles, claims) in authorities.items()
+            },
+        })
         private(issuer_dir / "dev.yaml", {
             "apiVersion": "id.registrystack.org/formats/rstack/dev/v1alpha1",
             "kind": "RStackDev",
@@ -658,65 +705,12 @@ class Journey:
                 {"product": "coordinator", "project": "coordinator", "audience": COORDINATOR_RESOURCE},
             ],
             "people": {
-                "seed-client": {
-                    "subject": "seed-client", "client": "seed-client",
-                    "grants": {"breg": {
-                        "profile": "seeder", "scopes": ["records:get"],
-                        "claims": {"tenant_claim": "tenant-a", "registry_purpose": "review", "registry_actor_kind": "service"},
-                    }},
-                },
-                "application-reader": {
-                    "subject": "application-reader", "client": "application-reader",
-                    "grants": {"breg": {
-                        "profile": "follow-up-reader", "scopes": ["records:get"],
-                        "claims": {"tenant_claim": "tenant-a", "registry_purpose": "review", "registry_actor_kind": "service"},
-                    }},
-                },
-                "review-producer": {
-                    "subject": CASEWORK_PRINCIPALS["review-producer"], "client": "review-producer",
-                    "grants": {"casework": {
-                        "profile": "coordinator-producer", "scopes": ["casework:review"],
-                        "claims": {"registry_actor_kind": "service"},
-                    }},
-                },
-                "staff": {
-                    "subject": CASEWORK_PRINCIPALS["staff"], "client": "staff",
-                    "grants": {
-                        "casework": {"profile": "staff", "scopes": ["casework:staff"],
-                                     "claims": {"registry_actor_kind": "human"}},
-                        "breg": {"profile": "reviewer", "scopes": ["records:get"],
-                                 "claims": {"registry_actor_kind": "human",
-                                            "tenant_claim": "tenant-a", "registry_purpose": "review"}},
-                    },
-                },
-                "administrator": {
-                    "subject": CASEWORK_PRINCIPALS["administrator"], "client": "administrator",
-                    "grants": {"casework": {
-                        "profile": "administrator", "scopes": ["casework:admin"],
-                        "claims": {"registry_actor_kind": "human"},
-                    }},
-                },
-                "case-system": {
-                    "subject": "case-system", "client": "case-system",
-                    "grants": {"messaging": {
-                        "profile": "case-system", "scopes": ["messaging:send"],
-                        "claims": {"registry_actor_kind": "service"},
-                    }},
-                },
-                "coordinator-producer": {
-                    "subject": "coordinator-producer", "client": "coordinator-producer",
-                    "grants": {"coordinator": {
-                        "profile": "coordinator-producer", "scopes": ["coordinator:start", "coordinator:operate"],
-                        "claims": {"registry_actor_kind": "service"},
-                    }},
-                },
-                "status-client": {
-                    "subject": "status-client", "client": "status-client",
-                    "grants": {"casework": {
-                        "profile": "coordinator-producer", "scopes": ["casework:grants:status"],
-                        "claims": {"registry_actor_kind": "service"},
-                    }},
-                },
+                alias: {
+                    "subject": principal, "client": alias, "roles": [alias],
+                    **({"claims": claims} if claims else {}),
+                    **({"purposes": {"breg": "review"}} if "breg" in profiles else {}),
+                }
+                for alias, (principal, _, profiles, claims) in authorities.items()
             },
         })
         report = self.ctl("rstack", "dev", "issuer", issuer_dir, track_run=True)
@@ -931,6 +925,7 @@ class Journey:
         resource = resource or self.issuer_resource
         external = {"schemaTestHeaders": {}}
         people = {}
+        roles = {}
         journeys = project / "tests/journeys.yaml"
         rehearsal = json.loads(journeys.read_text())
         rehearsal_clients = {
@@ -942,11 +937,19 @@ class Journey:
                 alias = client["id"] if len(client["accessProfiles"]) == 1 else f'{client["id"]}-{profile}'
                 # The schema rehearsal needs the real token's exact principal.
                 bearer = self.token(client["id"], resource)
-                scopes = next((grant["scopes"] for grant in client.get("grants", [])
-                               if grant["audience"] == resource), client["scopes"])
-                people[alias] = {"subject": subject(bearer), "client": client["id"], "grants": {
-                    "breg": {"profile": profile, "scopes": scopes, "claims": client["claims"]},
-                }}
+                claims = dict(client["claims"])
+                kind = claims.pop("registry_actor_kind", "service")
+                purpose = claims.pop("registry_purpose", None)
+                roles[alias] = {
+                    "actorKind": kind,
+                    "claims": sorted(claims),
+                    "accessProfiles": {"breg": [profile]},
+                }
+                people[alias] = {
+                    "subject": subject(bearer), "client": client["id"], "roles": [alias],
+                    **({"claims": {"breg": claims}} if claims else {}),
+                    **({"purposes": {"breg": purpose}} if purpose else {}),
+                }
                 if client["id"] in rehearsal_clients:
                     header = project / "fixture" / f"{alias}.header"
                     private(header, f"Authorization: Bearer {bearer}\n")
@@ -989,6 +992,11 @@ class Journey:
             external.setdefault("hooks", {})[name] = {
                 "origin": hook["origin"], "path": hook["path"], "keyRef": "secret:file/" + key.name,
             }
+        private(project / "service.yaml", {
+            "apiVersion": "id.registrystack.org/formats/rstack/service/v1alpha1",
+            "kind": "RStackService",
+            "roles": roles,
+        })
         private(project / "dev.yaml", {
             "apiVersion": "id.registrystack.org/formats/rstack/dev/v1alpha1", "kind": "RStackDev",
             "issuer": issuer, "externalJwksUri": issuer + "/oauth2/jwks",

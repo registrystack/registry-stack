@@ -778,7 +778,7 @@ fn binding_identity_never_resolves_secrets_and_pins_audience_and_task_authority(
 }
 
 #[test]
-fn init_writes_seven_entries_for_an_offline_checkable_project_and_never_overwrites() {
+fn init_writes_eight_entries_for_an_offline_checkable_project_and_never_overwrites() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("flow");
     project::init(&path, None).unwrap();
@@ -796,6 +796,7 @@ fn init_writes_seven_entries_for_an_offline_checkable_project_and_never_overwrit
             "fixtures",
             "functions.rhai",
             "runtime.yaml",
+            "service.yaml",
             "workflow.yaml"
         ]
     );

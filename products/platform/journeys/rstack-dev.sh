@@ -596,6 +596,7 @@ walk_product() {
 		unexpected_answer call
 	fi
 	journey_pass call
+	journey_reached t1
 
 	# hook: BReg's keep write also triggers its local sink.
 	if [[ "$product" == breg ]]; then
@@ -660,6 +661,7 @@ walk_product() {
 		fi
 		jq -e --arg expected "$KEEP_EXPECT" '[.. | strings] | index($expected) != null' "$JOURNEY_STEP_STDOUT" >/dev/null ||
 			journey_harness_failure "the retained $product response did not contain the written record"
+		journey_reached t2
 		if [[ -n "$audit" ]]; then
 			journey_step keep -- audit_was_appended "$work/audit-before-restart.jsonl" "$audit"
 		fi

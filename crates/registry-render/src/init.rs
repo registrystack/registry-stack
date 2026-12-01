@@ -229,6 +229,10 @@ pub fn scaffold(dir: &Path, labels: &[String]) -> Result<i32, RenderProblem> {
     write_new(&dir.join("fixtures/data.json"), FIXTURE_DATA)?;
     write_new(&dir.join("README.md"), README)?;
     write_new(
+        &dir.join("service.yaml"),
+        include_str!("../../../products/render/examples/starter/service.yaml"),
+    )?;
+    write_new(
         &dir.join("dev.yaml"),
         include_str!("../../../products/render/examples/starter/dev.yaml"),
     )?;

@@ -4,6 +4,7 @@ use super::*;
 use std::os::unix::fs::PermissionsExt;
 
 const DEV_PLAN: &[u8] = b"# Retain local authority notes\npeople: {}\n";
+const SERVICE: &[u8] = b"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\nroles: {}\n";
 
 fn yaml(bytes: &[u8]) -> Value {
     Reader::new("test authoring")
@@ -89,6 +90,7 @@ fn prepare(args: &PrepareSourceArgs, files: &BTreeMap<String, Vec<u8>>) -> Resul
         },
         DEV_PLAN,
         yaml(DEV_PLAN),
+        SERVICE,
         report,
     )
 }
@@ -147,6 +149,12 @@ fn pending_preparation_refuses_a_legacy_lookup_report() {
     let pending = prepare(&args(scratch.path()), &files).unwrap();
     let journal = serde_json::to_value(pending).unwrap();
     assert!(Pending::decode(&serde_json::to_vec(&journal).unwrap()).is_ok());
+    let mut without_service = journal.clone();
+    without_service.as_object_mut().unwrap().remove("service");
+    let refusal = Pending::decode(&serde_json::to_vec(&without_service).unwrap())
+        .err()
+        .expect("legacy authoring edit is refused");
+    assert!(refusal.to_string().contains("release that wrote it"));
 
     for mixed in [false, true] {
         let mut old = journal.clone();
@@ -176,9 +184,20 @@ fn explicit_row_binding_is_private_and_does_not_expand_selected_facts() {
     assert!(!pending.report.to_string().contains("active"));
     let plan = yaml(&pending.plan.after);
     assert_eq!(
-        plan["people"]["source-reader"]["grants"]["breg"]["claims"]["source_status"],
+        plan["people"]["source-reader"]["claims"]["breg"]["source_status"],
         "active"
     );
+    assert_eq!(
+        plan["people"]["source-reader"]["roles"],
+        json!(["source-reader"])
+    );
+    assert!(plan["people"]["source-reader"].get("grants").is_none());
+    let service = yaml(&pending.service.as_ref().unwrap().after);
+    let role = &service["roles"]["source-reader"];
+    assert_eq!(role["actorKind"], "service");
+    assert_eq!(role["claims"], json!(["source_status"]));
+    assert_eq!(role["accessProfiles"]["breg"], json!(["source-reader"]));
+
     let registry = yaml(&pending.registry.after);
     let grant = &registry["accessProfiles"]["source-reader"]["permissions"]["records"][0];
     assert_eq!(grant["operations"], json!(["lookup"]));

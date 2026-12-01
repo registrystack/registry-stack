@@ -35,7 +35,23 @@ pub struct ServiceRole {
     pub actor_kind: ActorKind,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claims: Vec<String>,
+    #[cfg_attr(feature = "schema", schemars(schema_with = "access_profiles_schema"))]
     pub access_profiles: BTreeMap<String, Vec<String>>,
+}
+
+#[cfg(feature = "schema")]
+fn access_profiles_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "object",
+        "minProperties": 1,
+        "propertyNames": generator.subschema_for::<LocalId>(),
+        "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": generator.subschema_for::<LocalId>(),
+        },
+    })
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -204,6 +220,18 @@ pub fn derive_roles<'a>(
     claims: &BTreeMap<String, Value>,
     facts: impl Fn(&str) -> Option<&'a IdentityFacts>,
 ) -> Result<RoleAuthority, RoleError> {
+    derive_roles_with_purposes(roles, ids, client, claims, facts, |_| None)
+}
+
+/// Resolve roles when the holder chooses a purpose from one product's facts.
+pub fn derive_roles_with_purposes<'a>(
+    roles: &ServiceRoles,
+    ids: &[String],
+    client: &str,
+    claims: &BTreeMap<String, Value>,
+    facts: impl Fn(&str) -> Option<&'a IdentityFacts>,
+    purpose: impl Fn(&str) -> Option<&'a str>,
+) -> Result<RoleAuthority, RoleError> {
     let assignment = assign_roles(roles, ids)?;
     if !claims
         .keys()
@@ -299,6 +327,16 @@ pub fn derive_roles<'a>(
                 ));
             }
         }
+        let chosen_purpose = match purpose(product) {
+            Some(purpose) if purposes.contains(purpose) => Some(purpose),
+            Some(_) => {
+                return Err(RoleError(
+                    "The chosen purpose is absent from the assigned profiles' facts.",
+                ))
+            }
+            None if purposes.len() == 1 => purposes.first().map(String::as_str),
+            None => None,
+        };
         let matches = |claim: &str, expected: &[String]| {
             if claim == ACTOR_KIND_CLAIM {
                 return expected
@@ -306,8 +344,8 @@ pub fn derive_roles<'a>(
                     .all(|value| value == assignment.actor_kind.as_str());
             }
             if claim == "registry_purpose" {
-                return purposes.len() == 1
-                    && expected.iter().all(|value| purposes.contains(value));
+                return chosen_purpose
+                    .is_some_and(|purpose| expected.iter().all(|value| value == purpose));
             }
             match usable_claims.get(claim) {
                 Some(Value::String(value)) => expected.iter().all(|expected| expected == value),
@@ -319,7 +357,7 @@ pub fn derive_roles<'a>(
         };
         let carried = |claim: &str| {
             claim == ACTOR_KIND_CLAIM
-                || (claim == "registry_purpose" && purposes.len() == 1)
+                || (claim == "registry_purpose" && chosen_purpose.is_some())
                 || usable_claims.contains_key(claim)
         };
         let compatible = |profile: &crate::identity_facts::AccessProfile| {
@@ -331,7 +369,13 @@ pub fn derive_roles<'a>(
                 && !profile.refused_claims.iter().any(|claim| carried(claim))
         };
         for profile in &selected {
-            if !compatible(profile) {
+            if !compatible(profile)
+                || (facts.claims.contains_key("registry_purpose")
+                    && !profile.purposes.is_empty()
+                    && chosen_purpose.is_none_or(|purpose| {
+                        !profile.purposes.iter().any(|allowed| allowed == purpose)
+                    }))
+            {
                 return Err(RoleError(
                     "The holder's token claims cannot be used with the access profile.",
                 ));
