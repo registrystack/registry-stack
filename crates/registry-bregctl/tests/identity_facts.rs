@@ -152,6 +152,177 @@ fn an_existing_output_is_refused_and_left_unchanged() {
 }
 
 #[test]
+fn native_inventory_report_matches_the_independently_compiled_external_views_project() {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fmt::Write as _;
+    use std::process::Command;
+
+    use registry_breg::compiler::{compile_project, CompileProfile};
+    use registry_breg::contract::parse_project_yaml;
+    use registry_thunderid_tooling::identity_facts::ClaimType;
+    use serde_json::{json, Value};
+    use sha2::{Digest, Sha256};
+
+    // The archived witness used a copy of this project. Check the maintained
+    // source directly so the publisher and witness exercise the same input.
+    let project = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/breg/examples/external-views")
+        .canonicalize()
+        .unwrap();
+    let authored = parse_project_yaml(&std::fs::read(project.join("registry.yaml")).unwrap())
+        .expect("the donor is readable");
+    let compiled = compile_project(&authored, &[], CompileProfile::Authoring)
+        .expect("the separate compiler produces the donor inventory");
+    let scratch = tempfile::tempdir().unwrap();
+    let runtime = runtime(scratch.path());
+    edit_runtime(
+        &runtime,
+        "allowedClients: [generic-registry-client]",
+        "allowedClients: [officer, restricted, licensing-refresh, staff-app]",
+    );
+    let first = scratch.path().join("first-facts.yaml");
+    let second = scratch.path().join("second-facts.yaml");
+    let native = |output: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_bregctl"))
+            .args(["--format", "json", "generate", "identity-facts"])
+            .arg(&project)
+            .arg("--runtime-config")
+            .arg(&runtime)
+            .arg("--output")
+            .arg(output)
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .output()
+            .expect("native bregctl starts")
+    };
+    let report = |output: &Path| {
+        let result = native(output);
+        assert!(result.status.success(), "native writer refused the fixture");
+        assert!(result.stderr.is_empty(), "unexpected native writer stderr");
+        let mut report: Value = registry_platform_canonical_json::parse_json_strict(&result.stdout)
+            .expect("the completed report is unique-member JSON");
+        assert_eq!(report["kind"], "BRegCtlReport");
+        assert_eq!(
+            report["apiVersion"],
+            registry_bregctl::CTL_REPORT_API_VERSION
+        );
+        assert_eq!(report["command"], "generate");
+        assert_eq!(report["status"], "complete");
+        assert_eq!(report["ok"], true);
+        assert_eq!(report["revision"], compiled.revision());
+        let bytes = std::fs::read(output).unwrap();
+        let mut digest = String::new();
+        for byte in Sha256::digest(&bytes) {
+            write!(digest, "{byte:02x}").unwrap();
+        }
+        let artifact = &mut report["artifacts"][0];
+        assert_eq!(
+            *artifact,
+            json!({
+                "path": output,
+                "byteLength": bytes.len(),
+                "mediaType": "application/yaml",
+                "sha256": digest,
+            })
+        );
+        artifact["path"] = json!("identity-facts.yaml");
+        (bytes, report)
+    };
+    let (facts_bytes, first_report) = report(&first);
+    assert_eq!((facts_bytes.clone(), first_report.clone()), report(&second));
+    let facts = read_facts(&first);
+    assert_eq!(
+        first_report["explanation"]["identityFacts"],
+        json!({"accessProfiles": facts.access_profiles.len(), "claims": facts.claims.len()})
+    );
+
+    let mut expected = BTreeMap::new();
+    for entity in compiled.entities().values() {
+        for profile in entity.access_profiles.values() {
+            let entry = expected.entry(profile.id.as_str()).or_insert_with(|| {
+                (
+                    profile.required_scopes.as_set(),
+                    profile.required_purposes.as_set(),
+                    profile.requester_clients.as_set(),
+                    BTreeSet::new(),
+                )
+            });
+            entry.3.insert(profile.principal_claim.as_str());
+            entry.3.extend(
+                profile
+                    .row_boundaries
+                    .iter()
+                    .map(|boundary| boundary.claim.as_str()),
+            );
+        }
+    }
+    assert_eq!(facts.access_profiles.len(), expected.len());
+    for profile in &facts.access_profiles {
+        let (scopes, purposes, clients, required_claims) = &expected[profile.id.as_str()];
+        assert_eq!(
+            profile.scopes.iter().cloned().collect::<BTreeSet<_>>(),
+            **scopes
+        );
+        assert_eq!(
+            profile.purposes.iter().cloned().collect::<BTreeSet<_>>(),
+            **purposes
+        );
+        assert_eq!(
+            profile
+                .requester_clients
+                .iter()
+                .flatten()
+                .cloned()
+                .collect::<BTreeSet<_>>(),
+            **clients,
+        );
+        assert_eq!(
+            profile
+                .required_claims
+                .iter()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            *required_claims,
+        );
+    }
+    let authority = registry_breg::authority::authority_inventory(&compiled).unwrap();
+    for (name, claim) in authority.direct_claims {
+        let kind = if claim.multi_value {
+            ClaimType::StringArray
+        } else {
+            ClaimType::String
+        };
+        assert_eq!(facts.claims[&name], kind);
+    }
+
+    let schema = serde_json::from_str(include_str!(
+        "../../../products/platform/schemas/identity-facts.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&schema)
+        .unwrap();
+    let facts_value = serde_json::to_value(facts).unwrap();
+    assert!(validator.is_valid(&facts_value));
+    let mut malformed = facts_value;
+    malformed["unrecognized"] = json!("synthetic-refusal");
+    assert!(!validator.is_valid(&malformed));
+    assert!(registry_thunderid_tooling::identity_facts::read(
+        "malformed",
+        &serde_json::to_vec(&malformed).unwrap(),
+    )
+    .is_err());
+    let refusal = native(&first);
+    assert_eq!(refusal.status.code(), Some(1));
+    let refusal = registry_platform_canonical_json::parse_json_strict(&refusal.stdout).unwrap();
+    assert_eq!(
+        refusal["diagnostics"][0]["code"],
+        "identity-facts.output-exists"
+    );
+    assert_eq!(std::fs::read(first).unwrap(), facts_bytes);
+}
+
+#[test]
 fn an_unrestricted_runtime_states_unrestricted_admission() {
     let scratch = tempfile::tempdir().unwrap();
     let runtime = runtime(scratch.path());
