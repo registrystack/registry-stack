@@ -7,12 +7,14 @@ const CASEWORK: &str =
 const BREG_IDENTITY_FACTS: &str =
     include_str!("../../../products/breg/examples/formats/identity-facts-report.json");
 
-fn decode(bytes: &[u8], format: Format) -> Result<(), Diagnostic> {
+fn decode(bytes: &[u8], format: Format) -> Result<(), Box<Diagnostic>> {
     let (report, exit) = check_bytes("synthetic.json", bytes, format);
     if exit == 0 {
         Ok(())
     } else {
-        Err(report.into_diagnostics().into_iter().next().unwrap())
+        Err(Box::new(
+            report.into_diagnostics().into_iter().next().unwrap(),
+        ))
     }
 }
 
