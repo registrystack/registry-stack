@@ -1,11 +1,14 @@
 //! Resolve authored development people before constructing a private run snapshot.
 
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use anyhow::Result;
 use registry_platform_config::{
     identity_facts::{IdentityFacts, ACTOR_KIND_CLAIM},
-    service_roles::{assign_roles, decode_service_roles, derive_roles_with_purposes, ServiceRoles},
+    service_roles::{assign_roles, decode_role_document, derive_roles_with_purposes, ServiceRoles},
 };
 use registry_platform_yaml::{escape_pointer_segment, Document, Report, Severity};
 use serde::Deserialize;
@@ -120,8 +123,8 @@ pub(super) fn resolve(
         schema_test_people,
         application,
     } = authored;
-    let (roles, service_digest) = if people.is_empty() {
-        (ServiceRoles::new(), None)
+    let (service_roles, service_digest) = if people.is_empty() {
+        (None, None)
     } else {
         let service = super::plan::resolve_file_inside(
             root,
@@ -141,11 +144,18 @@ pub(super) fn resolve(
                 "A readable sibling service.yaml is required for roles.",
             )
         })?;
-        let roles = decode_service_roles(&service.to_string_lossy(), &bytes)?;
-        (roles, Some(registry_platform_config::sha256_uri(&bytes)))
+        let roles = decode_role_document(&service.to_string_lossy(), &bytes)?;
+        (
+            Some(roles),
+            Some(registry_platform_config::sha256_uri(&bytes)),
+        )
     };
+    let empty_roles = ServiceRoles::new();
+    let roles = service_roles
+        .as_ref()
+        .map_or(&empty_roles, |service| &service.roles);
     for (name, person) in &people {
-        assign_roles(&roles, &person.roles).map_err(|error| {
+        assign_roles(roles, &person.roles).map_err(|error| {
             refusal(
                 document,
                 &format!("/people/{}/roles", escape_pointer_segment(name)),
@@ -167,30 +177,25 @@ pub(super) fn resolve(
                 .collect(),
         )?
     };
-    for role in roles.values() {
-        for (product, profiles) in &role.access_profiles {
-            for id in profiles {
-                if !facts.get(product).is_some_and(|facts| {
-                    facts
-                        .facts
-                        .access_profiles
-                        .iter()
-                        .any(|profile| profile.id == *id)
-                }) {
-                    return Err(refusal(
-                        document,
-                        "/people",
-                        "A profile in service.yaml has no product identity facts.",
-                    )
-                    .into());
-                }
-            }
-        }
+    if let Some(service) = &service_roles {
+        let assigned: BTreeSet<&str> = people
+            .values()
+            .flat_map(|person| person.roles.iter().map(String::as_str))
+            .collect();
+        service.validate_references(&assigned, |product, id| {
+            facts.get(product).map(|facts| {
+                facts
+                    .facts
+                    .access_profiles
+                    .iter()
+                    .any(|profile| profile.id == id)
+            })
+        })?;
     }
     let mut resolved = BTreeMap::new();
     for (name, person) in people {
         let field = format!("/people/{}/roles", escape_pointer_segment(&name));
-        let person = resolve_person(person, &roles, &facts, external_jwks_uri.is_none())
+        let person = resolve_person(person, roles, &facts, external_jwks_uri.is_none())
             .map_err(|message| refusal(document, &field, &message))?;
         resolved.insert(name, person);
     }

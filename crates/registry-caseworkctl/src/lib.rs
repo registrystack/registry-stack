@@ -1278,6 +1278,17 @@ mod tests {
             assert!(!next.contains("caseworkctl dev"), "{template}: {next}");
             assert!(next.contains("dev.yaml"), "{template}: {next}");
             assert!(project.join("service.yaml").is_file(), "{template}");
+            let plan: Value =
+                serde_norway::from_str(&std::fs::read_to_string(project.join("dev.yaml")).unwrap())
+                    .unwrap();
+            assert!(
+                plan["people"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .all(|person| person.get("tokenFixtures").is_none()),
+                "{template}"
+            );
             assert!(!project.join("dev-clients.yaml").exists(), "{template}");
             assert!(
                 !project

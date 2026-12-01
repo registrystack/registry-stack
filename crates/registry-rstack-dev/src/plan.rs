@@ -887,7 +887,7 @@ pub(super) fn validate_application_authority(
         {
             return refuse(
                 &format!(
-                    "/people/{}/grants/casework/profile",
+                    "/people/{}/roles",
                     registry_platform_yaml::escape_pointer_segment(name)
                 ),
                 "The Casework profile selects a principal claim reserved by the browser host.",
@@ -1420,25 +1420,25 @@ impl Plan {
                 "The test person's client must be a bounded client identifier.",
                 "Set client to at most 256 characters without whitespace or control characters.",
             )?;
+            let roles_field = format!("{field}/roles");
             require(
                 !person.grants.is_empty(),
-                &format!("{field}/grants"),
-                "The test person must have at least one product grant.",
-                "Add a grant for a started product that verifies tokens.",
+                &roles_field,
+                "The test person must have a role with an access profile for a started product.",
+                "Assign a role with an access profile for a started product that verifies tokens.",
             )?;
             for (product, grant) in &person.grants {
-                let field = format!("{field}/grants/{}", product.name());
                 require(
                     products.contains(product),
-                    &field,
+                    &roles_field,
                     "The grant names a product that is not started.",
-                    "Add the grant's product to products, or remove this grant.",
+                    "Start the product or change the person's role assignment.",
                 )?;
                 require(
                     identifier(&grant.profile),
-                    &format!("{field}/profile"),
+                    &roles_field,
                     "The grant profile must be a local identifier.",
-                    "Set profile to a lowercase local identifier of at most 64 characters.",
+                    "Use a profile reference with a lowercase local identifier of at most 64 characters.",
                 )?;
                 require(
                     grant.scopes.len() <= 32
@@ -1446,9 +1446,9 @@ impl Plan {
                             .scopes
                             .iter()
                             .all(|scope| scope.len() <= 256 && valid_scope_token(scope)),
-                    &format!("{field}/scopes"),
+                    &roles_field,
                     "The grant must contain at most 32 scopes, each an OAuth scope-token.",
-                    "Remove excess scopes, and keep each scope within 256 bytes of printable ASCII without spaces, double quotes or backslashes.",
+                    "Check the assigned roles and their profiles for excess scopes or scope tokens longer than 256 bytes or containing invalid characters.",
                 )?;
                 if *product == Product::Coordinator {
                     let scopes = grant.scopes.iter().collect::<BTreeSet<_>>();
@@ -1457,7 +1457,7 @@ impl Plan {
                         .or_insert_with(|| (&grant.profile, scopes.clone()));
                     require(
                         *profile == &grant.profile,
-                        &format!("{field}/profile"),
+                        &roles_field,
                         "Coordinator grants for the same client must use the same profile.",
                         "Use one Coordinator profile per OAuth client.",
                     )?;
@@ -1466,29 +1466,30 @@ impl Plan {
                         .or_insert(&person.client);
                     require(
                         *client == &person.client,
-                        &format!("{field}/profile"),
+                        &roles_field,
                         "A Coordinator profile can serve only one OAuth client in a development plan.",
                         "Use a distinct Coordinator profile for each OAuth client.",
                     )?;
                     require(
                         *expected_scopes == scopes,
-                        &format!("{field}/scopes"),
+                        &roles_field,
                         "Coordinator grants for the same client must have the same scopes.",
-                        "Align the scopes for every Coordinator grant using this client.",
+                        "Assign roles with the same Coordinator scopes to every person using this client.",
                     )?;
                 }
+                let claims_field = format!("{field}/claims/{}", product.name());
                 for claim in grant.claims.keys() {
                     if self.application.is_some() && browser_host_claim(claim) {
                         return refuse(
-                            &format!("{field}/claims"),
-                            "The grant authors a claim reserved by the browser host.",
+                            &claims_field,
+                            "The person supplies a claim reserved by the browser host.",
                             "Remove `name` and `registry_scopes`; the browser issuer supplies them from the selected identity and narrowed scopes.",
                         );
                     }
                     require(
                         bounded_atom(claim) && !reserved_claim(claim),
-                        &format!("{field}/claims"),
-                        "The grant contains a reserved or invalid additional claim name.",
+                        &claims_field,
+                        "The person supplies a reserved or invalid additional claim name.",
                         "Remove the claim or rename it to bounded text that is not reserved by the token contract.",
                     )?;
                 }
@@ -2810,7 +2811,7 @@ journeys: []
             let plan: Plan = serde_json::from_value(value).unwrap();
 
             let refusal = validate_all(&canonical(&root), &plan).unwrap_err();
-            assert_eq!(refusal.field, "/people/operator/grants/breg/claims");
+            assert_eq!(refusal.field, "/people/operator/claims/breg");
             assert!(refusal.reason.contains("browser host"));
         }
     }
@@ -2860,7 +2861,7 @@ journeys: []
             };
 
             let refusal = validate_application_authority(&plan, &inspection).unwrap_err();
-            assert_eq!(refusal.field, "/people/operator/grants/casework/profile");
+            assert_eq!(refusal.field, "/people/operator/roles");
             assert!(refusal.reason.contains("Casework"));
         }
     }
@@ -3353,7 +3354,7 @@ journeys: []
         }
     }
     #[test]
-    fn coordinator_grant_conflicts_are_reported_at_the_grant() {
+    fn coordinator_grant_conflicts_are_reported_at_the_role_assignment() {
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("workflow.yaml"), "fixture").unwrap();
         fs::write(root.path().join("dev-journeys.yaml"), "fixture").unwrap();
@@ -3377,7 +3378,10 @@ journeys: []
             fs::write(root.path().join("dev.yaml"), plan.to_string()).unwrap();
             let decoded = read_snapshot_fixture_plan(root.path()).unwrap();
             let error = validate_plan(root.path(), &decoded).unwrap_err();
-            assert!(format!("{error:#}").contains(&pointer), "{error:#}");
+            assert!(
+                format!("{error:#}").contains("/people/second/roles"),
+                "{error:#}"
+            );
             *plan.pointer_mut(&pointer).unwrap() = fix;
         }
         fs::write(root.path().join("dev.yaml"), plan.to_string()).unwrap();
@@ -3392,7 +3396,7 @@ journeys: []
         let decoded = read_snapshot_fixture_plan(root.path()).unwrap();
         let error = validate_plan(root.path(), &decoded).unwrap_err();
         assert!(
-            format!("{error:#}").contains("/people/second/grants/coordinator/profile"),
+            format!("{error:#}").contains("/people/second/roles"),
             "{error:#}"
         );
 
