@@ -3876,6 +3876,23 @@ on:
         self.assertTrue(all(option == "-p" for option in arguments[4::2]))
         self.assertLess(steps.index(build), names.index("Test affected packages"))
 
+    def test_service_preview_inputs_select_installed_browser_proof(self) -> None:
+        for path in (
+            "crates/registry-rstack-service/src/lib.rs",
+            "clients/typescript/preview/host.mjs",
+            "products/platform/examples/service-previews/medical-renewal/dev.yaml",
+            "products/platform/scripts/test-service-previews.mjs",
+        ):
+            with self.subTest(path=path):
+                outputs = classify(self.workspace, (path,))
+                self.assertTrue(outputs["service_previews"])
+                self.assertTrue(outputs["typescript_clients"])
+        self.assertFalse(classify(self.workspace, ("clients/typescript/discovery.ts",))["service_previews"])
+        steps = self.workflow_jobs["typescript-clients"]["steps"]
+        browser = next(step for step in steps if step.get("name") == "Run installed service previews in Chromium")
+        self.assertIn("needs.changes.outputs.service_previews", browser["if"])
+        self.assertIn("test-service-previews.mjs", browser["run"])
+
     def test_development_schema_drift_runs_in_the_conformance_job(self) -> None:
         for path in (
             "products/platform/generated/dev/dev.v1alpha1.schema.json",
