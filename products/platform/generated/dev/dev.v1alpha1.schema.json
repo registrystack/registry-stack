@@ -434,7 +434,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/ProjectReference"
           },
-          "description": "Projects keyed by service product ID. BReg IDs form the generated client member names.",
+          "description": "Projects keyed by project ID. In a service, BReg IDs form the generated client member names.",
           "minProperties": 1,
           "propertyNames": {
             "$ref": "#/$defs/LocalId"
@@ -495,30 +495,6 @@
       ],
       "type": "string"
     },
-    "ProductPlan": {
-      "additionalProperties": false,
-      "description": "One product to start and where its project lives.",
-      "properties": {
-        "audience": {
-          "$ref": "#/$defs/ExternalId",
-          "description": "Token audience this product accepts: 1 to 256 characters without whitespace or control characters, distinct from the other products' audiences. BReg may instead equal `personAudience`."
-        },
-        "product": {
-          "$ref": "#/$defs/Product",
-          "description": "Which product to start."
-        },
-        "project": {
-          "description": "Relative path from the plan's directory to the product project, or `.` for the plan's own directory. It must contain the product’s project manifest.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "product",
-        "project",
-        "audience"
-      ],
-      "type": "object"
-    },
     "ProductReferences": {
       "additionalProperties": false,
       "minProperties": 1,
@@ -560,7 +536,7 @@
       "additionalProperties": false,
       "properties": {
         "path": {
-          "description": "Directory containing the product's native project file, relative to this service file.",
+          "description": "Directory containing the product's native project file, relative to the file that declares it.",
           "type": "string"
         }
       },
@@ -788,8 +764,17 @@
       },
       "then": {
         "not": {
-          "required": [
-            "application"
+          "anyOf": [
+            {
+              "required": [
+                "application"
+              ]
+            },
+            {
+              "required": [
+                "products"
+              ]
+            }
           ]
         },
         "properties": {

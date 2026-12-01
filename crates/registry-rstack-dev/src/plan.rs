@@ -1120,18 +1120,52 @@ fn decode_authored_plan(
     let decoded = Reader::new(&name)
         .decode::<Plan<super::roles::AuthoredPerson>>(&bytes, &Expect::one(&FORMAT))
         .map_err(|mut report| {
+            // The reader positioned these diagnostics in the projected JSON.
+            // Keep its choice of key, value or whole file, and place each one
+            // and its related notes in the authored file.
+            let projected = Reader::new(&name).read(&bytes, &Expect::one(&FORMAT)).ok();
             for diagnostic in report.diagnostics_mut() {
+                let original = diagnostic
+                    .source
+                    .as_ref()
+                    .map(|source| (source.line, source.column));
+                let at_key = projected
+                    .as_ref()
+                    .and_then(|json| json.key_span_of(&diagnostic.path))
+                    .is_some_and(|span| {
+                        original == Some((Some(span.start.line), Some(span.start.column)))
+                    });
                 let (source, path) = projection.sources.locate(&document, &diagnostic.path);
-                let authored = source.diagnostic_at_value(
+                let place = if at_key {
+                    Document::diagnostic_at_key
+                } else {
+                    Document::diagnostic_at_value
+                };
+                let mut authored = place(
+                    source,
                     diagnostic.severity,
                     &diagnostic.code,
                     path,
                     &diagnostic.message,
                     &diagnostic.suggested_action,
                 );
+                if original.is_some_and(|(line, _)| line.is_none()) {
+                    if let Some(authored) = authored.source.as_mut() {
+                        authored.line = None;
+                        authored.column = None;
+                    }
+                }
                 diagnostic.path = authored.path;
                 diagnostic.source = authored.source;
                 diagnostic.artifact = authored.artifact;
+                for related in &mut diagnostic.related {
+                    let (source, path) = projection.sources.locate(&document, &related.path);
+                    let position = source.span_of(path).map(|span| span.start);
+                    related.file = source.file().to_owned();
+                    related.line = position.map(|position| position.line);
+                    related.column = position.map(|position| position.column);
+                    related.path = path.to_owned();
+                }
             }
             report
         })?;

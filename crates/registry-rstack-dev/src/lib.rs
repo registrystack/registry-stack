@@ -945,7 +945,7 @@ fn check(
                         unavailable.reason(),
                         unavailable.remedy(),
                     );
-                    diagnostic.source = unavailable.source().cloned();
+                    diagnostic.source = unavailable.location().cloned();
                     let report = Report::new(vec![diagnostic]);
                     return write_check_report(
                         report,
