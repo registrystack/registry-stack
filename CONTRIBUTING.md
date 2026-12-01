@@ -238,12 +238,14 @@ Every pull request should make the review path clear:
   in [`CONFIG-CONVENTIONS.md`](products/platform/CONFIG-CONVENTIONS.md) keeps
   each refusal until its format's next stable version.
   `FORWARD_PATH_FLOOR` in `release/scripts/rehearse-upgrade.py` names the
-  earliest predecessor covered by this rehearsal, v0.48.0. For the Evidence
-  transition, keep the v0.48.0 authority store and the active and sealed files
-  of both audit streams byte-intact and readable. Use v0.48.0 for authority
-  history and its audit contracts to inspect the JSON Lines. Rebuild the
+  earliest predecessor covered by this rehearsal, v0.49.0. For the historical
+  Evidence transition from v0.48.0 to v0.49.0, keep the v0.48.0 authority store
+  and the active and sealed files of both audit streams byte-intact and readable.
+  Use v0.48.0 for authority history and its audit contracts to inspect the JSON
+  Lines. Rebuild the
   migrated project and target, activate the regenerated authority in a fresh
-  root, and start fresh service and activation audit streams. Messaging continues its retained state, and
+  root, and start fresh service and activation audit streams. From v0.49.0,
+  Evidence and Messaging continue their retained state.
   [`api-stability.mdx`](docs/site/src/content/docs/reference/api-stability.mdx)
   states the promise for operators.
 

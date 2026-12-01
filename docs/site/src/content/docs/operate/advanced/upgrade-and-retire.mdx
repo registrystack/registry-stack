@@ -185,9 +185,19 @@ so a binary that cannot run leaves the installed toolset selected.
    same routes, as
    [Establish directory authority](../../casework/#establish-directory-authority) describes, and
    resume producer submissions only once a reviewer can see a task.
-6. **Upgrade Evidence.** For the transition from v0.48.0, stop the wallet-facing adapter and
-   Evidence. Keep the previous binary, bundle, runtime file and authority store.
-   Run `evidence authority history --runtime-config OLD_RUNTIME` with the v0.48.0 binary to read
+6. **Upgrade Evidence.** Stop the wallet-facing adapter and Evidence. Keep the previous binary,
+   bundle, runtime file, authority store, and both audit streams for rollback.
+
+   **From v0.49.0.** Keep using the installed bundle and runtime file, with the same authority
+   store and audit paths. On the target host, run the new binary's
+   `evidence authority history --runtime-config FILE` and confirm that it reports the existing
+   activation. Run `evidence check --runtime-config FILE --require-runtime-dependencies`, then
+   start `evidence serve --runtime-config FILE`. Verify a fresh synthetic signed assertion
+   against the published signing key. Match its Evidence ID and signing key ID to the appended
+   disclosure-release audit record before restarting the wallet-facing adapter and resuming
+   traffic.
+
+   **From v0.48.0 to v0.49.0.** Run `evidence authority history --runtime-config OLD_RUNTIME` with the v0.48.0 binary to read
    the retained authority history.
    Keep the active files and all numeric sealed segments of both audit streams. For an `audit.path`
    of `evidence.jsonl`, the service writes `evidence.jsonl` and authority activation writes

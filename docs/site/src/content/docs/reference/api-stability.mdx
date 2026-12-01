@@ -336,13 +336,13 @@ cutover. `v0.43.0` continued this forward path from `v0.42.0`. `v0.45.0` retired
 Source form (`http-json`, `sqlite-extract`) for Adapter packs: it refuses a `v0.44.0` project with
 `evidence.project.source-acquisition-retired`, and the project moves forward only by the
 [retired Source project steps](https://github.com/registrystack/registry-stack/blob/main/products/evidence/reference/authoring-projects/CONFIG.md#migrate-a-retired-source-project).
-For the transition from `v0.48.0`, retain the previous Evidence authority store and the active
-and sealed files for both the service and activation audit streams byte-intact. Read authority
-history with the matching binary and inspect the JSON Lines against that release's audit contracts.
+For the transition from `v0.48.0` to `v0.49.0`, retain the previous Evidence authority store
+and the active and sealed files for both the service and activation audit streams byte-intact.
+Read authority history with the matching binary and inspect the JSON Lines against that release's audit contracts.
 Migrate a copy of the authored project and target, rebuild the bundle, activate regenerated authority
 in a fresh root, and start fresh audit streams as [the upgrade runbook](../../operate/advanced/upgrade-and-retire/#upgrade-in-this-order)
-describes. The current predecessor rehearsal starts at `v0.48.0`. Bring older retained state
-through each intervening release first.
+describes. From `v0.49.0`, Evidence continues the installed deployment, authority, and audit.
+Bring older retained state through each intervening release first.
 
 Casework's review-only replacement requires a fresh database. It refuses the retired
 database containing WorkItem tables without converting or deleting its state. Drain or cancel old reviews,
@@ -430,12 +430,12 @@ The promise is machine-checked where a checker exists:
   `release/scripts/rehearse-upgrade.py` on every pull request that changes a release manifest, and
   on manual dispatch. It verifies the previous release's binaries against the signed `SHA256SUMS`,
   then rehearses with the binaries built from the pull request. For Evidence, it compares the
-  predecessor's authority and audit files byte-for-byte, reads the retained authority history
-  with the predecessor, and verifies fresh production activation, a signed assertion and the
-  corresponding audit pairs. For Messaging, it uses disposable PostgreSQL and fails when views
-  differ, retained tables lose rows, or either continued audit stream has too few entries.
+  predecessor's authority and audit, reads the retained authority history with the current
+  binary, and verifies a fresh signed assertion and its appended disclosure audit. For Messaging,
+  it uses disposable PostgreSQL and fails when views differ, retained tables lose rows, or either
+  continued audit stream has too few entries.
   It starts from the newest published release at or below the workspace version, so it rehearses
-  the immediate predecessor. It refuses to start from a release before `v0.48.0`.
+  the immediate predecessor. It refuses to start from a release before `v0.49.0`.
   `v0.43.0` continued the path from the `v0.42.0` Evidence, Messaging, and Scheduling baselines;
   `v0.44.0` retained Evidence and Messaging state while starting the product baselines above;
   `v0.45.0` retained Messaging state and moved Evidence projects to Adapter packs.

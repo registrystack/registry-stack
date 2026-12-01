@@ -504,7 +504,7 @@ const casework = productToolset({
 // reader interrupts startup before the helper records readiness.
 // The source gate uses the immutable v0.43.0 Messaging image. A release
 // rehearsal may supply its own exact image; this is not a publication check.
-const COORDINATOR_MESSAGING_IMAGE = 'ghcr.io/registrystack/messaging@sha256:695b6a6dc2f72ab2f2341510f171d683cc87a19c7d37c253b545198557bd8a2c';
+const COORDINATOR_MESSAGING_IMAGE = 'ghcr.io/registrystack/messaging@sha256:4d3ee440bafbed6bc7d35652070801cb23648aae77d5dfca5f20979546cbe66b';
 
 export function coordinatorTutorialEnvironment(repoRoot, packages, image = process.env.COORDINATOR_TUTORIAL_MESSAGING_IMAGE ?? COORDINATOR_MESSAGING_IMAGE) {
   if (!/^ghcr\.io\/registrystack\/messaging@sha256:[0-9a-f]{64}$/u.test(image)) {

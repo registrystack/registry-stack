@@ -1,5 +1,5 @@
 current: latest
-released: v0.48.0
+released: v0.49.0
 published_archive_limit: 3
 docsets:
   - id: latest
@@ -51,45 +51,45 @@ docsets:
     label: v0.49.0
     path: /v/0.49.0/
     status: archived
-    availability: candidate
+    availability: released
     source: registry-stack-v0.49.0
     repo_docs_source: monorepo
     published_at: 2026-12-01
-    description: Registry Stack v0.49.0 beta-61 candidate documentation set.
+    description: Released Registry Stack v0.49.0 beta-61 documentation set.
     products:
       registry-stack:
         version: v0.49.0
-        ref: v0.49.0
+        ref: 4d1ac9ee7ae93c689102f2f8441ea3d028eeb387
       registry-discovery:
         version: v0.49.0
-        ref: v0.49.0
+        ref: 4d1ac9ee7ae93c689102f2f8441ea3d028eeb387
       registry-manifest:
         version: v0.49.0
-        ref: v0.49.0
+        ref: 4d1ac9ee7ae93c689102f2f8441ea3d028eeb387
       registry-evidence:
         version: v0.49.0
-        ref: v0.49.0
+        ref: 4d1ac9ee7ae93c689102f2f8441ea3d028eeb387
       registry-casework:
         version: v0.49.0
-        ref: v0.49.0
+        ref: 4d1ac9ee7ae93c689102f2f8441ea3d028eeb387
       registry-scheduling:
         version: v0.49.0
-        ref: v0.49.0
+        ref: 4d1ac9ee7ae93c689102f2f8441ea3d028eeb387
       registry-render:
         version: v0.49.0
-        ref: v0.49.0
+        ref: 4d1ac9ee7ae93c689102f2f8441ea3d028eeb387
       registry-messaging:
         version: v0.49.0
-        ref: v0.49.0
+        ref: 4d1ac9ee7ae93c689102f2f8441ea3d028eeb387
       registry-breg-services:
         version: v0.49.0
-        ref: v0.49.0
+        ref: 4d1ac9ee7ae93c689102f2f8441ea3d028eeb387
       registry-coordinator:
         version: v0.49.0
-        ref: v0.49.0
+        ref: 4d1ac9ee7ae93c689102f2f8441ea3d028eeb387
       registry-adapter:
         version: v0.49.0
-        ref: v0.49.0
+        ref: 4d1ac9ee7ae93c689102f2f8441ea3d028eeb387
   - id: v0.48.0
     label: v0.48.0
     path: /v/0.48.0/

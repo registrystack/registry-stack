@@ -6,10 +6,12 @@ The rehearsal downloads the previous release's published Evidence and Messaging
 binaries, authenticates them the way release/VERIFY.md describes, and uses them
 to write real state: an Evidence audit stream with a signed response and a
 Messaging package ledger with scheduled and cancelled messages. Evidence
-retains its predecessor authority and audit byte-for-byte, migrates a copy of
-the authored inputs, and proves an initial activation and signed disclosure in
-a fresh production deployment. Messaging continues its database and both audit
-streams and checks that retained views still agree and no table lost a row.
+continues the predecessor's installed deployment and checks its authority and
+audit while verifying a signed disclosure. The v0.48.0 transition retains
+authority and audit byte-for-byte and proves an initial activation and signed
+disclosure in a separate production deployment. Messaging continues its
+database and both audit streams and checks that retained views still agree and
+no table lost a row.
 A product the previous release did not ship, or whose contract starts at a
 new baseline, has no supported state to carry forward. Its leg is omitted and
 the report says why. The forward state path started at 0.42.0 with Evidence's
@@ -21,8 +23,7 @@ retired the tagged Evidence Source form for Adapter packs; a 0.44.0 Evidence
 project moves forward only by hand migration. Release 0.46.0 renamed a
 Messaging access profile's `role` to `actsAs`, so a 0.45.0 Messaging project is
 re-authored as the Messaging CHANGELOG documents. The current predecessor is
-v0.48.0. Evidence keeps the old deployment readable with its matching release.
-Messaging checks the corrected dispatch job shape after the upgrade.
+v0.49.0. Messaging checks the corrected dispatch job shape after the upgrade.
 
 While no release on the forward state path is published, there is no
 predecessor to download: the rehearsal then runs every leg with this source's
@@ -107,11 +108,12 @@ FIPS_LIBRARY = re.compile(r"^libaws_lc_fips_[A-Za-z0-9_]+\.dylib$")
 # `actsAs`, so a 0.45.0 Messaging project is re-authored as the Messaging
 # CHANGELOG documents. Release 0.47.0 retained Evidence and Messaging state
 # while moving Messaging's keyed collections to mappings. Release 0.48.0
-# retained both products' state without a migration. From 0.48.0, Evidence
-# retains old authority and audit for inspection with the matching release and
-# creates fresh authority and audit. Messaging keeps its version 100 baseline
-# and migrates forward through version 101.
-FORWARD_PATH_FLOOR = (0, 48, 0)
+# retained both products' state without a migration. The move to 0.49.0
+# retains old Evidence authority and audit for inspection with the matching
+# release and creates fresh authority and audit. Messaging keeps its version
+# 100 baseline and migrates forward through version 101.
+FORWARD_PATH_FLOOR = (0, 49, 0)
+EVIDENCE_FRESH_AUTHORITY_PREDECESSOR = (0, 48, 0)
 
 STACK_VERSION = re.compile(r"\Astack:\n(?:  .*\n)*?  version: (\S+)\n")
 STACK_RELEASED = re.compile(r"\Astack:\n(?:  .*\n)*?  status: released\n")
@@ -1529,25 +1531,29 @@ def evidence_history(side: Side, runtime: Path,
     return fields[1], fields[2], fields[3]
 
 
-def evidence_audit_pair(active: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+def evidence_audit_entries(active: Path) -> list[dict[str, Any]]:
     entries = []
     for path in evidence_audit_files(active):
         data = evidence_file_bytes(path)
         if (data or path != active) and not data.endswith(b"\n"):
             raise ValueError
         entries.extend(json.loads(line) for line in data.splitlines())
-    request, response = entries
-    return request, response
+    return entries
 
 
 def verify_evidence_audit(active: Path, history: tuple[str, str, str],
-                          evidence_id: str, signing_kid: str, *, current: bool) -> None:
+                          evidence_id: str, signing_kid: str, *, current: bool,
+                          continued: bool = False) -> None:
     try:
-        activation_request, activation_response = evidence_audit_pair(evidence_activation_audit(active))
-        request, response = evidence_audit_pair(active)
+        activation_request, activation_response = evidence_audit_entries(evidence_activation_audit(active))
+        service = evidence_audit_entries(active)
+        # A continued stream starts with the verified predecessor's pair.
+        preceding = service[:2] if continued else []
+        request, response = service[len(preceding):]
         entries = (activation_request, activation_response, request, response)
-        event_ids = [entry["eventId"] for entry in entries]
-        if (len(set(event_ids)) != 4
+        event_ids = [entry["eventId"] for entry in (*entries, *preceding)]
+        if (len(set(event_ids)) != len(event_ids)
+                or any(entry["correlation"] == request["correlation"] for entry in preceding)
                 or not all(isinstance(entry[field], str) and entry[field]
                            for entry in entries for field in ("eventId", "correlation", "time"))
                 or any(entry.get("posture", None if current else "production") != "production"
@@ -1913,20 +1919,45 @@ class Evidence:
 
 def rehearse_evidence(work: Path, keys: Keys, tls: Path, old: Side, new: Side,
                       report: dict[str, Any]) -> None:
-    if old.release not in (None, (0, 48, 0)):
-        raise RehearsalError("Evidence needs a retained-state witness for this predecessor")
+    historical = old.release == EVIDENCE_FRESH_AUTHORITY_PREDECESSOR
+    continued = old.release is not None and not historical
     evidence = Evidence(work, keys, tls)
     try:
         historical_transit = (evidence.transit.historical_key_version_requests()
-                              if old.release is not None else contextlib.nullcontext())
+                              if historical else contextlib.nullcontext())
         with historical_transit:
             evidence.author(old)
             old_nonce = b64url(secrets.token_bytes(32))
-            old_id, old_kid = evidence.signed_use(old, old_nonce, current=old.release is None)
+            old_id, old_kid = evidence.signed_use(old, old_nonce, current=not historical)
         old_history = evidence_history(old, evidence.runtime, evidence.activation)
         authority, _, audit = evidence.runtime_paths(load_yaml(evidence.runtime))
         retained = evidence_snapshot(authority, audit)
-        verify_evidence_audit(audit, old_history, old_id, old_kid, current=old.release is None)
+        verify_evidence_audit(audit, old_history, old_id, old_kid, current=not historical)
+        if continued:
+            nonce = b64url(secrets.token_bytes(32))
+            evidence_id, kid = evidence.signed_use(new, nonce, current=True)
+            after = evidence_snapshot(authority, audit)
+            # This small fixture fits in one active segment. The earlier
+            # disclosure stays as a byte prefix and every other file is intact.
+            if (not after[audit][2].startswith(retained[audit][2])
+                    or {path: item for path, item in after.items() if path != audit}
+                    != {path: item for path, item in retained.items() if path != audit}):
+                raise RehearsalError("retained Evidence state or audit changed")
+            if evidence_history(new, evidence.runtime, evidence.activation) != old_history:
+                raise RehearsalError("Evidence predecessor authority history changed")
+            if nonce == old_nonce or evidence_id == old_id or kid != old_kid:
+                raise RehearsalError("Evidence did not produce a fresh assertion with the retained signing key")
+            verify_evidence_audit(audit, old_history, evidence_id, kid, current=True, continued=True)
+            report["evidence"] = {
+                "scope": "in-place",
+                "continuedCurrent": {"authorityHistoryReadable": True,
+                                     "predecessorStateAndAuditRetained": True,
+                                     "disclosureAuditVerified": True,
+                                     "signedAssertionVerified": True,
+                                     "signingKeyUnchanged": True,
+                                     "auditFileCounts": evidence_audit_file_counts(audit)},
+            }
+            return
         try:
             current = evidence.stage_upgrade()
             current.package(new, current.candidate)
@@ -1947,7 +1978,7 @@ def rehearse_evidence(work: Path, keys: Keys, tls: Path, old: Side, new: Side,
                     raise RehearsalError("Evidence predecessor authority or audit bytes changed")
                 if evidence_history(old, evidence.runtime, evidence.activation) != old_history:
                     raise RehearsalError("Evidence predecessor authority history changed")
-                verify_evidence_audit(audit, old_history, old_id, old_kid, current=old.release is None)
+                verify_evidence_audit(audit, old_history, old_id, old_kid, current=not historical)
             except (RehearsalError, OSError) as preservation_error:
                 if transition_error is None:
                     raise
@@ -2131,7 +2162,7 @@ def main(argv: list[str]) -> int:
                 else:
                     rehearse_evidence(leg_work, keys, tls, old, new, report)
                 if product == "evidence":
-                    print("evidence: predecessor files retained, fresh activation and signed use verified",
+                    print("evidence: predecessor state retained and signed use verified",
                           flush=True)
                 else:
                     print(f"{product}: state served and no rows dropped", flush=True)

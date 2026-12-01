@@ -53,13 +53,13 @@ class ReleaseSelectionTest(unittest.TestCase):
 
     def test_refuses_a_start_before_the_immediate_predecessor(self) -> None:
         for tag in (
-            "v0.47.0", "v0.46.0", "v0.45.0", "v0.44.0", "v0.43.0", "v0.42.0", "v0.41.0", "v0.40.0",
+            "v0.48.0", "v0.47.0", "v0.46.0", "v0.45.0", "v0.44.0", "v0.43.0", "v0.42.0", "v0.41.0", "v0.40.0",
             "v0.39.0", "v0.33.0", "v0.1.0",
         ):
             with self.subTest(tag=tag), self.assertRaisesRegex(Error, "immediate predecessor"):
-                MODULE.check_forward_path(tag, "0.49.0")
-        MODULE.check_forward_path("v0.48.0", "0.48.0")
-        MODULE.check_forward_path("v0.48.0", "0.49.0")
+                MODULE.check_forward_path(tag, "0.50.0")
+        MODULE.check_forward_path("v0.49.0", "0.49.0")
+        MODULE.check_forward_path("v0.49.0", "0.50.0")
 
     def test_refuses_a_floor_behind_the_release_before_the_workspace_version(self) -> None:
         released = ["0.9.0", "0.37.0", "0.38.0", "0.39.0"]
@@ -448,9 +448,9 @@ class ProductSelectionTest(unittest.TestCase):
 
 
 class ForwardPathFloorTest(unittest.TestCase):
-    """v0.48.0 is the predecessor for v0.49.0 development source.
+    """v0.49.0 is the predecessor for v0.50.0 development source.
 
-    Once v0.48.0 is published and the workspace moves to v0.49.0, current
+    Once v0.49.0 is published and the workspace moves to v0.50.0, current
     source reads its immediate predecessor's state and the floor moves with it.
     """
 
@@ -459,7 +459,7 @@ class ForwardPathFloorTest(unittest.TestCase):
 
         def binaries(side, expected_version, names):
             seen["sides"].append((side.label, side.bin_dir, expected_version))
-            return {name: f"{name} 0.49.0-dev" for name in names}
+            return {name: f"{name} 0.50.0-dev" for name in names}
 
         def leg(product):
             def run(work, keys, *rest):
@@ -468,11 +468,11 @@ class ForwardPathFloorTest(unittest.TestCase):
 
         stdout, stderr = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr), \
-                unittest.mock.patch.object(MODULE, "workspace_version", return_value="0.49.0"), \
+                unittest.mock.patch.object(MODULE, "workspace_version", return_value="0.50.0"), \
                 unittest.mock.patch.object(MODULE, "released_versions",
-                                           return_value=["0.47.0", "0.48.0"]), \
+                                           return_value=["0.48.0", "0.49.0"]), \
                 unittest.mock.patch.object(MODULE, "published_tags",
-                                           return_value=["v0.47.0", "v0.48.0"]), \
+                                           return_value=["v0.48.0", "v0.49.0"]), \
                 unittest.mock.patch.object(MODULE, "fetch_release") as fetched, \
                 unittest.mock.patch.object(MODULE, "check_binaries", side_effect=binaries), \
                 unittest.mock.patch.object(MODULE, "Keys"), \
@@ -485,10 +485,10 @@ class ForwardPathFloorTest(unittest.TestCase):
         seen["fetched"] = fetched.call_args_list
         return status, stdout.getvalue(), stderr.getvalue(), seen
 
-    def test_current_source_reads_state_from_v0_48_0(self) -> None:
-        self.assertEqual(MODULE.FORWARD_PATH_FLOOR, (0, 48, 0))
+    def test_current_source_reads_state_from_v0_49_0(self) -> None:
+        self.assertEqual(MODULE.FORWARD_PATH_FLOOR, (0, 49, 0))
 
-    def test_a_default_run_rehearses_every_leg_from_v0_48_0(self) -> None:
+    def test_a_default_run_rehearses_every_leg_from_v0_49_0(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             built = Path(temporary).resolve() / "bin"
             built.mkdir()
@@ -499,16 +499,16 @@ class ForwardPathFloorTest(unittest.TestCase):
             document = json.loads(report.read_text(encoding="utf-8"))
         self.assertEqual(status, 0, stderr)
         self.assertNotIn("no release from", stdout)
-        self.assertEqual(document["from"], "v0.48.0")
+        self.assertEqual(document["from"], "v0.49.0")
         self.assertEqual(document["fromProvenance"], "cosign and SHA256SUMS verified")
         self.assertEqual(document["omitted"], dict(MODULE.RETIRED_PRODUCTS))
         self.assertEqual(len(seen["fetched"]), 1)
-        self.assertEqual(seen["fetched"][0].args[0], "v0.48.0")
+        self.assertEqual(seen["fetched"][0].args[0], "v0.49.0")
         from_bin = Path(temporary).resolve() / "work/from-bin"
         self.assertEqual(seen["legs"],
                          [("evidence", from_bin, built), ("messaging", from_bin, built)])
 
-    def test_fetch_only_downloads_v0_48_0(self) -> None:
+    def test_fetch_only_downloads_v0_49_0(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             work = Path(temporary) / "work"
             report = Path(temporary) / "report.json"
@@ -520,17 +520,17 @@ class ForwardPathFloorTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertNotIn("no release from", stdout)
         self.assertEqual(len(seen["fetched"]), 1)
-        self.assertEqual(seen["fetched"][0].args[0], "v0.48.0")
-        self.assertEqual(seen["sides"], [("from", work.resolve() / "from-bin", "0.48.0")])
-        self.assertEqual(document["from"], "v0.48.0")
+        self.assertEqual(seen["fetched"][0].args[0], "v0.49.0")
+        self.assertEqual(seen["sides"], [("from", work.resolve() / "from-bin", "0.49.0")])
+        self.assertEqual(document["from"], "v0.49.0")
         self.assertEqual(document["platform"], "linux-amd64")
         self.assertEqual(document["fromProvenance"], "cosign and SHA256SUMS verified")
 
-    def test_a_named_v0_47_0_start_is_refused_before_any_state(self) -> None:
-        for chosen in (["--from-tag", "v0.47.0"],
-                       ["--from-tag", "v0.47.0", "--from-bin-dir", "/previous"],
-                       ["--from-tag", "v0.47.0", "--product", "evidence"],
-                       ["--from-tag", "v0.47.0", "--product", "messaging"]):
+    def test_a_named_v0_48_0_start_is_refused_before_any_state(self) -> None:
+        for chosen in (["--from-tag", "v0.48.0"],
+                       ["--from-tag", "v0.48.0", "--from-bin-dir", "/previous"],
+                       ["--from-tag", "v0.48.0", "--product", "evidence"],
+                       ["--from-tag", "v0.48.0", "--product", "messaging"]):
             with self.subTest(chosen=chosen), tempfile.TemporaryDirectory() as temporary:
                 work = Path(temporary) / "work"
                 status, _stdout, stderr, seen = self.run_main(
@@ -538,8 +538,8 @@ class ForwardPathFloorTest(unittest.TestCase):
                      "--work-dir", str(work)])
                 self.assertEqual(status, 1)
                 self.assertFalse(work.exists())
-                self.assertIn("refusing v0.47.0", stderr)
-                self.assertIn("reads no state written before v0.48.0", stderr)
+                self.assertIn("refusing v0.48.0", stderr)
+                self.assertIn("reads no state written before v0.49.0", stderr)
                 self.assertIn("installs on fresh state", stderr)
                 self.assertNotIn("one release at a time", stderr)
                 self.assertEqual(seen["sides"], [])
@@ -551,16 +551,16 @@ class ForwardPathFloorTest(unittest.TestCase):
             # No product is omitted for its starting release from the floor
             # onward, so a platform omission stands in for every leg.
             with contextlib.redirect_stdout(io.StringIO()), \
-                    unittest.mock.patch.object(MODULE, "workspace_version", return_value="0.49.0"), \
+                    unittest.mock.patch.object(MODULE, "workspace_version", return_value="0.50.0"), \
                     unittest.mock.patch.object(MODULE, "released_versions",
-                                               return_value=["0.47.0", "0.48.0"]), \
+                                               return_value=["0.48.0", "0.49.0"]), \
                     unittest.mock.patch.dict(MODULE.PRODUCT_PLATFORMS,
                                              {"evidence": ("linux-amd64",)}), \
                     unittest.mock.patch.object(MODULE, "fetch_release", side_effect=AssertionError("download")), \
                     unittest.mock.patch.object(MODULE, "Keys", side_effect=AssertionError("keys")), \
                     unittest.mock.patch.object(MODULE, "Postgres", side_effect=AssertionError("container")):
                 status = MODULE.main([
-                    "--from-tag", "v0.48.0", "--platform", "macos-arm64",
+                    "--from-tag", "v0.49.0", "--platform", "macos-arm64",
                     "--to-bin-dir", temporary, "--work-dir", str(Path(temporary) / "work"),
                     "--report", str(report),
                 ])
@@ -1381,6 +1381,63 @@ class EvidencePackageTest(unittest.TestCase):
                 self.assertTrue(report["evidence"]["freshCurrent"]["signedAssertionVerified"])
                 self.assertEqual(evidence.transit.historical_key_version_requests.call_count,
                                  int(release is not None))
+
+    def test_v0_49_0_serves_the_retained_deployment_and_appends_a_disclosure(self) -> None:
+        for replace_audit in (False, True):
+            with self.subTest(replace_audit=replace_audit):
+                evidence = self.deployment()
+                evidence.transit = unittest.mock.Mock()
+                evidence.stage_upgrade = unittest.mock.Mock()
+                evidence.stop = unittest.mock.Mock()
+                old = self.packaged_side(evidence)
+                old.release = (0, 49, 0)
+                new = self.packaged_side(evidence)
+                report = {}
+
+                def author(side: Any) -> None:
+                    self.assertIs(side, old)
+                    evidence.package(side, evidence.candidate)
+                    authority, _, audit = evidence.runtime_paths(MODULE.load_yaml(evidence.runtime))
+                    authority.mkdir(parents=True)
+                    (authority / "authority-state.json").write_bytes(b"retained")
+                    activation = EvidenceUseTest.audit_entries("old")[:2]
+                    MODULE.evidence_activation_audit(audit).write_text(
+                        "".join(json.dumps(entry) + "\n" for entry in activation))
+
+                nonces = []
+
+                def signed_use(side: Any, nonce: str, *, current: bool) -> tuple[str, str]:
+                    self.assertTrue(current)
+                    nonces.append(nonce)
+                    _, _, audit = evidence.runtime_paths(MODULE.load_yaml(evidence.runtime))
+                    label = "old" if side is old else "current"
+                    pair = EvidenceUseTest.audit_entries(label)[2:]
+                    if side is new:
+                        for entry in pair:
+                            entry["eventId"] += "-current"
+                            entry["correlation"] = "request-current"
+                            entry["record"]["operation"] = "request-current"
+                    with audit.open("w" if side is old or replace_audit else "a") as stream:
+                        for entry in pair:
+                            stream.write(json.dumps(entry) + "\n")
+                    return label, "verified-key"
+
+                evidence.author = author
+                evidence.signed_use = signed_use
+                with unittest.mock.patch.object(MODULE, "Evidence", return_value=evidence):
+                    if replace_audit:
+                        with self.assertRaisesRegex(Error, "retained Evidence state or audit changed"):
+                            MODULE.rehearse_evidence(evidence.work, None, None, old, new, report)
+                    else:
+                        MODULE.rehearse_evidence(evidence.work, None, None, old, new, report)
+                self.assertEqual(len(set(nonces)), 2)
+                evidence.stage_upgrade.assert_not_called()
+                evidence.transit.historical_key_version_requests.assert_not_called()
+                if not replace_audit:
+                    new.run.assert_called_once_with("evidence", "authority", "history",
+                                                    "--runtime-config", str(evidence.runtime))
+                    self.assertEqual(report["evidence"]["scope"], "in-place")
+                    self.assertTrue(report["evidence"]["continuedCurrent"]["signedAssertionVerified"])
 
 
 class EvidenceUseTest(unittest.TestCase):
