@@ -41,7 +41,7 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
-for template in standalone-exact-time standalone-arrival-window; do
+for template in standalone-exact-time standalone-arrival-window resource-reservations; do
   "$schedulingctl_bin" init "$work/$template" --template "$template" >/dev/null
   "$schedulingctl_bin" check "$work/$template" >/dev/null
   "$schedulingctl_bin" test "$work/$template" >/dev/null
@@ -153,14 +153,31 @@ if [ "$written" != "$sums_digest" ]; then
   exit 1
 fi
 
-# The committed examples are the starter templates' output, so neither can
-# drift from what an adopter initializes, including its live records document.
+# The committed examples match what an adopter initializes, with the live
+# and fixture dates shifted from the snapshot to the day of init. The CLI
+# unit test compares the exact bytes with init pinned to the snapshot date.
 # The resource-reservations example also carries a README, which the template
 # does not write, so the comparison excludes that one file.
 for template in standalone-exact-time standalone-arrival-window resource-reservations; do
   example="$repo_root/products/scheduling/examples/$template"
-  "$schedulingctl_bin" init "$work/example-$template" --template "$template" >/dev/null
-  diff -r -x README.md "$work/example-$template" "$example" >/dev/null
+  python3 - "$work/$template" "$example" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+date = re.compile(rb"(?<![0-9-])[0-9]{4}-[0-9]{2}-[0-9]{2}(?![0-9-])")
+
+def files(root):
+    return {
+        path.relative_to(root): date.sub(b"<date>", path.read_bytes())
+        for path in root.rglob("*") if path.is_file() and path.name != "README.md"
+    }
+
+fresh, snapshot = (files(Path(root)) for root in sys.argv[1:])
+for path in sorted(fresh.keys() | snapshot.keys()):
+    if fresh.get(path) != snapshot.get(path):
+        sys.exit(f"{sys.argv[2]}/{path}: starter differs from snapshot after masking dates")
+PY
   "$schedulingctl_bin" check "$example" >/dev/null
   "$schedulingctl_bin" test "$example" >/dev/null
 done

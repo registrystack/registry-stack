@@ -2,11 +2,10 @@
 
 //! Project loading and the offline init, check, test, and explain reports.
 //!
-//! Everything here runs without a network, a database, or a clock: the
-//! authored policy, its records, and its fixtures are read from the project
-//! directory through the shared reader, checked and replayed through the
-//! pure core, and rendered as one JSON report per command. A refused project
-//! is the reader's own report, every diagnostic at its position.
+//! Init dates a new starter from today's UTC date. The other offline commands
+//! read the policy, records, and fixtures through the shared reader and pure
+//! core without reading the clock. A refused project is the reader's own
+//! report, every diagnostic at its position.
 
 use registry_platform_config::DeclaredPosture;
 use std::collections::BTreeMap;
@@ -14,6 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use chrono::{NaiveDate, Utc};
 use registry_platform_config::package::{plan_package, write_package};
 use registry_platform_config::{sha256_uri, UNAVAILABLE_CODE};
 use registry_platform_yaml::{Decoded, Diagnostic, Report, Source};
@@ -37,6 +37,10 @@ const FIXTURES_DIRECTORY: &str = "fixtures";
 const NO_FIXTURES_CODE: &str = "scheduling.fixture.none";
 
 pub(super) fn init(project: &Path, template: &str) -> Result<Value> {
+    init_on(project, template, Utc::now().date_naive())
+}
+
+fn init_on(project: &Path, template: &str, today: NaiveDate) -> Result<Value> {
     let Some(files) = templates::template_files(template) else {
         anyhow::bail!(
             "unknown template {template:?}; available templates: standalone-exact-time, standalone-arrival-window, resource-reservations"
@@ -58,7 +62,8 @@ pub(super) fn init(project: &Path, template: &str) -> Result<Value> {
     fs::create_dir(staging.path().join(FIXTURES_DIRECTORY))?;
     let mut created = Vec::new();
     for (relative, contents) in &files {
-        fs::write(staging.path().join(relative), contents)?;
+        let contents = templates::date_file(template, relative, contents, today);
+        fs::write(staging.path().join(relative), contents.as_bytes())?;
         created.push((*relative).to_owned());
     }
     let staging_path = staging.keep();
@@ -856,13 +861,89 @@ fn absolute_lexical(path: &Path) -> std::io::Result<PathBuf> {
 mod tests {
     use super::*;
     use registry_scheduling::config::RuntimeConfig;
+    use registry_scheduling_core::location_open_intervals;
+
+    #[test]
+    fn fresh_starters_publish_supply_after_the_original_example_dates() {
+        let root = tempfile::tempdir().unwrap();
+        let posture = registry_scheduling::config::DEFAULT_POSTURE;
+        for day in ["2027-01-01", "2028-02-29", "2037-11-02"] {
+            let today = day.parse::<chrono::NaiveDate>().unwrap();
+            let now = today.and_hms_opt(0, 0, 0).unwrap().and_utc();
+            for (template, expected_cases) in [
+                ("standalone-exact-time", 8),
+                ("standalone-arrival-window", 6),
+                ("resource-reservations", 11),
+            ] {
+                let project = root.path().join(day).join(template);
+                init_on(&project, template, today).unwrap();
+                let context = format!("{day} {template}");
+                let checked = check(&project, false, posture).unwrap();
+                assert_eq!(checked["diagnostics"], json!([]), "{context}");
+                let replay = test(&project, posture).unwrap();
+                let mut case_count = 0;
+                for fixture in replay["fixtures"].as_array().unwrap() {
+                    assert_eq!(fixture["status"], "passed", "{context}: {fixture}");
+                    for case in fixture["cases"].as_array().unwrap() {
+                        assert_eq!(case["status"], "pass", "{context}: {case}");
+                        case_count += 1;
+                    }
+                }
+                assert_eq!(case_count, expected_cases, "{context}");
+
+                let authored = read_project(&project, true, posture).unwrap();
+                let policy = authored.policy.unwrap().value;
+                let facts = authored.facts.unwrap();
+                for offering in &policy.offerings {
+                    let location = facts.location(&offering.location).unwrap();
+                    let intervals =
+                        location_open_intervals(&policy, &location.id, &location.timezone, &[])
+                            .unwrap();
+                    assert!(
+                        intervals.iter().any(|open| open.end > now),
+                        "{context}: {}",
+                        offering.id
+                    );
+                    if let Some(arrival) = &offering.arrival {
+                        let window = offering.served_windows(&facts.windows).next().unwrap();
+                        assert!(window.start > now + chrono::TimeDelta::days(1), "{context}");
+                        assert!(
+                            window.start
+                                < now + chrono::TimeDelta::days(i64::from(arrival.horizon_days)),
+                            "{context}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn init_reproduces_the_committed_examples_on_their_reference_date() {
+        let root = tempfile::tempdir().unwrap();
+        for template in [
+            "standalone-exact-time",
+            "standalone-arrival-window",
+            "resource-reservations",
+        ] {
+            let project = root.path().join(template);
+            init_on(&project, template, templates::EXAMPLE_DATE).unwrap();
+            for (relative, bytes) in templates::template_files(template).unwrap() {
+                assert_eq!(
+                    fs::read(project.join(relative)).unwrap(),
+                    bytes.as_bytes(),
+                    "{template}/{relative}"
+                );
+            }
+        }
+    }
 
     /// A tempdir holding one freshly initialized template project, plus the
     /// paths the tempdir keeps alive.
     fn initialized(template: &str) -> (tempfile::TempDir, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let project = root.path().join("project");
-        init(&project, template).unwrap();
+        init_on(&project, template, templates::EXAMPLE_DATE).unwrap();
         (root, project)
     }
 
