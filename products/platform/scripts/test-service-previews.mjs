@@ -8,7 +8,7 @@ import { promisify } from 'node:util'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { previewClientArchive, stagePreviewClient } from './prepare-service-preview-locks.mjs'
-import { editAfterBuild, failedStart } from './service-preview-supervisor-probes.mjs'
+import { editAfterBuild, editBeforeCapture, failedStart } from './service-preview-supervisor-probes.mjs'
 
 const execute = promisify(execFile)
 const sourceExamples = fileURLToPath(new URL('../examples/service-previews/', import.meta.url))
@@ -328,14 +328,15 @@ async function main() {
       results.push({ name: 'business-registration', rebuiltSource: true, capturedNativeSource: true,
         ...editedRun.result, directAnonymousStatus: 401, wrongOriginStatus: 403 })
 
-      for (const [phase, afterBreg] of [['preview-build', false], ['post-breg', true]]) {
+      for (const phase of ['preview-build', 'post-breg', 'changed-native']) {
         const project = await installProject('business-registration', phase)
         const failureState = join(scratch, phase + '-state')
         await mkdir(failureState, { mode: 0o700 })
         const failureEnv = { ...env, RSTACK_DEV_STATE_DIR: failureState }
         keepScratch = true
-        results.push(await failedStart({
-          project, state: failureState, env: failureEnv, afterBreg,
+        const probe = phase === 'changed-native' ? editBeforeCapture : failedStart
+        results.push(await probe({
+          project, state: failureState, env: failureEnv, afterBreg: phase === 'post-breg',
           start: [rstack, ...devArgs('start', project, '--ttl', '5m')],
           stop: run => command(rstack, devArgs('stop', run, '--clean'), failureEnv),
           docker: (...args) => command('docker', args, failureEnv),

@@ -443,10 +443,14 @@ impl<'a> ProductRunner<'a> {
 
     pub(super) fn capture_preview_project(&mut self) -> Result<()> {
         if let Some(preview) = &self.input.preview {
-            self.preview_project = Some(super::preview::capture_native_project(
-                &preview.plan.product.project,
-                self.root,
-            )?);
+            let captured =
+                super::preview::capture_native_project(&preview.plan.product.project, self.root)?;
+            self.input
+                .authored_digests
+                .as_ref()
+                .context("Missing checked BReg source for preview.")?
+                .verify_preview_native(&captured)?;
+            self.preview_project = Some(captured);
         }
         Ok(())
     }
