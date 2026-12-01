@@ -1032,14 +1032,12 @@ fn semantic_project(root: &std::path::Path, product: &str, step_extra: &str) {
     );
     fs::write(
         root.join("dev.yaml"),
-        format!(
-            "apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1\n\
+        "apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1\n\
 kind: RStackDev\n\
 issuer: https://issuer.example.invalid\n\
-products:\n  - {{product: breg, project: ., audience: private-audience-marker}}\n\
+products:\n  - {product: breg, project: ., audience: private-audience-marker}\n\
 people:\n  operator:\n    subject: private-subject-marker\n    client: private-client-marker\n    roles: [operator]\n\
-journeyFile: dev-journeys.yaml\n"
-        ),
+journeyFile: dev-journeys.yaml\n",
     )
     .unwrap();
     fs::create_dir_all(root.join("tests")).unwrap();
