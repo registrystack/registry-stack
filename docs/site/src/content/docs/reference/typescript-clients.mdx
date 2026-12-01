@@ -102,6 +102,16 @@ The successful browser coverage consists of the six reads above.
 {/* Evidence: clients/typescript/tests/live/browser.live.test.ts runBrowserSuite;
     clients/typescript/tests/live/browser-live.html checkUnauthenticatedSession, checkAuthenticatedMatrix, checkEvidenceSession. */}
 
+Run the full live matrix on demand from a source checkout with the product and operator binaries built from that checkout.
+It also needs Docker, Python 3, Node 24, Deno and Playwright's Chromium.
+After installing the client dependencies and building the browser bundle, run
+`npm --prefix clients/typescript run test:live -- --require-deno` from the repository root.
+The TypeScript CI job runs the Node and Deno package tests for relevant changes and during the nightly sweep.
+
+{/* Evidence: clients/typescript/package.json scripts; clients/typescript/tests/live/run.ts runLiveSuite;
+    clients/typescript/tests/live/harness.ts resolveBinaries, startLiveEnvironment;
+    clients/typescript/tests/live/browser.live.test.ts; .github/workflows/ci.yml. */}
+
 ## Generate a service for your BReg projects
 
 Install the package in your application with Node 24.
