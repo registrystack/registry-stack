@@ -37,6 +37,7 @@ config:
       - AuthoringConfigurationReference
       - ConfigurationReference
       - ConfigurationFormatsTable
+      - PostureDiagnosticsTable
       - ConfigurationFormatChecks
       - EventReferenceTable
       - CoordinatorOperationsTable
