@@ -2,12 +2,28 @@
 
 ## Unreleased
 
+- BREAKING: BReg uses Action Plans for scripted Action logic. In `registry.yaml`
+  and `module.yaml`, rename `functions` to `actionPlans`. In an Action's
+  `plan`, change `type: function` to `type: scripted` and rename `function` to
+  `actionPlan`. Keep the existing IDs, script or Wasm sources, input and write
+  declarations, and `registry.action-plan/v1` ABI. Update `bregctl` explanation
+  consumers to read `plan.type: scripted` and the `plan.actionPlan` details.
+
 - BReg Record, history, relationship and External View list contracts use `limit`
   and `cursor`. Update first-page requests and continue on the same route with
   the returned cursor and access profile. The server still reads earlier query
   spellings during upgrades. Rust and Node list clients use `limit`, Python
   takes `limit=`, and clients write `cursor` in persisted continuations. They
   still read prior `skiptoken` continuations.
+
+- BREAKING: v0.51 `bregctl check --package` refuses sealed v0.49 packages whose
+  generated OpenAPI uses `$top`. Keep the old package intact and use its
+  matching v0.49 tools and runtime until cutover. Update the authored Action
+  Plan keys, then use v0.51 `bregctl test` on a disposable database and
+  `bregctl package` to build the successor. Pass the active old package as
+  `--baseline-package` to both commands. Check the new package, run
+  `bregctl plan` and the reviewed `bregctl apply`, then serve the successor
+  with the matching v0.51 runtime.
 
 ## 0.49.0 - 2026-12-01
 

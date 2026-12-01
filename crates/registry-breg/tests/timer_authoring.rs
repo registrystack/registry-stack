@@ -871,14 +871,14 @@ fn timer_refuses_public_invoke_and_non_immediate_actions() {
 #[test]
 fn timer_refuses_remote_function_and_evidence_capabilities() {
     let mut remote = timer_project_value();
-    remote["functions"].as_object_mut().unwrap().insert(
+    remote["actionPlans"].as_object_mut().unwrap().insert(
         "timer-plan".to_owned(),
         json!({"runtime":"rhai","source":"plans/timer.rhai",
             "entrypoint":"plan","abi":"registry.action-plan/v1","capabilities":["evidence"]
         }),
     );
     remote["actions"]["activate-contact"]["plan"] = json!({
-        "type":"function","function":"timer-plan",
+        "type":"scripted","actionPlan":"timer-plan",
         "inputs":["contact","planned-at","operation-id"],
         "refusals":[],
         "writes":[{"id":"activated","target":{"fromInput":"contact"},"operation":"patch","fields":["active"]}]
@@ -899,11 +899,11 @@ fn timer_refuses_remote_function_and_evidence_capabilities() {
         .all(|handler| handler.capabilities.is_empty()));
 
     let mut evidence = timer_project_value();
-    evidence["functions"] = json!({"timer-plan": {"runtime":"rhai","source":"plans/timer.rhai",
+    evidence["actionPlans"] = json!({"timer-plan": {"runtime":"rhai","source":"plans/timer.rhai",
         "entrypoint":"plan","abi":"registry.action-plan/v1","capabilities":["evidence"]
     }});
     evidence["actions"]["activate-contact"]["plan"] = json!({
-        "type":"function","function":"timer-plan",
+        "type":"scripted","actionPlan":"timer-plan",
         "inputs":["contact","planned-at","operation-id"],
         "refusals":[],
         "writes":[{"id":"activated","target":{"fromInput":"contact"},"operation":"patch","fields":["active"]}]

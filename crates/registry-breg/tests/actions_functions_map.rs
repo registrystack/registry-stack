@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! `actions` and `functions` are mappings keyed by id (CFG-ID-5), in a project
+//! `actions` and `actionPlans` are mappings keyed by id (CFG-ID-5), in a project
 //! and in a module. The key is the id, an inner id and the old list shape are
 //! refused with the mapping named, a repeated key is refused at the repeating
 //! key, and entries are held in id order whatever order the file writes them in.
 
+use registry_breg::compiler::module_digest;
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
+use registry_platform_canonical_json::canonicalize_json;
+use sha2::{Digest, Sha256};
 
 const PROJECT_HEAD: &str = "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
 kind: BRegProject
@@ -24,7 +27,7 @@ id: extension
 version: 0.1.0
 ";
 
-fn function(key: &str) -> String {
+fn action_plan(key: &str) -> String {
     format!(
         "  {key}:\n    runtime: rhai\n    source: plans/{key}.rhai\n    entrypoint: plan\n    abi: registry.action-plan/v1\n"
     )
@@ -32,7 +35,7 @@ fn function(key: &str) -> String {
 
 fn action(key: &str) -> String {
     format!(
-        "  {key}:\n    execution: {{mode: immediate}}\n    inputs: []\n    plan:\n      type: function\n      function: plan\n      inputs: []\n      writes: []\n"
+        "  {key}:\n    execution: {{mode: immediate}}\n    inputs: []\n    plan:\n      type: scripted\n      actionPlan: go\n      inputs: []\n      writes: []\n"
     )
 }
 
@@ -53,11 +56,89 @@ fn refusals(failure: &registry_breg::CompileFailure) -> Vec<(&str, &str)> {
 }
 
 #[test]
-fn mappings_of_actions_and_functions_read_each_key_as_the_id_in_id_order() {
+fn scripted_action_plan_round_trips_with_the_published_keys() {
     let written = project(&format!(
-        "functions:\n{}{}actions:\n{}{}",
-        function("zeta"),
-        function("alpha"),
+        "actionPlans:\n{}actions:\n{}",
+        action_plan("go"),
+        action("go"),
+    ));
+    let parsed = parse_project_yaml(written.as_bytes()).expect("the scripted Action Plan reads");
+    let serialized = serde_json::to_value(parsed).expect("the project serializes");
+    assert!(serialized.get("functions").is_none());
+    assert!(serialized["actionPlans"]["go"].is_object());
+    let plan = &serialized["actions"]["go"]["plan"];
+    assert_eq!(plan["type"], "scripted");
+    assert_eq!(plan["actionPlan"], "go");
+    assert!(plan.get("function").is_none());
+}
+
+#[test]
+fn retired_action_plan_spellings_name_their_replacements() {
+    let written = project(&format!("functions:\n{}", action_plan("go")));
+    let error = parse_project_yaml(written.as_bytes()).expect_err("functions is retired");
+    assert_eq!(
+        refusals(&error),
+        [("config.removed-key", "project.functions")]
+    );
+    assert!(error.diagnostics()[0].message.contains("actionPlans"));
+
+    let written = module(&format!(
+        "actions:\n{}",
+        action("go").replace("actionPlan: go", "function: go")
+    ));
+    let error = parse_module_yaml(written.as_bytes()).expect_err("plan.function is retired");
+    assert_eq!(
+        refusals(&error),
+        [("config.removed-key", "module.actions.go.plan.function")]
+    );
+    assert!(error.diagnostics()[0].message.contains("actionPlan"));
+
+    let written = module(&format!(
+        "actions:\n{}",
+        action("go").replace("type: scripted", "type: function")
+    ));
+    let error = parse_module_yaml(written.as_bytes()).expect_err("type: function is retired");
+    assert_eq!(
+        refusals(&error),
+        [("config.removed-key", "module.actions.go.plan.type")]
+    );
+    assert!(error.diagnostics()[0].message.contains("scripted"));
+}
+
+#[test]
+fn a_scripted_action_keeps_the_historical_module_digest() {
+    let written = module(&format!(
+        "actionPlans:\n{}actions:\n{}",
+        action_plan("go"),
+        action("go"),
+    ));
+    let module = parse_module_yaml(written.as_bytes()).expect("the module reads");
+    let mut historical = serde_json::to_value(&module).expect("the module serializes");
+    let root = historical.as_object_mut().expect("module members");
+    let plan_assets = root.remove("actionPlans").expect("current authored key");
+    root.insert("functions".into(), plan_assets);
+    let plan = root.get_mut("actions").unwrap()["go"]["plan"]
+        .as_object_mut()
+        .unwrap();
+    plan.insert("type".into(), "function".into());
+    let action_plan = plan
+        .remove("actionPlan")
+        .expect("current Action Plan reference");
+    plan.insert("function".into(), action_plan);
+    let bytes = canonicalize_json(&historical).expect("historical module canonicalizes");
+    let expected = Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    assert_eq!(module_digest(&module), format!("sha256:{expected}"));
+}
+
+#[test]
+fn mappings_of_actions_and_action_plans_read_each_key_as_the_id_in_id_order() {
+    let written = project(&format!(
+        "actionPlans:\n{}{}actions:\n{}{}",
+        action_plan("zeta"),
+        action_plan("alpha"),
         action("zeta"),
         action("alpha"),
     ));
@@ -76,9 +157,9 @@ fn mappings_of_actions_and_functions_read_each_key_as_the_id_in_id_order() {
     assert_eq!(actions, ["alpha", "zeta"]);
 
     let written = module(&format!(
-        "functions:\n{}{}actions:\n{}{}",
-        function("zeta"),
-        function("alpha"),
+        "actionPlans:\n{}{}actions:\n{}{}",
+        action_plan("zeta"),
+        action_plan("alpha"),
         action("zeta"),
         action("alpha"),
     ));
@@ -98,7 +179,7 @@ fn mappings_of_actions_and_functions_read_each_key_as_the_id_in_id_order() {
 }
 
 #[test]
-fn a_repeated_action_or_function_key_is_refused_at_the_repeating_key() {
+fn a_repeated_action_or_action_plan_key_is_refused_at_the_repeating_key() {
     let written = project(&format!("actions:\n{}{}", action("go"), action("go")));
     let failure = parse_project_yaml(written.as_bytes()).expect_err("a repeated key is refused");
     assert_eq!(
@@ -106,11 +187,15 @@ fn a_repeated_action_or_function_key_is_refused_at_the_repeating_key() {
         vec![("yaml.duplicate-key", "project.actions.go")],
         "{failure:?}"
     );
-    let written = project(&format!("functions:\n{}{}", function("go"), function("go")));
+    let written = project(&format!(
+        "actionPlans:\n{}{}",
+        action_plan("go"),
+        action_plan("go")
+    ));
     let failure = parse_project_yaml(written.as_bytes()).expect_err("a repeated key is refused");
     assert_eq!(
         refusals(&failure),
-        vec![("yaml.duplicate-key", "project.functions.go")],
+        vec![("yaml.duplicate-key", "project.actionPlans.go")],
         "{failure:?}"
     );
     let written = module(&format!("actions:\n{}{}", action("go"), action("go")));
@@ -120,11 +205,15 @@ fn a_repeated_action_or_function_key_is_refused_at_the_repeating_key() {
         vec![("yaml.duplicate-key", "module.actions.go")],
         "{failure:?}"
     );
-    let written = module(&format!("functions:\n{}{}", function("go"), function("go")));
+    let written = module(&format!(
+        "actionPlans:\n{}{}",
+        action_plan("go"),
+        action_plan("go")
+    ));
     let failure = parse_module_yaml(written.as_bytes()).expect_err("a repeated key is refused");
     assert_eq!(
         refusals(&failure),
-        vec![("yaml.duplicate-key", "module.functions.go")],
+        vec![("yaml.duplicate-key", "module.actionPlans.go")],
         "{failure:?}"
     );
 }
@@ -138,9 +227,9 @@ fn the_list_shapes_are_refused_with_the_mapping_named() {
             "actions: {ACTION_ID: {",
         ),
         (
-            "functions",
-            "functions:\n  - id: go\n    runtime: rhai\n",
-            "functions: {FUNCTION_ID: {",
+            "actionPlans",
+            "actionPlans:\n  - id: go\n    runtime: rhai\n",
+            "actionPlans: {PLAN_ID: {",
         ),
     ] {
         for (scope, failure) in [
@@ -170,8 +259,11 @@ fn the_list_shapes_are_refused_with_the_mapping_named() {
 }
 
 #[test]
-fn an_inner_id_in_an_action_or_function_is_refused() {
-    for (collection, entry) in [("actions", action("go")), ("functions", function("go"))] {
+fn an_inner_id_in_an_action_or_action_plan_is_refused() {
+    for (collection, entry) in [
+        ("actions", action("go")),
+        ("actionPlans", action_plan("go")),
+    ] {
         let entry = entry.replacen(":\n", ":\n    id: go\n", 1);
         let written = project(&format!("{collection}:\n{entry}"));
         let failure = parse_project_yaml(written.as_bytes()).expect_err("an inner id is refused");

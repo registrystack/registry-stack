@@ -33,7 +33,10 @@ Product names are always in English, including on future translated pages.
   <dd>The protected record Registry Casework keeps of who made a <a href="#decision">Decision</a> and their private reason, held for the pinned policy's `accountabilityRetentionDays` and never sent to the producer. See <a href="../../operate/casework-retention/">Retention in Casework</a>.</dd>
 
   <dt id="action">Action</dt>
-  <dd>A BReg typed operation with one bounded <a href="#planner">Plan</a> and a fixed execution mode. An `immediate` Action commits its effects atomically and returns an <a href="#action-receipt">ActionReceipt</a>; a `proposal` Action starts a durable <a href="#proposal">Proposal</a>.</dd>
+  <dd>A BReg typed operation with one bounded <a href="#action-plan">Action Plan</a> and a fixed execution mode. An `immediate` Action commits its effects atomically and returns an <a href="#action-receipt">ActionReceipt</a>; a `proposal` Action starts a durable <a href="#proposal">Proposal</a>.</dd>
+
+  <dt id="action-plan"><a id="planner"></a>Action Plan</dt>
+  <dd>The effects an <a href="#action">Action</a> makes, authored under `plan`. A `type: fixed` plan lists the effects in order. A `type: scripted` plan selects an `actionPlan` declared under `actionPlans`. It computes effects within the Action's declared `writes`. BReg authorizes and commits those effects.</dd>
 
   <dt id="action-receipt">ActionReceipt</dt>
   <dd>The response to a successful immediate <a href="#action">Action</a>: its `applicationId` and, under `results`, the Record type, `recordId`, and new revision of each effect the caller may see. A refused invocation leaves no partial change.</dd>
@@ -66,7 +69,7 @@ Product names are always in English, including on future translated pages.
   <dd>A pinned Casework policy rule that measures a subject or a <a href="#stage">stage</a> against a deadline, in elapsed time or working days on a <a href="#calendar">calendar</a>. It can send a reminder or move a due task to another queue, and never decides an outcome.</dd>
 
   <dt id="configuration-revision">`configurationRevision`</dt>
-  <dd>The `sha256:` digest a Registry Evidence <a href="#assertion">assertion</a> carries for what its <a href="#assertion-definition">assertion definition</a> does, which relying services pin. It moves with the source request or response shape, <a href="#lookup">lookups</a>, Functions, codelists, schemas, outputs, or validity, and stays put for question text, fixtures, endpoints, credentials, grants, and signing keys.</dd>
+  <dd>The `sha256:` digest a Registry Evidence <a href="#assertion">assertion</a> carries for what its <a href="#assertion-definition">assertion definition</a> does, which relying services pin. It moves with the source request or response shape, <a href="#lookup">lookups</a>, <a href="#derivation">Derivations</a>, codelists, schemas, outputs, or validity, and stays put for question text, fixtures, endpoints, credentials, grants, and signing keys.</dd>
 
   <dt id="content-verification">content verification</dt>
   <dd>The Registry Document Store's check of every stored <a href="#document-version">document version</a> by an operator-configured verifier, which receives the bytes and answers approved or rejected. Only an approval bound to the version's digest, media type, and the current verifier releases it; a rejection keeps it from ever being released. Base Registry Engine applies the same check to <a href="#proposal-attachment">Proposal attachments</a>.</dd>
@@ -82,6 +85,9 @@ Product names are always in English, including on future translated pages.
 
   <dt id="deployment-candidate">deployment candidate</dt>
   <dd>The directory `evidencectl package` writes from an <a href="#evidence-project">Evidence project</a> and one target: an immutable `bundle/`, a runtime file, and a compiled authority. Its <a href="#package-digest">package digest</a> identifies the bundle.</dd>
+
+  <dt id="derivation">Derivation</dt>
+  <dd>A bounded <a href="#rhai">Rhai</a> computation in an <a href="#evidence-project">Evidence project</a>. It uses `assertion-derive/v1` to turn validated source facts into declared outputs. Evidence validates those outputs and constructs the assertion. The reviewed Adapter pack normalizes the source response.</dd>
 
   <dt id="directory">directory</dt>
   <dd>Registry Casework's runtime record of <a href="#team">teams</a>, their staff and supervisors, and the <a href="#queue">queues</a> they serve, maintained by an administrator through the directory API under revisions. See <a href="../../configure/casework-directory/">Staff the directory</a>.</dd>
@@ -108,10 +114,7 @@ Product names are always in English, including on future translated pages.
   <dd>The minimum-disclosure assertion product: it answers one predefined question from a fixed read of your system with a signed <a href="#assertion">assertion</a>, never the source record. Binaries `evidence` and `evidencectl`.</dd>
 
   <dt id="evidence-project">Evidence project</dt>
-  <dd>An `evidence.yaml` file and the scripts it names, kept in version control, declaring <a href="#assertion-definition">assertion definitions</a>, sources, <a href="#lookup">lookups</a>, and Functions. `evidencectl` checks, tests, and packages it with a target into a <a href="#deployment-candidate">deployment candidate</a>.</dd>
-
-  <dt id="function">Function</dt>
-  <dd>A project-local typed implementation asset. In BReg, an Action's <a href="#planner">Plan</a> uses one to compute effects within the Action's declared write ceiling; it cannot grant authority or invent a review decision. In an <a href="#evidence-project">Evidence project</a>, a <a href="#rhai">Rhai</a> script with the `assertion-derive/v1` interface that turns a <a href="#source">source</a> route's validated facts into declared outputs, under fixed operation and size limits. Provider response normalisation belongs to the reviewed Adapter pack.</dd>
+  <dd>An `evidence.yaml` file and the scripts it names, kept in version control, declaring <a href="#assertion-definition">assertion definitions</a>, sources, <a href="#lookup">lookups</a>, and <a href="#derivation">Derivations</a>. `evidencectl` checks, tests, and packages it with a target into a <a href="#deployment-candidate">deployment candidate</a>.</dd>
 
   <dt id="grant-ceiling">grant ceiling</dt>
   <dd>The widest authority a Registry Evidence <a href="#assertion-definition">assertion definition</a> lets any grant give for it: the authorities, actor kinds, value origins, and audiences a grant may name. A <a href="#target">target</a> authority's grant may only narrow it; Registry Evidence refuses to activate one that widens it.</dd>
@@ -141,7 +144,7 @@ Product names are always in English, including on future translated pages.
   <dd>The rule that one Registry Evidence response carries the smallest sufficient answer to one <a href="#requirement">requirement</a> and never the source record. The <a href="#assertion">assertion</a> payload is closed against additional properties, and its output gate admits only the concept identifiers and value forms the requirement declares.</dd>
 
   <dt id="module">module</dt>
-  <dd>A reusable `modules/<id>/module.yaml` file that contributes Record types, value types, Functions, Actions, and additive extensions to a Base Registry Engine <a href="#registry-project">registry project</a>.</dd>
+  <dd>A reusable `modules/<id>/module.yaml` file that contributes Record types, value types, <a href="#action-plan">Action Plans</a>, Actions, and additive extensions to a Base Registry Engine <a href="#registry-project">registry project</a>.</dd>
 
   <dt id="offering">offering</dt>
   <dd>One bookable Registry Scheduling service at one location, in exact-time or arrival-window mode, drawing on a <a href="#resource-pool">resource pool</a> or on published windows.</dd>
@@ -166,9 +169,6 @@ Product names are always in English, including on future translated pages.
 
   <dt id="package-digest">package digest</dt>
   <dd>The `sha256:` digest of a package's `SHA256SUMS` file, reported by every product that serves a package and accepted as `package.expectedDigest`. It is an integrity digest, not an authenticity proof: packages are unsigned.</dd>
-
-  <dt id="planner">Plan</dt>
-  <dd>The effects an <a href="#action">Action</a> makes, authored under `plan`: a `type: fixed` Plan lists them in order, and a `type: function` Plan names a <a href="#function">Function</a> that computes them within the Action's declared `writes`.</dd>
 
   <dt id="policy-package">policy package</dt>
   <dd>The directory `caseworkctl package` writes from a checked Casework project, with its exact `SHA256SUMS`. The runtime verifies that closure before serving and refuses a changed, missing, or extra file.</dd>
@@ -249,7 +249,7 @@ Product names are always in English, including on future translated pages.
   <dd>One human contribution to a <a href="#review-request">ReviewRequest</a>, created when a <a href="#stage">stage</a> becomes active, with its queue, revision, holder, and <a href="#decision">Decision</a>.</dd>
 
   <dt id="rhai">Rhai</dt>
-  <dd>The bounded scripting language for adopter-authored Functions, run under fixed operation and size limits. Registry Evidence Functions extract facts and derive outputs; Base Registry Engine Functions compute an Action's effects; Registry Coordinator Functions route a `choose` step or compute a mapped call input.</dd>
+  <dd>A scripting language used by Evidence <a href="#derivation">Derivations</a>, BReg scripted <a href="#action-plan">Action Plans</a>, and Coordinator <a href="#transform">Transforms</a>. Each product runs the script under fixed operation and size limits.</dd>
 
   <dt id="role">role</dt>
   <dd>An authored job identifier under `roles` in an `RStackService` `service.yaml`. A role names an actor kind, holder claim names, and the <a href="#access-profile">access profiles</a> the job uses in each product. Products own the permissions and state the scopes and purposes in their identity facts.</dd>
@@ -262,6 +262,9 @@ Product names are always in English, including on future translated pages.
 
   <dt id="scheduling-fixture">scheduling fixture</dt>
   <dd>A YAML case that `schedulingctl test` replays offline against a Registry Scheduling policy and its records, stating the bookings it expects to succeed or be refused.</dd>
+
+  <dt id="service-function"><a id="function"></a>Service function</dt>
+  <dd>Application code declared under `functions` in `service.yaml`. It can call product APIs within one request. Each product verifies the authority for the requests it receives.</dd>
 
   <dt id="scheduling-hook">scheduling hook</dt>
   <dd>An `after` URL observer for `appointment.confirmed`, `appointment.rescheduled`, or `appointment.cancelled`. It receives a closed projection of the <a href="#appointment">appointment</a> after the capacity transaction commits and cannot change the outcome.</dd>

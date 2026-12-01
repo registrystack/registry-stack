@@ -268,7 +268,7 @@ fn create(
         args.directory.join("evidence.yaml").display()
     );
     println!(
-        "  functions: {}",
+        "  derivation assets: {}",
         args.directory.join("functions").display()
     );
     println!(
@@ -668,7 +668,7 @@ fn write_normalized_starter(root: &Path, source: AuthoringSource<'_>) -> anyhow:
         "kind": registry_evidence_authoring::project::PROJECT_KIND,
         "project":{"id":"local-evidence","version":"1"},
         "lookups":{"record-reference":{"maximumAggregateBytes":64,"fields":{"record-reference":{"type":"string","minimumBytes":1,"maximumBytes":64}}}},
-        "functions":{"derive-record-status":{"interface":"assertion-derive/v1","source":"functions/derive-record-status.rhai"}},
+        "derivations":{"derive-record-status":{"interface":"assertion-derive/v1","source":"functions/derive-record-status.rhai"}},
         "sources":{"record-status":source_document},
         "assertionDefinitions":{"record-status":{
             "question":"Does the selected synthetic record satisfy the reviewed condition?",
@@ -677,7 +677,7 @@ fn write_normalized_starter(root: &Path, source: AuthoringSource<'_>) -> anyhow:
             "grantCeiling":{"authorities":["organizational"],"actorKinds":["service"],"valueOrigins":["request"],"audiences":["urn:example:audience:local-evidence"]},
             "subjects":[{"role":"subject","selectors":["record-reference"]}],
             "acquisition":{"source":"record-status"},
-            "derive":{"function":"derive-record-status"},
+            "derive":{"derivation":"derive-record-status"},
             "outputs":{"satisfied":{"concept":"urn:example:concept:record-status:v1","type":"boolean"}},
             "validitySeconds":300,
             "subjectBinding":"audience-scoped",

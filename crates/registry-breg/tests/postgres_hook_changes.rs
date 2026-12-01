@@ -162,7 +162,7 @@ fn hook_project_json(
             ],
             "hooks":{followup_hooks}
           }}}},
-          "functions":{{"open-followup-plan":{{"runtime":"rhai","source":"scripts/open-followup.rhai","entrypoint":"handle","abi":"registry.action-plan/v1"}}}},
+          "actionPlans":{{"open-followup-plan":{{"runtime":"rhai","source":"scripts/open-followup.rhai","entrypoint":"handle","abi":"registry.action-plan/v1"}}}},
           "actions":{{"open-followup":{{
             "execution":{{"mode":"immediate"}},
             "inputs":[
@@ -170,7 +170,7 @@ fn hook_project_json(
               {{"id":"origin","apiName":"origin","type":"string","maximumLength":64,"required":true,"classification":"internal"}}
             ],
             "plan":{{
-              "type":"function","function":"open-followup-plan","inputs":["jurisdiction","origin"],
+              "type":"scripted","actionPlan":"open-followup-plan","inputs":["jurisdiction","origin"],
               "writes":[{{"id":"followup","target":{{"recordType":"followup"}},"operation":"create","fields":["jurisdiction","label","origin"]}}{extra_writes}]
             }}
           }}}},

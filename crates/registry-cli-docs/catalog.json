@@ -4579,7 +4579,7 @@
             {
               "name": "action-test",
               "invocation": "bregctl project action-test",
-              "about": "Test a named Action plan function with bounded synthetic JSON",
+              "about": "Test a named Action Plan with bounded synthetic JSON",
               "long_about": null,
               "usage": "bregctl project action-test [OPTIONS] --input <JSON_FILE> --action <ACTION> <PROJECT>",
               "arguments": [
@@ -4596,7 +4596,7 @@
               "options": [
                 {
                   "display": "--action <ACTION>",
-                  "description": "Compiled Action whose named plan function will run; pair with --input",
+                  "description": "Compiled Action whose named Action Plan will run; pair with --input",
                   "always_required": true,
                   "repeatable": false,
                   "default_values": [],
@@ -22222,7 +22222,7 @@
               "arguments": [
                 {
                   "display": "[PROJECT]",
-                  "description": "Evidence project directory; the draft is printed when this is absent. This command needs an editable project containing evidence.yaml and its named Function assets.",
+                  "description": "Evidence project directory; the draft is printed when this is absent. This command needs an editable project containing evidence.yaml and its named Derivation assets.",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
@@ -22397,7 +22397,7 @@
               "options": [
                 {
                   "display": "--project <PROJECT>",
-                  "description": "Evidence project directory; defaults to the current directory. This command needs an editable project containing evidence.yaml and its named Function assets.",
+                  "description": "Evidence project directory; defaults to the current directory. This command needs an editable project containing evidence.yaml and its named Derivation assets.",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -22481,7 +22481,7 @@
               "options": [
                 {
                   "display": "--project <PROJECT>",
-                  "description": "Evidence project directory; defaults to the current directory. This command needs an editable project containing evidence.yaml and its named Function assets.",
+                  "description": "Evidence project directory; defaults to the current directory. This command needs an editable project containing evidence.yaml and its named Derivation assets.",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -22565,7 +22565,7 @@
               "options": [
                 {
                   "display": "--project <PROJECT>",
-                  "description": "Evidence project directory; defaults to the current directory. This command needs an editable project containing evidence.yaml and its named Function assets.",
+                  "description": "Evidence project directory; defaults to the current directory. This command needs an editable project containing evidence.yaml and its named Derivation assets.",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [
@@ -22673,7 +22673,7 @@
                   "arguments": [
                     {
                       "display": "[PROJECT]",
-                      "description": "Evidence project directory; defaults to the current directory. This command needs an editable project containing evidence.yaml and its named Function assets.",
+                      "description": "Evidence project directory; defaults to the current directory. This command needs an editable project containing evidence.yaml and its named Derivation assets.",
                       "always_required": false,
                       "repeatable": false,
                       "default_values": [],
@@ -22746,7 +22746,7 @@
                   "arguments": [
                     {
                       "display": "[PROJECT]",
-                      "description": "Evidence project directory; defaults to the current directory. This command needs an editable project containing evidence.yaml and its named Function assets.",
+                      "description": "Evidence project directory; defaults to the current directory. This command needs an editable project containing evidence.yaml and its named Derivation assets.",
                       "always_required": false,
                       "repeatable": false,
                       "default_values": [],
@@ -22910,7 +22910,7 @@
                   "arguments": [
                     {
                       "display": "[PROJECT]",
-                      "description": "Evidence project directory; defaults to the current directory. This command needs an editable project containing evidence.yaml and its named Function assets.",
+                      "description": "Evidence project directory; defaults to the current directory. This command needs an editable project containing evidence.yaml and its named Derivation assets.",
                       "always_required": false,
                       "repeatable": false,
                       "default_values": [],
@@ -23116,7 +23116,7 @@
                 },
                 {
                   "display": "[PROJECT]",
-                  "description": "Evidence project directory; defaults to the current directory. This command needs an editable project containing evidence.yaml and its named Function assets.",
+                  "description": "Evidence project directory; defaults to the current directory. This command needs an editable project containing evidence.yaml and its named Derivation assets.",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [

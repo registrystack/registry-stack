@@ -143,7 +143,7 @@ connection policies fix the endpoints, authentication, and TLS a route may use.
 That closes off server-side request forgery (SSRF), credential forwarding, and
 script-directed networking.
 The route returns one closed lookup result, and the requirement's
-[Function](../../reference/glossary/#function) returns declared typed values
+[Derivation](../../reference/glossary/#derivation) returns declared typed values
 only. The core validates both and assembles the public evidence itself.
 
 Absence does not leak. Missing facts, script failures, audit failures, and
@@ -213,7 +213,7 @@ evaluation time, and nothing else.
   stored code, and the other unresolved cases return the same `404`, with the same headers and body
   apart from the fresh trace identifier.
 - **Code confinement.** The code is compared in constant time and removed from the facts before any
-  Function runs, on every route that reads that source. It is never a source input, and it appears in
+  Derivation runs, on every route that reads that source. It is never a source input, and it appears in
   no log, audit record, or answer.
 - **Timing.** Evidence adds no delay, so a response can take longer when the number exists than when
   it does not. That can reveal whether a number exists. It reveals nothing about the code. The

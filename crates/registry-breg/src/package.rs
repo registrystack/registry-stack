@@ -31,8 +31,8 @@ use thiserror::Error;
 use crate::artifacts::REGISTRY_METADATA_ARTIFACT_PATH;
 use crate::compiler::{compile_project_with_assets, CompileProfile};
 use crate::contract::{
-    parse_module_yaml, parse_project_yaml, FieldTypeSource, ModuleAssetSource, RegistryModule,
-    RegistryProject,
+    parse_module_yaml, parse_project_yaml, parse_sealed_module_yaml, parse_sealed_project_yaml,
+    FieldTypeSource, ModuleAssetSource, RegistryModule, RegistryProject,
 };
 use crate::derived_sql::MAX_DERIVED_SQL_BYTES;
 use crate::generated_ddl::{
@@ -4869,7 +4869,8 @@ fn parse_package_sources(
     let project_bytes = loaded
         .get(&manifest.sources.project)
         .ok_or(PackageError::Derivation)?;
-    let project = parse_project_yaml(project_bytes).map_err(|failure| source_refusal(&failure))?;
+    let project =
+        parse_sealed_project_yaml(project_bytes).map_err(|failure| source_refusal(&failure))?;
     let modules = manifest
         .sources
         .modules
@@ -4879,7 +4880,7 @@ fn parse_package_sources(
                 .get(&source.path)
                 .ok_or(PackageError::Derivation)
                 .and_then(|bytes| {
-                    parse_module_yaml(bytes).map_err(|failure| source_refusal(&failure))
+                    parse_sealed_module_yaml(bytes).map_err(|failure| source_refusal(&failure))
                 })
         })
         .collect::<Result<Vec<RegistryModule>>>()?;

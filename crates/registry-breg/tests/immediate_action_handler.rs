@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use time::macros::date;
 
 fn project() -> Value {
-    json!({"datasets":{"test-dataset": {}},"functions":{"register-person-plan": {"runtime":"rhai","source":"handlers/register.rhai","entrypoint":"handle","abi":"registry.action-plan/v1"}},
+    json!({"datasets":{"test-dataset": {}},"actionPlans":{"register-person-plan": {"runtime":"rhai","source":"handlers/register.rhai","entrypoint":"handle","abi":"registry.action-plan/v1"}},
         "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
         "project":{"id":"action-handler-test","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://example.test"},
         "recordTypes":{"person": {"primaryDataset":"test-dataset","route":"people","mutationMode":"mutable","fields":[
@@ -25,7 +25,7 @@ fn project() -> Value {
             {"id":"given-name","apiName":"givenName","type":"string","maximumLength":80,"required":true,"classification":"restricted"},
             {"id":"family-name","type":"string","maximumLength":80,"classification":"restricted"},
             {"id":"person","type":"reference","target":"person","required":true,"classification":"restricted"}
-        ],"plan":{"type":"function","function":"register-person-plan","inputs":["given-name", "family-name", "person"],"writes":[
+        ],"plan":{"type":"scripted","actionPlan":"register-person-plan","inputs":["given-name", "family-name", "person"],"writes":[
             {"id":"person","target":{"recordType":"person"},"operation":"create","fields":["name","friend"]},
             {"id":"friend","target":{"recordType":"person"},"operation":"create","fields":["name","friend"]},
             {"id":"existing","target":{"fromInput":"person"},"operation":"patch","fields":["name","friend"]}
@@ -730,7 +730,7 @@ fn calls_by_name_to_functions_the_plan_engine_leaves_out_are_refused_at_compile(
         );
         assert!(diagnostic.message.contains("line"), "{script}");
         assert_eq!(
-            diagnostic.path, "functions[id=register-person-plan].source",
+            diagnostic.path, "actionPlans[id=register-person-plan].source",
             "{script}"
         );
     }
@@ -806,7 +806,7 @@ fn handler_compiler_rejects_inputs_outside_the_scalar_abi() {
         // The same declared input is valid for an action with fixed effects.
         let mut fixed = project();
         fixed["actions"]["register-person"]["plan"] = json!({"type":"fixed","effects":[]});
-        fixed.as_object_mut().unwrap().remove("functions");
+        fixed.as_object_mut().unwrap().remove("actionPlans");
         fixed["actions"]["register-person"]["inputs"] = json!([
             input,
             {"id":"name","type":"string","maximumLength":160,"required":true,"classification":"restricted"}
@@ -1276,9 +1276,9 @@ fn handler_source_diagnostics_distinguish_assets_parse_positions_and_entrypoints
         assert_eq!(
             diagnostics[0].path,
             if code == "breg.action.handler-entrypoint" {
-                "functions[id=register-person-plan].entrypoint"
+                "actionPlans[id=register-person-plan].entrypoint"
             } else {
-                "functions[id=register-person-plan].source"
+                "actionPlans[id=register-person-plan].source"
             }
         );
         assert!(!diagnostics[0].message.contains("private_source_canary"));
@@ -1397,9 +1397,9 @@ fn handler_package_captures_exact_project_and_module_script_origins() {
 
     let action = source["actions"].take();
     source.as_object_mut().unwrap().remove("actions");
-    let functions = source["functions"].take();
-    source.as_object_mut().unwrap().remove("functions");
-    let module_value = json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule", "id":"actions","version":"1","actions":action,"functions":functions});
+    let functions = source["actionPlans"].take();
+    source.as_object_mut().unwrap().remove("actionPlans");
+    let module_value = json!({"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule", "id":"actions","version":"1","actions":action,"actionPlans":functions});
     let module =
         registry_breg::contract::parse_module_json(&serde_json::to_vec(&module_value).unwrap())
             .unwrap();
@@ -1429,7 +1429,7 @@ fn handler_package_captures_exact_project_and_module_script_origins() {
 fn fixed_action_fingerprints_omit_handler_and_bind_native_patterns() {
     let mut source = project();
     source["actions"]["register-person"]["plan"] = json!({"type":"fixed","effects":[]});
-    source.as_object_mut().unwrap().remove("functions");
+    source.as_object_mut().unwrap().remove("actionPlans");
     source["actions"]["register-person"]["inputs"][0]["maximumLength"] = json!(160);
     source["actions"]["register-person"]["plan"]["effects"] = json!([{"id":"person","target":{"recordType":"person"},"operation":"create","set":{"name":{"fromInput":"given-name"}}}]);
     source["accessProfiles"]["registrar"]["permissions"]["actions"][0]["results"] =

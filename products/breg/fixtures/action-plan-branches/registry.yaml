@@ -17,7 +17,7 @@ recordTypes:
       - {id: effective-on, type: date, classification: internal}
       - {id: expires-on, type: date, classification: internal}
       - {id: renewal-on, type: date, classification: internal}
-functions:
+actionPlans:
   create-entry-plan: {runtime: rhai, source: plans/create.rhai, entrypoint: plan, abi: registry.action-plan/v1}
   invalid-copy-plan: {runtime: rhai, source: plans/invalid-copy.rhai, entrypoint: plan, abi: registry.action-plan/v1}
   create-dated-entry-plan: {runtime: rhai, source: plans/create-dated-entry.rhai, entrypoint: plan, abi: registry.action-plan/v1}
@@ -27,8 +27,8 @@ actions:
     inputs:
       - {id: label, type: string, required: true, maximumLength: 64, classification: internal}
     plan:
-      type: function
-      function: create-entry-plan
+      type: scripted
+      actionPlan: create-entry-plan
       inputs: [label]
       writes:
         - {id: entry, target: {recordType: entry}, operation: create, fields: [label]}
@@ -39,8 +39,8 @@ actions:
     inputs:
       - {id: note, type: string, maximumLength: 64, classification: internal}
     plan:
-      type: function
-      function: invalid-copy-plan
+      type: scripted
+      actionPlan: invalid-copy-plan
       inputs: [note]
       writes:
         - {id: entry, target: {recordType: entry}, operation: create, fields: [label]}
@@ -49,8 +49,8 @@ actions:
     inputs:
       - {id: label, type: string, required: true, maximumLength: 64, classification: internal}
     plan:
-      type: function
-      function: create-dated-entry-plan
+      type: scripted
+      actionPlan: create-dated-entry-plan
       inputs: [label]
       writes:
         - {id: entry, target: {recordType: entry}, operation: create, fields: [label, effective-on, expires-on, renewal-on]}

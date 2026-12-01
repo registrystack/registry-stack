@@ -659,7 +659,7 @@
         {
           "additionalProperties": false,
           "properties": {
-            "function": {
+            "actionPlan": {
               "type": "string"
             },
             "inputs": {
@@ -676,7 +676,7 @@
               "type": "array"
             },
             "type": {
-              "const": "function",
+              "const": "scripted",
               "type": "string"
             },
             "writes": {
@@ -688,7 +688,7 @@
           },
           "required": [
             "type",
-            "function",
+            "actionPlan",
             "inputs",
             "writes"
           ],
@@ -4395,6 +4395,54 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "properties": {
+    "actionPlans": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "properties": {
+          "abi": {
+            "const": "registry.action-plan/v1",
+            "type": "string"
+          },
+          "capabilities": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/FunctionCapabilitySource"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "entrypoint": {
+            "type": "string"
+          },
+          "limits": {
+            "$ref": "#/$defs/FunctionLimitsSource",
+            "default": {
+              "maximumOperations": 10000,
+              "maximumOutputBytes": 8192
+            }
+          },
+          "runtime": {
+            "$ref": "#/$defs/ActionHandlerKindSource"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "runtime",
+          "source",
+          "entrypoint",
+          "abi"
+        ],
+        "type": "object"
+      },
+      "default": {},
+      "description": "Written as a mapping from each Action Plan id to the rest of the plan\n(CFG-ID-5) and held sorted by id.",
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    },
     "actions": {
       "additionalProperties": {
         "additionalProperties": false,
@@ -4701,54 +4749,6 @@
       },
       "default": {},
       "description": "Additive contributions to Record types already declared by the project\nor another module, written as a mapping from the Record type each\nextends to the rest of the extension and held sorted by that Record\ntype.",
-      "propertyNames": {
-        "$ref": "#/$defs/LocalId"
-      },
-      "type": "object"
-    },
-    "functions": {
-      "additionalProperties": {
-        "additionalProperties": false,
-        "properties": {
-          "abi": {
-            "const": "registry.action-plan/v1",
-            "type": "string"
-          },
-          "capabilities": {
-            "default": [],
-            "items": {
-              "$ref": "#/$defs/FunctionCapabilitySource"
-            },
-            "type": "array",
-            "uniqueItems": true
-          },
-          "entrypoint": {
-            "type": "string"
-          },
-          "limits": {
-            "$ref": "#/$defs/FunctionLimitsSource",
-            "default": {
-              "maximumOperations": 10000,
-              "maximumOutputBytes": 8192
-            }
-          },
-          "runtime": {
-            "$ref": "#/$defs/ActionHandlerKindSource"
-          },
-          "source": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "runtime",
-          "source",
-          "entrypoint",
-          "abi"
-        ],
-        "type": "object"
-      },
-      "default": {},
-      "description": "Written as a mapping from each function id to the rest of the function\n(CFG-ID-5) and held sorted by id.",
       "propertyNames": {
         "$ref": "#/$defs/LocalId"
       },

@@ -77,7 +77,7 @@ pub(crate) fn build_index(
             &profile.key,
         );
     }
-    for function in mapping(value.get("functions")) {
+    for function in mapping(value.get("derivations")) {
         let id = &function.key;
         let function = &function.value;
         builder.define(
@@ -151,7 +151,7 @@ pub(crate) fn build_index(
         if let Some(function) = definition
             .value
             .get("derive")
-            .and_then(|x| x.get_scalar("function"))
+            .and_then(|x| x.get_scalar("derivation"))
         {
             derive_uses
                 .entry(function.value.clone())
@@ -290,7 +290,7 @@ pub(crate) fn build_index(
             }
         }
     }
-    for function in mapping(value.get("functions")) {
+    for function in mapping(value.get("derivations")) {
         let id = &function.key;
         let Some(asset) = function.value.get_scalar("source") else {
             continue;
@@ -379,13 +379,18 @@ pub(crate) fn build_index(
                 catalog_kind = None;
                 continue;
             }
-            if line.contains("evidence-source: ") || line.contains("evidence-function: ") {
+            // Existing generated declarations still use the function marker.
+            let kind = if line.contains("evidence-source: ") {
+                Some(EvidenceKind::Source)
+            } else if line.contains("evidence-derivation: ") || line.contains("evidence-function: ")
+            {
+                Some(EvidenceKind::Function)
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
                 scope = None;
-                catalog_kind = Some(if line.contains("evidence-source: ") {
-                    EvidenceKind::Source
-                } else {
-                    EvidenceKind::Function
-                });
+                catalog_kind = Some(kind);
                 continue;
             }
             if line.contains("assertionDefinitions =") || line.starts_with("ASSERTION_DEFINITIONS:")
@@ -498,7 +503,7 @@ impl Builder<'_> {
         }
     }
     fn function_call(&mut self, path: &Path, value: Option<&YamlValue>, interface: &str) {
-        if let Some(at) = value.and_then(|value| value.get_scalar("function")) {
+        if let Some(at) = value.and_then(|value| value.get_scalar("derivation")) {
             let offers = Arc::new(
                 self.function_interfaces
                     .iter()

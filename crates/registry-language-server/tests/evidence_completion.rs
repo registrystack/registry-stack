@@ -18,8 +18,8 @@ fn sources_complete_with_the_declared_names() {
 #[test]
 fn functions_complete_only_the_matching_interface() {
     let source = SOURCE.replace(
-        "functions:\n",
-        "functions:\n  retired-extract: {interface: source-extract/v1, source: functions/retired.rhai}\n",
+        "derivations:\n",
+        "derivations:\n  retired-extract: {interface: source-extract/v1, source: functions/retired.rhai}\n",
     );
     let p = Project::new(&source);
     p.write(
@@ -31,7 +31,7 @@ fn functions_complete_only_the_matching_interface() {
         labels(
             &index,
             &p.path(PROJECT),
-            after(&source, "derive: {function: ")
+            after(&source, "derive: {derivation: ")
         ),
         vec!["derive-status"]
     );
@@ -40,8 +40,8 @@ fn functions_complete_only_the_matching_interface() {
 fn retired_acquisition_channels_offer_no_sources_or_functions() {
     let source = SOURCE
         .replace(
-            "functions:\n",
-            "functions:\n  retired-extract: {interface: source-extract/v1, source: functions/retired.rhai}\n",
+            "derivations:\n",
+            "derivations:\n  retired-extract: {interface: source-extract/v1, source: functions/retired.rhai}\n",
         )
         .replace(
             "    connection: population\n",
@@ -108,7 +108,7 @@ fn selectors_complete_and_declarations_offer_no_references() {
 #[test]
 fn candidate_replaces_the_entire_written_value() {
     let p = Project::new(SOURCE);
-    let at = after(SOURCE, "derive: {function: ");
+    let at = after(SOURCE, "derive: {derivation: ");
     let candidates = p.index().completions_at(&p.path(PROJECT), at);
     assert_eq!(candidates[0].range.start, at);
     assert_eq!(

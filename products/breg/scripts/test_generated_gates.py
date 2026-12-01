@@ -223,13 +223,22 @@ class GeneratedGateTests(unittest.TestCase):
         for name in ("registry-project.schema.json", "registry-module.schema.json"):
             schema = json.loads((authoring / name).read_text())
             properties = schema["properties"]
-            self.assertTrue({"recordTypes", "valueTypes", "functions", "actions"} <= properties.keys(), name)
+            self.assertTrue({"recordTypes", "valueTypes", "actionPlans", "actions"} <= properties.keys(), name)
+            self.assertNotIn("functions", properties)
             self.assertNotIn("entities", properties)
             self.assertNotIn("extendEntities", properties)
             action = properties["actions"]["additionalProperties"]["properties"]
             self.assertLessEqual({"plan", "execution", "commitGuards"}, action.keys())
             self.assertNotIn("handler", action)
             self.assertNotIn("effects", action)
+            plan_variants = {
+                variant["properties"]["type"]["const"]: variant
+                for variant in schema["$defs"]["ActionPlanSource"]["oneOf"]
+            }
+            self.assertEqual(set(plan_variants), {"fixed", "scripted"})
+            scripted = plan_variants["scripted"]
+            self.assertIn("actionPlan", scripted["required"])
+            self.assertNotIn("function", scripted["properties"])
             if name == "registry-project.schema.json":
                 permissions = schema["$defs"]["ProposalPermissionSource"]["properties"]
                 self.assertLessEqual(

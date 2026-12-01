@@ -32,13 +32,12 @@ fn named_sources_navigate_in_both_directions() {
         .any(|x| x.range.start == reference));
 }
 #[test]
-fn named_functions_and_their_assets_navigate() {
+fn named_derivations_and_their_assets_navigate() {
     let p = Project::new(SOURCE);
     let index = p.index();
-    let function = after(SOURCE, "derive: {function: ");
-    let declaration = after(SOURCE, "  derive-status");
+    let derivation = after(SOURCE, "derive: {derivation: ");
     assert_eq!(
-        index.definitions_at(&p.path(PROJECT), function)[0]
+        index.definitions_at(&p.path(PROJECT), derivation)[0]
             .range
             .start,
         at(SOURCE, "derive-status: {interface")
@@ -48,7 +47,8 @@ fn named_functions_and_their_assets_navigate() {
         index.definitions_at(&p.path(PROJECT), asset)[0].path,
         p.path(DERIVE)
     );
-    let _ = declaration;
+    assert_eq!(EvidenceKind::Function.label(), "derivation");
+    assert_eq!(EvidenceKind::FunctionFile.label(), "derivation file");
 }
 #[test]
 fn selector_profiles_resolve_subjects_and_source_inputs() {

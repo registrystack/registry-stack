@@ -24,7 +24,7 @@ lookups:
   other-reference:
     maximumAggregateBytes: 64
     fields: {value: {type: string, minimumBytes: 1, maximumBytes: 64}}
-functions:
+derivations:
   other-derive:
     interface: assertion-derive/v1
     source: functions/other-derive.rhai
@@ -45,7 +45,7 @@ assertionDefinitions:
     grantCeiling: {authorities: [organizational], actorKinds: [service], valueOrigins: [request], audiences: ["urn:example:audience:test"]}
     subjects: [{role: subject, selectors: [other-reference]}]
     acquisition: {source: other}
-    derive: {function: other-derive}
+    derive: {derivation: other-derive}
     outputs: {matched: {concept: "urn:example:concept:matched", type: boolean}}
     validitySeconds: 60
     subjectBinding: audience-scoped
@@ -481,7 +481,7 @@ fn flow_and_empty_project_collections_import_without_partial_entries() {
         "\n  {}",
     ] {
         let project = format!(
-            "apiVersion: {}\nkind: {}\nfunctions: {functions}\n# Preserve this comment and the unowned member.\nuntouched: true\n",
+            "apiVersion: {}\nkind: {}\nderivations: {functions}\n# Preserve this comment and the unowned member.\nuntouched: true\n",
             registry_evidence_authoring::project::PROJECT_API_VERSION,
             registry_evidence_authoring::project::PROJECT_KIND,
         );
@@ -498,7 +498,8 @@ fn flow_and_empty_project_collections_import_without_partial_entries() {
             "source": "functions/imported-derive.rhai"
         }});
         let replaced =
-            replace_project_sections(&project, &document, [("/functions", &replacement)]).unwrap();
+            replace_project_sections(&project, &document, [("/derivations", &replacement)])
+                .unwrap();
         registry_platform_yaml::Reader::new("evidence.yaml")
             .read(
                 replaced.as_bytes(),

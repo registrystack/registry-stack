@@ -143,7 +143,7 @@ these rules:
   or `fromEffect` into an existing Record, because a value the caller chose from a stale view would
   overwrite a concurrent update. A create effect can still take caller values.
 - A `revision: unchanged` guard is refused, because it needs the condition this mode removes.
-- A function plan that writes an existing Record is refused.
+- A scripted Action Plan that writes an existing Record is refused.
 - A Proposal cannot declare `concurrency`.
 
 Omit `concurrency` for the default, which asks the caller for a condition. Turning `current-revision`
@@ -246,13 +246,13 @@ only the correlated result;
 
 ## Plans and Evidence
 
-A [Plan](../../reference/glossary/#planner) is fixed, like `deactivate-facility`'s, or computed
-by a Rhai Function. `correct-address` names its Function and bounds what it may write:
+A [Plan](../../reference/glossary/#action-plan) is fixed, like `deactivate-facility`'s, or computed
+by a Rhai script. `correct-address` names its Action Plan and bounds what it may write:
 
 ```yaml title="registry.yaml" test-excerpt="facility/registry.yaml"
     plan:
-      type: function
-      function: correct-address-plan
+      type: scripted
+      actionPlan: correct-address-plan
       inputs: [facility, address-line, city, postal-code]
       writes:
         - id: facility-address
@@ -263,7 +263,7 @@ by a Rhai Function. `correct-address` names its Function and bounds what it may 
         - {code: invalid-postal-code, label: Postal code is invalid}
 ```
 
-The project's `functions` entry names its script:
+The project's `actionPlans` entry names its script:
 
 ```rhai title="plans/correct-address.rhai" test-excerpt="facility/plans/correct-address.rhai"
 fn plan(ctx) {
@@ -338,9 +338,9 @@ Effect order is authored order, with explicit dependencies.
 A forward reference refuses compilation.
 Aliased writes to one target fold into one revision; conflicting writes or cycles refuse atomically.
 
-For computed effects, declare a named Function and select `plan.type: function` with its `function`, `inputs`, `writes`, and declared `refusals`.
+For computed effects, declare a named Action Plan and select `plan.type: scripted` with its `actionPlan`, `inputs`, `writes`, and declared `refusals`.
 The write ceiling remains governed configuration.
-A Function's `writes` are a ceiling, not CRUD permission: a profile allowed to invoke the Action gains no ordinary create or patch on the Record types those writes name.
+A scripted Action Plan's `writes` are a ceiling, not CRUD permission: a profile allowed to invoke the Action gains no ordinary create or patch on the Record types those writes name.
 Rhai uses `registry.action-plan/v1` and `ctx.inputs`, and returns exactly one of two map shapes: `#{effects: [...]}` or `#{refusal: #{code: "...", field: "..."}}`, where `field` is optional.
 [WASM handlers](../breg-wasm-action-handlers/) have their own admitted backend contract.
 
@@ -353,12 +353,12 @@ The [person registration example project](https://github.com/registrystack/regis
     crates/registry-breg/src/action_handler.rs today evidence::resolve;
     products/breg/acceptance/person-registration-rhai/README.md */}
 
-A Function accepts only declared scalar inputs, including Record reference IDs.
+A scripted Action Plan accepts only declared scalar inputs, including Record reference IDs.
 A `decimal` input arrives as its canonical JSON string.
 Compilation refuses a `crs84-point`, `crs84-polygon`, or `structured` input with `breg.action.handler-input-type-unsupported`; use fixed effects for those values.
 A `string` or `text` input must declare a `maximumLength` of at most 4,096 Unicode scalar values, so every value fits the 16,384-byte UTF-8 string budget; a larger bound fails with `breg.action.handler-input-string-bound`.
-Every Function input string, timestamps included, also has a 16,384-byte admission limit.
-An HTTP request exceeding a declared bound or that byte limit returns `400 request.invalid` before the Function runs.
+Every scripted Action Plan input string, timestamps included, also has a 16,384-byte admission limit.
+An HTTP request exceeding a declared bound or that byte limit returns `400 request.invalid` before the script runs.
 
 An omitted optional input has no key in `ctx.inputs`; an explicit JSON `null` has a key whose value is the unit value `()`.
 Test membership with `in` when absence matters, and guard both cases before calling a string method:
@@ -371,7 +371,7 @@ family.trim();
 ```
 
 Calling a string method on an unguarded missing or null value fails the handler.
-Required inputs refuse omission and null before the Function runs, and fixed-effect Actions refuse an explicit null input.
+Required inputs refuse omission and null before the script runs, and fixed-effect Actions refuse an explicit null input.
 When an optional input is absent or null, omit the corresponding field from an effect's `set` map.
 Copying `()` or `null` into a required, non-null field is a handler result failure; it does not clear the field.
 
@@ -382,7 +382,7 @@ The Rhai Action ABI provides three bounded date-string helpers:
 - `add_months(date, months)` adds from -12,000 through 12,000 months, clamping to the target month's last day.
 
 Invalid dates, an out-of-range result, or an offset outside those bounds fails the handler without exposing the supplied value.
-A Function that calls `today()` requires `project.timezone`.
+A scripted Action Plan that calls `today()` requires `project.timezone`.
 A caller-selected business date remains a typed input such as `asOfDate` and is caller data.
 Plan logic runs only when that Action is invoked and is not a Record field-validation boundary.
 If a rule must not be bypassed, withhold the ordinary Create profile that could write the same state without the Action.
@@ -416,7 +416,7 @@ See [Schedule Actions with Record timers](../breg-record-timers/).
 An Action grant uses `permissions.actions`, the Action ID, `operations: [invoke]`, explicit target row boundaries, and permitted result effects.
 It grants no ordinary CRUD.
 Its target row boundaries are runtime-enforced Action authority in addition to any ordinary Record grant held by the same profile.
-Every existing reference target needs current target authority, including link-only references and targets chosen by a function.
+Every existing reference target needs current target authority, including link-only references and targets chosen by a scripted Action Plan.
 `commitGuards` checks required current facts inside the mutation transaction.
 A Record type's `mutationPolicy` still prevents immediate writes to Proposal-required targets.
 
@@ -577,8 +577,8 @@ A known failed guard takes precedence over missing guard input; correcting that 
 No availability response names a guard ID or a Record value.
 
 Availability is an observation.
-It does not run a Function, test SQL uniqueness or Evidence, mint a condition token, grant mutation authority, or reserve the observed revision.
-Invoke remains responsible for current authority, concurrency, form completeness, every guard, Functions, and Evidence; all required checks must succeed before effects commit.
+It does not run an Action Plan script, test SQL uniqueness or Evidence, mint a condition token, grant mutation authority, or reserve the observed revision.
+Invoke remains responsible for current authority, concurrency, form completeness, every guard, scripted plans, and Evidence; all required checks must succeed before effects commit.
 `available: true` means only that this target's field guards are currently satisfied, including the case where it has no field guards.
 
 A safely disclosed field guard that fails at commit answers `412 action.guard-failed` after current-target admission checks pass.
@@ -593,7 +593,7 @@ If it fails, BReg rolls back and re-observes disclosure before returning `guardR
     crates/registry-breg/tests/postgres_immediate_action_requirements.rs input-required;
     crates/registry-breg/tests/postgres_immediate_action_requirements.rs guardReason. */}
 
-## Test a Plan function offline
+## Test a scripted Action Plan offline
 
 ```sh test-skip="uses placeholder Action and input names"
 bregctl check ./registry
@@ -601,7 +601,7 @@ bregctl --format json explain actions ./registry
 bregctl project action-test ./registry --action <action-id> --input /path/to/input.json --evaluation-date 2026-01-31
 ```
 
-`action-test` runs a named Plan function over bounded synthetic JSON using logical input IDs, without a wire envelope.
+`action-test` runs the Action Plan script over bounded synthetic JSON using logical input IDs, without a wire envelope.
 A handler that calls `today()` requires the fixed `--evaluation-date`; the command never reads the workstation clock.
 Add `--expect /path/to/expected.json` to check exact effects, a declared refusal, or a handler failure.
 The public `action-plan-branches` fixture carries all three examples.

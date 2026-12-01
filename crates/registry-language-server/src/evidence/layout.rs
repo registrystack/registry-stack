@@ -22,7 +22,7 @@ impl DocumentRole {
             Self::Project => "Evidence project",
             Self::Target => "Evidence target",
             Self::Authority => "target authority",
-            Self::Function => "Function",
+            Self::Function => "Rhai script",
             Self::Generated => "generated project types",
             Self::Schema => "schema",
             Self::Fixture => "fixture",

@@ -991,7 +991,7 @@ impl Fixture {
             "kind":"EvidenceProject",
             "project":{"id":"production-handoff","version":"1"},
             "lookups":{"person-reference-v1":{"maximumAggregateBytes":200,"fields":{"person-id":{"type":"string","minimumBytes":1,"maximumBytes":200}}}},
-            "functions":{
+            "derivations":{
                 "adult-status-derive":{"interface":"assertion-derive/v1","source":"functions/adult-status-derive.rhai"}
             },
             "sources":{"people": source_binding(
@@ -1149,7 +1149,7 @@ privacyExpectation:
                 "immunization-summary-derive",
                 "parent-relationship-derive",
             ] {
-                project["functions"][function] = json!({"interface":"assertion-derive/v1","source":format!("functions/{function}.rhai")});
+                project["derivations"][function] = json!({"interface":"assertion-derive/v1","source":format!("functions/{function}.rhai")});
             }
             project["sources"]["immunizations"] = source_binding(
                 "immunizations",
@@ -1933,7 +1933,7 @@ fn assertion_definition(input: AssertionDefinitionInput<'_>) -> Value {
             json!({"role":role, "selectors":[profile]})
         }).collect::<Vec<_>>(),
         "acquisition":{"source":source},
-        "derive":{"function":derive},
+        "derive":{"derivation":derive},
         "outputs":{output:governed_output},
         "validitySeconds":300,
         "subjectBinding":"audience-scoped",

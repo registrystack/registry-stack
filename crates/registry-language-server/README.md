@@ -42,23 +42,23 @@ Former question envelopes and inline operation sources are rejected.
 |---|---|---|
 | `assertionDefinitions` | acquisition `source` and `holderPresented.source` | named `sources` |
 | definitions and sources | lookup references | `lookups` |
-| definitions | `derive.function` | an `assertion-derive/v1` named Function |
-| sources | `prepare.function`, `extract.function` | a Function with the matching interface |
-| named Functions | `source` | the contained Rhai function asset |
+| definitions | `derive.derivation` | a named `assertion-derive/v1` Derivation |
+| `derivations` | `source` | the contained Rhai asset |
 | definition outputs | `schema` | the contained schema asset |
 | definitions | `fixtures` | the contained fixture asset |
 | target authority grants | `definition`, subject `lookup` | project definitions and lookups |
-| derivation function release entries | `output` | the calling definition's declared outputs |
-| generated TypeScript and Python project types | definition and output names | the same normalized declarations |
+| Derivation release entries | `output` | the calling definition's declared outputs |
+| generated TypeScript and Python project types | Source, Derivation, definition and output names | the same normalized declarations |
 
-Navigation, references, completion and hover use these indexed names. Function completion offers
+Navigation, references, completion and hover use these indexed names. Derivation completion offers
 only the matching interface. Output names are scoped to the calling assertion definition; private
 facts never become output candidates. Generated files are recognized by the shared generator's
-header and per-definition markers, at any contained `.ts` or `.py` path.
+header and entry markers, at any contained `.ts` or `.py` path. `evidencectl types` emits
+`DerivationBindings` with `evidence-derivation:` markers in both languages.
 
-File completion enumerates bounded contained siblings with the same extension. No function or
-generated code is executed. Missing assets are reported at their path references. Function
-signature diagnostics use the shared pure authoring check.
+File completion enumerates bounded contained siblings with the same extension. The language server
+indexes Rhai and generated code without executing it. Missing assets are reported at their path
+references. Derivation signature diagnostics use the shared pure authoring check.
 
 A value slot that holds no scalar has no semantic completion yet. Hover on a reference names its
 resolved declaration and project-relative file. Symbolic links, multiply linked files, paths outside

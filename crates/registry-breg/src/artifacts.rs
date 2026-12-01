@@ -629,7 +629,7 @@ pub(crate) fn render_mutation_policy(entity: &CompiledEntity) -> Value {
 /// included; caller metadata separately selects only its permitted fields.
 pub fn inspect_action(action: &CompiledAction) -> Value {
     let plan = match &action.handler {
-        Some(function) => json!({"type": "function", "function": inspect_plan_function(function)}),
+        Some(plan) => json!({"type": "scripted", "actionPlan": inspect_scripted_plan(plan)}),
         None => json!({"type": "fixed", "effects": action.effects,
             "order": action.effects.iter().map(|effect| &effect.id).collect::<Vec<_>>()}),
     };
@@ -664,11 +664,11 @@ pub fn inspect_action(action: &CompiledAction) -> Value {
     })
 }
 
-fn inspect_plan_function(function: &crate::model::CompiledPlanFunction) -> Value {
-    let mut value = serde_json::to_value(function).expect("compiled function serializes");
-    value["source"] = json!(match function.kind {
-        crate::model::CompiledPlanFunctionKind::Rhai => &function.script_path,
-        crate::model::CompiledPlanFunctionKind::Wasm => &function.module_path,
+fn inspect_scripted_plan(plan: &crate::model::CompiledPlanFunction) -> Value {
+    let mut value = serde_json::to_value(plan).expect("compiled scripted plan serializes");
+    value["source"] = json!(match plan.kind {
+        crate::model::CompiledPlanFunctionKind::Rhai => &plan.script_path,
+        crate::model::CompiledPlanFunctionKind::Wasm => &plan.module_path,
     });
     value
 }

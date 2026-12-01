@@ -182,7 +182,7 @@ def verify_public_check(workspace: Path, binaries: dict[str, Path],
         run(binaries["evidencectl"], "source", "import", export, "--project", directory,
             environment=environment)
         authored = read(directory / "evidence.yaml")
-        authored["functions"].update(fragment["functions"])
+        authored["derivations"].update(fragment["derivations"])
         authored["assertionDefinitions"].update(fragment["assertionDefinitions"])
         write(directory / "evidence.yaml", authored)
         for name in ["functions", "fixtures", "schemas"]:

@@ -984,7 +984,7 @@ fn proposal_handler_evidence_source() -> Value {
         &["get", "edit", "submit", "cancel", "apply"],
         &["item", "label"],
     );
-    value["functions"] = json!({"rename-plan": {"runtime": "rhai",
+    value["actionPlans"] = json!({"rename-plan": {"runtime": "rhai",
         "source": "handlers/rename.rhai",
         "entrypoint": "plan",
         "abi": "registry.action-plan/v1",
@@ -1006,8 +1006,8 @@ fn proposal_handler_evidence_source() -> Value {
         "maximumObservationAgeSeconds": 60,
     }]});
     value["actions"]["rename-item"]["plan"] = json!({
-        "type": "function",
-        "function": "rename-plan",
+        "type": "scripted",
+        "actionPlan": "rename-plan",
         "inputs": ["item", "label"],
         "refusals": [{"code": "rename-refused", "label": "The rename was refused."}],
         "writes": [{
@@ -1018,6 +1018,73 @@ fn proposal_handler_evidence_source() -> Value {
         }],
     });
     value
+}
+
+#[test]
+fn sealed_package_sources_decode_historical_action_plan_spelling() {
+    let project = proposal_handler_evidence_source();
+    let module = json!({
+        "apiVersion": "id.registrystack.org/formats/breg/module/v1alpha1",
+        "kind": "BRegModule",
+        "id": "test-module",
+        "version": "1",
+        "actionPlans": project["actionPlans"],
+        "actions": project["actions"],
+    });
+    let previous_spelling = |source: &Value| {
+        let current = serde_json::to_string(source).expect("source serializes");
+        current
+            .replace("\"actionPlans\":", "\"functions\":")
+            .replace("\"type\":\"scripted\"", "\"type\":\"function\"")
+            .replace("\"actionPlan\":", "\"function\":")
+    };
+
+    let old_project = previous_spelling(&project);
+    let old_module = previous_spelling(&module);
+    let project = serde_json::to_vec(&project).unwrap();
+    let module = serde_json::to_vec(&module).unwrap();
+    assert_eq!(
+        parse_sealed_project_yaml(old_project.as_bytes()).unwrap(),
+        parse_project_yaml(&project).unwrap()
+    );
+    assert_eq!(
+        parse_sealed_module_yaml(old_module.as_bytes()).unwrap(),
+        parse_module_yaml(&module).unwrap()
+    );
+}
+
+#[test]
+fn sealed_package_sources_refuse_conflicting_action_plan_spellings() {
+    let mut project = proposal_handler_evidence_source();
+    project["functions"] = json!({});
+    let error = parse_sealed_project_yaml(&serde_json::to_vec(&project).unwrap())
+        .expect_err("a sealed source cannot specify both Action Plan maps");
+    assert_eq!(error.diagnostics()[0].code, "yaml.duplicate-key");
+    assert_eq!(error.diagnostics()[0].path, "project.functions");
+
+    project.as_object_mut().unwrap().remove("functions");
+    project["actions"]["rename-item"]["plan"]["function"] = json!("other-plan");
+    let error = parse_sealed_project_yaml(&serde_json::to_vec(&project).unwrap())
+        .expect_err("a sealed source cannot specify both Action Plan references");
+    assert_eq!(error.diagnostics()[0].code, "yaml.duplicate-key");
+    assert_eq!(
+        error.diagnostics()[0].path,
+        "project.actions.rename-item.plan.function"
+    );
+
+    let plan = project["actions"]["rename-item"]["plan"]
+        .as_object_mut()
+        .unwrap();
+    let action_plan = plan.remove("actionPlan").unwrap();
+    assert!(parse_sealed_project_yaml(&serde_json::to_vec(&project).unwrap()).is_err());
+
+    let plan = project["actions"]["rename-item"]["plan"]
+        .as_object_mut()
+        .unwrap();
+    plan.remove("function");
+    plan.insert("actionPlan".to_owned(), action_plan);
+    plan.insert("type".to_owned(), json!("function"));
+    assert!(parse_sealed_project_yaml(&serde_json::to_vec(&project).unwrap()).is_err());
 }
 
 fn commit_evidence_source() -> Value {

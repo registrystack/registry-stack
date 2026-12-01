@@ -112,13 +112,13 @@ pub(crate) fn actions(value: &Value, lines: &mut Lines) {
         ));
         lines.pairs_at(2, &[("inputs", names(&action["inputs"], "id"))]);
         let plan = &action["plan"];
-        if plan["type"] == "function" {
-            let function = &plan["function"];
-            lines.pairs_at(2, &[("plan function", text(&function["source"]).into())]);
-            if let Some(module) = function["sourceModule"].as_str() {
+        if plan["type"] == "scripted" {
+            let action_plan = &plan["actionPlan"];
+            lines.pairs_at(2, &[("Action Plan", text(&action_plan["source"]).into())]);
+            if let Some(module) = action_plan["sourceModule"].as_str() {
                 lines.pairs_at(2, &[("source module", module.into())]);
             }
-            for write in items(&function["writes"]) {
+            for write in items(&action_plan["writes"]) {
                 lines.listed(
                     2,
                     &format!(

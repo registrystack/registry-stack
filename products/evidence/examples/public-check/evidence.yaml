@@ -11,7 +11,7 @@ lookups:
         type: string
         minimumBytes: 4
         maximumBytes: 32
-functions:
+derivations:
   derive-certificate-check:
     interface: assertion-derive/v1
     source: functions/derive-certificate-check.rhai
@@ -50,7 +50,7 @@ assertionDefinitions:
     acquisition:
       source: certificate-record
     derive:
-      function: derive-certificate-check
+      derivation: derive-certificate-check
     outputs:
       status:
         concept: urn:example:concept:certificate-status:v1

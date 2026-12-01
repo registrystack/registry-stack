@@ -893,7 +893,7 @@ fn handler_timestamp_admission_enforces_the_kernel_string_bound_without_changing
         .unwrap(),
     );
     project.actions[0].plan = serde_json::from_value(json!({
-        "type":"function", "function":"create-entry-plan", "inputs":["label"],
+        "type":"scripted", "actionPlan":"create-entry-plan", "inputs":["label"],
         "writes": [{"id": "created", "target": {"recordType": "entry"}, "operation": "create", "fields": ["label"]}]
     })).unwrap();
     let handler = crate::compiler::compile_project_with_assets(

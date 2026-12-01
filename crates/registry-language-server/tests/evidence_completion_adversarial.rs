@@ -19,15 +19,15 @@ fn asking_for_completion_does_not_change_diagnostics() {
 #[test]
 fn unresolved_function_completion_still_offers_the_correct_interface() {
     let source = SOURCE.replace(
-        "derive: {function: derive-status}",
-        "derive: {function: missing}",
+        "derive: {derivation: derive-status}",
+        "derive: {derivation: missing}",
     );
     let p = Project::new(&source);
     assert_eq!(
         labels(
             &p.index(),
             &p.path(PROJECT),
-            after(&source, "derive: {function: ")
+            after(&source, "derive: {derivation: ")
         ),
         vec!["derive-status"]
     );

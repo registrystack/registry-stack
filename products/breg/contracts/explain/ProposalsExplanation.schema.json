@@ -204,13 +204,13 @@
                 "additionalProperties": false,
                 "required": [
                   "type",
-                  "function"
+                  "actionPlan"
                 ],
                 "properties": {
                   "type": {
-                    "const": "function"
+                    "const": "scripted"
                   },
-                  "function": {
+                  "actionPlan": {
                     "type": "object",
                     "additionalProperties": false,
                     "required": [

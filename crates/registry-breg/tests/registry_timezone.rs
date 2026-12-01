@@ -159,11 +159,11 @@ fn a_current_date_requirement_requires_a_timezone() {
 #[test]
 fn a_plan_that_calls_today_requires_a_timezone() {
     let mut source = action_support::project();
-    source["functions"] = json!({"dated-plan": {"runtime":"rhai", "source":"plans/dated.rhai",
+    source["actionPlans"] = json!({"dated-plan": {"runtime":"rhai", "source":"plans/dated.rhai",
         "entrypoint":"plan", "abi":"registry.action-plan/v1"
     }});
     source["actions"]["register-child"]["plan"] = json!({
-        "type":"function", "function":"dated-plan", "inputs":["parent"],
+        "type":"scripted", "actionPlan":"dated-plan", "inputs":["parent"],
         "writes":[{"id":"child","target":{"recordType":"child"},"operation":"create","fields":["parent","label"]}]
     });
     let assets = || {
@@ -223,11 +223,11 @@ fn plan(ctx) {
 #[test]
 fn a_user_defined_zero_argument_today_does_not_require_a_timezone() {
     let mut source = action_support::project();
-    source["functions"] = json!({"dated-plan": {"runtime":"rhai", "source":"plans/dated.rhai",
+    source["actionPlans"] = json!({"dated-plan": {"runtime":"rhai", "source":"plans/dated.rhai",
         "entrypoint":"plan", "abi":"registry.action-plan/v1"
     }});
     source["actions"]["register-child"]["plan"] = json!({
-        "type":"function", "function":"dated-plan", "inputs":["parent"],
+        "type":"scripted", "actionPlan":"dated-plan", "inputs":["parent"],
         "writes":[{"id":"child","target":{"recordType":"child"},"operation":"create","fields":["parent","label"]}]
     });
     let asset = ModuleAssetSource {

@@ -11,7 +11,7 @@ locale: en
 standards_referenced: []
 ---
 
-A Base Registry Engine (BReg) immediate Action can run a named WebAssembly Function instead of a
+A Base Registry Engine (BReg) immediate Action can use a WebAssembly Action Plan instead of a
 Rhai script. You write the decision logic as a Rust function, compile it to a module, and name the
 module in your registry project. This page covers what a WASM handler can do, how to author and
 package one, the runtime configuration, and the upgrade and rollback paths.
@@ -22,7 +22,7 @@ it is a function from the request inputs to one outcome document.
 
 ## What a WASM handler is
 
-A WASM handler is one named Function with `runtime: wasm`, a project-local `source` path,
+A Wasm Action Plan is one declaration under `actionPlans` with `runtime: wasm`, a project-local `source` path,
 `entrypoint: plan` and `abi: registry.action-plan/v1`. An immediate Action selects it from its
 bounded Plan.
 
@@ -186,10 +186,10 @@ the ceilings:
 
 ## Package it into a BReg project
 
-Declare a named Function, then select it from an immediate Action's bounded Plan:
+Declare the Wasm Action Plan and select it from the immediate Action:
 
 ```yaml
-functions:
+actionPlans:
   normalize-phone-plan:
     runtime: wasm
     source: wasm/handler.wasm
@@ -201,8 +201,8 @@ functions:
 execution:
   mode: immediate
 plan:
-  type: function
-  function: normalize-phone-plan
+  type: scripted
+  actionPlan: normalize-phone-plan
   inputs: [phone, region]
   refusals:
     - code: invalid-phone

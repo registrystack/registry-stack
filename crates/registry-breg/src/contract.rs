@@ -7,9 +7,9 @@ use registry_platform_canonical_json::{canonicalize_json, parse_json_strict};
 use registry_platform_config::contains_environment_expression;
 pub use registry_platform_hooks::{HookHandlerSource, HookPhase};
 use registry_platform_yaml::{
-    ApiVersion, BoundedU32, BoundedU64, Digest, EnvelopeRule, Expect, ExternalId, FormatSpec,
-    Invalid, LocalId, Reader, Refusal, RemovedKey, RetiredApiVersion, ScalarHook, ScalarSite,
-    Severity, Url,
+    ApiVersion, BoundedU32, BoundedU64, Digest, Document, EnvelopeRule, Expect, ExternalId,
+    FormatSpec, Invalid, LocalId, Reader, Refusal, RemovedKey, RetiredApiVersion, ScalarHook,
+    ScalarSite, Severity, Url,
 };
 pub use registry_platform_yaml::{Decoded, Report};
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
@@ -151,10 +151,11 @@ pub struct RegistryProject {
         schemars(schema_with = "local_id_map_schema::<RowBoundarySetSource>")
     )]
     pub row_boundary_sets: BTreeMap<String, RowBoundarySetSource>,
-    /// Written as a mapping from each function id to the rest of the function
+    /// Written as a mapping from each Action Plan id to the rest of the plan
     /// (CFG-ID-5) and held sorted by id.
     #[serde(
         default,
+        rename = "actionPlans",
         deserialize_with = "registry_platform_yaml::id_keyed_by_local_id",
         serialize_with = "registry_platform_yaml::serialize_id_keyed"
     )]
@@ -475,7 +476,9 @@ pub enum ActionPlanSource {
     Fixed {
         effects: Vec<ActionEffectSource>,
     },
+    #[serde(rename = "scripted")]
     Function {
+        #[serde(rename = "actionPlan")]
         function: String,
         inputs: Vec<String>,
         writes: Vec<ActionHandlerWriteSource>,
@@ -1954,10 +1957,11 @@ pub struct RegistryModule {
         schemars(schema_with = "local_id_map_schema::<RowBoundarySetSource>")
     )]
     pub row_boundary_sets: BTreeMap<String, RowBoundarySetSource>,
-    /// Written as a mapping from each function id to the rest of the function
+    /// Written as a mapping from each Action Plan id to the rest of the plan
     /// (CFG-ID-5) and held sorted by id.
     #[serde(
         default,
+        rename = "actionPlans",
         deserialize_with = "registry_platform_yaml::id_keyed_by_local_id",
         serialize_with = "registry_platform_yaml::serialize_id_keyed"
     )]
@@ -6216,11 +6220,24 @@ const EQUALS_INPUT_REPLACEMENT: &str =
     "Rename `equalsInput` to `equalsFromInput`, keeping the same input reference.";
 const FROM_FIELD_REPLACEMENT: &str =
     "Rename `fromField` to `fromInput`, keeping the same input reference.";
-const PLAN_CAPABILITIES_REPLACEMENT: &str = "Remove `plan.capabilities`. Declare the Action's Evidence dependencies in `evidence`; a named Function's `capabilities` list is only its ceiling.";
+const PLAN_CAPABILITIES_REPLACEMENT: &str = "Remove `plan.capabilities`. Declare the Action's Evidence dependencies in `evidence`; a named Action Plan's `capabilities` list is only its ceiling.";
+const RETIRED_ACTION_PLAN_KEYS: [RemovedKey<'static>; 2] = [
+    RemovedKey {
+        pointer: "/functions",
+        replacement:
+            "Rename `functions` to `actionPlans`, keeping the Action Plan IDs and declarations.",
+    },
+    RemovedKey {
+        pointer: "/actions/*/plan/function",
+        replacement: "Rename `plan.function` to `plan.actionPlan` and use `plan.type: scripted`.",
+    },
+];
 
 /// Members `registry.yaml` no longer accepts, each with the member that
 /// replaced it.
 const PROJECT_REMOVED_KEYS: &[RemovedKey<'static>] = &[
+    RETIRED_ACTION_PLAN_KEYS[0],
+    RETIRED_ACTION_PLAN_KEYS[1],
     RemovedKey {
         pointer: "/datasets/*/id",
         replacement: "Write datasets as a mapping from each id to the rest of its entry, datasets: {DATASET_ID: {display: ...}}, with no id member.",
@@ -6258,8 +6275,8 @@ const PROJECT_REMOVED_KEYS: &[RemovedKey<'static>] = &[
         replacement: "Write actions as a mapping from each id to the rest of its entry, actions: {ACTION_ID: {execution: ...}}, with no id member.",
     },
     RemovedKey {
-        pointer: "/functions/*/id",
-        replacement: "Write functions as a mapping from each id to the rest of its entry, functions: {FUNCTION_ID: {runtime: ...}}, with no id member.",
+        pointer: "/actionPlans/*/id",
+        replacement: "Write actionPlans as a mapping from each id to the rest of its entry, actionPlans: {PLAN_ID: {runtime: ...}}, with no id member.",
     },
     RemovedKey {
         pointer: "/recordTypes/*/id",
@@ -6433,13 +6450,15 @@ const PROJECT_REMOVED_KEYS: &[RemovedKey<'static>] = &[
 
 /// Members a module no longer accepts, each with the member that replaced it.
 const MODULE_REMOVED_KEYS: &[RemovedKey<'static>] = &[
+    RETIRED_ACTION_PLAN_KEYS[0],
+    RETIRED_ACTION_PLAN_KEYS[1],
     RemovedKey {
         pointer: "/actions/*/id",
         replacement: "Write actions as a mapping from each id to the rest of its entry, actions: {ACTION_ID: {execution: ...}}, with no id member.",
     },
     RemovedKey {
-        pointer: "/functions/*/id",
-        replacement: "Write functions as a mapping from each id to the rest of its entry, functions: {FUNCTION_ID: {runtime: ...}}, with no id member.",
+        pointer: "/actionPlans/*/id",
+        replacement: "Write actionPlans as a mapping from each id to the rest of its entry, actionPlans: {PLAN_ID: {runtime: ...}}, with no id member.",
     },
     RemovedKey {
         pointer: "/recordTypes/*/id",
@@ -6652,12 +6671,40 @@ pub const MODULE_FORMAT: FormatSpec<'static> = FormatSpec {
     removed_keys: MODULE_REMOVED_KEYS,
 };
 
+// Replaying a verified package can see the Action Plan keys its sealed source
+// predates. Other retired keys are still checked by the shared reader.
+const SEALED_PROJECT_FORMAT: FormatSpec<'static> = FormatSpec {
+    removed_keys: PROJECT_REMOVED_KEYS
+        .split_at(RETIRED_ACTION_PLAN_KEYS.len())
+        .1,
+    ..PROJECT_FORMAT
+};
+const SEALED_MODULE_FORMAT: FormatSpec<'static> = FormatSpec {
+    removed_keys: MODULE_REMOVED_KEYS
+        .split_at(RETIRED_ACTION_PLAN_KEYS.len())
+        .1,
+    ..MODULE_FORMAT
+};
+
 /// Read an authored project through the shared reader. `file` is the name
 /// diagnostics carry. Every diagnostic carries its code, path, line and
 /// column, and the action that fixes it (CFG-DIAG-1), and none repeats a
 /// value from the file.
 pub fn read_project_yaml(file: &str, bytes: &[u8]) -> Result<Decoded<RegistryProject>, Report> {
-    let mut decoded = read_with_value_types(file, bytes, &PROJECT_FORMAT)?;
+    read_project(file, bytes, false)
+}
+
+fn read_project(
+    file: &str,
+    bytes: &[u8],
+    sealed: bool,
+) -> Result<Decoded<RegistryProject>, Report> {
+    let format = if sealed {
+        &SEALED_PROJECT_FORMAT
+    } else {
+        &PROJECT_FORMAT
+    };
+    let mut decoded = read_with_value_types(file, bytes, format, sealed)?;
     let errors = crate::authoring_integrity::project_diagnostics(&mut decoded);
     if errors.is_empty() {
         Ok(decoded)
@@ -6666,15 +6713,102 @@ pub fn read_project_yaml(file: &str, bytes: &[u8]) -> Result<Decoded<RegistryPro
     }
 }
 
+// Package replay starts from source bytes that have already passed integrity
+// checks. Translate their historical Action Plan keys before typed decode.
+fn normalize_sealed_action_plans(value: &mut Value, document: &Document) -> Result<bool, Report> {
+    let Some(root) = value.as_object_mut() else {
+        return Ok(false);
+    };
+    let mut translated = rename_sealed_plan_key(root, "functions", "actionPlans", "", document)?;
+    if let Some(actions) = root.get_mut("actions").and_then(Value::as_object_mut) {
+        for (id, action) in actions {
+            let Some(plan) = action.get_mut("plan").and_then(Value::as_object_mut) else {
+                continue;
+            };
+            let plan_type = plan.get("type").and_then(Value::as_str);
+            let legacy_reference = plan.contains_key("function");
+            let current_reference = plan.contains_key("actionPlan");
+            let legacy_plan = plan_type == Some("function") && legacy_reference;
+            let duplicate_reference = legacy_reference && current_reference;
+            if !legacy_plan && !duplicate_reference {
+                continue;
+            }
+            let id = id.replace('~', "~0").replace('/', "~1");
+            if rename_sealed_plan_key(
+                plan,
+                "function",
+                "actionPlan",
+                &format!("/actions/{id}/plan"),
+                document,
+            )? {
+                plan.insert("type".to_owned(), Value::String("scripted".to_owned()));
+                translated = true;
+            }
+        }
+    }
+    Ok(translated)
+}
+
+fn rename_sealed_plan_key(
+    members: &mut serde_json::Map<String, Value>,
+    old: &str,
+    current: &str,
+    pointer: &str,
+    document: &Document,
+) -> Result<bool, Report> {
+    let Some(value) = members.remove(old) else {
+        return Ok(false);
+    };
+    if members.contains_key(current) {
+        return Err(document.report_with([document.diagnostic_at_key(
+            Severity::Error,
+            "yaml.duplicate-key",
+            &format!("{pointer}/{old}"),
+            &format!("The sealed source declares both `{old}` and `{current}`."),
+            "Use a package whose source declares exactly one spelling of the key.",
+        )]));
+    }
+    members.insert(current.to_owned(), value);
+    Ok(true)
+}
+
 fn read_with_value_types<T: DeserializeOwned>(
     file: &str,
     bytes: &[u8],
     format: &FormatSpec<'_>,
+    sealed: bool,
 ) -> Result<Decoded<T>, Report> {
     let Decoded {
         mut value,
         document,
     } = read_authored::<Value>(file, bytes, format)?;
+    let translated = if sealed {
+        normalize_sealed_action_plans(&mut value, &document)?
+    } else {
+        let diagnostics: Vec<_> = value
+            .get("actions")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter(|(_, action)| {
+                action.pointer("/plan/type").and_then(Value::as_str) == Some("function")
+            })
+            .map(|(id, _)| {
+                let id = id.replace('~', "~0").replace('/', "~1");
+                document.diagnostic_at_value(
+                    Severity::Error,
+                    "config.removed-key",
+                    &format!("/actions/{id}/plan/type"),
+                    "The Action plan type `function` was renamed to `scripted`.",
+                    "Write `plan.type: scripted` and name the Action Plan under `plan.actionPlan`.",
+                )
+            })
+            .collect();
+        if !diagnostics.is_empty() {
+            return Err(document.report_with(diagnostics));
+        }
+        false
+    };
     let option_errors = field_option_diagnostics(&document, &value);
     if !option_errors.is_empty() {
         return Err(document.report_with(option_errors));
@@ -6695,7 +6829,7 @@ fn read_with_value_types<T: DeserializeOwned>(
             "Declare the set under rowBoundarySets in this file and reference it by its identifier, with no other member.",
         )])
     })?;
-    if !has_value_types && !resolved_sets && !has_row_boundary_sets {
+    if !translated && !has_value_types && !resolved_sets && !has_row_boundary_sets {
         return document.decode().map(|value| Decoded { value, document });
     }
     // Every reference is expanded, so the read file holds the boundaries
@@ -6862,7 +6996,16 @@ fn field_option_diagnostics(
 /// Read an authored module through the shared reader, as
 /// [`read_project_yaml`] reads a project.
 pub fn read_module_yaml(file: &str, bytes: &[u8]) -> Result<Decoded<RegistryModule>, Report> {
-    let mut decoded = read_with_value_types(file, bytes, &MODULE_FORMAT)?;
+    read_module(file, bytes, false)
+}
+
+fn read_module(file: &str, bytes: &[u8], sealed: bool) -> Result<Decoded<RegistryModule>, Report> {
+    let format = if sealed {
+        &SEALED_MODULE_FORMAT
+    } else {
+        &MODULE_FORMAT
+    };
+    let mut decoded = read_with_value_types(file, bytes, format, sealed)?;
     let errors = crate::authoring_integrity::module_diagnostics(&mut decoded);
     if errors.is_empty() {
         Ok(decoded)
@@ -6890,6 +7033,20 @@ pub fn parse_project_yaml(bytes: &[u8]) -> Result<RegistryProject, CompileFailur
 
 pub fn parse_module_yaml(bytes: &[u8]) -> Result<RegistryModule, CompileFailure> {
     read_module_yaml(MODULE_FILE, bytes)
+        .map(|decoded| decoded.value)
+        .map_err(|report| compile_failure_from_report("module", &report))
+}
+
+#[cfg(feature = "runtime")]
+pub(crate) fn parse_sealed_project_yaml(bytes: &[u8]) -> Result<RegistryProject, CompileFailure> {
+    read_project(PROJECT_FILE, bytes, true)
+        .map(|decoded| decoded.value)
+        .map_err(|report| compile_failure_from_report("project", &report))
+}
+
+#[cfg(feature = "runtime")]
+pub(crate) fn parse_sealed_module_yaml(bytes: &[u8]) -> Result<RegistryModule, CompileFailure> {
+    read_module(MODULE_FILE, bytes, true)
         .map(|decoded| decoded.value)
         .map_err(|report| compile_failure_from_report("module", &report))
 }

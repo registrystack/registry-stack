@@ -639,7 +639,7 @@ pub(crate) fn project_diagnostics(
         ),
         (
             "breg.function.id-collision",
-            keyed_ids("/functions", &project.functions, |item| &item.id),
+            keyed_ids("/actionPlans", &project.functions, |item| &item.id),
         ),
         (
             "breg.action.id-collision",
@@ -1286,7 +1286,7 @@ pub(crate) fn module_diagnostics(
         ),
         (
             "breg.function.id-collision",
-            keyed_ids("/functions", &module.functions, |item| &item.id),
+            keyed_ids("/actionPlans", &module.functions, |item| &item.id),
         ),
         (
             "breg.action.id-collision",

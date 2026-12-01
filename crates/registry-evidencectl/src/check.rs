@@ -354,7 +354,7 @@ fn refused(command: &str, project: &Path, target: Option<&Path>, found: &Report)
     crate::report::refused(
         command,
         status,
-        json!({"project":project,"target":target,"proof":"authoring","diagnostics":found.to_json_value(),"projectPresentation":null,"lookups":{},"capabilityCeilings":null,"assertionDefinitions":[],"sources":[],"functions":[],"authority":null,"offline":true,"networkAccess":false,"secretResolution":false,"fixtureExecution":false}),
+        json!({"project":project,"target":target,"proof":"authoring","diagnostics":found.to_json_value(),"projectPresentation":null,"lookups":{},"capabilityCeilings":null,"assertionDefinitions":[],"sources":[],"derivations":[],"authority":null,"offline":true,"networkAccess":false,"secretResolution":false,"fixtureExecution":false}),
     )
 }
 
@@ -520,8 +520,8 @@ pub(crate) fn render_human_with_settings(
             }
             writeln!(
                 out,
-                "  Derive: Function {}",
-                definition["derive"]["function"]
+                "  Derivation: {}",
+                definition["derive"]["derivation"]
                     .as_str()
                     .unwrap_or("unknown")
             )?;
@@ -544,10 +544,10 @@ pub(crate) fn render_human_with_settings(
                 render_source(source, out)?;
             }
         }
-        for function in report["functions"].as_array().into_iter().flatten() {
+        for function in report["derivations"].as_array().into_iter().flatten() {
             writeln!(
                 out,
-                "Function {} ({}): {}",
+                "Derivation {} ({}): {}",
                 function["id"].as_str().unwrap_or("unknown"),
                 function["interface"].as_str().unwrap_or("unknown"),
                 function["digest"].as_str().unwrap_or("unknown")
@@ -803,7 +803,7 @@ acceptances:
             .iter()
             .find(|diagnostic| diagnostic.code == "evidence.project.function-compile")
             .expect("the Function compilation error is retained");
-        assert_eq!(compilation.path, "/functions/derive-adult-status");
+        assert_eq!(compilation.path, "/derivations/derive-adult-status");
         let compilation_source = compilation.source.as_ref().expect("placed error");
         assert_eq!(compilation_source.file, project_file.to_string_lossy());
         assert_eq!(
@@ -1005,7 +1005,7 @@ acceptances:
         );
         assert_eq!(
             report.diagnostics()[0].path,
-            "/functions/derive-adult-status"
+            "/derivations/derive-adult-status"
         );
         assert_eq!(
             report.diagnostics()[0].source.as_ref().unwrap().file,
@@ -1065,7 +1065,7 @@ acceptances:
             .iter()
             .find(|diagnostic| diagnostic.code == "evidence.project.asset-path")
             .expect("the missing asset is refused");
-        assert_eq!(asset.path, "/functions/derive-adult-status/source");
+        assert_eq!(asset.path, "/derivations/derive-adult-status/source");
         let asset_source = asset.source.as_ref().expect("placed asset refusal");
         assert_eq!(asset_source.file, project_file.to_string_lossy());
         assert_eq!(
@@ -1141,7 +1141,7 @@ acceptances:
                     "id":"eligible",
                     "requirement":"urn:example:eligible",
                     "acquisition":{"source":"records-search"},
-                    "derive":{"function":"derive-eligible"},
+                    "derive":{"derivation":"derive-eligible"},
                     "outputs":{"eligible":{"type":"boolean"},"reason":{"type":"string"}},
                     "grantCeiling":{"authorities":["organizational"]}
                 },
@@ -1149,7 +1149,7 @@ acceptances:
                     "id":"income",
                     "requirement":"urn:example:income",
                     "acquisition":{"source":"income-record"},
-                    "derive":{"function":"derive-income"},
+                    "derive":{"derivation":"derive-income"},
                     "outputs":{"income":{"type":"integer"}},
                     "grantCeiling":{"authorities":["organizational"]}
                 },
@@ -1157,7 +1157,7 @@ acceptances:
                     "id":"residence",
                     "requirement":"urn:example:residence",
                     "acquisition":{"source":"residence-record"},
-                    "derive":{"function":"derive-residence"},
+                    "derive":{"derivation":"derive-residence"},
                     "outputs":{"resident":{"type":"boolean"}},
                     "grantCeiling":{"authorities":["organizational"]}
                 }
@@ -1200,7 +1200,7 @@ acceptances:
                     "facts":{"type":"object","properties":{"draft-id":{"type":"string"}}}
                 }
             ],
-            "functions":[{"id":"derive-eligible","interface":"assertion-derive/v1","digest":"sha256:reviewed","callSites":["/assertionDefinitions/eligible/derive"],"bindings":{},"capabilities":["declared-outputs"]}],
+            "derivations":[{"id":"derive-eligible","interface":"assertion-derive/v1","digest":"sha256:reviewed","callSites":["/assertionDefinitions/eligible/derive"],"bindings":{},"capabilities":["declared-outputs"]}],
             "authority":{"authorityRevision":"sha256:active"}
         });
         let mut output = Vec::new();
@@ -1224,13 +1224,13 @@ acceptances:
             "Source income-record: pack benefits-register@1; route income-record; connection benefits-api"
         ));
         assert!(output.contains("Facts: income (integer)"));
-        assert!(output.contains("Derive: Function derive-eligible"));
+        assert!(output.contains("Derivation: derive-eligible"));
         assert!(output.contains("Outputs: eligible, reason"));
         assert!(output.contains("Sources not referenced by definitions:"));
         assert!(output.contains(
             "Source draft-source: pack draft-register@1; route draft-record; connection draft-api"
         ));
-        assert!(output.contains("Function derive-eligible"));
+        assert!(output.contains("Derivation derive-eligible"));
         assert!(output.contains("authorityRevision"));
         assert!(!output.contains("Prepare:"), "{output}");
         assert!(!output.contains("extract:"), "{output}");

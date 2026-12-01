@@ -67,13 +67,13 @@ pub fn compile_with_pack_routes(
     let mut functions = Vec::new();
     for (function_id, function) in &project.functions {
         let at = FieldPath::root()
-            .key("functions")
+            .key("derivations")
             .map_key(function_id.to_string());
         let Some(script) = scripts.get(&function.source) else {
             findings.push(Finding::new(
                 at.key("source"),
                 "function-asset-missing",
-                "the named Function asset was not supplied",
+                "the named Derivation asset was not supplied",
             ));
             continue;
         };
@@ -100,7 +100,7 @@ pub fn compile_with_pack_routes(
         project
             .functions
             .get(id)
-            .expect("validated Function reference")
+            .expect("validated Derivation reference")
     };
     let mut sources = Map::new();
     let mut source_facts = BTreeMap::new();
@@ -576,6 +576,7 @@ pub fn compile_with_pack_routes(
                 .map(|(name, output)| (name.to_string(), output.concept.clone()))
                 .collect(),
         );
+        // This comment is part of the compiled artifact and its digest.
         let compiled_script = format!(
             "// Evidence Function {} interface assertion-derive/v1\n{compiled_script}",
             definition.derive.function
@@ -588,7 +589,7 @@ pub fn compile_with_pack_routes(
                 .key("assertionDefinitions")
                 .map_key(id.to_string())
                 .key("derive")
-                .key("function"),
+                .key("derivation"),
         )?;
         let mut requirement = json!({"handle":id,"uri":definition.semantics.requirement,"question":definition.question,"kind":definition.semantics.kind,"grantCeiling":definition.grant_ceiling,"representations":definition.representations,"acquisition":definition.acquisition,"purposes":[definition.purpose],"subjectRoles":definition.subjects.iter().map(|subject| json!({"role":subject.role,"cardinality":"one","lookups":subject.selectors})).collect::<Vec<_>>(),"referenceFrameworks":definition.semantics.reference_frameworks,"evidenceType":definition.semantics.evidence_type,"observationTimezone":definition.observation_timezone,"validitySeconds":definition.validity_seconds,"subjectBinding":definition.subject_binding,"derivation":{"script":derive_path,"parameters":definition.derive.parameters},"concepts":concepts,"disclosureGuard":definition.disclosure_guard.clone().unwrap_or_else(|| json!({"families":[definition.semantics.requirement]})),"existenceDisclosure":definition.existence_disclosure});
         if !definition.derive.selector_inputs.is_empty() {
@@ -1289,6 +1290,10 @@ pub fn definition_dependencies(project: &EvidenceProject, id: &str) -> Option<Va
     let function_ids = BTreeSet::from([&definition.derive.function]);
     let mut behavior = serde_json::to_value(definition).ok()?;
     behavior.as_object_mut()?.remove("question");
+    // Keep the existing dependency projection independent of authoring keys.
+    let derive = behavior.get_mut("derive")?.as_object_mut()?;
+    let reference = derive.remove("derivation")?;
+    derive.insert("function".to_owned(), reference);
     // Each consumed Function keeps its `id` member, so a dependency revision
     // reads the same as when Functions were a list of declarations with ids.
     let functions = project

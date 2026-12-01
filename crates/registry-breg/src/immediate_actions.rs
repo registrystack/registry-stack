@@ -174,8 +174,8 @@ fn compile_action(
             let Some(function_source) = functions.get(function) else {
                 errors.push(Diagnostic::error(
                     "breg.action.function-unknown",
-                    "actions[].plan.function",
-                    "the plan must reference a declared function",
+                    "actions[].plan.actionPlan",
+                    "the plan must reference a declared Action Plan",
                 ));
                 return None;
             };
@@ -193,7 +193,7 @@ fn compile_action(
             if !bound_capabilities.is_subset(&function_capabilities)
                 || function.abi != crate::contract::ACTION_PLAN_ABI_V1
             {
-                errors.push(Diagnostic::error("breg.action.function-contract-invalid", "actions[].plan.function", "the function requires the action-plan ABI and a capability ceiling containing every bound capability"));
+                errors.push(Diagnostic::error("breg.action.function-contract-invalid", "actions[].plan.actionPlan", "the Action Plan requires the action-plan ABI and a capability ceiling containing every bound capability"));
             }
             if action.is_proposal()
                 && (function.runtime != crate::contract::ActionHandlerKindSource::Rhai
@@ -209,7 +209,7 @@ fn compile_action(
                 errors.push(Diagnostic::error(
                     "breg.action.function-input-unknown",
                     "actions[].plan.inputs",
-                    "function inputs must uniquely name declared Action inputs",
+                    "Action Plan inputs must uniquely name declared Action inputs",
                 ));
             }
             let source = crate::contract::ActionHandlerSource {
@@ -442,7 +442,7 @@ fn compile_handler(
     };
 
     let path = format!("actions[id={}].plan", collected.source.id);
-    let function_path = format!("functions[id={}]", function.id);
+    let function_path = format!("actionPlans[id={}]", function.id);
     let Some(kind) = source.kind() else {
         // The shared handler declaration also offers a remote destination. An
         // action handler runs inside the triggering transaction and has no
@@ -451,7 +451,7 @@ fn compile_handler(
         errors.push(Diagnostic::error(
             "breg.action.handler-kind-unsupported",
             format!("{function_path}.runtime"),
-            "a plan function runs in the registry; declare runtime rhai or wasm",
+            "an Action Plan runs in the registry; declare runtime rhai or wasm",
         ));
         return None;
     };
@@ -1369,7 +1369,7 @@ fn validate_current_revision(
                 "breg.action.concurrency-caller-value",
                 "actions[].plan",
                 &format!(
-                    "Action `{}` uses concurrency: current-revision, and a function plan writes values computed from the caller's inputs into an existing record",
+                    "Action `{}` uses concurrency: current-revision, and a scripted Action Plan writes values computed from the caller's inputs into an existing record",
                     action.id
                 ),
             ));

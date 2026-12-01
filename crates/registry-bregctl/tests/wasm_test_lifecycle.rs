@@ -317,7 +317,7 @@ recordTypes:
     classification: public
     fields:
       - {id: code, type: string, required: true, maximumLength: 32, classification: public}
-functions:
+actionPlans:
   fixed-output-plan:
     runtime: wasm
     source: handlers/fixed-output.wasm
@@ -329,8 +329,8 @@ actions:
     inputs:
       - {id: request, type: string, required: true, maximumLength: 32, classification: public}
     plan:
-      type: function
-      function: fixed-output-plan
+      type: scripted
+      actionPlan: fixed-output-plan
       inputs: [request]
       writes:
         - id: record

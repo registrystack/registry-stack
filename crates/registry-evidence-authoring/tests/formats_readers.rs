@@ -87,6 +87,65 @@ fn project_lookup_spelling_is_closed() {
 }
 
 #[test]
+fn derivation_keys_are_canonical_and_retired_spellings_name_their_replacements() {
+    let current = PROJECT_TEXT;
+    let decoded = project::read_project("evidence.yaml", current.as_bytes())
+        .expect("the canonical derivation fields read");
+    let serialized = serde_json::to_value(decoded.value).unwrap();
+    assert!(serialized["derivations"]["derive-adult-status"].is_object());
+    assert!(serialized.get("functions").is_none());
+    let derive = &serialized["assertionDefinitions"]["adult-status"]["derive"];
+    assert_eq!(derive["derivation"], "derive-adult-status");
+    assert!(derive.get("function").is_none());
+
+    let cases = [
+        (
+            "derivations:\n",
+            "functions:\n",
+            "/functions",
+            "derivations",
+            1,
+        ),
+        (
+            "derivations:\n",
+            "functions: {}\nderivations:\n",
+            "/functions",
+            "derivations",
+            1,
+        ),
+        (
+            "      derivation: derive-adult-status\n",
+            "      function: derive-adult-status\n",
+            "/assertionDefinitions/adult-status/derive/function",
+            "derive.derivation",
+            7,
+        ),
+        (
+            "      derivation: derive-adult-status\n",
+            "      function: derive-adult-status\n      derivation: derive-adult-status\n",
+            "/assertionDefinitions/adult-status/derive/function",
+            "derive.derivation",
+            7,
+        ),
+    ];
+    for (spelling, retired, path, replacement, column) in cases {
+        let authored = current.replacen(spelling, retired, 1);
+        assert_ne!(authored, current);
+        let report = project::read_project("evidence.yaml", authored.as_bytes())
+            .expect_err("the obsolete key is refused");
+        let diagnostic = report
+            .diagnostics()
+            .iter()
+            .find(|diagnostic| diagnostic.code == "config.removed-key" && diagnostic.path == path)
+            .expect("the retired key is diagnosed at its own path");
+        assert!(diagnostic.suggested_action.contains(replacement));
+        let source = diagnostic.source.as_ref().expect("a source position");
+        assert_eq!(source.column, Some(column));
+        assert!(source.line.is_some());
+    }
+}
+
+#[test]
 fn authority_lookup_spelling_is_closed() {
     let project = project::read_project("evidence.yaml", PROJECT_TEXT.as_bytes())
         .expect("the canonical project reads");
@@ -168,7 +227,7 @@ fn functions_are_keyed_by_their_id_and_carry_no_inner_id() {
     assert!(
         report.diagnostics().iter().any(|diagnostic| {
             diagnostic.code == "config.unknown-key"
-                && diagnostic.path == "/functions/derive-adult-status/id"
+                && diagnostic.path == "/derivations/derive-adult-status/id"
         }),
         "{:?}",
         report.diagnostics()
@@ -188,7 +247,7 @@ fn a_function_id_written_twice_is_refused_at_the_second_key() {
     assert!(
         report.diagnostics().iter().any(|diagnostic| {
             diagnostic.code == "yaml.duplicate-key"
-                && diagnostic.path == "/functions/derive-adult-status"
+                && diagnostic.path == "/derivations/derive-adult-status"
         }),
         "{:?}",
         report.diagnostics()

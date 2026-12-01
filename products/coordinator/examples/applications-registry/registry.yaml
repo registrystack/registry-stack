@@ -18,7 +18,7 @@ recordTypes:
       - {id: owner, type: string, required: true, maximumLength: 80, classification: internal}
       - {id: information-requested, apiName: informationRequested, type: boolean, required: true, classification: internal}
       - {id: reason, type: string, required: false, minimumLength: 1, maximumLength: 256, classification: internal}
-functions:
+actionPlans:
   request-information-plan:
     runtime: rhai
     source: scripts/request-information.rhai
@@ -31,8 +31,8 @@ actions:
       - {id: application, apiName: applicationId, type: reference, target: application, required: true, classification: internal}
       - {id: reason, type: string, required: true, minimumLength: 1, maximumLength: 256, classification: internal}
     plan:
-      type: function
-      function: request-information-plan
+      type: scripted
+      actionPlan: request-information-plan
       inputs: [application, reason]
       refusals:
         - {code: invalid-reason, label: The information request requires a nonblank reason.}
