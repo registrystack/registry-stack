@@ -30,9 +30,12 @@ locales, version, and PDF standard. Each `labels/<locale>.yaml` holds one label 
 table must carry the same keys. `runtime.yaml` is what `registry-render serve` reads: listener,
 package, secret providers, authentication, limits, and audit.
 
-`authentication.apiKeyRef` selects shared API key authentication for unsigned rendering and
-document type discovery. Set it to a secret reference under a declared provider and send the key
-as a bearer credential. To serve seals, configure `authentication.oidc`.
+`authentication` takes exactly one mode. `oidc` admits resource-bound access tokens and names each
+client. `apiKeyRef` names a shared API key: one static bearer credential that every request
+presents. The shared API key is a supported mode for a single trusted caller where no OIDC issuer
+is available. It never seals. Every request carries the same key, so the audit records one
+fingerprint for all calls and cannot tell callers apart. Use `oidc` when more than one system calls
+Render or when a deployment seals.
 
 The JSON Schema a document type names for its data is yours to write; Render applies it to every
 request and has no schema of its own for it. A schema-valid file still needs `registry-render
@@ -46,7 +49,9 @@ Two rules are written as exclusions the tables do not show: each document's `ent
 
 {/* Evidence: crates/registry-render/src/manifest.rs, Manifest;
     crates/registry-render/src/labels.rs;
-    crates/registry-render/src/runtime.rs, RenderRuntime;
+    crates/registry-render/src/runtime.rs, RenderRuntime, AuthenticationRuntime;
+    crates/registry-render/src/server.rs, SHARED_KEY_GUIDANCE, fingerprint_api_key at service build
+    and the bearer check;
     crates/registry-render/src/check.rs, run;
     docs/site/scripts/generate-render-configuration.mjs. */}
 

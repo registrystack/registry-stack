@@ -86,35 +86,6 @@
     },
     "status": 503
   },
-  "legacy-key-mismatch": {
-    "body": {
-      "code": "render.unauthorized",
-      "detail": "Present a valid bearer credential for this Render resource.",
-      "status": 401,
-      "title": "unauthorized",
-      "type": "https://render.registrystack.org/problems/unauthorized"
-    },
-    "headers": {
-      "cache-control": "no-store",
-      "content-type": "application/problem+json",
-      "www-authenticate": "Bearer"
-    },
-    "status": 401
-  },
-  "legacy-key-on-seal-route": {
-    "body": {
-      "code": "render.forbidden",
-      "detail": "The legacy API key cannot seal; present an OIDC resource credential with the render:seal scope.",
-      "status": 403,
-      "title": "forbidden",
-      "type": "https://render.registrystack.org/problems/forbidden"
-    },
-    "headers": {
-      "cache-control": "no-store",
-      "content-type": "application/problem+json"
-    },
-    "status": 403
-  },
   "no-authorization-header": {
     "body": {
       "code": "render.unauthorized",
@@ -210,6 +181,35 @@
       "status": 403,
       "title": "seal-client-not-allowed",
       "type": "https://render.registrystack.org/problems/seal-client-not-allowed"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/problem+json"
+    },
+    "status": 403
+  },
+  "shared-key-mismatch": {
+    "body": {
+      "code": "render.unauthorized",
+      "detail": "Present a valid bearer credential for this Render resource.",
+      "status": 401,
+      "title": "unauthorized",
+      "type": "https://render.registrystack.org/problems/unauthorized"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-type": "application/problem+json",
+      "www-authenticate": "Bearer"
+    },
+    "status": 401
+  },
+  "shared-key-on-seal-route": {
+    "body": {
+      "code": "render.forbidden",
+      "detail": "The shared API key cannot seal; present an OIDC resource credential with the render:seal scope.",
+      "status": 403,
+      "title": "forbidden",
+      "type": "https://render.registrystack.org/problems/forbidden"
     },
     "headers": {
       "cache-control": "no-store",
