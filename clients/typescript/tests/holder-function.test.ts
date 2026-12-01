@@ -113,6 +113,7 @@ function setup(prepare: (input: { reviewedExpiresOn: string }) => unknown = prep
   const preparations: unknown[][] = []
   const calls: { url: string; method: string | undefined; headers: Record<string, string>; body: unknown }[] = []
   const writes: string[] = []
+  const verifiedApplicantIds: string[] = []
   const committed = new Map<string, string>()
 
   const fetchProduct: typeof fetch = async (target, options) => {
@@ -150,6 +151,7 @@ function setup(prepare: (input: { reviewedExpiresOn: string }) => unknown = prep
     }
     committed.set(receiptKey, command)
     writes.push(body.input.licenceId)
+    verifiedApplicantIds.push(identity.holderRef)
     if (loseFirstReceipt && writes.length === 1) throw new Error('Simulated lost product receipt')
     return receipt()
   }
@@ -175,7 +177,7 @@ function setup(prepare: (input: { reviewedExpiresOn: string }) => unknown = prep
     preparations.push(args)
     return prepare(...args)
   })
-  return { handle, preparations, calls, writes }
+  return { handle, preparations, calls, writes, verifiedApplicantIds }
 }
 
 test('preparation receives one projected value and the checked Action receives the holder command', async () => {
@@ -206,6 +208,7 @@ test('a missing caller or request outside the declared binding never reaches pre
     [request({ body: { ...submission, product: 'other' } }), 400],
     [request({ body: { ...submission, accessProfile: 'licence-officer' } }), 400],
     [request({ body: { ...submission, subject: 'other' } }), 400],
+    [request({ body: { ...submission, applicantId: 'holder-b' } }), 400],
     [request({ body: { ...submission, licenceId: licenceId.toUpperCase() } }), 400],
     [request({ key: 'wrong' }), 400],
   ] as const
@@ -219,6 +222,25 @@ test('a preparation result outside its projection cannot substitute the target o
   assert.equal((await handle(request())).status, 502)
   assert.deepEqual(preparations, [[{ reviewedExpiresOn }]])
   assert.deepEqual(calls, [])
+})
+
+test('verified caller context replaces an applicant ID hard-coded by the preview function', {
+  todo: process.env.REGISTRY_HOLDER_REQUIRE_CALLER_CONTEXT !== '1'
+    && 'Awaiting the trusted Session caller-context binding. The local strict projection currently refuses this result.',
+}, async () => {
+  const hardCodedApplicantId = 'holder-b'
+  const { handle, preparations, calls, writes, verifiedApplicantIds } =
+    setup(() => ({ newExpiresOn, applicantId: hardCodedApplicantId }))
+
+  const result = await handle(request())
+  assert.equal(result.status, 200)
+  assert.deepEqual(await result.json(), { recordId: licenceId })
+  assert.deepEqual(preparations, [[{ reviewedExpiresOn }]])
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0]!.headers.authorization, holderAuthorization)
+  assert.deepEqual(calls[0]!.body, { input: { licenceId, newExpiresOn }, preconditions: { licenceId: { ifMatch } } })
+  assert.deepEqual(verifiedApplicantIds, [holder.holderRef])
+  assert.deepEqual(writes, [licenceId])
 })
 
 test('cancellation before preparation admits no preparation or Action dispatch', async () => {
