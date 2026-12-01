@@ -6,7 +6,6 @@ from __future__ import annotations
 import runpy
 import subprocess
 import sys
-from itertools import takewhile
 from pathlib import Path
 
 
@@ -29,13 +28,9 @@ MESSAGING_CHECKPOINT_RUNNER = (
 DOCUMENTS_CHECKPOINT_RUNNER = (
     ROOT / "products" / "documents" / "scripts" / "check-checkpoint.sh"
 )
-RSTACK_DEV_BUILD_GATE = "rstack dev hosts built before the rstack tests"
-# The tests also start the Evidence runtime alongside its development host.
-RSTACK_DEV_BUILD_PACKAGES = runpy.run_path(
-    str(ROOT / "products/platform/scripts/check_dev_runner_reach.py")
-)["DEV_RUNNER_HOSTS"] | {"registry-evidence"}
 
-# Manifest profile validation is checked by RustGateInventoryTest in test_ci_changes.py.
+# The ordinary Rust steps and host prerequisite are checked by
+# RustGateInventoryTest in test_ci_changes.py.
 REQUIRED_GATES: tuple[tuple[str, str], ...] = (
     ("Native delegated staff authority journey", "- name: Native delegated staff MCP authority journey"),
     ("Native delegated staff proof executes", "cargo test --locked -p registry-mcp --test native_casework"),
@@ -110,15 +105,6 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         "run: python3 -m unittest release/scripts/test_check_advisory_baselines.py",
     ),
     ("Cargo metadata", "cargo metadata --locked --no-deps --format-version 1"),
-    ("Format", "run: cargo fmt --check"),
-    (
-        "Affected package clippy",
-        "run: python3 .github/scripts/run_cargo_packages.py clippy",
-    ),
-    (
-        "Affected package tests",
-        "run: python3 .github/scripts/run_cargo_packages.py test",
-    ),
     (
         "Rust shard matrix",
         "matrix: ${{ fromJSON(needs.changes.outputs.rust_matrix) }}",
@@ -1569,10 +1555,7 @@ def missing_gates(
         f"{scheduling_checkpoint_runner_text}\n{messaging_checkpoint_runner_text}\n"
         f"{documents_checkpoint_runner_text}"
     )
-    missing = [name for name, snippet in REQUIRED_GATES if snippet not in inventory_text]
-    if not rstack_dev_hosts_precede_tests(workflow_text):
-        missing.append(RSTACK_DEV_BUILD_GATE)
-    return missing
+    return [name for name, snippet in REQUIRED_GATES if snippet not in inventory_text]
 
 
 def workflow_policy_violations(
@@ -1667,44 +1650,6 @@ def yaml_step_blocks(workflow: str) -> list[str]:
         end = starts[position + 1] if position + 1 < len(starts) else len(lines)
         blocks.append("\n".join(lines[start:end]))
     return blocks
-
-
-def rstack_dev_hosts_precede_tests(workflow: str) -> bool:
-    rust_tests = yaml_job_block(workflow, "rust-tests")
-    if rust_tests is None:
-        return False
-
-    build_condition = (
-        "        if: matrix.name == 'developer-tools' "
-        "&& contains(matrix.packages, 'registry-rstack')"
-    )
-    test_command = "        run: python3 .github/scripts/run_cargo_packages.py test"
-    hosts_built = False
-    for step in yaml_step_blocks(rust_tests):
-        lines = step.splitlines()
-        if test_command in lines:
-            return hosts_built
-        if build_condition not in lines:
-            continue
-        run = step.partition("\n        run: ")[2]
-        if not run:
-            continue
-        command, *body = run.splitlines()
-        if command in {"|", "|-", "|+"}:
-            command = "\n".join(
-                takewhile(lambda line: line.startswith("          "), body)
-            ).replace("\\\n", "")
-        arguments = command.split()
-        options, packages = arguments[4::2], arguments[5::2]
-        if (
-            "\n" not in command
-            and arguments[:4] == ["cargo", "build", "--locked", "--bins"]
-            and len(options) == len(packages)
-            and all(option == "-p" for option in options)
-            and set(packages) == RSTACK_DEV_BUILD_PACKAGES
-        ):
-            hosts_built = True
-    return False
 
 
 def shell_loop_targets(job: str) -> tuple[str, ...]:
@@ -2275,7 +2220,6 @@ def main() -> int:
         + len(ORDERED_RELEASE_SECURITY_GATES)
         + len(FORBIDDEN_RELEASE_SECURITY_GATES)
         + len(REQUIRED_SECURITY_WORKFLOW_SELECTIONS)
-        + 1  # Development hosts are checked in job order.
         + 8  # Structural permission, sweep, CodeQL config, isolation, retention, rebuild, and destination gates.
     )
     print(
