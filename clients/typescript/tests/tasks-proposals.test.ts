@@ -130,6 +130,7 @@ test('list sends the filter and returns plain Proposals with a null cursor on th
   for (const item of items) {
     assert.equal(item.turn, filters.turn)
     assert.equal(item.actionId, filters.action)
+    assert.equal(item.attachments['supporting-document']?.required, true)
     for (const link of Object.values(item.served.links)) {
       assert.equal(link.path.split('/')[3], item.id)
     }
@@ -197,7 +198,7 @@ test('can.resubmit follows the revise link and carries the served reason and rec
   const waiting = await commands.get(proposalId)
   assert.deepEqual(
     { available: waiting.can.resubmit.available, reason: waiting.can.resubmit.reason, recovery: waiting.can.resubmit.recovery },
-    { available: false, reason: 'pending-review', recovery: 'refresh' },
+    { available: false, reason: 'not-awaiting-party', recovery: undefined },
   )
   assert.ok(waiting.can.resubmit.message.length > 5)
 })
@@ -316,7 +317,12 @@ test('a command the state does not allow refuses with the served reason, without
 })
 
 test('a link the register marks unavailable refuses with its reason and recovery', async () => {
-  const { seen, commands } = register({ [`GET ${P}`]: () => ok(fixture('proposal-submitted-stale')) })
+  // Deliberate unavailable-link variant for the helper's reason propagation.
+  const doc = fixture('proposal-submitted-stale')
+  doc.links['revise']!.availability = {
+    available: false, observedRevision: doc.revision, reason: 'pending-review', recovery: 'refresh',
+  }
+  const { seen, commands } = register({ [`GET ${P}`]: () => ok(doc) })
   const p = await commands.get(proposalId)
   seen.length = 0
   const error = await refusal(commands.resubmit(p), 'client.command-unavailable', 'pending-review')
@@ -447,6 +453,25 @@ test('submit and cancel send an empty body with their own link condition', async
 // 10: resubmit.
 const nextVersion = (d: ServedProposal): ServedProposal => ({ ...d, submissionVersion: d.submissionVersion + 1 })
 
+function mockNextRevision(previous: ServedProposal, updated: ServedProposal): ServedProposal {
+  const view = { ...updated, revision: previous.revision + 1, submissionVersion: previous.submissionVersion }
+  const links = [...Object.values(view.links)]
+  for (const slot of Object.values(view.attachments ?? {})) {
+    if (slot.value) slot.value.submissionVersion = view.submissionVersion
+    if (slot.links['download']) {
+      slot.links['download'].path = slot.links['download'].path.replace(
+        /submissionVersion=\d+/u, `submissionVersion=${view.submissionVersion}`,
+      )
+    }
+    links.push(...Object.values(slot.links))
+  }
+  for (const link of links) {
+    if (link.ifMatch) link.ifMatch = `"etag-${view.revision}"`
+    if (link.availability) link.availability.observedRevision = view.revision
+  }
+  return view
+}
+
 interface ResubmitOptions { failAttachOnce?: boolean; failSubmitOnce?: boolean; loseSubmitAnswerOnce?: boolean; ignoreRevisedInput?: boolean; sha256?: string }
 
 // A register that moves a sent-back proposal through revise, attach, edit and submit, one
@@ -462,26 +487,34 @@ function resubmitServer(options: ResubmitOptions = {}) {
     [`POST ${P}/revise`]: s => {
       count.revise++
       // Revise carries the previous round's attachments forward.
-      const revised = { ...nextVersion(fixture('proposal-draft-optional')), input: options.ignoreRevisedInput ? doc.input : sentInput(s) ?? doc.input }
+      const revised = { ...fixture('proposal-draft-revised'), input: options.ignoreRevisedInput ? doc.input : sentInput(s) ?? doc.input }
       const carried = doc.attachments?.['supporting-document']?.value
-      if (carried) revised.attachments!['supporting-document']!.value = carried
+      const slot = revised.attachments!['supporting-document']!
+      if (carried) slot.value = { ...carried, submissionVersion: revised.submissionVersion }
+      else {
+        delete slot.value
+        delete slot.links['download']
+        revised.links['submit']!.availability = {
+          available: false, observedRevision: revised.revision, reason: 'attachment-required', recovery: 'correct-input',
+        }
+      }
       doc = revised
       return ok(doc)
     },
     [`PATCH ${P}/attachments/supporting-document`]: () => {
       count.patch++
       if (options.failAttachOnce && !failed.attach) { failed.attach = true; return new Response(null, { status: 503 }) }
-      const attached = { ...nextVersion(fixture('proposal-draft-attached')), input: doc.input }
+      const attached = mockNextRevision(doc, { ...fixture('proposal-draft-attached'), input: doc.input })
       if (options.sha256) attached.attachments!['supporting-document']!.value!.sha256 = options.sha256
       doc = attached
       return ok(doc)
     },
-    [`POST ${P}/edit`]: s => { count.edit++; doc = { ...doc, input: sentInput(s) }; return ok(doc) },
+    [`POST ${P}/edit`]: s => { count.edit++; doc = mockNextRevision(doc, { ...doc, input: sentInput(s) }); return ok(doc) },
     [`POST ${P}/cancel`]: () => ok(fixture('proposal-cancelled')),
     [`POST ${P}/submit`]: () => {
       count.submit++
       if (options.failSubmitOnce && !failed.submit) { failed.submit = true; return new Response(null, { status: 503 }) }
-      doc = { ...nextVersion(fixture('proposal-submitted')), input: doc.input }
+      doc = mockNextRevision(doc, { ...fixture('proposal-submitted'), input: doc.input })
       if (options.loseSubmitAnswerOnce && !failed.lost) { failed.lost = true; return new Response(null, { status: 503 }) }
       return ok(doc)
     },
@@ -508,7 +541,7 @@ test('resubmit reads the register, revises, attaches, edits only when needed, th
     'GET ', 'POST /revise', 'GET ', 'PATCH /attachments/supporting-document', 'GET ', 'POST /edit', 'GET ', 'POST /submit', 'GET ',
   ])
   const writes = writesOf(server.seen)
-  assert.deepEqual(writes.map(s => s.headers.get('if-match')), ['"etag-6"', '"etag-3"', '"etag-4"', '"etag-4"'])
+  assert.deepEqual(writes.map(s => s.headers.get('if-match')), ['"etag-6"', '"etag-7"', '"etag-8"', '"etag-9"'])
   assert.deepEqual(JSON.parse(String(writes[0]?.body)), { input: { facilityId: 'f-1', city: 'Shelbyville' } })
   assert.equal(new Set(writes.map(keyOf)).size, 4, 'each step has its own key')
   for (const write of writes) assert.match(keyOf(write), /^rc1-/)
@@ -1135,9 +1168,26 @@ test('a manual Apply the register refused counts as needing a rebase, with its o
   assert.equal(p.can.rebase.available, true)
   assert.match(p.can.rebase.message, /could not be applied/i)
   assert.notEqual(p.can.rebase.message, availabilityMessages['rebase'])
-  assert.equal(p.can.resubmit.available, false)
+  assert.equal(p.can.resubmit.available, true)
   assert.equal((await commands.rebase(p)).state, 'draft')
   assert.equal(seen.filter(s => s.method === 'POST').length, 1)
+  assert.equal(seen.find(s => s.method === 'POST')?.headers.get('if-match'), '"etag-5"')
+})
+
+test('a blocked application recovery cannot grant an unavailable Rebase command', async () => {
+  for (const available of [undefined, false]) {
+    const doc = fixture('proposal-application-refused')
+    if (available === undefined) delete doc.links['rebase']
+    else doc.links['rebase']!.availability = {
+      available, observedRevision: doc.revision, reason: 'application-pending', recovery: 'refresh',
+    }
+    const { seen, commands } = register({ [`GET ${P}`]: () => ok(doc) })
+    const view = await commands.get(proposalId)
+    assert.equal(view.can.rebase.available, false)
+    await refusal(commands.rebase(view), 'client.command-unavailable',
+      available === undefined ? 'not-offered' : 'application-pending')
+    assert.equal(writesOf(seen).length, 0)
+  }
 })
 
 test('the package-changed sentence tells the reader to update the form first', () => {

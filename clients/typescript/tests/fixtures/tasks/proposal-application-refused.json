@@ -88,9 +88,7 @@
       "ifMatch": "\"etag-5\"",
       "availability": {
         "observedRevision": 5,
-        "available": false,
-        "reason": "invalid-input",
-        "recovery": "correct-input"
+        "available": true
       }
     },
     "cancel": {

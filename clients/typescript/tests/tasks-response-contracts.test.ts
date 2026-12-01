@@ -44,6 +44,7 @@ const proposalCommands: Record<string, ReturnType<typeof responseValidator>[]> =
   'proposal-draft-attached.json': [
     proposalEdit, responseValidator(breg, `${proposalPath}/attachments/supporting-document`, 'patch'),
   ],
+  'proposal-draft-revised.json': [responseValidator(breg, `${proposalPath}/revise`, 'post')],
   'proposal-submitted.json': [proposalSubmit],
   'proposal-cancelled.json': [responseValidator(breg, `${proposalPath}/cancel`, 'post')],
   'proposal-applied.json': [proposalApply],

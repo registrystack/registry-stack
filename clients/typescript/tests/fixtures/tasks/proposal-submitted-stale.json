@@ -5,7 +5,7 @@
   "state": "submitted",
   "status": "in-review",
   "turn": "official",
-  "submissionVersion": 1,
+  "submissionVersion": 2,
   "revision": 5,
   "title": "Correct address",
   "createdAt": "2026-11-27T10:00:00.000000Z",
@@ -27,7 +27,7 @@
           "accessProfile": "facility-correction-author",
           "method": "GET",
           "operation": "download",
-          "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44/attachments/supporting-document?submissionVersion=1",
+          "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44/attachments/supporting-document?submissionVersion=2",
           "availability": {
             "observedRevision": 5,
             "available": true
@@ -35,7 +35,7 @@
         }
       },
       "value": {
-        "submissionVersion": 1,
+        "submissionVersion": 2,
         "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "byteSize": 4096,
         "contentType": "application/pdf",
@@ -88,9 +88,7 @@
       "ifMatch": "\"etag-5\"",
       "availability": {
         "observedRevision": 5,
-        "available": false,
-        "reason": "pending-review",
-        "recovery": "refresh"
+        "available": true
       }
     },
     "cancel": {

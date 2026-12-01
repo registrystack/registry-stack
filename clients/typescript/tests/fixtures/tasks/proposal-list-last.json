@@ -18,7 +18,7 @@
       "attachments": {
         "supporting-document": {
           "id": "supporting-document",
-          "required": false,
+          "required": true,
           "maximumBytes": 1048576,
           "contentTypes": [
             "application/pdf"
@@ -69,7 +69,9 @@
           "ifMatch": "\"etag-3\"",
           "availability": {
             "observedRevision": 3,
-            "available": true
+            "available": false,
+            "reason": "attachment-required",
+            "recovery": "correct-input"
           }
         },
         "revise": {
