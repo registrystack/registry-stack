@@ -237,6 +237,7 @@ pub enum ConnectionConfig {
     Payments(PaymentConnectionConfig),
     Scheduling(Box<SchedulingConnectionConfig>),
     ExternalHttp(crate::external_http::ExternalHttpConfig),
+    ServiceFunction(crate::external_http::ServiceFunctionConfig),
     Evaluation(crate::decision::DecisionConfig),
 }
 registry_platform_yaml::tagged_union!(ConnectionConfig);
@@ -423,7 +424,7 @@ impl ConnectionConfig {
                 None,
                 c.result_check_seconds,
             ),
-            Self::ExternalHttp(_) | Self::Evaluation(_) => return None,
+            Self::ExternalHttp(_) | Self::ServiceFunction(_) | Self::Evaluation(_) => return None,
         };
         Some(ProductBinding {
             product,
@@ -441,6 +442,13 @@ impl ConnectionConfig {
     pub fn external_http(&self) -> Option<&crate::external_http::ExternalHttpConfig> {
         match self {
             Self::ExternalHttp(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn service_function(&self) -> Option<&crate::external_http::ServiceFunctionConfig> {
+        match self {
+            Self::ServiceFunction(config) => Some(config),
             _ => None,
         }
     }
@@ -463,7 +471,7 @@ impl ConnectionConfig {
             Self::Payments(c) => Some(&mut c.authorization),
             Self::Scheduling(c) => Some(&mut c.authorization),
             Self::CaseworkReviewProducer(c) => Some(&mut c.authorization),
-            Self::ExternalHttp(_) | Self::Evaluation(_) => None,
+            Self::ExternalHttp(_) | Self::ServiceFunction(_) | Self::Evaluation(_) => None,
         }
     }
 
@@ -496,6 +504,7 @@ impl ConnectionConfig {
             Self::Payments(_) => "payments",
             Self::Scheduling(_) => "scheduling",
             Self::ExternalHttp(_) => "external-http",
+            Self::ServiceFunction(_) => "service-function",
             Self::Evaluation(_) => "evaluation",
         }
     }
@@ -515,6 +524,7 @@ impl Serialize for ConnectionConfig {
             Self::Payments(c) => ("payments", serde_json::to_value(c)),
             Self::Scheduling(c) => ("scheduling", serde_json::to_value(c)),
             Self::ExternalHttp(c) => ("external-http", serde_json::to_value(c)),
+            Self::ServiceFunction(c) => ("service-function", serde_json::to_value(c)),
             Self::Evaluation(c) => ("evaluation", serde_json::to_value(c)),
         };
         let mut value = value.map_err(serde::ser::Error::custom)?;
@@ -837,6 +847,13 @@ impl RuntimeConfig {
                             &self.secret_providers,
                         ));
                     }
+                } else if let Some(function) = binding.service_function() {
+                    errors.extend(function.findings(&field));
+                    errors.extend(function.authorization.secret_reference_finding(
+                        &format!("{field}.authorization"),
+                        &self.secret_providers,
+                    ));
+                    errors.extend(self.function_credential_findings(&field, function));
                 } else if let Some(binding) = binding.decision() {
                     errors.extend(binding.findings(&field));
                     if let Some(reference) = binding.token_ref() {
@@ -1034,6 +1051,52 @@ impl RuntimeConfig {
         self.validate_workflow_effect_bindings(workflow)
     }
 
+    /// A service function credential is for its function host alone. Its
+    /// resource, client and signing key may not be any product or external
+    /// connection's, so the token it yields is never one a product accepts and
+    /// a function holds no record authority through it.
+    fn function_credential_findings(
+        &self,
+        field: &str,
+        function: &crate::external_http::ServiceFunctionConfig,
+    ) -> Vec<CoordinatorError> {
+        let own = &function.authorization;
+        let mut others = Vec::new();
+        for binding in self.connections.values() {
+            if let Some(product) = binding.product_binding() {
+                others.push(product.authorization);
+                others.extend(product.observation_authorization);
+            } else if let Some(external) = binding.external_http() {
+                others.extend(external.authorization.as_ref());
+            }
+        }
+        let mut errors = Vec::new();
+        for (member, reused) in [
+            (
+                "resource",
+                others.iter().any(|other| other.resource == own.resource),
+            ),
+            (
+                "clientId",
+                others.iter().any(|other| other.client_id == own.client_id),
+            ),
+            (
+                "signingKeyRef",
+                others
+                    .iter()
+                    .any(|other| other.signing_key_ref == own.signing_key_ref),
+            ),
+        ] {
+            if reused {
+                errors.push(config_error(
+                    &format!("{field}.authorization.{member}"),
+                    "give the service function host its own resource, client and signing key; a product or external connection's credential would let the function act with product authority",
+                ));
+            }
+        }
+        errors
+    }
+
     /// Retained Runs require their effect bindings, independently of whether
     /// the event source that admitted them is still enabled for new starts.
     fn validate_workflow_effect_bindings(
@@ -1090,6 +1153,34 @@ impl RuntimeConfig {
                         "Configure connections.{}.authorization.taskAuthority in runtime.yaml before checking or activating this workflow.",
                         call.connection,
                     )));
+                }
+                if call.operation == crate::protocol::Operation::InvokeServiceFunction {
+                    let named = workflow
+                        .operations
+                        .get(&call.alias)
+                        .and_then(|operation| operation.service_function.as_deref());
+                    let bound = self
+                        .connections
+                        .get(&call.connection)
+                        .and_then(ConnectionConfig::service_function)
+                        .map(|binding| binding.function.as_str());
+                    if bound.is_some() && named != bound {
+                        return Err(CoordinatorError::new(
+                            "workflow-binding",
+                            format!(
+                                "the connection does not bind the service function {}",
+                                named.unwrap_or("the operation names")
+                            ),
+                        )
+                        .at(
+                            "workflow.yaml",
+                            format!("/operations/{}/serviceFunction", call.alias),
+                        )
+                        .suggest(format!(
+                            "Name a function declared in service.yaml and bound as connections.{}.function in runtime.yaml, or add one service-function connection for it.",
+                            call.connection
+                        )));
+                    }
                 }
                 if call.operation == crate::protocol::Operation::ExternalCommand
                     && self
@@ -1178,6 +1269,31 @@ impl RuntimeConfig {
                 }
                 identity["product"] = json!("external-http");
                 identity["abi"] = json!("coordinator-external-http/v1");
+                identities.insert(name, identity);
+                continue;
+            }
+            if let Some(binding) = self
+                .connections
+                .get(name)
+                .and_then(ConnectionConfig::service_function)
+            {
+                let mut identity = serde_json::to_value(binding).map_err(|_| {
+                    config_error("connections", "correct the service function binding model")
+                })?;
+                if let Some(auth) = identity
+                    .get_mut("authorization")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    auth.remove("signingKeyRef");
+                    if let Some(scopes) = auth
+                        .get_mut("scopes")
+                        .and_then(serde_json::Value::as_array_mut)
+                    {
+                        scopes.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+                    }
+                }
+                identity["product"] = json!("service-function");
+                identity["abi"] = json!("coordinator-service-function/v1");
                 identities.insert(name, identity);
                 continue;
             }

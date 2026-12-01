@@ -1,0 +1,106 @@
+apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
+kind: CoordinatorProject
+project:
+  id: notice-draft
+  version: "1"
+
+types:
+  notice-input:
+    type: object
+    additionalProperties: false
+    required: [reference]
+    properties:
+      reference: {type: string, minLength: 1, maxLength: 64}
+  draft-response:
+    type: object
+    additionalProperties: false
+    required: [status, body]
+    properties:
+      status: {type: integer, minimum: 200, maximum: 499}
+      body:
+        type: object
+        additionalProperties: false
+        properties:
+          draftId: {type: string, minLength: 1, maxLength: 64}
+          reason: {type: string, minLength: 1, maxLength: 64}
+  draft:
+    type: object
+    additionalProperties: false
+    required: [draftId]
+    properties:
+      draftId: {type: string, minLength: 1, maxLength: 64}
+  draft-outcome:
+    oneOf:
+      - type: object
+        additionalProperties: false
+        required: [state, result]
+        properties:
+          state: {type: string, const: accepted}
+          result: {typeRef: draft}
+      - type: object
+        additionalProperties: false
+        required: [state, code]
+        properties:
+          state: {type: string, const: refused}
+          code: {type: string, enum: [not-eligible]}
+      - type: object
+        additionalProperties: false
+        required: [state]
+        properties:
+          state: {type: string, const: uncertain}
+
+transforms:
+  draft-request:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: draft_request
+    inputs:
+      request: {typeRef: notice-input}
+    output: {operationInput: draft-notice}
+  draft-outcome:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: draft_outcome
+    inputs:
+      command: {operationInput: draft-notice}
+      response: {operationOutput: draft-notice}
+    output: {typeRef: draft-outcome}
+
+operations:
+  draft-notice:
+    uses: service.invoke-function/v1
+    connection: notices
+    serviceFunction: draft-notice
+    responseSchema: {typeRef: draft-response}
+    interpret: draft-outcome
+
+workflow:
+  input: {typeRef: notice-input}
+  deadlineSeconds: 900
+  start: draft
+  steps:
+    draft:
+      label: Draft the notice
+      type: call
+      operation: draft-notice
+      input:
+        type: transform
+        transform: draft-request
+        inputs:
+          request: {type: input}
+      next: drafted
+      onDeclaredRefusal: not-drafted
+    drafted:
+      type: finish
+      outcome: drafted
+      output:
+        type: fields
+        fields:
+          draftId: {type: step, step: draft, path: /draftId}
+    not-drafted:
+      type: finish
+      outcome: not-drafted
+      output: {type: step, step: draft}
+  outcomes:
+    drafted: {typeRef: draft}
+    not-drafted: {operationRefusal: draft-notice}

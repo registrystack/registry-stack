@@ -64,6 +64,8 @@ enum Connection {
     Payments(Box<PaymentConnection>),
     Casework(Box<crate::review::CaseworkConnection>),
     External(Box<crate::external_http::ExternalHttpConnection>),
+    /// One bound service function, reached only by `service.invoke-function/v1`.
+    ServiceFunction(Box<crate::external_http::ExternalHttpConnection>),
     Decision(Box<crate::decision::DecisionConnection>),
 }
 
@@ -211,6 +213,26 @@ impl HttpAdapters {
                 let connection =
                     crate::external_http::ExternalHttpConnection::new(binding, provider)?;
                 connections.insert(name.clone(), Connection::External(Box::new(connection)));
+                continue;
+            }
+            if let Some(binding) = configured.service_function() {
+                let auth = &binding.authorization;
+                let key_bytes = secrets
+                    .resolve_reference(&auth.signing_key_ref)
+                    .map_err(|_| config_error())?;
+                let key_text =
+                    std::str::from_utf8(key_bytes.expose_secret()).map_err(|_| config_error())?;
+                let key = PrivateJwk::parse(key_text).map_err(|_| config_error())?;
+                let provider = Arc::new(
+                    tokens(auth, key, &auth.resource, &auth.scopes).map_err(|_| config_error())?,
+                );
+                let connection = crate::external_http::ExternalHttpConnection::service_function(
+                    binding, provider,
+                )?;
+                connections.insert(
+                    name.clone(),
+                    Connection::ServiceFunction(Box::new(connection)),
+                );
                 continue;
             }
             if let Some(binding) = configured.decision() {
@@ -1088,6 +1110,16 @@ impl AdapterSet for HttpAdapters {
                 };
                 connection.command(&request.input, key, final_attempt).await
             }
+            (
+                Some(Connection::ServiceFunction(connection)),
+                Operation::InvokeServiceFunction,
+                None,
+            ) => {
+                let Some(key) = &request.idempotency_key else {
+                    return refused("invalid-command");
+                };
+                connection.command(&request.input, key, final_attempt).await
+            }
             _ => self.call_prepared(request, prepared).await,
         }
     }
@@ -1098,6 +1130,12 @@ impl AdapterSet for HttpAdapters {
                 connection.get(&request.input, false).await
             }
             (Some(Connection::External(connection)), Operation::ExternalCommand) => {
+                let Some(key) = &request.idempotency_key else {
+                    return refused("invalid-command");
+                };
+                connection.command(&request.input, key, false).await
+            }
+            (Some(Connection::ServiceFunction(connection)), Operation::InvokeServiceFunction) => {
                 let Some(key) = &request.idempotency_key else {
                     return refused("invalid-command");
                 };

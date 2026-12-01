@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: unrecognised-answer-holds
+admittedAt: '2026-12-01T00:00:00Z'
+input:
+  reference: application-003
+replies:
+  draft:
+  - type: response
+    value:
+      status: 403
+      body: {}
+expect:
+  path:
+  - draft
+  state: uncertain

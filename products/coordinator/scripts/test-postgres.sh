@@ -33,7 +33,7 @@ cargo test --locked -p registry-coordinator --features postgres-test --lib \
 	--test postgres_state --test service_deadline --test recovery_audit --test read_lease_recovery \
 	--test messaging_integration --test process_restart \
 	--test deployment_postgres --test refusal_golden --test review_wait_postgres \
-	--test external_wait_postgres --test external_command_postgres \
+	--test external_wait_postgres --test external_command_postgres --test service_function_postgres \
 	--test standalone_review_postgres --test compare_worker_postgres \
 	--test read_in_force_postgres --test breg_proposal_wait_postgres \
 	--test calendar_trigger_authoring

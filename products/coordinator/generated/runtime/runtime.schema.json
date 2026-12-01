@@ -473,6 +473,59 @@
         },
         {
           "additionalProperties": false,
+          "description": "One service function declared in the service's `service.yaml`, bound by the\ndeployment to its function host and to a credential for that host alone.\nThe workflow names the function; it never supplies the destination or the\ncredential. The function host serves the function at `functions/<id>`\nunder the base URL.",
+          "properties": {
+            "attemptTimeoutMilliseconds": {
+              "default": 2000,
+              "format": "uint64",
+              "maximum": 2000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "authorization": {
+              "$ref": "#/$defs/AuthorizationConfig",
+              "description": "The function host credential. Its client, key and resource are the\nfunction host's own and are never a product connection's, so the token\ncarries no product authority.",
+              "not": {
+                "required": [
+                  "taskAuthority"
+                ]
+              }
+            },
+            "baseUrl": {
+              "$ref": "#/$defs/Url",
+              "pattern": "^[^\\s\\\\]+$"
+            },
+            "function": {
+              "$ref": "#/$defs/LocalId",
+              "description": "The one function this connection binds, as `service.yaml` declares it."
+            },
+            "maximumResponseBytes": {
+              "default": 65536,
+              "format": "uint64",
+              "maximum": 65536,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "responseSchema": {
+              "description": "Local JSON Schema for the complete {status, body} response.",
+              "x-registry-foreign": "json-schema-2020-12"
+            },
+            "type": {
+              "const": "service-function",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "baseUrl",
+            "function",
+            "authorization",
+            "responseSchema"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "properties": {
             "attemptTimeoutMilliseconds": {
               "default": 8000,

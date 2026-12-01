@@ -941,7 +941,7 @@ fn execute(definition: &Definition, scenario: &Scenario) -> Result<ScenarioRepor
             // A command's result and refusal come only from its pinned
             // interpretation Transform, as every provider answer does at run
             // time, so a scenario cannot supply either directly.
-            if call.operation == crate::protocol::Operation::ExternalCommand
+            if call.operation.interprets_response()
                 && matches!(reply, Reply::Success { .. } | Reply::DeclaredRefusal { .. })
             {
                 return Err(error(
@@ -984,12 +984,12 @@ fn execute(definition: &Definition, scenario: &Scenario) -> Result<ScenarioRepor
                     }
                 }
                 Reply::Response { response } => {
-                    if call.operation != crate::protocol::Operation::ExternalCommand {
+                    if !call.operation.interprets_response() {
                         return Err(error(
                             "scenario.reply",
                             format!("/replies/{step}/{index}"),
                             format!("step {step} calls {operation}, which takes no provider response reply"),
-                            "Use response only for external.command/v1; use success for this operation's output.",
+                            "Use response only for external.command/v1 or service.invoke-function/v1; use success for this operation's output.",
                         ));
                     }
                     definition.operation_contract(call)?

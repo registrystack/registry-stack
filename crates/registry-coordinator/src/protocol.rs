@@ -71,11 +71,18 @@ impl Operation {
                 | Self::StartProposal
                 | Self::SubmitProposal
                 | Self::ExternalCommand
+                | Self::InvokeServiceFunction
                 | Self::RequestCollection
                 | Self::RecordReceipt
                 | Self::RequestDisbursement
                 | Self::RecordProviderConfirmation
         )
+    }
+
+    /// Calls whose bounded provider response becomes a step result only
+    /// through the operation's pinned interpretation Transform.
+    pub fn interprets_response(self) -> bool {
+        matches!(self, Self::ExternalCommand | Self::InvokeServiceFunction)
     }
 
     pub fn is_read(self) -> bool {
