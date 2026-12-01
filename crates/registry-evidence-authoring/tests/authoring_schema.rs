@@ -1274,7 +1274,7 @@ fn project_check_bounds_mixed_semantic_errors_and_duplicate_label_warnings_once(
     assert!(report
         .diagnostics()
         .iter()
-        .any(|diagnostic| diagnostic.code == "evidence.project.duplicate-function-label"));
+        .any(|diagnostic| diagnostic.code == "evidence.project.duplicate-derivation-label"));
     let marker = report
         .diagnostics()
         .iter()

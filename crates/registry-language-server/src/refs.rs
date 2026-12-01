@@ -161,8 +161,7 @@ impl EvidenceKind {
         }
     }
 
-    /// The stable part of a diagnostic code that names this kind. The public authoring label may
-    /// change independently of codes clients use to filter diagnostics.
+    /// The part of a diagnostic code that names this authoring kind.
     pub(crate) fn slug(self) -> &'static str {
         match self {
             Self::Project => "project",
@@ -172,10 +171,10 @@ impl EvidenceKind {
             Self::Output => "output",
             Self::Source => "source",
             Self::SelectorProfile => "lookup",
-            Self::FunctionFile => "function-file",
+            Self::FunctionFile => "derivation-file",
             Self::SchemaFile => "schema-file",
             Self::FixtureFile => "fixture-file",
-            Self::Function => "function",
+            Self::Function => "derivation",
             Self::Requirement => "requirement",
             Self::Fact => "fact",
         }

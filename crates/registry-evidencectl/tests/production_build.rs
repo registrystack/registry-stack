@@ -1229,7 +1229,7 @@ fn unsafe_function_sources_refuse_inspection_before_missing_dependencies() {
     for (source, expected_code) in [
         (
             "missing/../outside.rhai",
-            "evidence.project.function-source",
+            "evidence.project.derivation-source",
         ),
         ("functions/linked.rhai", "evidence.project.asset-path"),
     ] {

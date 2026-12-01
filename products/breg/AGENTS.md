@@ -36,6 +36,11 @@ BReg does not inherit its publication contract or serve as a generic replacement
 
 The build posture never enters the package. A development-only property of a package must be derivable from its content and refused by production load, as the placeholder identity is.
 
+Verified package closure reads translate historical Action Plan keys for
+predecessor planning and rehearsal. Authored projects and modules accept only
+the current keys. Remove the translation when no supported predecessor carries
+the old spelling.
+
 ## Source neutrality
 
 `products/breg/scripts/check_source_neutrality.py` forbids fixture-specific

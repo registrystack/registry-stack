@@ -116,6 +116,9 @@ Product names are always in English, including on future translated pages.
   <dt id="evidence-project">Evidence project</dt>
   <dd>An `evidence.yaml` file and the scripts it names, kept in version control, declaring <a href="#assertion-definition">assertion definitions</a>, sources, <a href="#lookup">lookups</a>, and <a href="#derivation">Derivations</a>. `evidencectl` checks, tests, and packages it with a target into a <a href="#deployment-candidate">deployment candidate</a>.</dd>
 
+  <dt id="function">Function (former product term)</dt>
+  <dd>Earlier guides used Function for a BReg <a href="#action-plan">Action Plan</a>, an Evidence <a href="#derivation">Derivation</a>, or a Coordinator <a href="#transform">Transform</a>. For application code, see <a href="#service-function">Service function</a>.</dd>
+
   <dt id="grant-ceiling">grant ceiling</dt>
   <dd>The widest authority a Registry Evidence <a href="#assertion-definition">assertion definition</a> lets any grant give for it: the authorities, actor kinds, value origins, and audiences a grant may name. A <a href="#target">target</a> authority's grant may only narrow it; Registry Evidence refuses to activate one that widens it.</dd>
 
@@ -263,9 +266,6 @@ Product names are always in English, including on future translated pages.
   <dt id="scheduling-fixture">scheduling fixture</dt>
   <dd>A YAML case that `schedulingctl test` replays offline against a Registry Scheduling policy and its records, stating the bookings it expects to succeed or be refused.</dd>
 
-  <dt id="service-function"><a id="function"></a>Service function</dt>
-  <dd>Application code declared under `functions` in `service.yaml`. It can call product APIs within one request. Each product verifies the authority for the requests it receives.</dd>
-
   <dt id="scheduling-hook">scheduling hook</dt>
   <dd>An `after` URL observer for `appointment.confirmed`, `appointment.rescheduled`, or `appointment.cancelled`. It receives a closed projection of the <a href="#appointment">appointment</a> after the capacity transaction commits and cannot change the outcome.</dd>
 
@@ -274,6 +274,9 @@ Product names are always in English, including on future translated pages.
 
   <dt id="seal">seal (document)</dt>
   <dd>A PAdES signature made with an institution's own key over a document a stack product produced, so a relying party can check which institution issued the document and that it has not changed since. <a href="#registry-render">Registry Render</a> applies one, at PAdES baseline level B-B or B-T, to a PDF it rendered from a verified package in the same request, when the document type names a seal in its manifest. It never seals bytes a caller sends. A document seal is an <a href="#electronic-seal">electronic seal</a> in the PAdES format. Other uses of "seal" in the stack do not mean a document seal: `sealed_value::seal` and `seal_field` in `registry-platform-crypto` mean authenticated encryption of a stored value, and a sealed audit segment is a rotated audit file the shared writer has closed. See <a href="../../operate/registry-render/#seal-documents">Seal documents</a>.</dd>
+
+  <dt id="service-function">Service function</dt>
+  <dd>Application code declared under `functions` in `service.yaml`. The private App Kit uses these entries for code that can call product APIs within one request. Each product verifies the authority for the requests it receives.</dd>
 
   <dt id="source">source</dt>
   <dd>An <a href="#evidence-project">Evidence project</a> binding that selects a reviewed Adapter pack route, one named connection and explicit authorised selector inputs. The route acquires and normalises facts within bounded read authority. Registry Evidence supplies the credential its <a href="#target">target</a> binds to the connection, never the caller's.</dd>

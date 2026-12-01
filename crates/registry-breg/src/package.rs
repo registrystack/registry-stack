@@ -795,6 +795,8 @@ pub enum PackageError {
     Binding,
     #[error("the package compiler derivation failed")]
     Derivation,
+    #[error("the sealed generated artifacts differ from this release's compiler output")]
+    GeneratedArtifactsMismatch,
     /// A package whose generated files name a Record type `entityId`, as
     /// releases up to v0.41.0 wrote them.
     #[error(
@@ -4859,9 +4861,9 @@ fn source_refusal(failure: &CompileFailure) -> PackageError {
     PackageError::PreviousReleaseSources(detail)
 }
 
-/// Parse the stored sources of one verified package closure. A package built
-/// before this release holds sources this reader refuses, and every reader of
-/// the closure, a predecessor reader included, says so.
+/// Parse the stored sources of one verified package closure. Historical Action
+/// Plan keys are translated here. Other unreadable sources produce the same
+/// refusal when a reader selects the closure as a predecessor.
 fn parse_package_sources(
     manifest: &PackageManifest,
     loaded: &BTreeMap<String, Vec<u8>>,
@@ -4981,11 +4983,11 @@ fn rederive(
         .collect::<BTreeSet<_>>()
         != packaged_artifacts
     {
-        return Err(PackageError::Derivation);
+        return Err(PackageError::GeneratedArtifactsMismatch);
     }
     for (path, bytes) in expected_artifacts {
         if loaded.get(&path).map(Vec::as_slice) != Some(bytes.as_slice()) {
-            return Err(PackageError::Derivation);
+            return Err(PackageError::GeneratedArtifactsMismatch);
         }
     }
     validate_migration_plan(manifest, &compiled)?;

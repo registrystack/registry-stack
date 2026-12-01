@@ -311,7 +311,7 @@ pub fn compile_project_with_assets(
                 )
                 .is_some()
         {
-            diagnostics.push(Diagnostic::error("breg.function.contract-invalid", "actionPlans[]", "Action Plans require unique IDs across the module closure and bounded positive execution/output limits"));
+            diagnostics.push(Diagnostic::error("breg.action-plan.contract-invalid", "actionPlans[]", "Action Plans require unique IDs across the module closure and bounded positive execution/output limits"));
         }
     }
     let (mut sources, mut origins, mut action_sources) =
@@ -1716,7 +1716,7 @@ fn validate_cross_file_local_id_collisions(
         ("breg.module.id-collision", &module_ids),
         ("breg.record-type.id-collision", &records),
         ("breg.action.id-collision", &actions),
-        ("breg.function.id-collision", &functions),
+        ("breg.action-plan.id-collision", &functions),
         ("breg.hook.id-collision", &hooks),
     ] {
         add_cross_file_collisions(code, values, errors);
@@ -10129,7 +10129,7 @@ fn validate_native_definitions(project: &RegistryProject, errors: &mut Vec<Diagn
             || !(1..=1048576).contains(&function.limits.maximum_output_bytes)
         {
             errors.push(Diagnostic::error(
-                "breg.function.contract-invalid",
+                "breg.action-plan.contract-invalid",
                 "actionPlans[]",
                 "Action Plans require unique IDs and bounded positive execution/output limits",
             ));

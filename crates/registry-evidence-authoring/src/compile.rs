@@ -72,7 +72,7 @@ pub fn compile_with_pack_routes(
         let Some(script) = scripts.get(&function.source) else {
             findings.push(Finding::new(
                 at.key("source"),
-                "function-asset-missing",
+                "derivation-asset-missing",
                 "the named Derivation asset was not supplied",
             ));
             continue;

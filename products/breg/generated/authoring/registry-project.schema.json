@@ -670,6 +670,32 @@
       ],
       "type": "object"
     },
+    "ActionPlanCapabilitySource": {
+      "enum": [
+        "evidence"
+      ],
+      "type": "string"
+    },
+    "ActionPlanLimitsSource": {
+      "additionalProperties": false,
+      "properties": {
+        "maximumOperations": {
+          "default": 10000,
+          "format": "uint64",
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maximumOutputBytes": {
+          "default": 8192,
+          "format": "uint32",
+          "maximum": 2097152,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "ActionPlanSource": {
       "oneOf": [
         {
@@ -2981,32 +3007,6 @@
           "type": "object"
         }
       ]
-    },
-    "FunctionCapabilitySource": {
-      "enum": [
-        "evidence"
-      ],
-      "type": "string"
-    },
-    "FunctionLimitsSource": {
-      "additionalProperties": false,
-      "properties": {
-        "maximumOperations": {
-          "default": 10000,
-          "format": "uint64",
-          "maximum": 100000,
-          "minimum": 1,
-          "type": "integer"
-        },
-        "maximumOutputBytes": {
-          "default": 8192,
-          "format": "uint32",
-          "maximum": 2097152,
-          "minimum": 1,
-          "type": "integer"
-        }
-      },
-      "type": "object"
     },
     "GeoJsonSource": {
       "additionalProperties": false,
@@ -6074,7 +6074,7 @@
           "capabilities": {
             "default": [],
             "items": {
-              "$ref": "#/$defs/FunctionCapabilitySource"
+              "$ref": "#/$defs/ActionPlanCapabilitySource"
             },
             "type": "array",
             "uniqueItems": true
@@ -6083,7 +6083,7 @@
             "type": "string"
           },
           "limits": {
-            "$ref": "#/$defs/FunctionLimitsSource",
+            "$ref": "#/$defs/ActionPlanLimitsSource",
             "default": {
               "maximumOperations": 10000,
               "maximumOutputBytes": 8192

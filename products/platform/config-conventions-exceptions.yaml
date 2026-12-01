@@ -37,6 +37,12 @@
 #
 # The entries were seeded from the lint's `--list --format json` output and
 # classified by rule, format stability, and schema origin; edit them by hand.
+#
+# CFG-CHANGE-1 sealed package compatibility for breg/project and breg/module:
+# The integrity-verified package closure reader translates the old Action Plan
+# keys for predecessor planning and rehearsal. The public authoring readers
+# still accept one spelling. Remove the translation when no supported
+# predecessor package carries the old keys.
 
 apiVersion: id.registrystack.org/formats/platform/config-conventions-exceptions/v1alpha1
 kind: PlatformConfigConventionsExceptions

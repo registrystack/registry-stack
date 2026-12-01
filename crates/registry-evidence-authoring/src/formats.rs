@@ -309,7 +309,7 @@ pub fn finding_action(code: &str) -> &'static str {
         "acquisition-source" | "source-reference" => "Name a Source declared in this EvidenceProject and preserve the acquisition contract.",
         "output-type" | "output-bounds" | "output-concept" => "Declare one retained Output type with exactly its required constraints and an absolute concept URI.",
         "output-schema" | "codelist-asset" | "codelist-identity" => "Supply the reviewed project-relative schema or codelist asset and matching identity/version.",
-        "function-compile" | "function-signature" | "function-interface" | "function-source" => "Correct the named Derivation and its declared interface, then check its call sites.",
+        "derivation-compile" | "derivation-signature" | "derivation-interface" | "derivation-source" => "Correct the named Derivation and its declared interface, then check its call sites.",
         "derivation-fact-undeclared" => "Read only facts supplied to this definition's derivation by its acquisition plan.",
         "authority-ceiling" | "authority-definition" => "Declare complete grants using existing definitions and stay within every definition ceiling.",
         "authority-value-claims" | "authority-claim-path" | "authority-request-claims" => "Match valueClaims exactly to the selected profile for authenticated values, and omit them for request values.",

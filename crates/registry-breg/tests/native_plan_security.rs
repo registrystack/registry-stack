@@ -92,7 +92,7 @@ fn assert_refused_at_compile(call: &str) {
         failure
             .diagnostics()
             .iter()
-            .any(|diagnostic| diagnostic.code == "breg.action.plan-function-unavailable"),
+            .any(|diagnostic| diagnostic.code == "breg.action.plan-unavailable"),
         "{call}: {failure:?}"
     );
 }

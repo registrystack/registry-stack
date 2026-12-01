@@ -801,7 +801,7 @@ acceptances:
         let compilation = report
             .diagnostics()
             .iter()
-            .find(|diagnostic| diagnostic.code == "evidence.project.function-compile")
+            .find(|diagnostic| diagnostic.code == "evidence.project.derivation-compile")
             .expect("the Function compilation error is retained");
         assert_eq!(compilation.path, "/derivations/derive-adult-status");
         let compilation_source = compilation.source.as_ref().expect("placed error");
@@ -1001,7 +1001,7 @@ acceptances:
         assert_eq!(report.warning_count(), 100);
         assert_eq!(
             report.diagnostics()[0].code,
-            "evidence.project.function-compile"
+            "evidence.project.derivation-compile"
         );
         assert_eq!(
             report.diagnostics()[0].path,
@@ -1020,14 +1020,14 @@ acceptances:
 
         let refused = refused_check_report(temporary.path(), None, report);
         let json = serde_json::to_string(&refused).unwrap();
-        assert!(json.contains("evidence.project.function-compile"));
-        assert!(json.contains("evidence.project.duplicate-function-label"));
+        assert!(json.contains("evidence.project.derivation-compile"));
+        assert!(json.contains("evidence.project.duplicate-derivation-label"));
         assert!(!json.contains("Indistinguishable Function label"));
         let mut human = Vec::new();
         render_human(&refused, report, &mut human).unwrap();
         let human = String::from_utf8(human).unwrap();
-        assert!(human.contains("evidence.project.function-compile"));
-        assert!(human.contains("evidence.project.duplicate-function-label"));
+        assert!(human.contains("evidence.project.derivation-compile"));
+        assert!(human.contains("evidence.project.duplicate-derivation-label"));
         assert!(!human.contains("Indistinguishable Function label"));
     }
     #[test]

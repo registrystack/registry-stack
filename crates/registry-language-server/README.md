@@ -73,7 +73,7 @@ symbols, completion, and hover for their modeled local authoring edges.
 | Product | Indexed relationships |
 |---|---|
 | BReg | Authored modules, record types and extensions, value types, fields including implicit `id`, selectors, constraints, read paths, record and project access profiles, Action inputs/plans/commit guards, Proposal permissions/attachments/review context, review authorities, datasets, vocabularies, and governed function/hook/SQL files. Module assets resolve relative to the module. |
-| Coordinator | Local workflow types, named Functions and source assets, generated contract import aliases and asset paths, Operation aliases, Step names/edges and preceding-step reads, declared outcomes and Review outcome keys, fixture step and outcome references, event triggers, and whole-schema aliases at declared signature/input/output positions. |
+| Coordinator | Local workflow types, named Transforms and source assets, generated contract import aliases and asset paths, Operation aliases, Step names/edges and preceding-step reads, declared outcomes and Review outcome keys, fixture step and outcome references, event triggers, and whole-schema aliases at declared signature/input/output positions. |
 | Casework | Queues, access profiles, teams, review policies with policy-scoped stages, outcomes and inline routing fields, trusted producers and completion hook destinations, read-only context providers and runtime deployment bindings, clocks, calendars and holiday sets, task templates, current fixtures, schema files, and development directory clients. Source namespaces remain opaque external names. |
 | Scheduling | Services/offerings/openings/holiday sets, local location/pool/window records, exception reopening targets scoped to location, and fixture offering names. |
 | Messaging | Providers, sender profiles, template identities and version-specific metadata files, access profiles, runtime providers, locale and part names and their Jinja body files, provider scripts, and fixed template schema/sample file symbols. |
@@ -115,7 +115,7 @@ Most diagnostics this server publishes have severity `Error`. A warning the shar
 Other products diagnose their explicitly modeled local authoring relationships. Indexing-ceiling
 diagnostics explain the editor's operational budgets and do not claim compiler validation.
 Shared Evidence parser diagnostics keep their own codes, such as `config.unknown-key` and
-`evidence.project.function-interface`. Missing asset diagnostics use `evidence.project.missing-*`.
+`evidence.project.derivation-interface`. Missing asset diagnostics use `evidence.project.missing-*`.
 
 ## Discovery
 

@@ -748,7 +748,7 @@ fn project_id_namespaces(project: &EvidenceProject) -> Vec<ProjectIdNamespace<'_
             map_ids("assertionDefinitions", &project.assertion_definitions),
         ),
         (
-            "function-id-collision",
+            "derivation-id-collision",
             true,
             map_ids("derivations", &project.functions),
         ),
@@ -909,7 +909,7 @@ fn project_integrity_diagnostics(decoded: &mut Decoded<EvidenceProject>) -> Vec<
                 .collect::<Vec<_>>(),
         ),
         (
-            "evidence.project.duplicate-function-label",
+            "evidence.project.duplicate-derivation-label",
             "derivations",
             project
                 .functions
@@ -1051,7 +1051,7 @@ fn validate_project_without_id_collisions(project: &EvidenceProject) -> Vec<Find
                     .key("derivations")
                     .map_key(id.to_string())
                     .key("source"),
-                "function-source",
+                "derivation-source",
                 "name one project-relative .rhai Derivation asset without traversal",
             );
         }
@@ -1273,7 +1273,7 @@ fn validate_project_without_id_collisions(project: &EvidenceProject) -> Vec<Find
         {
             push(
                 at.clone().key("derive").key("derivation"),
-                "function-interface",
+                "derivation-interface",
                 "derive must name an assertion-derive/v1 Derivation",
             );
         }

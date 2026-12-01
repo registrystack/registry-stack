@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Named input-bound plan functions have one closed authored contract.
+//! Named input-bound Action Plans have one closed authored contract.
 
 use registry_breg::compiler::{compile_project_with_assets, CompileProfile};
 use registry_breg::contract::{parse_project_json, ModuleAssetSource, ACTION_PLAN_ABI_V1};
@@ -140,5 +140,5 @@ fn missing_named_function_is_a_compile_time_refusal() {
         .unwrap_err()
         .diagnostics()
         .iter()
-        .any(|d| d.code == "breg.action.function-unknown"));
+        .any(|d| d.code == "breg.action.plan-unknown"));
 }

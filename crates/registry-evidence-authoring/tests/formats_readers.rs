@@ -415,8 +415,8 @@ fn finding_codes_name_their_area_once() {
         "evidence.authority.definition"
     );
     assert_eq!(
-        finding_code("function", "function-compile"),
-        "evidence.function.compile"
+        finding_code("derivation", "derivation-compile"),
+        "evidence.derivation.compile"
     );
     assert_eq!(
         finding_code("schema", "evidence.output-schema.open-object"),

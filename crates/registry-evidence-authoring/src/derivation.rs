@@ -110,7 +110,7 @@ pub fn validate_function(
     let Ok(ast) = parser().compile(source) else {
         return vec![Finding::new(
             FieldPath::root(),
-            "function-compile",
+            "derivation-compile",
             "Derivation does not compile as Rhai",
         )];
     };
@@ -122,7 +122,7 @@ pub fn validate_function(
     if entries.len() != 1 || !arities.contains(&entries[0].params.len()) {
         return vec![Finding::new(
             FieldPath::root(),
-            "function-signature",
+            "derivation-signature",
             "Derivation must expose exactly one entry point with its declared interface signature",
         )];
     }
@@ -139,7 +139,7 @@ pub fn validate_function(
     }) {
         return vec![Finding::new(
             FieldPath::root(),
-            "function-interface",
+            "derivation-interface",
             "Derivation cannot expose another interface entry point",
         )];
     }

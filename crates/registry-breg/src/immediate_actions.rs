@@ -173,7 +173,7 @@ fn compile_action(
         {
             let Some(function_source) = functions.get(function) else {
                 errors.push(Diagnostic::error(
-                    "breg.action.function-unknown",
+                    "breg.action.plan-unknown",
                     "actions[].plan.actionPlan",
                     "the plan must reference a declared Action Plan",
                 ));
@@ -193,7 +193,7 @@ fn compile_action(
             if !bound_capabilities.is_subset(&function_capabilities)
                 || function.abi != crate::contract::ACTION_PLAN_ABI_V1
             {
-                errors.push(Diagnostic::error("breg.action.function-contract-invalid", "actions[].plan.actionPlan", "the Action Plan requires the action-plan ABI and a capability ceiling containing every bound capability"));
+                errors.push(Diagnostic::error("breg.action.plan-contract-invalid", "actions[].plan.actionPlan", "the Action Plan requires the action-plan ABI and a capability ceiling containing every bound capability"));
             }
             if action.is_proposal()
                 && (function.runtime != crate::contract::ActionHandlerKindSource::Rhai
@@ -207,7 +207,7 @@ fn compile_action(
                     .any(|input| !input_map.contains_key(input.as_str()))
             {
                 errors.push(Diagnostic::error(
-                    "breg.action.function-input-unknown",
+                    "breg.action.plan-input-unknown",
                     "actions[].plan.inputs",
                     "Action Plan inputs must uniquely name declared Action inputs",
                 ));
@@ -932,7 +932,7 @@ fn compile_handler(
             .into_iter()
             .map(|call| {
                 (
-                    "breg.action.plan-function-unavailable",
+                    "breg.action.plan-unavailable",
                     format!(
                         "`{}` is not available to Action plans, which run without the clock, sleep, or Rhai's language-core functions; remove the call",
                         call.function

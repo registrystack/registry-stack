@@ -522,6 +522,7 @@ pub struct FunctionSource {
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "ActionPlanCapabilitySource"))]
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FunctionCapabilitySource {
@@ -580,6 +581,7 @@ fn review_context_fields_schema(generator: &mut schemars::SchemaGenerator) -> sc
     })
 }
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "ActionPlanLimitsSource"))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FunctionLimitsSource {
@@ -6785,6 +6787,8 @@ fn read_with_value_types<T: DeserializeOwned>(
     let translated = if sealed {
         normalize_sealed_action_plans(&mut value, &document)?
     } else {
+        // The key `type` is still valid. The removed-key table can only
+        // refuse members, so report the retired tag at its value here.
         let diagnostics: Vec<_> = value
             .get("actions")
             .and_then(Value::as_object)
@@ -7439,6 +7443,32 @@ fn only_true_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn sealed_formats_skip_only_the_two_retired_action_plan_keys() {
+        for (authored, sealed) in [
+            (&PROJECT_FORMAT, &SEALED_PROJECT_FORMAT),
+            (&MODULE_FORMAT, &SEALED_MODULE_FORMAT),
+        ] {
+            let expected = authored
+                .removed_keys
+                .iter()
+                .map(|entry| entry.pointer)
+                .filter(|pointer| {
+                    !RETIRED_ACTION_PLAN_KEYS
+                        .iter()
+                        .any(|entry| entry.pointer == *pointer)
+                })
+                .collect::<Vec<_>>();
+            let observed = sealed
+                .removed_keys
+                .iter()
+                .map(|entry| entry.pointer)
+                .collect::<Vec<_>>();
+            assert_eq!(observed, expected);
+            assert_eq!(authored.removed_keys.len() - observed.len(), 2);
+        }
+    }
 
     #[test]
     fn a_field_type_writes_each_bound_under_its_one_name() {

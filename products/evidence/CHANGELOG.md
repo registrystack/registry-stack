@@ -10,6 +10,13 @@
   TypeScript and Python with `evidencectl types` and replace imports of
   `FunctionBindings` with `DerivationBindings`.
 
+- BREAKING: Replace `evidence.project.function-*` authoring codes with
+  `evidence.project.derivation-*` and `evidence.project.duplicate-function-label`
+  with `evidence.project.duplicate-derivation-label`. Editor asset checks now
+  use `evidence.derivation.*`, for example `evidence.derivation.compile`.
+  Replace `function` and `function-file` in editor reference codes with
+  `derivation` and `derivation-file`.
+
 - BREAKING: Generated OID4VP clients use `sessionReference` and `requestId` in
   `path` arguments. Replace `reference` for session status and `request_id`
   for wallet requests and responses. Operation names and concrete HTTP URLs stay the same.

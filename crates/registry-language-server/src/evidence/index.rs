@@ -11,7 +11,7 @@ use crate::{
     },
     yaml::{ParsedDocument, ScalarStyle, SourceMap, YamlScalar, YamlValue},
 };
-use registry_evidence_authoring::{project, target};
+use registry_evidence_authoring::{formats::finding_code, project, target};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -316,7 +316,7 @@ pub(crate) fn build_index(
                     path: root.join(&asset.value),
                     range: DOCUMENT_START,
                     severity: DiagnosticSeverity::ERROR,
-                    code: Some(format!("evidence.function.{}", finding.code)),
+                    code: Some(finding_code("derivation", &finding.code)),
                     message: bounded_message(&finding.message),
                 });
             }

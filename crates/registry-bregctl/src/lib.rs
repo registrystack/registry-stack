@@ -7956,14 +7956,18 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
             DiagnosticArtifact::VerifiedPackage,
             SuggestedAction::CorrectPackageBuild,
         ),
-        ApplyLifecycleError::TargetPackage(PackageError::Derivation) => (
+        ApplyLifecycleError::TargetPackage(
+            PackageError::Derivation | PackageError::GeneratedArtifactsMismatch,
+        ) => (
             "apply.package.build-mismatch",
             "package",
             PACKAGE_BUILD_MISMATCH,
             DiagnosticArtifact::VerifiedPackage,
             SuggestedAction::CorrectPackageBuild,
         ),
-        ApplyLifecycleError::CurrentPackage(PackageError::Derivation) => (
+        ApplyLifecycleError::CurrentPackage(
+            PackageError::Derivation | PackageError::GeneratedArtifactsMismatch,
+        ) => (
             "apply.package.build-mismatch",
             "package.root",
             PACKAGE_BUILD_MISMATCH,
@@ -8917,7 +8921,9 @@ fn package_refusal_message(
     fallback: &'static str,
 ) -> std::borrow::Cow<'static, str> {
     match error {
-        PackageError::Derivation => PACKAGE_BUILD_MISMATCH.into(),
+        PackageError::Derivation | PackageError::GeneratedArtifactsMismatch => {
+            PACKAGE_BUILD_MISMATCH.into()
+        }
         PackageError::EngineFeatureUpgradeRequired
         | PackageError::EntityIdMember
         | PackageError::PreviousReleaseSources(_) => error.to_string().into(),
@@ -8975,7 +8981,9 @@ fn package_refusal(error: &PackageError) -> (&'static str, SuggestedAction) {
         PackageError::Bounds | PackageError::Read => {
             ("package-refused", SuggestedAction::VerifyPackageIntegrity)
         }
-        PackageError::Derivation => ("build-mismatch", SuggestedAction::CorrectPackageBuild),
+        PackageError::Derivation | PackageError::GeneratedArtifactsMismatch => {
+            ("build-mismatch", SuggestedAction::CorrectPackageBuild)
+        }
         PackageError::EntityIdMember => ("entity-id-refused", SuggestedAction::CorrectPackageBuild),
         PackageError::PreviousReleaseSources(_) => (
             "predecessor-sources-refused",

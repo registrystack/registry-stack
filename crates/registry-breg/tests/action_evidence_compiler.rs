@@ -260,7 +260,7 @@ fn the_evidence_declaration_selects_the_capability_under_the_one_handler_abi() {
     let diagnostic = failure
         .diagnostics()
         .iter()
-        .find(|diagnostic| diagnostic.code == "breg.action.function-contract-invalid")
+        .find(|diagnostic| diagnostic.code == "breg.action.plan-contract-invalid")
         .unwrap_or_else(|| {
             panic!(
                 "expected the Function ceiling refusal: {:?}",

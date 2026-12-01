@@ -722,7 +722,7 @@ fn calls_by_name_to_functions_the_plan_engine_leaves_out_are_refused_at_compile(
         let diagnostic = failure
             .diagnostics()
             .iter()
-            .find(|diagnostic| diagnostic.code == "breg.action.plan-function-unavailable")
+            .find(|diagnostic| diagnostic.code == "breg.action.plan-unavailable")
             .unwrap_or_else(|| panic!("{script}: {failure:?}"));
         assert!(
             diagnostic.message.contains(&format!("`{function}`")),
