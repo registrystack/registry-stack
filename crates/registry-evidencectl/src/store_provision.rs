@@ -12,7 +12,7 @@ use registry_platform_provision::{
     SchemaLayout,
 };
 use registry_platform_yaml::{Diagnostic, Report, Source};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use zeroize::Zeroizing;
 
 use crate::{report, OutputFormat};
@@ -25,12 +25,25 @@ const SPLIT_ROLES_REQUIRED: &str = "evidence.store-provision.split-roles-require
 pub(crate) const SCHEMA_ID: &str =
     "https://id.registrystack.org/schemas/evidence/store-provision/store-provision.v1alpha1.schema.json";
 
-#[derive(Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "schema", schemars(rename_all = "kebab-case"))]
 enum Store {
     Status,
     Oid4vci,
+}
+
+impl<'de> Deserialize<'de> for Store {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        match name.as_str() {
+            "status" => Ok(Self::Status),
+            "oid4vci" => Ok(Self::Oid4vci),
+            _ => Err(serde::de::Error::unknown_variant(
+                &name,
+                &["status", "oid4vci"],
+            )),
+        }
+    }
 }
 
 impl Store {
@@ -152,20 +165,22 @@ pub(crate) fn check(
     path: &Path,
     format: OutputFormat,
     deny_warnings: bool,
+    environment: bool,
     declared: DeclaredPosture,
 ) -> ExitCode {
     let (found, unavailable) = match std::path::absolute(path) {
         Ok(path) => {
-            let checked =
-                loader(declared).check_offline::<StoreProvisionDocument>(&path, false, |pointer| {
-                    match pointer {
-                        "/store" => "status",
-                        "/secretProviders/file/root" => "/deferred",
-                        "/database/transport" => "verified-tls",
-                        "/database/testOnlyPlaintext" => "false",
-                        _ => DEFAULT_STAND_IN,
-                    }
-                });
+            let checked = loader(declared).check_offline::<StoreProvisionDocument>(
+                &path,
+                environment,
+                |pointer| match pointer {
+                    "/store" => "status",
+                    "/secretProviders/file/root" => "/deferred",
+                    "/database/transport" => "verified-tls",
+                    "/database/testOnlyPlaintext" => "false",
+                    _ => DEFAULT_STAND_IN,
+                },
+            );
             let extra = checked.loaded.as_ref().map_or_else(Vec::new, |loaded| {
                 diagnostics(&loaded.config, |pointer| checked.defers(pointer))
             });

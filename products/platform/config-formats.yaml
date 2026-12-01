@@ -2732,6 +2732,48 @@ formats:
       - pointer: /package/expectedDigest
         whenOmitted: open
     restrictingMembers: []
+  - id: evidence/store-provision
+    product: evidence
+    title: Evidence store provisioning config
+    files: [store-provision.yaml]
+    syntax: yaml
+    audience: operator
+    stability: unpromised
+    current:
+      apiVersion: id.registrystack.org/formats/evidence/store-provision/v1alpha1
+      kind: EvidenceStoreProvisionConfig
+      checkedBy:
+        file: crates/registry-evidencectl/src/store_provision.rs
+        symbol: API_VERSION
+    target:
+      apiVersion: id.registrystack.org/formats/evidence/store-provision/v1alpha1
+      kind: EvidenceStoreProvisionConfig
+    schema:
+      path: crates/registry-evidencectl/schemas/authoring/store-provision.schema.json
+      id: https://id.registrystack.org/schemas/evidence/store-provision/store-provision.v1alpha1.schema.json
+      origin: generated
+      generator: cargo run -p registry-evidencectl --features schema --example authoring-schema -- --output crates/registry-evidencectl/schemas/authoring
+      driftCheck: products/evidence/scripts/check-authoring-schema.sh
+    reader:
+      crate: registry-evidencectl
+      file: crates/registry-evidencectl/src/store_provision.rs
+      function: load
+      type: StoreProvisionDocument
+    check: evidencectl check --store-provision-config {file}
+    example: products/evidence/examples/formats/store-provision.yaml
+    conformance:
+      requiredText: /store
+      optionalText: /database/transport
+      integer: none
+      boolean: none
+    securityMembers:
+      - pointer: /database/migrationUrlRef
+        whenOmitted: refused
+      - pointer: /database/runtimeUrlRef
+        whenOmitted: refused
+      - pointer: /database/caBundleRef
+        whenOmitted: open
+    restrictingMembers: [/store]
   - id: evidence/codelist
     product: evidence
     title: Evidence code list

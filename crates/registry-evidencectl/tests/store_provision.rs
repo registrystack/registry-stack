@@ -79,6 +79,56 @@ fn an_unknown_store_is_refused_offline() {
 }
 
 #[test]
+fn store_name_requires_a_string() {
+    let directory = tempfile::tempdir().expect("private test directory");
+    for store in ["true", "3", "2.5"] {
+        let output = check(&config(directory.path(), store));
+        assert_eq!(output.status.code(), Some(1));
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("check report");
+        assert_eq!(report["diagnostics"][0]["path"], "/store");
+        assert_eq!(report["diagnostics"][0]["code"], "config.expected-string");
+    }
+}
+
+#[test]
+fn provisioning_check_resolves_authored_text_only_when_requested() {
+    let directory = tempfile::tempdir().expect("private test directory");
+    let path = config(directory.path(), "status");
+    let document = std::fs::read_to_string(&path).expect("read test configuration");
+    std::fs::write(&path, document.replace(
+        "database:\n",
+        "database:\n  transport: \"${EVIDENCE_TEST_TRANSPORT:?synthetic-private-diagnostic}\"\n",
+    )).expect("write a deferred transport setting");
+    assert!(check(&path).status.success());
+
+    let inspect = |transport: Option<&str>| {
+        let mut command = evidencectl();
+        command
+            .args([
+                "--format",
+                "json",
+                "check",
+                "--environment",
+                "--store-provision-config",
+            ])
+            .arg(&path)
+            .env_remove("EVIDENCE_TEST_TRANSPORT");
+        if let Some(transport) = transport {
+            command.env("EVIDENCE_TEST_TRANSPORT", transport);
+        }
+        command.output().expect("run provisioning check")
+    };
+    assert!(inspect(Some("verified-tls")).status.success());
+    let refused = inspect(None);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(!String::from_utf8_lossy(&refused.stdout).contains("synthetic-private-diagnostic"));
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).expect("check report");
+    assert_eq!(report["diagnostics"][0]["code"], "config.substitution");
+    assert_eq!(report["diagnostics"][0]["path"], "/database/transport");
+}
+
+#[test]
 fn a_shared_url_reference_is_refused_without_resolving_it() {
     let directory = tempfile::tempdir().expect("private test directory");
     let path = config(directory.path(), "status");

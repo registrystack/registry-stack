@@ -203,6 +203,9 @@ struct CheckArgs {
     /// Check a store provisioning file offline without resolving secrets.
     #[arg(long, value_name = "FILE", conflicts_with_all = ["target", "production"])]
     store_provision_config: Option<PathBuf>,
+    /// Resolve text substitutions in the provisioning file from the environment.
+    #[arg(long, requires = "store_provision_config")]
+    environment: bool,
     /// Explicit deployment target whose governance and runtime structure are checked.
     #[arg(long)]
     target: Option<PathBuf>,
@@ -374,7 +377,7 @@ fn cli_command() -> clap::Command {
     command
         .mut_subcommand("provision", |subcommand| {
             subcommand.mut_arg("runtime_config", |argument| {
-                argument.help("Provisioning-only Evidence store file")
+                argument.help("Runtime configuration file for Evidence store provisioning")
             })
         })
         .mut_subcommand("runtime", |subcommand| {
@@ -709,11 +712,13 @@ fn run_entry() -> ExitCode {
         Command::Check(CheckArgs {
             store_provision_config: Some(file),
             deny_warnings,
+            environment,
             ..
         }) => Ok(store_provision::check(
             &file,
             format,
             deny_warnings,
+            environment,
             posture,
         )),
         Command::Check(args) => {

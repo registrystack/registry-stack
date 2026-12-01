@@ -79,7 +79,8 @@ on the same server. Use the `database.caBundleRef` reference when the database
 uses a private CA.
 
 Check the file with `evidencectl check --store-provision-config store-provision.yaml`.
-The check reads no secret values. Review the plan with
+Use `--environment` to fill text expressions from the current environment during
+the check. The check leaves database secret references unresolved. Review the plan with
 `evidencectl provision --runtime-config store-provision.yaml --print-sql`.
 The plan reads the configured database secrets and connects to no PostgreSQL server.
 To execute it, replace `--print-sql` with `--admin-url-file <admin-url-file>`.
