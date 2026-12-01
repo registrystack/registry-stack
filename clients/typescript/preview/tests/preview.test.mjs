@@ -1,14 +1,60 @@
 import { strict as assert } from 'node:assert'
-import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer, request } from 'node:http'
 import { test } from 'node:test'
 import { startFunctionHost } from '../host.mjs'
-import { collectStaticFiles, startPreviewGateway } from '../gateway.mjs'
+import { collectStaticFiles, previewPolicy, startPreviewGateway } from '../gateway.mjs'
 import { prepareRuntimeConfig } from '../config.mjs'
 import { buildPreview } from '../build.mjs'
 import { createHash } from 'node:crypto'
+
+test('preview policy matches both Record revision parameters without expanding methods or routes', () => {
+  const recordId = '00000000-0000-0000-0000-000000000001'
+  const root = '/v1/records/applications/'
+  for (const id of ['{record_id}', '{recordId}']) {
+    const policy = previewPolicy({ page: '/', functions: [], breg: { get: [root + id + '/revisions/{revision}'] } })
+    assert.equal(policy.allowsBreg('GET', root + recordId + '/revisions/2'), true)
+    assert.equal(policy.allowsBreg('GET', root + recordId + '/revisions/9223372036854775807'), true)
+    assert.equal(policy.allowsBreg('POST', root + recordId + '/revisions/2'), false)
+    for (const suffix of ['0', '-1', '2%2fother', '9223372036854775808', '2/another']) {
+      assert.equal(policy.allowsBreg('GET', root + recordId + '/revisions/' + suffix), false)
+    }
+    assert.equal(policy.allowsBreg('GET', root + 'not-a-uuid/revisions/2'), false)
+  }
+  for (const path of [root + '{anything}', root + '{recordId}/{record_id}', root + '{recordId}/revisions/{revision}/{revision}']) {
+    assert.throws(() => previewPolicy({ page: '/', functions: [], breg: { get: [path] } }), /preview route/u)
+  }
+})
+
+test('preview build forwards the generator diagnostic', async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'registry-preview-diagnostic-')))
+  t.after(() => rm(root, { recursive: true }))
+  const file = join(root, 'service.yaml')
+  const ui = join(root, 'web')
+  const entry = join(root, 'functions', 'renew', 'index.ts')
+  const generator = join(root, 'generator')
+  await mkdir(ui)
+  await mkdir(join(root, 'functions', 'renew'), { recursive: true })
+  await writeFile(file, 'fixture declaration')
+  await writeFile(entry, 'export default () => {}')
+  const diagnostic = '/paths/~1v1~1records~1fixture/get: unsupported fixture schema'
+  await writeFile(generator, `#!/bin/sh\nprintf '%s\\n' '${diagnostic}' >&2\nexit 1\n`, { mode: 0o700 })
+  const execPath = process.execPath
+  process.execPath = generator
+  try {
+    await assert.rejects(buildPreview({
+      file, workspaceRoot: root, declarationDigest: createHash('sha256').update('fixture declaration').digest('hex'),
+      product: { id: 'licenses', member: 'licenses', project: root, profile: 'holder' },
+      ui: { project: ui, output: join(ui, 'dist') },
+      functions: { renew: entry },
+      preview: { page: '/', breg: {}, functions: ['renew'] },
+    }, join(root, 'artifact')), { message: diagnostic })
+  } finally {
+    process.execPath = execPath
+  }
+})
 
 test('prepare binds the run to the declaration, product, audience and loopback address', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-test-'))

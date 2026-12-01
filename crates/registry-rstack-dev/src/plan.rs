@@ -3936,6 +3936,10 @@ mod preview_tests {
             "/v1/records/licences/{recordId}",
             true
         ));
+        for id in ["{recordId}", "{record_id}"] {
+            let path = format!("/v1/records/applications/{id}/revisions/{{revision}}");
+            assert!(super::super::preview::valid_path(&path, true), "{path}");
+        }
         assert!(super::super::preview::valid_path("/check.html", false));
         for path in [
             "//elsewhere",
@@ -3945,6 +3949,8 @@ mod preview_tests {
             "/v1/records?accessProfile=admin",
             "/v1/records/{anything}",
             "/v1/records/{recordId}/{recordId}",
+            "/v1/records/{recordId}/{record_id}",
+            "/v1/records/{recordId}/revisions/{revision}/{revision}",
             "/v1/records/#fragment",
         ] {
             assert!(!super::super::preview::valid_path(path, true), "{path}");
