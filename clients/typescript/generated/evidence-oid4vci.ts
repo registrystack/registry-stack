@@ -1,5 +1,5 @@
 // Generated for Stack version 0.50.0, client version 0.50.0.
-// Source SHA-256 6a79e7501e3aa796c17617d3293ad46ebb62b2ea27bc856af10b60336e3897c8
+// Source SHA-256 218dc077f5442dd03c2f4f2b802413b3a9fd908ac01d3d838aafcacd73963c46
 import { assertClientVersion, type Transport, type Answer, type CallOptions, type JsonValue, type Operation, type Page, type RequestValues, type ResponseVariant, type WireBytes, type WireText } from "../core.ts"
 import { validator } from "../schema.ts"
 
@@ -10,7 +10,7 @@ export type Schema_Draft13PreAuthorizedCodeGrant = ({ "pre-authorized_code": (st
 export type Schema_OfferRequest = ({ "credentialConfigurationId": (string); "subjects": (Array<Schema_RequestedSubject>); "transactionCode"?: (boolean) })
 export type Schema_OfferResponse = ({ "credentialOffer": Schema_CredentialOffer; "credentialOfferUri": (string); "expiresIn": (number); "transactionCode"?: (string) })
 export type Schema_PreAuthorizedCodeGrant = ({ "pre-authorized_code": (string); "tx_code"?: Schema_TransactionCodeDescription })
-export type Schema_Problem = ({ "error": ("access_denied" | "invalid_request" | "invalid_token" | "unsupported_grant_type" | "invalid_grant" | "invalid_credential_request" | "invalid_proof" | "invalid_nonce" | "credential_request_denied" | "temporarily_unavailable" | "server_error"); "error_description": (string) })
+export type Schema_Problem = ({ "error": ("access_denied" | "invalid_request" | "invalid_token" | "unsupported_grant_type" | "invalid_grant" | "invalid_credential_request" | "invalid_proof" | "invalid_nonce" | "credential_request_denied" | "temporarily_unavailable" | "server_error"); "error_description": (string); "failedCheck"?: (string) })
 export type Schema_RequestedSubject = ({ "role": (string); "selectorValues"?: (Record<string, (string | number | boolean)>) })
 export type Schema_TransactionCodeDescription = ({ "input_mode": "numeric"; "length": 6 })
 
@@ -27,7 +27,7 @@ const rules: Record<string, unknown> = Object.fromEntries([
   ["/components/schemas/OfferRequest", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"credentialConfigurationId\":{\"type\":\"string\"},\"subjects\":{\"items\":{\"$ref\":\"/components/schemas/RequestedSubject\"},\"maxItems\":8,\"minItems\":1,\"type\":\"array\"},\"transactionCode\":{\"type\":\"boolean\"}},\"required\":[\"credentialConfigurationId\",\"subjects\"],\"type\":\"object\"}")],
   ["/components/schemas/OfferResponse", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"credentialOffer\":{\"$ref\":\"/components/schemas/CredentialOffer\"},\"credentialOfferUri\":{\"type\":\"string\"},\"expiresIn\":{\"maximum\":900,\"minimum\":60,\"type\":\"integer\"},\"transactionCode\":{\"pattern\":\"^[0-9]{6}$\",\"type\":\"string\"}},\"required\":[\"credentialOffer\",\"credentialOfferUri\",\"expiresIn\"],\"type\":\"object\"}")],
   ["/components/schemas/PreAuthorizedCodeGrant", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"pre-authorized_code\":{\"type\":\"string\"},\"tx_code\":{\"$ref\":\"/components/schemas/TransactionCodeDescription\"}},\"required\":[\"pre-authorized_code\"],\"type\":\"object\"}")],
-  ["/components/schemas/Problem", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"error\":{\"enum\":[\"access_denied\",\"invalid_request\",\"invalid_token\",\"unsupported_grant_type\",\"invalid_grant\",\"invalid_credential_request\",\"invalid_proof\",\"invalid_nonce\",\"credential_request_denied\",\"temporarily_unavailable\",\"server_error\"]},\"error_description\":{\"type\":\"string\"}},\"required\":[\"error\",\"error_description\"],\"type\":\"object\"}")],
+  ["/components/schemas/Problem", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"error\":{\"enum\":[\"access_denied\",\"invalid_request\",\"invalid_token\",\"unsupported_grant_type\",\"invalid_grant\",\"invalid_credential_request\",\"invalid_proof\",\"invalid_nonce\",\"credential_request_denied\",\"temporarily_unavailable\",\"server_error\"]},\"error_description\":{\"type\":\"string\"},\"failedCheck\":{\"type\":\"string\"}},\"required\":[\"error\",\"error_description\"],\"type\":\"object\"}")],
   ["/components/schemas/RequestedSubject", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"role\":{\"pattern\":\"^[a-z][a-z0-9._-]{0,63}$\",\"type\":\"string\"},\"selectorValues\":{\"additionalProperties\":{\"type\":[\"string\",\"integer\",\"boolean\"]},\"maxProperties\":16,\"type\":\"object\"}},\"required\":[\"role\"],\"type\":\"object\"}")],
   ["/components/schemas/TransactionCodeDescription", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"input_mode\":{\"const\":\"numeric\"},\"length\":{\"const\":6}},\"required\":[\"input_mode\",\"length\"],\"type\":\"object\"}")],
   ["/paths/~1offers/post/responses/201/content/application~1json/schema", JSON.parse("{\"$ref\":\"/components/schemas/OfferResponse\"}")],

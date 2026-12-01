@@ -132,6 +132,11 @@ fn write_outside_boundary_problem_is_exact_and_does_not_narrow_located_problems(
         "traceId": "11111111111111111111111111111111"
     });
     assert_valid(&schema, &exact);
+    let mut development = exact.clone();
+    development["failedCheck"] = json!("row-boundary");
+    assert_valid(&schema, &development);
+    development["failedCheck"] = json!(false);
+    assert_invalid(&schema, &development);
 
     for (member, value) in [
         ("fieldPath", json!("/data/jurisdiction")),

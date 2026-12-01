@@ -950,6 +950,10 @@ def schemas(problem_entries: list[dict]) -> dict:
                 "detail": text,
                 "code": {"type": "string", "enum": [entry["code"] for entry in problem_entries]},
                 "traceId": text,
+                "failedCheck": {
+                    "type": "string",
+                    "description": "The check that refused the request, included only in development.",
+                },
             },
             ["type", "title", "status", "detail", "code", "traceId"],
         ),
