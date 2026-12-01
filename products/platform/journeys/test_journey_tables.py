@@ -870,7 +870,7 @@ class LocalHookWalk(unittest.TestCase):
     def walk(self, product, delivered):
         script = (TABLES / "rstack-dev.sh").read_text(encoding="utf-8")
         functions = []
-        for name in ("walk_product", "recipe", "hook_received"):
+        for name in ("walk_product", "recipe", "hook_received", "breg_hook_matches"):
             match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.M | re.S)
             self.assertIsNotNone(match, name)
             functions.append(match.group(0))
@@ -904,12 +904,14 @@ write_keep() {
     printf 'write %s\n' "$1" >>"$trace"
 }
 sink_response() {
-    if [[ "$delivered" == yes ]]; then
-        jq -nc '[{body: ({type: "contact-created", data: {
-            recordId: "retained-id", values: {name: "A retained contact"}}} | tojson)}]'
-    else
-        printf '%s\n' '[]'
-    fi
+    local record
+    case "$delivered" in
+    yes | missing-on-read) record=retained-id ;;
+    wrong-record) record=other-id ;;
+    *) printf '%s\n' '[]'; return ;;
+    esac
+    jq -nc --arg record "$record" '[{body: ({type: "contact-created", data: {
+        recordId: $record, values: {name: "A retained contact"}}} | tojson)}]'
 }
 curl() {
     [[ "${!#}" == http://127.0.0.1:49191/received ]]
@@ -928,7 +930,11 @@ journey_http() {
     hook)
         [[ "${!#}" == http://127.0.0.1:49191/received ]]
         printf '%s\n' 'read sink' >>"$trace"
-        sink_response >"$JOURNEY_STEP_STDOUT"
+        if [[ "$delivered" == missing-on-read ]]; then
+            printf '%s\n' '[]' >"$JOURNEY_STEP_STDOUT"
+        else
+            sink_response >"$JOURNEY_STEP_STDOUT"
+        fi
         ;;
     keep)
         printf '%s\n' 'read retained record' >>"$trace"
@@ -984,10 +990,15 @@ journey_finish
         self.assertEqual(trace, ["write breg", "poll sink", "read sink", "read retained record"])
 
     def test_breg_does_not_pass_hook_without_payload(self):
-        result, outcomes, trace = self.walk("breg", "no")
-        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
-        self.assertFalse(any(step in {"hook", "keep", "stop"} for step, _ in outcomes))
-        self.assertEqual(trace, ["write breg", "poll sink"])
+        for delivered in ("no", "wrong-record", "missing-on-read"):
+            with self.subTest(delivered=delivered):
+                result, outcomes, trace = self.walk("breg", delivered)
+                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+                self.assertFalse(any(step in {"hook", "keep", "stop"} for step, _ in outcomes))
+                expected = ["write breg", "poll sink"]
+                if delivered == "missing-on-read":
+                    expected.append("read sink")
+                self.assertEqual(trace, expected)
 
     def test_final_step_cannot_be_unexercised(self):
         result, outcomes, _ = self.walk("scheduling", "terminal-step")

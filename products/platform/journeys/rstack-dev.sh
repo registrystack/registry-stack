@@ -609,8 +609,11 @@ walk_product() {
 		local sink
 		write_keep "$product" "$work" "$project" "$url" "$run"
 		sink=$(jq -er '.bregHookSink.receivedUrl' "$START_FILE")
-		journey_poll 30 -- hook_received "$sink" "A retained contact"
+		journey_poll 30 -- hook_received "$sink" "$KEEP_EXPECT" ||
+			journey_harness_failure "the BReg hook sink did not receive the retained contact's creation event"
 		journey_http hook GET "$sink" || unexpected_answer hook
+		breg_hook_matches "$KEEP_EXPECT" "$JOURNEY_STEP_STDOUT" ||
+			journey_harness_failure "the BReg hook receipt does not contain the retained contact's creation event"
 		journey_pass hook
 	else
 		journey_unexercised hook
@@ -752,8 +755,18 @@ assert all(json.loads(line)["eventId"] for line in after[len(before):].splitline
 PYAUDIT
 }
 
+# breg_hook_matches RECORD_ID [FILE]: find the exact creation event in the
+# sink's capture. Without FILE, read the current poll response from stdin.
+breg_hook_matches() {
+	local record_id=$1
+	shift
+	jq -e --arg record "$record_id" 'any(.[] | .body | fromjson?;
+		.type == "contact-created" and .data.recordId == $record and
+		.data.values.name == "A retained contact")' "$@" >/dev/null
+}
+
 hook_received() {
-	curl --silent --fail --max-time 3 "$1" | jq -e --arg name "$2" 'any(.[] | .body | fromjson? | .. | strings; . == $name)' >/dev/null
+	curl --silent --fail --max-time 3 "$1" | breg_hook_matches "$2"
 }
 
 # attach_database PROJECT: start PROJECT against a PostgreSQL server the reader
