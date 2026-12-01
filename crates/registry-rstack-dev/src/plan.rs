@@ -1741,6 +1741,9 @@ impl Plan {
                 ),
             )?;
         }
+        if let Some(binding) = &self.external_scheduling {
+            binding.task_grant.validate_scheduling_caller(self)?;
+        }
         self.bindings.validate(self)?;
         Ok(())
     }

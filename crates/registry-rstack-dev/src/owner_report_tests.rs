@@ -221,9 +221,15 @@ fn saved_report_retains_positions_and_numeric_bounds_without_echoing_input() {
 
 #[test]
 fn saved_report_retains_unknown_key_locations_and_all_envelope_refusals() {
-    let source = CASEWORK.replace(
-        "\"version\": \"0.49.0-dev\"",
-        "\"version\": \"0.49.0-dev\",\n  \"private-canary-one\": true,\n  \"private-canary-two\": false",
+    let version = CASEWORK
+        .lines()
+        .find(|line| line.starts_with("  \"version\": "))
+        .expect("the saved report states its version")
+        .trim_end_matches(',');
+    let source = CASEWORK.replacen(
+        version,
+        &format!("{version},\n  \"private-canary-one\": true,\n  \"private-canary-two\": false"),
+        1,
     );
     let (report, exit) = check_bytes("synthetic.json", source.as_bytes(), Format::CaseworkReport);
     assert_eq!(exit, 1);
