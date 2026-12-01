@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+use crate::membership::lock_function_name;
+use crate::model::CompiledMembershipBoundary;
+
+pub(super) type LockKey = (String, Uuid);
+
+#[derive(Default)]
+pub(super) struct MembershipLocks(BTreeMap<LockKey, bool>);
+
+impl MembershipLocks {
+    pub(super) fn collect(
+        keys: &mut BTreeSet<LockKey>,
+        profile: &str,
+        boundary: &CompiledMembershipBoundary,
+        key: Option<Uuid>,
+    ) {
+        if let Some(key) = key {
+            keys.insert((
+                lock_function_name(profile, &boundary.membership_entity),
+                key,
+            ));
+        }
+    }
+
+    pub(super) async fn acquire(
+        transaction: &Transaction<'_>,
+        keys: BTreeSet<LockKey>,
+    ) -> Result<Self, MutationError> {
+        let mut answers = BTreeMap::new();
+        for (helper, key) in keys {
+            let answer = probe(transaction, &helper, key).await?;
+            answers.insert((helper, key), answer);
+        }
+        Ok(Self(answers))
+    }
+
+    pub(super) fn allows(
+        &self,
+        profile: &str,
+        boundary: &CompiledMembershipBoundary,
+        key: Option<Uuid>,
+    ) -> bool {
+        key.is_some_and(|key| {
+            self.0.get(&(
+                lock_function_name(profile, &boundary.membership_entity),
+                key,
+            )) == Some(&true)
+        })
+    }
+}
+
+pub(super) async fn probe(
+    transaction: &Transaction<'_>,
+    helper: &str,
+    key: Uuid,
+) -> Result<bool, MutationError> {
+    transaction
+        .query_one(
+            &format!("SELECT registry_context.{}($1)", quote_identifier(helper)),
+            &[&key],
+        )
+        .await
+        .map_err(map_database_error)?
+        .try_get(0)
+        .map_err(map_database_error)
+}
+
+pub(crate) async fn probe_action_memberships(
+    transaction: &Transaction<'_>,
+    profile: &str,
+    boundaries: &[CompiledMembershipBoundary],
+    snapshot: &Map<String, Value>,
+) -> Result<(), MutationError> {
+    for boundary in boundaries {
+        if !probe_action_membership(
+            transaction,
+            profile,
+            boundary,
+            json_key(snapshot.get(&boundary.field)),
+        )
+        .await?
+        {
+            return Err(MutationError::MembershipPreconditionFailed);
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn probe_action_membership(
+    transaction: &Transaction<'_>,
+    profile: &str,
+    boundary: &CompiledMembershipBoundary,
+    key: Option<Uuid>,
+) -> Result<bool, MutationError> {
+    let Some(key) = key else {
+        return Ok(false);
+    };
+    probe(
+        transaction,
+        &crate::membership::target_function_name(profile, &boundary.membership_entity),
+        key,
+    )
+    .await
+}
+
+pub(super) fn json_key(value: Option<&Value>) -> Option<Uuid> {
+    value
+        .and_then(Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok())
+}
+
+pub(super) fn keys_for_row(
+    boundaries: &[CompiledMembershipBoundary],
+    row: &Map<String, Value>,
+) -> Vec<Option<Uuid>> {
+    boundaries
+        .iter()
+        .map(|boundary| json_key(row.get(&boundary.field)))
+        .collect()
+}
+
+pub(super) struct RecordMembership<'a> {
+    profile: &'a str,
+    boundaries: &'a [CompiledMembershipBoundary],
+    observed: BTreeMap<Uuid, Vec<Option<Uuid>>>,
+    locks: MembershipLocks,
+}
+
+impl<'a> RecordMembership<'a> {
+    pub(super) async fn prepare(
+        transaction: &Transaction<'_>,
+        entity: &'a CompiledEntity,
+        profile: &'a str,
+        items: impl IntoIterator<Item = (Option<&'a str>, MutationBody)>,
+    ) -> Result<Option<Self>, MutationError> {
+        let boundaries = crate::membership::boundaries(entity, profile);
+        if boundaries.is_empty() {
+            return Ok(None);
+        }
+        let mut record_ids = BTreeSet::new();
+        let mut keys = BTreeSet::new();
+        for (id, body) in items {
+            if let Some(id) = id {
+                record_ids.insert(Uuid::parse_str(id).map_err(|_| MutationError::InvalidRequest)?);
+            }
+            for boundary in boundaries {
+                match &body {
+                    MutationBody::Create(data) => MembershipLocks::collect(
+                        &mut keys,
+                        profile,
+                        boundary,
+                        json_key(data.get(&boundary.field)),
+                    ),
+                    MutationBody::Patch(operations) => {
+                        for operation in operations {
+                            if let PatchOperation::Add { path, value }
+                            | PatchOperation::Replace { path, value } = operation
+                            {
+                                if patch_field(path)? == boundary.field {
+                                    MembershipLocks::collect(
+                                        &mut keys,
+                                        profile,
+                                        boundary,
+                                        json_key(Some(value)),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    MutationBody::Tombstone => {}
+                }
+            }
+        }
+        let mut observed = BTreeMap::new();
+        if !record_ids.is_empty() {
+            let columns = boundaries
+                .iter()
+                .map(|boundary| quote_identifier(&entity.fields[&boundary.field].physical_name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let table = quote_identifier(&entity.physical_table);
+            let ids = record_ids.into_iter().collect::<Vec<_>>();
+            let rows = transaction
+                .query(
+                    &format!(
+                        "SELECT record_id, {columns} FROM registry_data.{table}
+                           WHERE record_id = ANY($1::uuid[]) AND record_lifecycle = 'active'"
+                    ),
+                    &[&ids],
+                )
+                .await
+                .map_err(map_database_error)?;
+            for row in rows {
+                let current = boundaries
+                    .iter()
+                    .enumerate()
+                    .map(|(index, boundary)| {
+                        let key = row.try_get(index + 1).map_err(map_database_error)?;
+                        MembershipLocks::collect(&mut keys, profile, boundary, key);
+                        Ok(key)
+                    })
+                    .collect::<Result<Vec<_>, MutationError>>()?;
+                observed.insert(row.try_get(0).map_err(map_database_error)?, current);
+            }
+        }
+        Ok(Some(Self {
+            profile,
+            boundaries,
+            observed,
+            locks: MembershipLocks::acquire(transaction, keys).await?,
+        }))
+    }
+
+    pub(super) fn authorize_existing(&self, id: Option<&str>) -> Result<(), MutationError> {
+        let id = Uuid::parse_str(id.ok_or(MutationError::InvalidRequest)?)
+            .map_err(|_| MutationError::InvalidRequest)?;
+        let keys = self
+            .observed
+            .get(&id)
+            .ok_or(MutationError::PreconditionFailed)?;
+        if self.allows(keys) {
+            Ok(())
+        } else {
+            Err(MutationError::MembershipPreconditionFailed)
+        }
+    }
+
+    pub(super) fn verify_locked(&self, current: &CurrentRow) -> Result<(), MutationError> {
+        let keys = keys_for_row(self.boundaries, &current.data);
+        if self.observed.get(&current.record_uuid) != Some(&keys) {
+            return Err(MutationError::MembershipKeyDrift);
+        }
+        if !self.allows(&keys) {
+            return Err(MutationError::MembershipPreconditionFailed);
+        }
+        Ok(())
+    }
+
+    pub(super) fn record_batch_write(&mut self, current: &CurrentRow) {
+        if let Some(keys) = self.observed.get_mut(&current.record_uuid) {
+            *keys = keys_for_row(self.boundaries, &current.data);
+        }
+    }
+
+    pub(super) fn authorize_proposed(
+        &self,
+        data: &Map<String, Value>,
+    ) -> Result<(), MutationError> {
+        if self.allows(&keys_for_row(self.boundaries, data)) {
+            Ok(())
+        } else {
+            Err(MutationError::MembershipWriteOutsideBoundary)
+        }
+    }
+
+    fn allows(&self, keys: &[Option<Uuid>]) -> bool {
+        self.boundaries
+            .iter()
+            .zip(keys)
+            .all(|(boundary, key)| self.locks.allows(self.profile, boundary, *key))
+    }
+}

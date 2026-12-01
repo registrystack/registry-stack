@@ -277,7 +277,7 @@ fn claims() -> VerifiedRequestClaims {
     VerifiedRequestClaims::authenticated(
         "registry_principal",
         "registrar-principal",
-        BTreeSet::new(),
+        BTreeSet::from(["records:write".to_owned()]),
         None,
         BTreeMap::<String, VerifiedClaimValue>::new(),
     )

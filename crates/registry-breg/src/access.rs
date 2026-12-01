@@ -8,8 +8,9 @@ use serde::Serialize;
 use crate::compiler::operation_id;
 use crate::contract::{
     AccessProfileSource, AccessRequirementsSource, ActorKindSource, BoundaryOperator,
-    Classification, ConsentIssuerSource, EntitySource, FieldTypeSource, MembershipBoundarySource,
-    Operation, ProjectAccessProfileSource, RegistryProject, RowBoundarySource,
+    Classification, ConsentIssuerSource, EntitySource, ExpandedMembershipBoundarySource,
+    FieldTypeSource, MembershipBoundarySource, Operation, ProjectAccessProfileSource,
+    RegistryProject, RowBoundarySource,
 };
 use crate::diagnostics::Diagnostic;
 use crate::model::{
@@ -114,27 +115,41 @@ pub(crate) fn check_profile(
     path: &str,
     errors: &mut Vec<Diagnostic>,
 ) {
-    for scope in requirements
-        .required_scopes
-        .difference(&profile.required_scopes)
-    {
+    check_profile_authority(
+        requirements,
+        &profile.required_scopes,
+        &profile.required_purposes,
+        path,
+        errors,
+    );
+    for boundary in &requirements.row_boundaries {
+        if !profile.row_boundaries.contains(boundary) {
+            errors.push(Diagnostic::error(
+                "breg.access.requirements-row-boundary-missing",
+                format!("{path}.rowBoundaries[field={}]", boundary.field),
+                "Include the Record type's exact field, claim and operator binding. Request filters and other claim names do not satisfy this requirement.",
+            ));
+        }
+    }
+}
+
+pub(crate) fn check_profile_authority(
+    requirements: &AccessRequirementsSource,
+    required_scopes: &crate::contract::UniqueSet<String>,
+    required_purposes: &crate::contract::UniqueSet<String>,
+    path: &str,
+    errors: &mut Vec<Diagnostic>,
+) {
+    for scope in requirements.required_scopes.difference(required_scopes) {
         errors.push(Diagnostic::error("breg.access.requirements-scope-missing", format!("{path}.requiredScopes[value={scope}]"),
             "add the record type's mandatory scope to this profile; granting other scopes does not satisfy it"));
     }
     if !requirements.allowed_purposes.is_empty()
-        && (profile.required_purposes.is_empty()
-            || !profile
-                .required_purposes
-                .is_subset(&requirements.allowed_purposes))
+        && (required_purposes.is_empty()
+            || !required_purposes.is_subset(&requirements.allowed_purposes))
     {
         errors.push(Diagnostic::error("breg.access.requirements-purpose-widened", format!("{path}.requiredPurposes"),
             "require a nonempty subset of the record type's allowedPurposes; an empty list allows every purpose"));
-    }
-    for boundary in &requirements.row_boundaries {
-        if !profile.row_boundaries.contains(boundary) {
-            errors.push(Diagnostic::error("breg.access.requirements-row-boundary-missing", format!("{path}.rowBoundaries[field={}]", boundary.field),
-                "include the record type's exact field, claim, and operator binding; request filters and other claim names do not satisfy this requirement"));
-        }
     }
 }
 
@@ -377,7 +392,7 @@ pub(crate) fn compiled_access_findings(
                 grant.entity_target_locks().map(move |target| {
                     (
                         &target.entity_id,
-                        &target.row_boundaries,
+                        target.row_boundaries.is_empty() && target.membership_boundaries.is_empty(),
                         format!(
                             "actions[id={}].permissions[profile={}].targets[recordType={}].rowBoundaries",
                             action.id, grant.profile_id, target.entity_id
@@ -392,7 +407,7 @@ pub(crate) fn compiled_access_findings(
                 grant.targets.iter().map(move |target| {
                     (
                         &target.entity_id,
-                        &target.row_boundaries,
+                        target.row_boundaries.is_empty() && target.membership_boundaries.is_empty(),
                         format!(
                             "actions[id={}].execution.proposal.permissions[profile={}].targets[recordType={}].rowBoundaries",
                             action.id, grant.profile_id, target.entity_id
@@ -400,8 +415,8 @@ pub(crate) fn compiled_access_findings(
                     )
                 })
             });
-        for (entity_id, boundaries, path) in action_targets.chain(proposal_targets) {
-            if boundaries.is_empty()
+        for (entity_id, unbounded, path) in action_targets.chain(proposal_targets) {
+            if unbounded
                 && entities
                     .get(entity_id)
                     .is_some_and(|entity| entity.classification != Classification::Public)
@@ -852,7 +867,7 @@ fn inspect_record_profile(
     profile: &AccessProfileSource,
 ) -> serde_json::Value {
     let mut value = serde_json::to_value(profile).expect("compiled access profile serializes");
-    if profile.row_boundaries.is_empty() {
+    if profile.row_boundaries.is_empty() && profile.membership_boundaries.is_empty() {
         value["rowBoundaries"] = serde_json::json!("unrestricted");
     }
     value["allowCount"] = serde_json::json!(profile.allow_count);
@@ -879,7 +894,7 @@ pub struct RowReachExplanation {
     pub rows: &'static str,
     pub row_boundaries: Vec<RowBoundarySource>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub membership_boundaries: Vec<MembershipBoundarySource>,
+    pub membership_boundaries: Vec<ExpandedMembershipBoundarySource>,
     pub owner_only: bool,
     /// Action target authority is enforced only while the named Action runs.
     /// It is an additional grant and never becomes ordinary Record CRUD.
@@ -911,13 +926,40 @@ fn row_reach(
     entities: &BTreeMap<String, CompiledEntity>,
     actions: &CompiledActionInventory,
 ) -> Vec<RowReachExplanation> {
+    let record_memberships = |entries: &[MembershipBoundarySource]| {
+        entries
+            .iter()
+            .filter_map(|entry| match entry {
+                MembershipBoundarySource::Expanded(entry) => Some(entry.clone()),
+                MembershipBoundarySource::Declared(_) => None,
+            })
+            .collect()
+    };
+    let target_memberships = |entries: &[crate::model::CompiledMembershipBoundary]| {
+        entries
+            .iter()
+            .filter_map(|entry| {
+                let declaration = entities
+                    .get(&entry.membership_entity)?
+                    .membership
+                    .as_ref()?;
+                Some(ExpandedMembershipBoundarySource {
+                    field: entry.field.clone(),
+                    membership_entity: entry.membership_entity.clone(),
+                    membership_key_field: declaration.key.clone(),
+                    principal_field: declaration.principal.clone(),
+                    active_field: declaration.active.clone(),
+                })
+            })
+            .collect()
+    };
     let mut reach = Vec::new();
     let mut add = |entity: &str,
                    profile: &str,
                    source_path: String,
                    surface,
                    boundaries: &[RowBoundarySource],
-                   memberships: &[MembershipBoundarySource],
+                   memberships: Vec<ExpandedMembershipBoundarySource>,
                    owner,
                    action_target_authority| {
         reach.push(RowReachExplanation {
@@ -932,7 +974,7 @@ fn row_reach(
                 (false, false) => "claim_and_membership_bound",
             },
             row_boundaries: boundaries.to_vec(),
-            membership_boundaries: memberships.to_vec(),
+            membership_boundaries: memberships,
             owner_only: owner,
             action_target_authority,
         });
@@ -946,7 +988,7 @@ fn row_reach(
                 format!("{path}.rowBoundaries"),
                 "record",
                 &profile.row_boundaries,
-                &profile.membership_boundaries,
+                record_memberships(&profile.membership_boundaries),
                 false,
                 None,
             );
@@ -960,7 +1002,7 @@ fn row_reach(
                     format!("{path}.readPaths[path={}]", grant.path),
                     "read_path",
                     &profile.row_boundaries,
-                    &profile.membership_boundaries,
+                    record_memberships(&profile.membership_boundaries),
                     false,
                     None,
                 );
@@ -979,7 +1021,7 @@ fn row_reach(
                     ),
                     "action_target",
                     &target.row_boundaries,
-                    &[],
+                    target_memberships(&target.membership_boundaries),
                     false,
                     Some(ActionTargetAuthorityExplanation {
                         enforcement: "runtime_enforced",
@@ -1028,7 +1070,7 @@ fn row_reach(
                         ),
                         "proposal_target",
                         &target.row_boundaries,
-                        &[],
+                        target_memberships(&target.membership_boundaries),
                         grant.ownership == Some(crate::contract::ProposalOwnership::Caller),
                         None,
                     );

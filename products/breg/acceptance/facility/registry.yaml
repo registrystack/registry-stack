@@ -413,7 +413,7 @@
   "accessProfiles": {
     "facility-operator": {
       "principalClaim": "registry_principal",
-      "requiredScopes": "unrestricted",
+      "requiredScopes": ["registry:facility:operate"],
       "requiredPurposes": [
         "facility-registry"
       ],

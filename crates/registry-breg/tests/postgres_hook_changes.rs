@@ -175,7 +175,7 @@ fn hook_project_json(
             }}
           }}}},
           "accessProfiles":{{"operator":{{
-            "default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+            "default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "requiredPurposes":["case-management"],
             "permissions":{{"records":[{{
               "recordType":"case","operations":["create","get","list"],
@@ -184,7 +184,7 @@ fn hook_project_json(
               "rowBoundaries":[{{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}}]
             }}]}}
           }},"case-hook":{{
-            "principalClaim":"registry_principal","requiredScopes":"unrestricted",
+            "principalClaim":"registry_principal","requiredScopes":["records:write"],
             "permissions":{{"actions":[{{
               "action":"open-followup","operations":["invoke"],
               "targets":[{{"recordType":"followup","rowBoundaries":"unrestricted"}}],
@@ -2463,6 +2463,90 @@ async fn real_postgres_a_hook_without_a_principal_compiles_and_delivers() {
     assert_eq!(record_count(&setup, "followup").await, 0);
 
     setup.teardown().await;
+    receiver.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn real_postgres_hook_proposal_refuses_a_claim_bounded_action_target() {
+    let receiver = HttpsReceiver::start().await;
+    let hooks = format!(
+        "[{}]",
+        hook_json("case-created", true, PROPOSING_RHAI_HANDLER)
+    );
+    let mut project_json: Value = serde_json::from_str(&hook_project_json(
+        &hooks,
+        "[]",
+        r#""results":["followup"]"#,
+        "",
+    ))
+    .expect("hook proposal fixture is JSON");
+
+    for bounded in [false, true] {
+        let target = &mut project_json["accessProfiles"]["case-hook"]["permissions"]["actions"][0]
+            ["targets"][0];
+        assert_eq!(target["rowBoundaries"], json!("unrestricted"));
+        if bounded {
+            target["rowBoundaries"] =
+                json!([{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]);
+        }
+        let project = parse_project_json(
+            &serde_json::to_vec(&project_json).expect("hook proposal fixture serializes"),
+        )
+        .expect("hook proposal fixture parses");
+        let registry = compile_project_with_assets(
+            &project,
+            &[],
+            &[
+                rhai_asset("scripts/open-followup.rhai", ACTION_HANDLER_SCRIPT),
+                rhai_asset("hooks/propose.rhai", PROPOSAL_HOOK_SCRIPT),
+            ],
+            CompileProfile::Authoring,
+        )
+        .expect("hook proposal fixture compiles");
+
+        let setup = setup(registry, &receiver, false).await;
+        let mut mutation_client = setup
+            .pool
+            .get_for_test()
+            .await
+            .expect("runtime mutation connection is available");
+        let event = create_case(&setup, &mut mutation_client, "boundary-control").await;
+        let delivery_id = single_delivery(&event).to_owned();
+        drop(mutation_client);
+
+        assert_eq!(
+            setup.service.deliver_once().await,
+            Ok(HookWorkOutcome::Delivered)
+        );
+        let row = delivery_row(&setup, event.event_id, &delivery_id).await;
+        assert_eq!(row.state, "delivered");
+        assert_eq!(row.attempt, 1);
+        assert_eq!(
+            row.message_digest.as_deref(),
+            Some(proposal_message_digest().as_slice())
+        );
+        if bounded {
+            assert_eq!(row.disposition.as_deref(), Some("refused"));
+            assert_eq!(
+                row.code.as_deref(),
+                Some("hook.proposal.boundaries-unsatisfiable")
+            );
+            assert_eq!(
+                row.summary.as_deref(),
+                Some(
+                    "The declared principal's grant carries row boundaries a hook holds no claims to satisfy."
+                )
+            );
+            assert_eq!(row.resulting_revision, None);
+            assert_eq!(record_count(&setup, "followup").await, 0);
+        } else {
+            assert_eq!(row.disposition.as_deref(), Some("applied"));
+            assert_eq!(row.code, None);
+            assert_eq!(row.resulting_revision, Some(1));
+            assert_eq!(record_count(&setup, "followup").await, 1);
+        }
+        setup.teardown().await;
+    }
     receiver.stop().await;
 }
 

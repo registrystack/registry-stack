@@ -79,7 +79,7 @@ fn history_source() -> Value {
     };
     let person_target = json!([{"recordType": "person", "rowBoundaries": "unrestricted"}]);
     source["accessProfiles"][WRITER] = json!({
-        "principalClaim": "registry_principal", "requiredScopes": "unrestricted",
+        "principalClaim": "registry_principal", "requiredScopes": ["records:write"],
         "permissions": {
             "records": [
                 writable("person", &PERSON_FIELDS),
@@ -131,7 +131,7 @@ fn claims() -> VerifiedRequestClaims {
     VerifiedRequestClaims::authenticated_with_actor_kind(
         "registry_principal",
         "history-principal",
-        BTreeSet::new(),
+        BTreeSet::from(["records:write".to_owned()]),
         None,
         BTreeMap::<String, VerifiedClaimValue>::new(),
         registry_platform_oidc::ActorKind::Human,

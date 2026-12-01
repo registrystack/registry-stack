@@ -707,11 +707,21 @@ pub(super) async fn admitted_http_refusal(
     correlation: &RequestCorrelation,
     response: Response,
 ) -> Response {
+    admitted_http_refusal_with(mutations, authority, method, correlation, || response).await
+}
+
+pub(super) async fn admitted_http_refusal_with(
+    mutations: &crate::postgres::PostgresRecordMutationService,
+    authority: &ProposalAuthority,
+    method: HttpMethod,
+    correlation: &RequestCorrelation,
+    response: impl FnOnce() -> Response,
+) -> Response {
     match mutations
         .record_proposal_http_refusal(authority, method, correlation)
         .await
     {
-        Ok(()) => response,
+        Ok(()) => response(),
         Err(_) => unavailable(),
     }
 }
@@ -1174,6 +1184,9 @@ pub(super) async fn start(
             "",
             service.field_encryption.as_deref(),
         ),
+        Err(MutationError::MembershipPreconditionFailed) => {
+            membership_precondition_problem(&correlation)
+        }
         Err(error) => proposal_problem(error),
     }
 }
@@ -1214,6 +1227,7 @@ pub(super) async fn get(
         .await
     {
         Ok((value, etag)) => json_response(value, Some(&etag)),
+        Err(MutationError::MembershipPreconditionFailed) => concealed(FailedCheck::Membership),
         Err(MutationError::PreconditionFailed) => concealed(FailedCheck::Visibility),
         Err(error) => proposal_target_problem(error),
     }
@@ -1266,6 +1280,7 @@ pub(super) async fn submission(
     {
         Ok(Some(value)) => json_response(value, None),
         Ok(None) => fixed_problem(ProblemCode::ProposalSubmissionExpired),
+        Err(MutationError::MembershipPreconditionFailed) => concealed(FailedCheck::Membership),
         Err(MutationError::PreconditionFailed) => concealed(FailedCheck::Visibility),
         Err(error) => proposal_target_problem(error),
     }
@@ -1521,6 +1536,9 @@ pub(super) async fn transition(
             )
             .await
         }
+        Err(MutationError::MembershipPreconditionFailed) => {
+            membership_precondition_problem(&correlation)
+        }
         Err(error) => proposal_target_problem(error),
     }
 }
@@ -1562,6 +1580,7 @@ async fn guard_failure_response(
         &failure.record_id.to_string(),
         &BTreeSet::from([guard.field.clone()]),
         boundaries,
+        authority.target_membership(&guard.entity_id),
         correlation,
     )
     .await;
@@ -1868,6 +1887,7 @@ pub(super) async fn task_grant_context(
             );
             response
         }
+        Err(MutationError::MembershipPreconditionFailed) => concealed(FailedCheck::Membership),
         Err(MutationError::PreconditionFailed) => concealed(FailedCheck::Visibility),
         Err(error) => proposal_target_problem(error),
     }
@@ -1949,6 +1969,7 @@ async fn review_read(
         .await
     {
         Ok((value, etag)) => json_response(value, etag.as_deref()),
+        Err(MutationError::MembershipPreconditionFailed) => concealed(FailedCheck::Membership),
         Err(MutationError::PreconditionFailed) => concealed(FailedCheck::Visibility),
         Err(error) => proposal_target_problem(error),
     }

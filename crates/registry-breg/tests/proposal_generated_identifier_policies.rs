@@ -55,7 +55,7 @@ fn project() -> Value {
         "accessProfiles": {"operator": {
             "default": true,
             "principalClaim": "principal",
-            "requiredScopes": "unrestricted",
+            "requiredScopes": ["proposals:write"],
             "permissions": {
                 "actions": [{
                     "action": "register",

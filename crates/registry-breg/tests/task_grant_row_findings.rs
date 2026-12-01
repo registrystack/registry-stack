@@ -148,10 +148,8 @@ fn membership_bound_task_grant_profile_draws_no_finding() {
         membership_fixture::compile(&source).expect("membership-bound task-grant profile compiles");
     assert_eq!(unbound_paths(&registry), Vec::<String>::new());
 
-    source["accessProfiles"]["member"]["permissions"]["records"][0]
-        .as_object_mut()
-        .expect("record permission object")
-        .remove("membershipBoundaries");
+    source["accessProfiles"]["member"]["permissions"]["records"][0]["rowBoundaries"] =
+        serde_json::json!("unrestricted");
     let registry =
         membership_fixture::compile(&source).expect("unbound task-grant profile compiles");
     assert_eq!(

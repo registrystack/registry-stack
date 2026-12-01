@@ -4,6 +4,10 @@
 #[path = "support/client_http.rs"]
 #[allow(dead_code)]
 mod client_http;
+#[path = "support/membership_fixture.rs"]
+mod membership_fixture;
+#[path = "support/membership_write_project.rs"]
+mod membership_write_project;
 #[path = "support/postgres_harness.rs"]
 #[allow(dead_code)]
 mod postgres_harness;
@@ -2582,6 +2586,223 @@ async fn proposal_list_audit_counts_only_each_actions_returned_items() {
             );
         }
     }
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn proposal_list_correlates_membership_filtered_page_with_its_journal() {
+    let registry = membership_fixture::compile(&membership_write_project::proposal_project())
+        .unwrap_or_else(|_| panic!("the maintained membership Proposal fixture must compile"));
+    let human = |principal, scopes| {
+        VerifiedRequestClaims::authenticated_with_actor_kind(
+            "sub",
+            principal,
+            scopes,
+            None,
+            BTreeMap::from([(
+                "sub".into(),
+                VerifiedClaimValue::direct_string(principal).unwrap(),
+            )]),
+            registry_platform_oidc::ActorKind::Human,
+        )
+        .expect("fixture claims are valid")
+    };
+    let fixture =
+        client_http::ClientFixture::start(registry, human("member", BTreeSet::new())).await;
+    let steward = fixture
+        .client_for(human(
+            "steward",
+            BTreeSet::from(["records:manage".into(), "membership:use".into()]),
+        ))
+        .await;
+    let member = &fixture.http.client;
+    let metadata = member
+        .registry_contract(Some("member"))
+        .await
+        .unwrap_or_else(|_| panic!("member metadata must be available"));
+    let action = metadata
+        .value
+        .select_action("propose-facility", "member")
+        .expect("member can start a facility Proposal");
+
+    let http = reqwest::Client::new();
+    let create = async |route: &str, body: Value, idempotency_key: String| {
+        let response = http
+            .post(format!(
+                "{}/v1/records/{route}?accessProfile=steward",
+                steward.base_url
+            ))
+            .header("idempotency-key", idempotency_key)
+            .json(&body)
+            .send()
+            .await
+            .unwrap_or_else(|_| panic!("steward create request failed"));
+        assert!(response.status() == reqwest::StatusCode::CREATED);
+        let etag = response.headers().get("etag").cloned();
+        let body: Value = response
+            .json()
+            .await
+            .unwrap_or_else(|_| panic!("steward create response must be JSON"));
+        let id = body["data"]["recordIdentifier"]
+            .as_str()
+            .expect("steward create returns a Record identifier")
+            .to_owned();
+        (id, etag)
+    };
+    let mut submitted = Vec::new();
+    for index in 0..3 {
+        let (organization, _) = create(
+            "organizations",
+            json!({"data":{"name":format!("List organization {index}"),"owner":"member"}}),
+            format!("list-organization-{index}"),
+        )
+        .await;
+        let (membership, etag) = create(
+            "memberships",
+            json!({"data":{"organization":organization,"principal":"member","active":true}}),
+            format!("list-membership-{index}"),
+        )
+        .await;
+        let input = BRegActionInvocationRequest::new(
+            &action,
+            map(json!({"organization":organization,"label":format!("List facility {index}")})),
+            None,
+        )
+        .unwrap_or_else(|_| panic!("fixture inputs must match the Action"));
+        let draft = member
+            .start_proposal(&action, &input, &key(&format!("list-start-{index}")))
+            .await
+            .unwrap_or_else(|_| panic!("member must be able to start with active membership"))
+            .value;
+        let submit = member
+            .prepare_proposal(
+                &draft,
+                "submit",
+                json!({}),
+                &key(&format!("list-submit-{index}")),
+            )
+            .unwrap_or_else(|_| panic!("member must be able to prepare submission"));
+        let proposal = member
+            .execute_proposal(&submit)
+            .await
+            .unwrap_or_else(|_| panic!("member must be able to submit with active membership"))
+            .value;
+        submitted.push((proposal.id().to_owned(), membership, etag));
+    }
+    // The omitted candidate must sort between the returned item and the visible
+    // lookahead, so one bounded request necessarily scans all three candidates.
+    submitted.sort_by(|left, right| left.0.cmp(&right.0));
+    let (first, _, _) = &submitted[0];
+    let (_, membership, etag) = &submitted[1];
+    let response = http
+        .patch(format!(
+            "{}/v1/records/memberships/{membership}?accessProfile=steward",
+            steward.base_url
+        ))
+        .header("content-type", "application/json-patch+json")
+        .header(
+            "if-match",
+            etag.clone().expect("membership create returns an ETag"),
+        )
+        .header("idempotency-key", "list-withdraw-membership")
+        .json(&json!([{"op":"replace","path":"/data/active","value":false}]))
+        .send()
+        .await
+        .unwrap_or_else(|_| panic!("steward membership update request failed"));
+    assert!(response.status() == reqwest::StatusCode::OK);
+
+    let before = fixture.audit_capture.entries().len();
+    let response = http
+        .get(format!(
+            "{}/v1/proposals?accessProfile=member&limit=1",
+            fixture.http.base_url
+        ))
+        .send()
+        .await
+        .unwrap_or_else(|_| panic!("member list request failed"));
+    assert!(response.status() == reqwest::StatusCode::OK);
+    let trace_id = response
+        .headers()
+        .get("traceparent")
+        .and_then(|header| header.to_str().ok())
+        .and_then(|header| header.split('-').nth(1))
+        .expect("successful list returns a trace ID")
+        .to_owned();
+    let page: Value = response
+        .json()
+        .await
+        .unwrap_or_else(|_| panic!("successful list response must be JSON"));
+    let items = page["items"].as_array().expect("list has an items array");
+    assert_eq!(items.len(), 1);
+    assert!(items[0]["id"].as_str() == Some(first.as_str()));
+    let cursor = page["nextCursor"].as_str().expect("list has a next cursor");
+    assert_eq!(cursor, first.as_str());
+
+    let entries = fixture.audit_capture.entries();
+    let list_entries = &entries[before..];
+    assert_eq!(
+        list_entries.len(),
+        4,
+        "two attempts and two terminal records"
+    );
+    let request_id = list_entries[0]["correlation"]
+        .as_str()
+        .expect("list attempt has a request correlation");
+    assert!(uuid::Uuid::parse_str(request_id).is_ok());
+    for entry in list_entries {
+        let record = &entry["record"];
+        assert!(entry["correlation"].as_str() == Some(request_id));
+        assert!(record["requestId"].as_str() == Some(request_id));
+        assert!(record["traceId"].as_str() == Some(trace_id.as_str()));
+    }
+    for (action, count, outcome) in [
+        ("propose-facility", 1, "returned"),
+        ("propose-move", 0, "empty"),
+    ] {
+        let operation = format!("proposals.{action}.list");
+        for (phase, envelope_phase) in [("attempt", "request"), ("terminal", "response")] {
+            let matching = list_entries
+                .iter()
+                .filter(|entry| {
+                    let record = &entry["record"];
+                    entry["phase"] == envelope_phase
+                        && record["phase"] == phase
+                        && record["method"] == "GET"
+                        && record["operationId"].as_str() == Some(operation.as_str())
+                        && record["actionId"] == action
+                        && (phase == "attempt"
+                            || (record["resultCount"].as_u64() == Some(count)
+                                && record["outcome"] == outcome))
+                })
+                .count();
+            assert_eq!(matching, 1, "one {phase} journal record for {action}");
+        }
+    }
+
+    let response = http
+        .get(format!(
+            "{}/v1/proposals?accessProfile=member&limit=1&cursor={cursor}",
+            fixture.http.base_url
+        ))
+        .send()
+        .await
+        .unwrap_or_else(|_| panic!("member continuation request failed"));
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let page: Value = response
+        .json()
+        .await
+        .unwrap_or_else(|_| panic!("successful continuation response must be JSON"));
+    let items = page["items"]
+        .as_array()
+        .expect("continuation has an items array");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"].as_str(), Some(submitted[2].0.as_str()));
+    assert!(
+        page.get("nextCursor").is_none(),
+        "the visible list is exhausted"
+    );
+
+    drop(steward);
     fixture.finish().await;
 }
 

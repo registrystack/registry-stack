@@ -4424,7 +4424,8 @@ fn operation_may_refuse_write(spec: OpenApiOperationSpec<'_>) -> bool {
             .entity
             .access_profiles
             .get(profile_id)
-            .is_some_and(|profile| !profile.row_boundaries.is_empty());
+            .is_some_and(|profile| !profile.row_boundaries.is_empty())
+            || !crate::membership::boundaries(spec.entity, profile_id).is_empty();
         let disclosure = crate::disclosure::plan(spec.entity, profile_id);
         let disclosure_refuses = if spec.route.operation == Operation::Create {
             disclosure

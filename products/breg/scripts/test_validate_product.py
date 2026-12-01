@@ -74,16 +74,17 @@ class BRegProductCatalogTests(unittest.TestCase):
         )
         extension_rows = matrix["invariants"][24:]
         self.assertEqual(
-            [f"BREG-NEG-{index:02d}" for index in range(25, 245) if index not in {61, 62}],
+            [f"BREG-NEG-{index:02d}" for index in range(25, 255) if index not in {61, 62}],
             [invariant["negativeId"] for invariant in extension_rows],
         )
         for invariant in extension_rows:
             with self.subTest(invariant=invariant["id"]):
-                self.assertEqual("enforced", invariant["state"])
+                planned = invariant["id"] == "BREG-SEC-254"
+                self.assertEqual("planned" if planned else "enforced", invariant["state"])
+                self.assertEqual(not planned, "negativeTest" in invariant)
                 self.assertTrue(invariant["threat"])
                 self.assertTrue(invariant["enforcementPoint"])
                 self.assertTrue(invariant["refusal"])
-                self.assertIn("negativeTest", invariant)
 
     def test_w0_crate_boundary_includes_clients_and_opt_in_runtime(self) -> None:
         root = tomllib.loads(

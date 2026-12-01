@@ -790,7 +790,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
             "constraints":[{"type":"temporal-non-overlap","scopeFields":["authority"]}]
         }},
         "accessProfiles":{"operator": {"default":true,"principalClaim":"principal",
-            "requiredScopes":"unrestricted","requiredPurposes":["registry-administration"],
+            "requiredScopes":["records:write"],"requiredPurposes":["registry-administration"],
             "permissions":{"records":[{"recordType":"entry","operations":["create","get","list","patch"],
                 "readableFields":["authority","payload","valid-from","valid-to"],
                 "writableFields":["authority","payload","valid-from","valid-to"],

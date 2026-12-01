@@ -1339,7 +1339,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
           "accessProfiles":{"writer": {
             "default":true,
             "principalClaim":"registry_principal",
-            "requiredScopes":"unrestricted",
+            "requiredScopes":["records:write"],
             "requiredPurposes":["operations"],
             "permissions":{"records":[{
               "recordType":"membership",

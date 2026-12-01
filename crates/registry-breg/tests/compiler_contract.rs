@@ -2146,7 +2146,7 @@ fn batch_route_requires_explicit_bounds_and_compiles_bounded_openapi() {
               "recordTypes":{{"record":{{"primaryDataset":"test-dataset","route":"records","mutationMode":"mutable"{batch},
                 "fields":[{{"id":"label","type":"string","maximumLength":32,"required":true,"classification":"internal"}}]
               }}}},
-              "accessProfiles":{{"writer":{{"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{{"records":[{{
+              "accessProfiles":{{"writer":{{"principalClaim":"principal","requiredScopes":["records:write"],"permissions":{{"records":[{{
                   "rowBoundaries": "unrestricted", "recordType":"record","operations":{operations},
                   "readableFields":["label"],"writableFields":["label"]
                 }}]}}
@@ -3891,7 +3891,7 @@ fn independent_additive_modules_are_order_independent() {
           "recordTypes":{"object": {"primaryDataset":"test-dataset","route":"objects","mutationMode":"mutable",
             "fields":[{"id":"code","type":"string","maximumLength":32,"required":true,"classification":"internal"}]
           }},
-          "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted","permissions":{"records":[{
+          "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],"permissions":{"records":[{
               "recordType":"object","operations":["create","get","list","patch"],
               "readableFields":["code"],"writableFields":["code"],
               "rowBoundaries": "unrestricted"
@@ -4760,7 +4760,7 @@ fn generic_decimal_crs84_point_and_structured_fields_compile_to_deterministic_dd
               }}
             ]
           }},
-          "accessProfiles":{"operator": {"default":true,"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{"records":[{
+          "accessProfiles":{"operator": {"default":true,"principalClaim":"principal","requiredScopes":["records:write"],"permissions":{"records":[{
               "recordType":"reading","operations":["create","get","list","patch"],
               "readableFields":["amount","location","payload"],
               "writableFields":["amount","location","payload"],
@@ -5292,7 +5292,7 @@ fn action_decimal_bound_diagnostic_names_capacity_and_preserves_valid_bounds() {
             "accessProfiles": {"operator": {
                 "default": true,
                 "principalClaim": "principal",
-                "requiredScopes": "unrestricted",
+                "requiredScopes": ["records:write"],
                 "permissions": {"actions": [{
                     "action": "create-entry",
                     "operations": ["invoke"],
@@ -6730,7 +6730,7 @@ fn generated_openapi_separates_security_and_mutation_input_from_read_schema() {
             }]}
           },"business": {
             "principalClaim":"registry_principal",
-            "requiredScopes":"unrestricted",
+            "requiredScopes":["records:write"],
             "requiredPurposes":["business"],
             "permissions":{"records":[{
               "recordType":"business-record",
@@ -7897,7 +7897,7 @@ fn revision_schemas_declare_the_proposal_link_only_for_a_registry_with_proposal_
                 "inputs":[{"id":"target","type":"reference","target":"target","required":true,"classification":"internal"},
                     {"id":"value","type":"string","required":true,"maximumLength":64,"classification":"internal"}],
                 "plan":{"type":"fixed","effects":[{"id":"name","target":{"fromInput":"target"},"operation":"patch","set":{"name":{"fromInput":"value"}}}]}}},
-            "accessProfiles":{"historian": {"default":true,"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{
+            "accessProfiles":{"historian": {"default":true,"principalClaim":"principal","requiredScopes":["records:write"],"permissions":{
                 "records":[{"recordType":"target","operations":["get","revisions"],"revisionAccess":true,
                     "readableFields":["name"],"rowBoundaries":"unrestricted"}],
                 "actions":[{"action":"correct-name","operations":[operation],"targets":targets}],

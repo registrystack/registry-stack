@@ -338,28 +338,6 @@ fn row_membership_and_consent_restrictions_omit_the_complete_read_grant() {
         json!([])
     );
 
-    let membership = compile_project(
-        &parse_project_yaml(MEMBERSHIP).unwrap(),
-        &[],
-        CompileProfile::Authoring,
-    )
-    .unwrap();
-    let membership_export = export_odrl(&membership, Some("member")).unwrap();
-    let membership_reads = membership_export.coverage["grants"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|grant| grant["operation"] == "get" || grant["operation"] == "list")
-        .collect::<Vec<_>>();
-    assert_eq!(membership_reads.len(), 2);
-    assert!(membership_reads.iter().all(|grant| {
-        grant["status"] == "omitted"
-            && grant["reasons"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("membership-boundaries"))
-    }));
-
     let consent = compile_with_modules(CONSENT, &[CONSENT_PERSON, CONSENT_CORE]);
     let consent_export = export_odrl(&consent, Some("food-targeting")).unwrap();
     assert!(consent_export.coverage["grants"]
@@ -689,5 +667,34 @@ fn profile_declares_every_emitted_extension_and_adopts_read() {
         graph.len(),
         14,
         "one collection and thirteen term definitions"
+    );
+}
+
+#[test]
+fn a_membership_only_read_grant_is_omitted_from_the_odrl_export() {
+    let membership = compile_project(
+        &parse_project_yaml(MEMBERSHIP).unwrap(),
+        &[],
+        CompileProfile::Authoring,
+    )
+    .unwrap();
+    let membership_export = export_odrl(&membership, Some("member")).unwrap();
+    let membership_reads = membership_export.coverage["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|grant| grant["operation"] == "get" || grant["operation"] == "list")
+        .collect::<Vec<_>>();
+    assert_eq!(membership_reads.len(), 2);
+    assert!(membership_reads.iter().all(|grant| {
+        grant["status"] == "omitted"
+            && grant["reasons"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("membership-boundaries"))
+    }));
+    assert_eq!(
+        document(&membership_export, "generated/odrl/policies.jsonld")["@graph"],
+        json!([])
     );
 }

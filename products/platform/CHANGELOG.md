@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The closed set of refusal checks includes `membership` in the admission class.
+
 ## 0.49.0 - 2026-12-01
 
 ### Operator and application changes

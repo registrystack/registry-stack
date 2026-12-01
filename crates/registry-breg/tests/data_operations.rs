@@ -50,7 +50,7 @@ fn compiled(allow_data_export: bool) -> registry_breg::CompiledRegistry {
         }},
         "accessProfiles": {PROFILE: {
             "principalClaim": "principal",
-            "requiredScopes": "unrestricted",
+            "requiredScopes": ["records:write"],
             "permissions": {"records": [{
                 "recordType": ENTITY,
                 "operations": ["create", "patch", "batch", "list"],
@@ -336,7 +336,7 @@ fn data_validate_and_chunk_plan_reuse_runtime_rules_and_compiled_batch_bounds() 
                 "batch":{"maximumItems":2,"maximumBytes":100},
                 "fields":[{"id":"code","type":"text","maximumLength":1000,"required":true,
                            "classification":"internal"}]}},
-            "accessProfiles":{PROFILE: {"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{"records":[{
+            "accessProfiles":{PROFILE: {"principalClaim":"principal","requiredScopes":["records:write"],"permissions":{"records":[{
                     "recordType":ENTITY,
                     "operations":["create","batch"],"readableFields":["code"],
                     "writableFields":["code"], "rowBoundaries": "unrestricted"}]}}}
@@ -385,7 +385,7 @@ fn data_lifecycle_uses_exact_compiled_api_names() {
         }},
         "accessProfiles": {PROFILE: {
             "principalClaim": "principal",
-            "requiredScopes": "unrestricted",
+            "requiredScopes": ["records:write"],
             "permissions": {"records": [{
                 "recordType": ENTITY,
                 "operations": ["create", "patch", "batch", "list"],

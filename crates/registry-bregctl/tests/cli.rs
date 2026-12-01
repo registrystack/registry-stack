@@ -1317,14 +1317,14 @@ fn explain_access_names_membership_constraints_instead_of_unrestricted_rows() {
     let output = bregctl(&["explain", "access", path(&project)]);
     assert!(output.status.success(), "{output:?}");
     let human = String::from_utf8(output.stdout).unwrap();
-    let member = human
-        .split("profile member")
-        .nth(1)
-        .expect("the member profile is explained")
-        .split("profile steward")
-        .next()
-        .unwrap();
-    let aligned = member.split_whitespace().collect::<Vec<_>>().join(" ");
+    let aligned = human
+        .lines()
+        .skip_while(|line| line.trim() != "profile member")
+        .skip(1)
+        .take_while(|line| !line.trim_start().starts_with("profile "))
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ");
     assert!(aligned.contains("row restrictions (all) governed membership required"));
     assert!(aligned.contains("membership restrictions (all)"));
     assert!(aligned.contains("membershipRecordType"));
@@ -1847,7 +1847,7 @@ accessProfiles:
   clerk:
     default: true
     principalClaim: registry_principal
-    requiredScopes: unrestricted
+    requiredScopes: [entry:write]
     permissions:
       records:
         - recordType: entry
@@ -1933,7 +1933,7 @@ journeys:
       - id: list-records
         recordType: record
         accessProfile: operator
-        claims: {principal: data-operator}
+        claims: {principal: data-operator, scopes: [records:write]}
         request: {type: list}
         expect: {outcome: success, status: 200, count: 0}
 "#;
@@ -2219,7 +2219,7 @@ accessProfiles:
           writableFields: []
   household-archiver:
     principalClaim: registry_principal
-    requiredScopes: unrestricted
+    requiredScopes: [household:archive]
     requiredPurposes: [household-archive]
     permissions:
       actions:
@@ -7179,7 +7179,7 @@ accessProfiles:
   registrar:
     default: true
     principalClaim: registry_principal
-    requiredScopes: unrestricted
+    requiredScopes: [person:register]
     permissions:
       actions:
         - action: register-person
@@ -11624,7 +11624,7 @@ fn encrypted_package_module_bytes() -> Vec<u8> {
 }
 
 fn data_package_fixture() -> (TestProject, PathBuf) {
-    let module_bytes = br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"core","version":"1","recordTypes":{"record": {"primaryDataset":"data-registry","route":"records","mutationMode":"create-only","batch":{"maximumItems":2,"maximumBytes":400},"fields":[{"id":"code","type":"string","minimumLength":2,"maximumLength":16,"required":true,"classification":"internal"}],"accessProfiles":{"operator": {"principalClaim":"principal","operations":["create","batch","list"],"readableFields":["code"],"writableFields":["code"],"allowDataExport":true, "requiredScopes":"unrestricted","rowBoundaries":"unrestricted"}}}}}"#.to_vec();
+    let module_bytes = br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"core","version":"1","recordTypes":{"record": {"primaryDataset":"data-registry","route":"records","mutationMode":"create-only","batch":{"maximumItems":2,"maximumBytes":400},"fields":[{"id":"code","type":"string","minimumLength":2,"maximumLength":16,"required":true,"classification":"internal"}],"accessProfiles":{"operator": {"principalClaim":"principal","operations":["create","batch","list"],"readableFields":["code"],"writableFields":["code"],"allowDataExport":true, "requiredScopes":["records:write"],"rowBoundaries":"unrestricted"}}}}}"#.to_vec();
     let module = parse_module_json(&module_bytes).expect("data module parses");
     let module_digest = module_digest(&module);
     let project = TestProject::from_registry_source(

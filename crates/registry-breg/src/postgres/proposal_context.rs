@@ -3,7 +3,9 @@
 //! Proposal grants are independent from Action start and record CRUD grants.
 
 use super::*;
-use crate::model::{CompiledActionExecution, ProposalOperation, ProposalOwnership};
+use crate::model::{
+    CompiledActionExecution, CompiledMembershipBoundary, ProposalOperation, ProposalOwnership,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ProposalAuthorityOperation {
@@ -27,6 +29,7 @@ pub(crate) struct ProposalAuthority {
     pub(crate) ownership: Option<ProposalOwnership>,
     pub(crate) readable_review_progress: bool,
     pub(crate) targets: BTreeMap<String, Vec<RowBoundaryContext>>,
+    target_memberships: BTreeMap<String, Vec<CompiledMembershipBoundary>>,
     pub(crate) task_grant: Option<crate::task_grant::TaskGrantBinding>,
     pub(crate) proposal_scope: Option<BTreeSet<Uuid>>,
     /// Whether this caller may receive applicant answers to review asks and
@@ -80,9 +83,13 @@ impl ProposalAuthority {
                 ownership = None;
                 readable_review_progress = false;
                 permission
-                    .targets
-                    .iter()
-                    .map(|t| (t.entity_id.as_str(), &t.row_boundaries))
+                    .entity_target_locks()
+                    .map(|t| {
+                        (
+                            t.entity_id.as_str(),
+                            (&t.row_boundaries, &t.membership_boundaries),
+                        )
+                    })
                     .collect::<BTreeMap<_, _>>()
             }
             ProposalAuthorityOperation::Lifecycle(operation) => {
@@ -96,7 +103,12 @@ impl ProposalAuthority {
                 permission
                     .targets
                     .iter()
-                    .map(|t| (t.entity_id.as_str(), &t.row_boundaries))
+                    .map(|t| {
+                        (
+                            t.entity_id.as_str(),
+                            (&t.row_boundaries, &t.membership_boundaries),
+                        )
+                    })
                     .collect::<BTreeMap<_, _>>()
             }
         };
@@ -110,9 +122,15 @@ impl ProposalAuthority {
                 boundaries,
                 expected
                     .get(entity_id.as_str())
-                    .ok_or_else(invalid_context)?,
+                    .ok_or_else(invalid_context)?
+                    .0,
             )?;
         }
+        let target_memberships = expected
+            .into_iter()
+            .filter(|(_, (_, memberships))| !memberships.is_empty())
+            .map(|(id, (_, memberships))| (id.to_owned(), memberships.clone()))
+            .collect();
         Ok(Self {
             common: ActionClaimContext::new(
                 action_id.to_owned(),
@@ -125,6 +143,7 @@ impl ProposalAuthority {
             ownership,
             readable_review_progress,
             targets,
+            target_memberships,
             task_grant: None,
             proposal_scope: None,
             receives_review_answers: false,
@@ -250,6 +269,7 @@ impl ProposalAuthority {
             ownership: None,
             readable_review_progress: false,
             targets,
+            target_memberships: BTreeMap::new(),
             task_grant: None,
             proposal_scope: Some(BTreeSet::from([proposal_id])),
             receives_review_answers: false,
@@ -267,6 +287,17 @@ impl ProposalAuthority {
                 writes,
             }),
         })
+    }
+
+    pub(crate) fn target_membership(&self, entity_id: &str) -> &[CompiledMembershipBoundary] {
+        self.target_memberships
+            .get(entity_id)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn locks_membership(&self) -> bool {
+        self.operation == ProposalAuthorityOperation::Lifecycle(ProposalOperation::Apply)
+            && !self.target_memberships.is_empty()
     }
 
     pub(crate) fn is_system(&self) -> bool {
@@ -293,6 +324,23 @@ impl ProposalAuthority {
         }
         let boundaries = self.targets.get(&entity.id).ok_or_else(invalid_context)?;
         snapshot_matches_boundaries(entity, snapshot, id, boundaries)
+    }
+
+    pub(crate) fn authorizes_create_before_allocation(
+        &self,
+        entity: &crate::model::CompiledEntity,
+        id: Uuid,
+        snapshot: &serde_json::Map<String, Value>,
+    ) -> Result<bool> {
+        let boundaries = self.targets.get(&entity.id).ok_or_else(invalid_context)?;
+        snapshot_matches_selected_boundaries(
+            entity,
+            snapshot,
+            id,
+            boundaries
+                .iter()
+                .filter(|boundary| !is_allocated_field(entity, boundary)),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -492,5 +540,13 @@ pub(crate) async fn begin_proposal_transaction<'a>(
     expected: &ExpectedRegistryIdentity,
     authority: &ProposalAuthority,
 ) -> Result<GuardedTransaction<'a>> {
-    begin_action_transaction(client, lock_key, lock_timeout, expected, &authority.common).await
+    begin_action_transaction_for_write(
+        client,
+        lock_key,
+        lock_timeout,
+        expected,
+        &authority.common,
+        authority.locks_membership(),
+    )
+    .await
 }

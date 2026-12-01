@@ -84,7 +84,7 @@ const FIXTURE: &str = r#"{
       {"id":"label","type":"string","maximumLength":128,"required":true,"classification":"public"}
     ]
   }},
-  "accessProfiles":{"loader": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+  "accessProfiles":{"loader": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
     "permissions":{"records":[{
       "recordType":"widget","operations":["import"],
       "readableFields":["jurisdiction","label"],"writableFields":["jurisdiction","label"],
@@ -98,7 +98,7 @@ const FIXTURE: &str = r#"{
       "readableFields":["jurisdiction","label"],"writableFields":["jurisdiction","label"],
       "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
     }]}
-  },"second-loader": {"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+  },"second-loader": {"principalClaim":"registry_principal","requiredScopes":["records:write"],
     "permissions":{"records":[{
       "recordType":"widget","operations":["import"],
       "readableFields":["jurisdiction","label"],"writableFields":["jurisdiction","label"],
@@ -824,7 +824,7 @@ fn claims_for(principal: &str, jurisdiction: &str) -> VerifiedRequestClaims {
     VerifiedRequestClaims::authenticated(
         "registry_principal",
         principal,
-        BTreeSet::new(),
+        BTreeSet::from(["records:write".to_owned()]),
         None,
         BTreeMap::from([(
             "jurisdiction".to_owned(),

@@ -4110,7 +4110,16 @@ async fn runtime_openapi_contract_is_filtered_to_the_selected_acceptance_profile
             .send(
                 Method::GET,
                 "/openapi.json?accessProfile=site-planner",
-                Some(registry_principal_claims("site-planning")),
+                Some(
+                    VerifiedRequestClaims::authenticated(
+                        "registry_principal",
+                        "registry-principal",
+                        BTreeSet::from(["asset:plan".into()]),
+                        Some("site-planning".into()),
+                        BTreeMap::new(),
+                    )
+                    .unwrap(),
+                ),
             )
             .await,
     )

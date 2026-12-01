@@ -1,12 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{error::Error as _, fmt, str::FromStr, sync::OnceLock, time::Duration};
+use std::{
+    error::Error as _,
+    fmt,
+    str::FromStr,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
-use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
+use deadpool_postgres::{
+    ClientWrapper, ConfigConnectImpl, Connect, Manager, ManagerConfig, Pool, RecyclingMethod,
+    Runtime,
+};
 use tokio_postgres::NoTls;
 use tokio_postgres::{config::SslMode, CancelToken, Config};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
+use super::cancellation::AttachmentStagingGuard;
 use super::{PostgresKernelError, Result};
 
 const MAX_POOL_SIZE: usize = 128;
@@ -348,6 +358,8 @@ impl ConnectionConfig {
         Ok(RuntimePool {
             pool,
             transport: self.transport.clone(),
+            postgres: self.postgres.clone(),
+            attachment_staging: Arc::new(tokio::sync::Semaphore::new(1)),
         })
     }
 }
@@ -435,6 +447,8 @@ fn connector_from_roots(roots: rustls::RootCertStore) -> Result<MakeRustlsConnec
 pub struct RuntimePool {
     pool: Pool,
     transport: Transport,
+    postgres: Config,
+    attachment_staging: Arc<tokio::sync::Semaphore>,
 }
 
 /// Value-free causes that operator tooling may report for a refused database
@@ -585,6 +599,43 @@ fn database_error_cause(code: &tokio_postgres::error::SqlState) -> DatabaseConne
 impl RuntimePool {
     pub(crate) async fn get(&self) -> Result<deadpool_postgres::Client> {
         self.pool.get().await.map_err(|_| PostgresKernelError::Pool)
+    }
+
+    /// Durable S3 staging while the caller's primary transaction holds its
+    /// membership and target locks. One separate session per pool prevents
+    /// pool exhaustion when every ordinary connection is in use.
+    pub(crate) async fn attachment_staging_connection(&self) -> Result<AttachmentStagingGuard> {
+        let permit = Arc::clone(&self.attachment_staging)
+            .acquire_owned()
+            .await
+            .map_err(|_| PostgresKernelError::Pool)?;
+        let connect = async {
+            match &self.transport {
+                Transport::Tls { connector, .. } => {
+                    ConfigConnectImpl {
+                        tls: connector.clone(),
+                    }
+                    .connect(&self.postgres)
+                    .await
+                }
+                Transport::Plaintext(_) => {
+                    ConfigConnectImpl { tls: NoTls }
+                        .connect(&self.postgres)
+                        .await
+                }
+            }
+        };
+        let (client, task) = match self.pool.timeouts().create {
+            Some(timeout) => tokio::time::timeout(timeout, connect)
+                .await
+                .map_err(|_| PostgresKernelError::Pool)??,
+            None => connect.await?,
+        };
+        Ok(AttachmentStagingGuard::new(
+            self.clone(),
+            ClientWrapper::new(client, task),
+            permit,
+        ))
     }
 
     pub(crate) async fn get_for_startup(

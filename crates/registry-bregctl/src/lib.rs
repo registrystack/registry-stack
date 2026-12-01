@@ -19090,7 +19090,7 @@ recordTypes:
 accessProfiles:
   operator:
     principalClaim: registry_principal
-    requiredScopes: unrestricted
+    requiredScopes: [records:write]
     requiredPurposes: [operations]
     permissions:
       records:

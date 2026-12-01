@@ -33,7 +33,7 @@ fn source(effects: Value) -> Value {
             {"id":"two","type":"reference","target":"target","classification":"internal"},
             {"id":"value","type":"string","maximumLength":64,"required":true,"classification":"internal"}
         ],"plan":{"type":"fixed","effects":effects}}},
-        "accessProfiles":{"submitter": {"default":true,"principalClaim":"sub","requiredScopes":"unrestricted","permissions":{
+        "accessProfiles":{"submitter": {"default":true,"principalClaim":"sub","requiredScopes":["proposals:write"],"permissions":{
             "actions":[{"action":"change-target","operations":["start"],"targets":[{"recordType":"target","rowBoundaries":"unrestricted"}]}],
             "proposals":[{"action":"change-target","operations":["get","submit","apply"],"ownership":"caller","targets":[{"recordType":"target","rowBoundaries":"unrestricted"}]}]
         }}}

@@ -83,6 +83,7 @@ fn profile(grant: &CompiledProposalPermission) -> Result<AccessProfileSource, Fi
                     input: "target".to_owned(),
                 },
                 row_boundaries: target.row_boundaries.clone(),
+                membership_boundaries: target.membership_boundaries.clone(),
             })
             .collect(),
     })

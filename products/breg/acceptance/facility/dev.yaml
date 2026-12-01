@@ -12,7 +12,7 @@ people:
     grants:
       breg:
         profile: facility-operator
-        scopes: []
+        scopes: [registry:facility:operate]
         claims:
           administrative_boundaries: [north-district]
           registry_actor_kind: human
@@ -23,7 +23,7 @@ people:
     grants:
       breg:
         profile: facility-operator
-        scopes: []
+        scopes: [registry:facility:operate]
         claims:
           administrative_boundaries: [south-district]
           registry_actor_kind: human

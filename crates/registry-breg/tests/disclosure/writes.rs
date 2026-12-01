@@ -51,6 +51,7 @@ fn writes_source() -> Value {
     let lifecycle = proposal_lifecycle();
     for (id, profile) in source["accessProfiles"].as_object_mut().unwrap() {
         let writer = id == WRITER;
+        profile["requiredScopes"] = json!(["records:write"]);
         let permissions = &mut profile["permissions"];
         if !writer {
             let grant = &mut permissions["records"][0];
@@ -619,7 +620,7 @@ const ACTION_CLERK: &str = "action-clerk";
 fn action_clerk_source(exempt: bool) -> Value {
     let mut source = writes_source();
     source["accessProfiles"][ACTION_CLERK] = json!({
-        "principalClaim": "registry_principal", "requiredScopes": "unrestricted",
+        "principalClaim": "registry_principal", "requiredScopes": ["records:write"],
         "permissions": {"actions": [
             {"action": "set-person-email", "operations": ["invoke"],
              "targets": [{"recordType": "person", "rowBoundaries": "unrestricted"}]}]}});

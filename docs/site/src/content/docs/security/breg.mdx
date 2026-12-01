@@ -216,13 +216,14 @@ A request batch audits both items as not available, and the metric still counts 
     a_declared_unresolved_problem_logs_a_cause_only_when_a_404_does_not_match_it. */}
 
 BReg counts each request it refuses by the check that refused it, in `breg_request_refusals_total{check}` on the private metrics listener.
-The `check` label is a closed set of 45 names, every one published at zero, and no caller value becomes a label.
+The `check` label is a closed set of 46 names, every one published at zero, and no caller value becomes a label.
 Each refusal also writes one `request refused` log line with `failed_check` and the request's trace id when it has one, at most five lines per check per minute, with `suppressed` counting what a window held back.
 In production, a request that BReg answers `404 resource.not-found` because the caller may not see the target reads the same to the caller whatever the reason.
 The operator can tell the reasons apart: the counter holds the request under the rule that refused it, for example `scope`, `purpose`, `requester-client`, `row-boundary`, `task-grant-binding`, `disclosure` or `visibility`.
 A refused write the engine answers with `write.outside-boundary` counts under `row-boundary`.
 Once the route admits the caller, BReg counts a missing or inaccessible Proposal under `visibility`.
 A successful Proposal review-context batch answers `200` and each concealed item counts once.
+An observed membership denial counts under `membership`, including when caller Apply returns the generic `412 precondition.failed`.
 A `412` for a stale version and a request for an unknown route are not counted.
 A failed field guard counts under `action-guard`, also when it answers the generic `412`.
 A refusal on the `scope` check also names the claim that carries scopes, the scope the operation needs and the access profile, each as the configuration or package declares it.
@@ -238,7 +239,89 @@ The audit journal's `refusalReason` stays the three values it lists below.
     crates/registry-breg/tests/postgres_proposal_security.rs, proposal_target_refusals_are_identical_across_routes_and_postures;
     crates/registry-breg/tests/postgres_proposal.rs,
     review_context_projects_an_omitted_optional_input_as_null;
-    crates/registry-breg/src/mutation.rs, MutationError::failed_check. */}
+    crates/registry-breg/src/mutation.rs, MutationError::failed_check;
+    crates/registry-platform-authcommon/src/refusal.rs, FailedCheck::COUNT;
+    crates/registry-breg/tests/support/membership_write_journeys.rs,
+    membership_refusals_match_the_claim_boundary_answer_at_each_step,
+    proposal_membership_refusals_match_the_claim_boundary_answer,
+    membership_diagnostics_count_only_observed_denials. */}
+
+### Membership boundaries
+
+A membership boundary limits a grant to target keys for which the authenticated principal has an active membership Record.
+To create or deactivate membership Records, the caller needs a profile with a write grant on the membership Record type for the requested operation and fields.
+The selected profile also governs which fields the caller can see and which disclosure conditions apply.
+
+BReg checks current membership when it reads a Record or its history.
+A Proposal's start and lifecycle grants can each limit their targets by membership.
+BReg checks current target membership when it lists or reads Proposals and when it admits commands, answers, and attachments.
+Review context and saved review documents also require current Record disclosure for the Records in the frozen context.
+
+Record writes, immediate Actions, and caller Apply hold shared locks on the memberships they rely on through the write transaction.
+A write that moves a Record to another key must satisfy the applicable membership boundary for both keys.
+If removal commits first, the write cannot use the revoked membership.
+If the write has already locked the membership, removal waits.
+Submitting a Proposal does not reserve membership for later caller Apply.
+Automatic Apply uses its own pinned system grant.
+
+{/* Evidence: crates/registry-breg/src/mutation/membership.rs,
+    MembershipLocks, RecordMembership;
+    crates/registry-breg/src/mutation/proposal.rs,
+    lock_apply_memberships;
+    crates/registry-breg/src/generated_ddl.rs,
+    the_membership_lock_helper_is_volatile_and_takes_for_share;
+    crates/registry-breg/tests/membership_authoring.rs,
+    production_admits_membership_on_proposal_start_and_lifecycle_targets;
+    crates/registry-breg/tests/postgres_membership_access.rs,
+    real_postgres_membership_reads_recheck_live_membership_and_hide_processing_inputs;
+    crates/registry-breg/tests/postgres_proposal.rs,
+    proposal_list_correlates_membership_filtered_page_with_its_journal;
+    crates/registry-breg/tests/postgres_proposal_security.rs,
+    review_context_checks_each_frozen_membership_and_saved_document,
+    submitted_create_membership_controls_attachments_answers_and_commands;
+    crates/registry-breg/tests/support/membership_write_journeys.rs,
+    record_write_first_makes_the_removal_wait, record_removal_first_refuses_the_write,
+    action_write_first_makes_the_removal_wait, action_removal_first_refuses_the_write,
+    proposal_write_first_makes_the_removal_wait, proposal_removal_first_refuses_the_write,
+    proposal_apply_refuses_a_key_move_when_only_the_old_key_is_admitted,
+    automatic_worker_keeps_system_authority_and_human_apply_has_a_source_lock. */}
+
+### Membership-bound writes
+
+A membership-bound write uses the verified principal from the selected access profile and the active
+membership rows for the configured source Record type.
+When an open profile permits a membership-bound write, the project must bind the principal to `sub`.
+The operator controls issuer and claim mapping, and the reviewed project defines which separately
+authorized writes may change the source Records.
+A caller's proposed target key does not supply membership authority.
+The database policies and locks described here constrain requests through BReg.
+The runtime database credential remains inside the trust boundary described above.
+
+For Record mutations, immediate Actions and caller Apply, the write transaction acquires source
+membership locks before locking target rows.
+It checks membership against the keys the operation uses, including proposed keys for a move.
+A committed removal that wins the source lock is visible to the waiting writer.
+A removal that loses the lock waits for the writer to settle.
+Caller Apply checks current membership even after a Proposal has been submitted or approved.
+The automatic Apply worker runs under its separate system authority.
+A hook callback with a claim-bound or membership-bound target grant is refused.
+
+For a membership-bound immediate Action with S3 attachments, the runtime holds the write fences and
+uses a separate session to commit staging metadata before the primary transaction uploads the bytes.
+A membership denial before staging makes no storage call.
+Reserve database capacity for one additional staging session per runtime pool using this path.
+The shared-content attachment and history lock order remains an open invariant (`BREG-SEC-254`).
+
+{/* Evidence: crates/registry-breg/src/membership.rs, validate_write_admission;
+    crates/registry-breg/src/mutation/membership.rs, collect, acquire;
+    crates/registry-breg/src/mutation/action.rs, stage_membership_action_attachments, hook_target_authority;
+    crates/registry-breg/src/mutation/proposal.rs, lock_apply_memberships;
+    crates/registry-breg/tests/support/membership_write_journeys.rs,
+    record_removal_first_refuses_the_write, record_write_first_makes_the_removal_wait,
+    action_removal_first_refuses_the_write, proposal_removal_first_refuses_the_write,
+    proposal_apply_refuses_a_key_move_when_only_the_old_key_is_admitted,
+    automatic_worker_keeps_system_authority_and_human_apply_has_a_source_lock,
+    a_membership_refusal_leaves_s3_staging_unchanged. */}
 
 ### Public check export
 
@@ -336,7 +419,8 @@ identifier, the Proposal identifier and the submission version.
 The member discloses a Proposal identifier only under Proposal read authorization.
 BReg resolves the link from the Proposal's stored application results, then keeps it only when the
 selected access profile could read that Proposal: the same grant, ownership and row-boundary check a
-Proposal read applies, run by the same code.
+Proposal read applies, including current target membership.
+When membership fails, BReg can still return the revision under the separate history grant.
 A profile that reads the Record's history but holds no `get` grant on the Proposal, a caller who does
 not own a caller-owned Proposal, a caller whose row boundaries exclude a target, a caller under
 a task grant and a standing agent all receive the revision without the member.
@@ -382,6 +466,7 @@ The link has these known limits:
     record_history_omits_the_proposal_from_a_profile_without_a_proposal_grant,
     record_history_omits_the_proposal_when_ownership_does_not_match,
     record_history_omits_the_proposal_outside_the_proposal_row_boundary,
+    record_history_rechecks_proposal_membership_without_hiding_the_revision,
     record_history_never_names_the_proposal_to_a_task_grant_caller,
     record_history_never_names_the_proposal_to_a_standing_agent,
     record_history_reads_the_link_while_another_session_locks_the_proposal_row,

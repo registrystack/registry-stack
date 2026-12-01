@@ -12,8 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::{
     AccessProfileSource, BoundaryOperator, DerivedSource, DisclosureConditionSource,
-    DisclosureWithholdSource, EntitySource, Operation, RowBoundarySource, TimerPredicateSource,
-    UniqueSet,
+    DisclosureWithholdSource, EntitySource, Operation, TimerPredicateSource, UniqueSet,
 };
 use crate::diagnostics::Diagnostic;
 use crate::external_views::CompiledExternalViews;
@@ -139,7 +138,7 @@ pub(super) fn validate_boundaries(
             if profile
                 .membership_boundaries
                 .iter()
-                .any(|boundary| boundary.field == *field)
+                .any(|boundary| boundary.field() == field)
             {
                 refuse(
                     errors,
@@ -599,12 +598,12 @@ fn reading_grant<'a>(
         .filter(|grant| crate::generated_ddl::grant_reads_rows(grant.operations.as_set()))
 }
 
-fn backticked<'a>(values: impl IntoIterator<Item = &'a String>) -> String {
+fn backticked(values: impl IntoIterator<Item = impl AsRef<str> + Ord>) -> String {
     values
         .into_iter()
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .map(|value| format!("`{value}`"))
+        .map(|value| format!("`{}`", value.as_ref()))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -643,7 +642,7 @@ fn withheld_source_rows(
     };
     if !grant.membership_boundaries.is_empty() {
         found.push((
-            source_path("membershipBoundaries"),
+            source_path("rowBoundaries"),
             format!(
                 "{reads}, and its grant on `{source}` requires a membership through {through}, so its derived values leave out the `{source}` rows the caller holds no such membership for",
                 source = source.id,
@@ -651,7 +650,7 @@ fn withheld_source_rows(
                     grant
                         .membership_boundaries
                         .iter()
-                        .map(|boundary| &boundary.membership_entity)
+                        .map(crate::contract::MembershipBoundarySource::record_type)
                 ),
             ),
         ));
@@ -689,7 +688,7 @@ fn unlinked_source_rows(
             "{reads}, and a subquery that refers to no column of the row reads every `{source}` row the profile sees, which its grant on `{source}` bounds by {boundaries}, so its derived values cover only those rows, not every `{source}` row",
             reads = reads_derived_from(owner, source, reader),
             source = source.id,
-            boundaries = describe_row_boundaries(&grant.row_boundaries),
+            boundaries = describe_row_boundaries(grant),
         ),
     ))
 }
@@ -746,7 +745,7 @@ fn derived_source_refusal(
             format!(
                 "{reads}, but the profile cannot read `{source}` rows, {missed}: {rewrite}grant it `get` on `{source}`, with only {readable} readable and the row boundaries {boundaries} of its grant on `{request_entity}`",
                 source = source.id,
-                boundaries = describe_row_boundaries(&request.row_boundaries),
+                boundaries = describe_row_boundaries(request),
                 readable = readable,
                 rewrite = rewrite,
             ),
@@ -784,10 +783,15 @@ fn derived_source_refusal(
             code,
             source_path("rowBoundaries"),
             format!(
-                "{reads}, but its grant on `{source}` is bounded by {source_rows} and its grant on `{request_entity}` by {request_rows}, {missed}: {rewrite}bound the grant on `{source}` by {request_rows} too, on fields that hold the same values",
+                "{reads}, but its grant on `{source}` is bounded by {source_rows} and its grant on `{request_entity}` by {request_rows}, {missed}: {rewrite}{fix}",
+                fix = if request.membership_boundaries.is_empty() {
+                    format!("bound the grant on `{}` by {request_rows} too, on fields that hold the same values", source.id, request_rows = describe_row_boundaries(request))
+                } else {
+                    "align the claim boundaries on fields that hold the same values while retaining the required membership restrictions, or do not grant the derived field".to_owned()
+                },
                 source = source.id,
-                source_rows = describe_row_boundaries(&grant.row_boundaries),
-                request_rows = describe_row_boundaries(&request.row_boundaries),
+                source_rows = describe_row_boundaries(grant),
+                request_rows = describe_row_boundaries(request),
                 rewrite = rewrite,
             ),
         ));
@@ -828,11 +832,12 @@ fn derived_source_refusal(
     None
 }
 
-fn describe_row_boundaries(boundaries: &[RowBoundarySource]) -> String {
-    if boundaries.is_empty() {
+fn describe_row_boundaries(grant: &crate::contract::AccessProfileSource) -> String {
+    if grant.row_boundaries.is_empty() && grant.membership_boundaries.is_empty() {
         return "`unrestricted`".to_owned();
     }
-    boundaries
+    grant
+        .row_boundaries
         .iter()
         .map(|boundary| {
             let operator = match boundary.operator {
@@ -841,6 +846,13 @@ fn describe_row_boundaries(boundaries: &[RowBoundarySource]) -> String {
             };
             format!("`{}` {operator} claim `{}`", boundary.field, boundary.claim)
         })
+        .chain(grant.membership_boundaries.iter().map(|boundary| {
+            format!(
+                "`{}` requires membership through `{}`",
+                boundary.field(),
+                boundary.record_type()
+            )
+        }))
         .collect::<Vec<_>>()
         .join(" and ")
 }

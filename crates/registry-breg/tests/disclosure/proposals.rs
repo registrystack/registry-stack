@@ -38,7 +38,7 @@ fn claims() -> VerifiedRequestClaims {
     VerifiedRequestClaims::authenticated_with_actor_kind(
         "sub",
         "reviewer",
-        BTreeSet::new(),
+        BTreeSet::from(["proposals:write".to_owned()]),
         None,
         BTreeMap::new(),
         registry_platform_oidc::ActorKind::Human,
@@ -111,6 +111,7 @@ fn proposal_project() -> Value {
         .values_mut()
     {
         profile["principalClaim"] = json!("sub");
+        profile["requiredScopes"] = json!(["proposals:write"]);
         let records = profile["permissions"]["records"].as_array_mut().unwrap();
         for grant in records.iter_mut() {
             let writable: &[&str] = match grant["recordType"].as_str().unwrap() {

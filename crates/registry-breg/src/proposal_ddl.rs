@@ -28,6 +28,7 @@ pub(super) fn target_policies(
             else {
                 continue;
             };
+            let first_policy = result.len();
             add_read_policies(
                 &mut result,
                 entity,
@@ -38,6 +39,12 @@ pub(super) fn target_policies(
                 "preparation",
                 "start",
             );
+            crate::membership::append_target_probes(
+                entity,
+                &grant.profile_id,
+                &target.membership_boundaries,
+                &mut result[first_policy..],
+            );
         }
         for grant in &proposal.permissions {
             let Some(target) = grant
@@ -47,6 +54,7 @@ pub(super) fn target_policies(
             else {
                 continue;
             };
+            let first_policy = result.len();
             for operation in &grant.operations {
                 let name = match operation {
                     ProposalOperation::Get => "get",
@@ -101,6 +109,12 @@ pub(super) fn target_policies(
                     );
                 }
             }
+            crate::membership::append_target_probes(
+                entity,
+                &grant.profile_id,
+                &target.membership_boundaries,
+                &mut result[first_policy..],
+            );
         }
         if let Some(grant) = &proposal.system_apply_grant {
             add_system_policies(&mut result, entity, action, grant);

@@ -819,17 +819,16 @@ fn statistical_disclosure_bounds_are_refused_when_the_project_is_read() {
 }
 
 #[test]
-fn statistical_dataset_refuses_caller_dependent_publisher_authority() {
-    assert_refused(
-        |value| {
-            value["recordTypes"]["record"]["fields"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({
-                    "id":"organization","type":"reference","target":"organization",
-                    "required":true,"classification":"internal"
-                }));
-            value["recordTypes"].as_object_mut().unwrap().extend([
+fn the_statistics_dependency_diagnostic_names_row_boundaries_for_a_membership_entry() {
+    let mut value = source();
+    value["recordTypes"]["record"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"organization","type":"reference","target":"organization",
+            "required":true,"classification":"internal"
+        }));
+    value["recordTypes"].as_object_mut().unwrap().extend([
                 ("organization".to_owned(), json!({"primaryDataset":"statistics-test","route":"organizations",
                     "mutationMode":"mutable","fields":[
                         {"id":"name","type":"string","maximumLength":80,"classification":"internal"}
@@ -846,16 +845,25 @@ fn statistical_dataset_refuses_caller_dependent_publisher_authority() {
                     "accessRequirements":{"requiredScopes":["membership:use"]}
                 }))
             ]);
-            value["accessProfiles"]["publisher"]["requiredScopes"] = json!(["membership:use"]);
-            value["accessProfiles"]["publisher"]["permissions"]["records"][0]
-                ["membershipBoundaries"] = json!([{
-                "field":"organization","membershipRecordType":"membership",
-                "membershipKeyField":"organization","principalField":"principal","activeField":"active"
-            }]);
-        },
-        "breg.statistical-dataset.publisher-caller-dependent",
+    value["recordTypes"]["membership"]["membership"] =
+        json!({"key":"organization","principal":"principal","active":"active"});
+    value["accessProfiles"]["publisher"]["requiredScopes"] = json!(["membership:use"]);
+    value["accessProfiles"]["publisher"]["permissions"]["records"][0]["rowBoundaries"] =
+        json!([{"field":"organization","membership":"membership"}]);
+    let refusal = compile(&value).unwrap_err();
+    let diagnostic = refusal
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code == "breg.statistical-dataset.publisher-caller-dependent")
+        .unwrap();
+    assert!(
+        diagnostic.message.contains("rowBoundaries"),
+        "{diagnostic:?}"
     );
+}
 
+#[test]
+fn statistical_dataset_refuses_caller_dependent_publisher_authority() {
     assert_refused(
         |value| {
             let boundary = json!({"field":"category","claim":"categories","operator":"in"});
@@ -2046,6 +2054,7 @@ fn without_publisher_derived_read(value: &mut Value) {
 #[test]
 fn derived_dimension_records_entity_and_evaluation_date_dependencies() {
     let mut value = source();
+    value["accessProfiles"][PUBLISHER]["requiredScopes"] = json!(["statistics:publish"]);
     value["recordTypes"]["record"]["derived"] = json!([{
         "id":"statistics","sql":"sql/statistics.sql","key":"id",
         "fields":[{"id":"evaluated-category","type":"vocabulary-code","vocabulary":"category","values":["a","b"],"classification":"internal"}]

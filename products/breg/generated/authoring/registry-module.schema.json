@@ -2885,32 +2885,24 @@
       ],
       "type": "string"
     },
-    "MembershipBoundarySource": {
+    "MembershipDeclarationSource": {
       "additionalProperties": false,
-      "description": "A one-hop current membership requirement, combined with every other row boundary.\nThe root field and membership key must reference the same entity. The active\nfield is Boolean, and principalField matches the profile's verified principal.",
+      "description": "Stored fields that establish a current membership fact.",
       "properties": {
-        "activeField": {
-          "type": "string"
+        "active": {
+          "$ref": "#/$defs/LocalId"
         },
-        "field": {
-          "type": "string"
+        "key": {
+          "$ref": "#/$defs/LocalId"
         },
-        "membershipKeyField": {
-          "type": "string"
-        },
-        "membershipRecordType": {
-          "type": "string"
-        },
-        "principalField": {
-          "type": "string"
+        "principal": {
+          "$ref": "#/$defs/LocalId"
         }
       },
       "required": [
-        "field",
-        "membershipRecordType",
-        "membershipKeyField",
-        "principalField",
-        "activeField"
+        "key",
+        "principal",
+        "active"
       ],
       "type": "object"
     },
@@ -3779,19 +3771,61 @@
           "type": "string"
         },
         {
-          "description": "Reach the rows every listed boundary binds to the caller's claims.",
+          "description": "Reach the rows bounded by every listed claim or membership entry.",
           "items": {
-            "$ref": "#/$defs/RowBoundarySource"
+            "$ref": "#/$defs/RowBoundaryEntry"
           },
           "minItems": 1,
           "type": "array"
         },
         {
           "$ref": "#/$defs/RowBoundarySetReference",
-          "description": "Reach the rows every boundary of a named set binds to the caller's claims."
+          "description": "Reach the rows bounded by every entry in a named set."
         }
       ],
       "description": "The rows a permission reaches: the keyword `unrestricted`, a list of at\nleast one row boundary, or a reference to a named list of them."
+    },
+    "RowBoundaryEntry": {
+      "additionalProperties": false,
+      "description": "A claim entry {field, claim, operator} or a membership entry {field, membership}.",
+      "else": {
+        "required": [
+          "claim",
+          "operator"
+        ]
+      },
+      "if": {
+        "required": [
+          "membership"
+        ]
+      },
+      "properties": {
+        "claim": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "membership": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "operator": {
+          "$ref": "#/$defs/BoundaryOperator"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "then": {
+        "properties": {
+          "claim": false,
+          "field": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "operator": false
+        }
+      },
+      "type": "object"
     },
     "RowBoundarySetReference": {
       "additionalProperties": false,
@@ -4499,12 +4533,6 @@
                   },
                   "type": "array"
                 },
-                "membershipBoundaries": {
-                  "items": {
-                    "$ref": "#/$defs/MembershipBoundarySource"
-                  },
-                  "type": "array"
-                },
                 "operations": {
                   "items": {
                     "$ref": "#/$defs/Operation"
@@ -4805,12 +4833,6 @@
                   },
                   "type": "array"
                 },
-                "membershipBoundaries": {
-                  "items": {
-                    "$ref": "#/$defs/MembershipBoundarySource"
-                  },
-                  "type": "array"
-                },
                 "operations": {
                   "items": {
                     "$ref": "#/$defs/Operation"
@@ -5060,6 +5082,9 @@
             },
             "type": "array"
           },
+          "membership": {
+            "$ref": "#/$defs/MembershipDeclarationSource"
+          },
           "mutationMode": {
             "$ref": "#/$defs/MutationMode"
           },
@@ -5109,7 +5134,7 @@
     "rowBoundarySets": {
       "additionalProperties": {
         "items": {
-          "$ref": "#/$defs/RowBoundarySource"
+          "$ref": "#/$defs/RowBoundaryEntry"
         },
         "minItems": 1,
         "type": "array"

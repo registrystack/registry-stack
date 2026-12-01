@@ -151,7 +151,7 @@ fn ordinary_policy_source(auditor_operations: Option<&[&str]>) -> Value {
                 {"id":"person-code", "type":"string", "maximumLength":40, "required":true, "classification":"internal"},
                 {"id":"sensitive-note", "type":"string", "maximumLength":120, "classification":"internal"}
             ]}},
-        "accessProfiles":{"operator": { "default":true, "principalClaim":"principal","requiredScopes":"unrestricted",
+        "accessProfiles":{"operator": { "default":true, "principalClaim":"principal","requiredScopes":["records:write"],
             "permissions":{"records":[{"recordType":"person", "operations":["create","get","list"],
                 "readableFields":["person-code","sensitive-note"],
                 "writableFields":["person-code","sensitive-note"], "rowBoundaries":"unrestricted"}]}}}
@@ -599,7 +599,7 @@ fn reviewed_successor_does_not_duplicate_action_policies_for_new_entity() {
     candidate["accessProfiles"] = json!({"task-operator": {
         "default":true,
         "principalClaim":"principal",
-        "requiredScopes":"unrestricted",
+        "requiredScopes":["records:write"],
         "permissions":{"actions":[{"action":"create-task", "operations":["invoke"], "targets":[{"recordType":"task", "rowBoundaries":"unrestricted"}], "results":["task"]}]}
     }});
     let after = compile(&candidate);

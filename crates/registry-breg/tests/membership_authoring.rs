@@ -1,0 +1,617 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use registry_breg::compiler::{compile_project, CompileProfile};
+use registry_breg::diagnostics::CompileFailure;
+use registry_breg::{parse_project_yaml, CompiledRegistry};
+use serde_json::{json, Value};
+
+const PROJECT: &[u8] =
+    include_bytes!("../../../products/breg/fixtures/organization-membership-access/registry.yaml");
+const ROWS: &str = "/accessProfiles/member/permissions/records/0/rowBoundaries";
+const DECLARATION: &str = "/recordTypes/membership/membership";
+
+fn project() -> Value {
+    serde_json::from_slice(PROJECT).unwrap()
+}
+
+fn compile(project: &Value) -> Result<CompiledRegistry, CompileFailure> {
+    let source = parse_project_yaml(&serde_json::to_vec_pretty(project).unwrap())?;
+    compile_project(&source, &[], CompileProfile::Authoring)
+}
+
+fn compile_production(project: &Value) -> Result<CompiledRegistry, CompileFailure> {
+    let mut project = project.clone();
+    project["package"] = json!({"sourceRevision":"membership-authoring-test"});
+    let source = parse_project_yaml(&serde_json::to_vec_pretty(&project).unwrap())?;
+    compile_project(&source, &[], CompileProfile::Production)
+}
+
+fn assert_production_refusal(project: &Value, code: &str, path: &str) {
+    let failure = compile_production(project).expect_err("Production refuses this grant");
+    assert!(
+        failure
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.code == code && diagnostic.path == path),
+        "wanted {code} at {path}: {failure:?}"
+    );
+}
+
+fn assert_refusal(project: &Value, code: &str, path: &str) {
+    let failure = compile(project).expect_err("project must be refused");
+    assert!(
+        failure
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.code == code && diagnostic.path == path),
+        "wanted {code} at {path}: {failure:?}"
+    );
+}
+
+#[test]
+fn a_membership_declaration_compiles_into_the_record_type() {
+    let project = project();
+    let registry = compile(&project).unwrap();
+    let entity = serde_json::to_value(&registry.entities()["membership"]).unwrap();
+    assert_eq!(entity["membership"], *project.pointer(DECLARATION).unwrap());
+}
+
+#[test]
+fn a_membership_declaration_naming_a_missing_field_is_refused_without_panicking() {
+    for (field, code) in [
+        ("key", "breg.access.membership-key-type"),
+        ("principal", "breg.access.membership-principal-type"),
+        ("active", "breg.access.membership-active-type"),
+    ] {
+        let mut project = project();
+        project.pointer_mut(DECLARATION).unwrap()[field] = json!("missing");
+        assert_refusal(&project, code, "recordTypes[id=membership].membership");
+    }
+}
+
+#[test]
+fn a_record_grant_with_a_membership_entry_compiles_like_the_base_membership_boundary() {
+    let registry = compile(&project()).unwrap();
+    let entry = &registry.entities()["facility"].membership_boundaries["member"][0];
+    assert_eq!(entry.field, "organization");
+    assert_eq!(entry.membership_entity, "membership");
+    let source = &registry.entities()["membership"];
+    assert_eq!(entry.membership_table, source.physical_table);
+    assert_eq!(
+        entry.membership_key_column,
+        source.fields["organization"].physical_name
+    );
+    assert_eq!(
+        entry.principal_column,
+        source.fields["principal"].physical_name
+    );
+    assert_eq!(entry.active_column, source.fields["active"].physical_name);
+}
+
+#[test]
+fn claim_and_membership_entries_share_one_row_boundaries_list() {
+    let mut project = project();
+    project
+        .pointer_mut(ROWS)
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"field": "label", "claim": "facility-label", "operator": "equals"}));
+    let registry = compile(&project).unwrap();
+    let entity = &registry.entities()["facility"];
+    assert_eq!(entity.access_profiles["member"].row_boundaries.len(), 1);
+    assert_eq!(entity.membership_boundaries["member"].len(), 1);
+}
+
+#[test]
+fn a_membership_only_grant_never_serializes_as_unrestricted() {
+    let project = project();
+    let source = parse_project_yaml(&serde_json::to_vec_pretty(&project).unwrap()).unwrap();
+    let serialized = serde_json::to_value(source).unwrap();
+    assert_eq!(serialized.pointer(ROWS), project.pointer(ROWS));
+}
+
+#[test]
+fn a_row_boundary_set_with_a_membership_entry_expands_like_the_inline_form() {
+    let inline = project();
+    let mut named = inline.clone();
+    named["rowBoundarySets"] = json!({"facility-membership": inline.pointer(ROWS).unwrap()});
+    *named.pointer_mut(ROWS).unwrap() = json!({"rowBoundarySet": "facility-membership"});
+    let inline = compile(&inline).unwrap();
+    let named = compile(&named).unwrap();
+    assert_eq!(named.access(), inline.access());
+    assert_eq!(named.ddl(), inline.ddl());
+}
+
+fn shape_is_refused(entry: Value) {
+    let mut project = project();
+    *project.pointer_mut(ROWS).unwrap() = json!([entry]);
+    let failure = compile(&project).expect_err("invalid boundary shape is refused");
+    assert!(
+        failure.diagnostics().iter().any(|diagnostic| {
+            diagnostic.message.contains("claim entry")
+                && diagnostic.message.contains("membership entry")
+        }),
+        "{failure:?}"
+    );
+}
+
+#[test]
+fn an_entry_with_both_claim_and_membership_is_refused() {
+    shape_is_refused(
+        json!({"field": "organization", "claim": "sub", "operator": "equals", "membership": "membership"}),
+    );
+}
+
+#[test]
+fn an_entry_with_neither_is_refused() {
+    shape_is_refused(json!({"field": "organization"}));
+}
+
+#[test]
+fn a_membership_entry_naming_a_type_without_membership_is_refused() {
+    let mut project = project();
+    project.pointer_mut(ROWS).unwrap()[0]["membership"] = json!("organization");
+    assert_refusal(&project, "breg.access.membership-entity-unknown",
+        "recordTypes[id=facility].accessProfiles[id=member].rowBoundaries[membership=organization:field=organization]");
+}
+
+#[test]
+fn a_membership_entry_in_access_requirements_is_refused() {
+    for use_set in [false, true] {
+        let mut project = project();
+        let entries = json!([{"field":"organization","membership":"membership"}]);
+        let rows = if use_set {
+            project["rowBoundarySets"] = json!({"member": entries});
+            json!({"rowBoundarySet":"member"})
+        } else {
+            entries
+        };
+        project["recordTypes"]["facility"]["accessRequirements"] = json!({"rowBoundaries": rows});
+        let failure = compile(&project).expect_err("requirements accept claim entries only");
+        assert!(
+            failure
+                .diagnostics()
+                .iter()
+                .any(|diagnostic| diagnostic.code
+                    == "breg.access.membership-access-requirement-unsupported"),
+            "{failure:?}"
+        );
+    }
+}
+
+const MEMBER_ROW: &str = "recordTypes[id=facility].accessProfiles[id=member].rowBoundaries";
+
+#[test]
+fn import_grants_refuse_membership_entries() {
+    let mut project = project();
+    project["accessProfiles"]["member"]["permissions"]["records"][0]["operations"] =
+        json!(["import"]);
+    assert_production_refusal(
+        &project,
+        "breg.access.membership-import-unsupported",
+        MEMBER_ROW,
+    );
+}
+
+#[test]
+fn open_record_writes_require_a_principal_boundary() {
+    let mut project = project();
+    project["accessProfiles"]["steward"]["requiredScopes"] = json!("unrestricted");
+    assert_refusal(
+        &project,
+        "breg.access.open-write-without-principal-boundary",
+        "recordTypes[id=facility].accessProfiles[id=steward].rowBoundaries",
+    );
+}
+
+#[test]
+fn a_scopeless_profile_with_requester_clients_cannot_write_membership_records() {
+    let mut project = project();
+    project["accessProfiles"]["steward"]["requiredScopes"] = json!("unrestricted");
+    project["accessProfiles"]["steward"]["requesterClients"] = json!(["bounded-client"]);
+    assert_refusal(
+        &project,
+        "breg.access.scopeless-membership-source-write",
+        "recordTypes[id=membership].accessProfiles[id=steward].rowBoundaries",
+    );
+}
+
+#[test]
+fn open_profiles_with_membership_must_use_sub() {
+    let mut project = project();
+    project["accessProfiles"]["member"]["requiredScopes"] = json!("unrestricted");
+    assert_refusal(
+        &project,
+        "breg.access.open-membership-principal-not-sub",
+        MEMBER_ROW,
+    );
+}
+
+#[test]
+fn production_admits_and_documents_member_bounded_open_writes() {
+    let mut project = project();
+    project["recordTypes"]["membership"]
+        .as_object_mut()
+        .unwrap()
+        .remove("accessRequirements");
+    let member = &mut project["accessProfiles"]["member"];
+    member["requiredScopes"] = json!("unrestricted");
+    member["principalClaim"] = json!("sub");
+    member["permissions"]["records"][0]["operations"] = json!([
+        "get",
+        "list",
+        "lookup",
+        "create",
+        "patch",
+        "tombstone",
+        "batch"
+    ]);
+    member["permissions"]["records"][0]["writableFields"] = json!(["organization", "label"]);
+    project["recordTypes"]["facility"]["tombstone"] = json!(true);
+    project["recordTypes"]["facility"]["batch"] = json!({"maximumItems":4,"maximumBytes":8192});
+    let registry = compile_production(&project).expect("Production admits the bounded writes");
+    assert_eq!(
+        registry.entities()["facility"].membership_boundaries["member"].len(),
+        1
+    );
+    let api: Value =
+        serde_json::from_slice(&registry.artifacts().entries()["generated/openapi.json"].bytes)
+            .unwrap();
+    for (record_path, method) in [
+        ("/v1/records/facilities", "post"),
+        ("/v1/records/facilities/{record_id}", "patch"),
+        ("/v1/records/facilities:batch", "post"),
+    ] {
+        assert_eq!(
+            api["paths"][record_path][method]["responses"]["403"]["content"]
+                ["application/problem+json"]["examples"]["write.outside-boundary"]["value"]["code"],
+            "write.outside-boundary",
+            "{method} {record_path}"
+        );
+    }
+}
+
+#[test]
+fn membership_entries_are_limited_and_unique_after_set_expansion() {
+    let mut project = project();
+    let entry = project.pointer(ROWS).unwrap()[0].clone();
+    project["rowBoundarySets"] = json!({"many": vec![entry; 9]});
+    *project.pointer_mut(ROWS).unwrap() = json!({"rowBoundarySet":"many"});
+    assert_refusal(&project, "breg.access.membership-limit", MEMBER_ROW);
+    assert_refusal(&project, "breg.access.membership-duplicate",
+        "recordTypes[id=facility].accessProfiles[id=member].rowBoundaries[membership=membership:field=organization]");
+}
+
+#[path = "support/action_requirements.rs"]
+mod action_requirements;
+#[allow(dead_code)]
+#[path = "support/proposal_hooks_model.rs"]
+mod proposal_hooks_model;
+
+fn action_project() -> Value {
+    let mut project = action_requirements::project();
+    let records = project["recordTypes"].as_object_mut().unwrap();
+    let membership = self::project()["recordTypes"]["membership"].clone();
+    let mut membership = membership;
+    membership["primaryDataset"] = json!("test-dataset");
+    membership["fields"][0]["target"] = json!("parent");
+    membership
+        .as_object_mut()
+        .unwrap()
+        .remove("accessRequirements");
+    records.insert("membership".into(), membership);
+    project
+}
+
+#[test]
+fn production_admits_a_membership_bound_immediate_action_target() {
+    let mut project = action_project();
+    project["accessProfiles"]["registrar"]["permissions"]["actions"][0]["targets"][1]
+        ["rowBoundaries"] = json!([{"field":"parent","membership":"membership"}]);
+    project["recordTypes"]["child"]["hooks"][0]["handler"] =
+        json!({"type":"url","destinationId":"record-events"});
+    let registry = compile_production(&project).expect("Production admits the bounded Invoke");
+    assert!(registry.actions().actions[0].permissions[0]
+        .targets
+        .iter()
+        .any(|target| target.entity_id == "child" && target.membership_boundaries.len() == 1));
+}
+
+#[test]
+fn a_hook_cannot_use_an_action_grant_with_membership() {
+    let mut project = action_project();
+    project["recordTypes"]["child"]["hooks"][0]["principal"] = json!("registrar");
+    project["accessProfiles"]["registrar"]["permissions"]["actions"][0]["targets"][1]
+        ["rowBoundaries"] = json!([{"field":"parent","membership":"membership"}]);
+    assert_refusal(&project, "breg.access.membership-hook-unsupported",
+        "accessProfiles[id=registrar].permissions.actions[action=register-child].targets[recordType=child].rowBoundaries");
+}
+
+#[test]
+fn a_timer_cannot_use_an_action_grant_with_membership() {
+    let mut project = action_project();
+    project["recordTypes"]["child"]["timers"] = json!([{
+        "id":"invoke","at":"label","invoke":"register-child","input":{}
+    }]);
+    project["accessProfiles"]["registrar"]["permissions"]["actions"][0]["targets"][1]
+        ["rowBoundaries"] = json!([{"field":"parent","membership":"membership"}]);
+    assert_refusal(&project, "breg.access.membership-timer-unsupported",
+        "accessProfiles[id=registrar].permissions.actions[action=register-child].targets[recordType=child].rowBoundaries");
+}
+
+#[test]
+fn production_admits_membership_on_proposal_start_and_lifecycle_targets() {
+    let mut project = proposal_hooks_model::source(json!([]));
+    let fixture = self::project();
+    for id in ["membership", "organization"] {
+        project["recordTypes"][id] = fixture["recordTypes"][id].clone();
+        project["recordTypes"][id]["primaryDataset"] = json!("directory");
+    }
+    project["recordTypes"]["membership"]
+        .as_object_mut()
+        .unwrap()
+        .remove("accessRequirements");
+    project["recordTypes"]["target"]["fields"].as_array_mut().unwrap().push(
+        json!({"id":"organization","type":"reference","target":"organization","classification":"internal"}),
+    );
+    for permission in ["actions", "proposals"] {
+        let mut candidate = project.clone();
+        candidate["accessProfiles"]["clerk"]["permissions"][permission][0]["targets"][0]
+            ["rowBoundaries"] = json!([{"field":"organization","membership":"membership"}]);
+        let registry =
+            compile_production(&candidate).expect("Production admits the Proposal target");
+        let action = &registry.actions().actions[0];
+        if permission == "actions" {
+            assert!(action.permissions[0]
+                .targets
+                .iter()
+                .all(|target| target.membership_boundaries.len() == 1));
+        } else {
+            let registry_breg::model::CompiledActionExecution::Proposal { proposal } =
+                &action.execution
+            else {
+                panic!("expected a Proposal");
+            };
+            assert_eq!(
+                proposal.permissions[0].targets[0]
+                    .membership_boundaries
+                    .len(),
+                1
+            );
+        }
+    }
+    project["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["targets"][0]
+        ["rowBoundaries"] = json!([{"field":"organization","membership":"membership"}]);
+    let target = &mut project["recordTypes"]["target"];
+    target["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"active","type":"boolean","classification":"internal"}));
+    target["membership"] = json!({"key":"organization","principal":"name","active":"active"});
+    assert_refusal(
+        &project,
+        "breg.access.membership-source-recursive",
+        "recordTypes[id=target].membership",
+    );
+}
+
+#[test]
+fn an_encrypted_membership_principal_is_refused_at_its_declaration() {
+    let mut project = project();
+    project["recordTypes"]["membership"]["fields"][1]["encrypted"] = json!(true);
+    assert_refusal(
+        &project,
+        "breg.access.membership-principal-encrypted",
+        "recordTypes[id=membership].membership",
+    );
+}
+
+#[test]
+fn a_membership_source_with_an_incoming_read_path_is_refused_at_its_declaration() {
+    let mut project = project();
+    project["recordTypes"]["organization"]["readPaths"] =
+        json!([{"id":"links","through":"membership","to":"facility","route":"links"}]);
+    assert_refusal(
+        &project,
+        "breg.access.membership-source-recursive",
+        "recordTypes[id=membership].membership",
+    );
+}
+
+#[test]
+fn a_membership_source_with_a_row_requirement_is_refused_at_its_declaration() {
+    let mut project = project();
+    project["recordTypes"]["membership"]["accessRequirements"]["rowBoundaries"] =
+        json!([{"field":"principal","claim":"sub","operator":"equals"}]);
+    assert_refusal(
+        &project,
+        "breg.access.membership-source-row-requirement",
+        "recordTypes[id=membership].membership",
+    );
+}
+
+#[test]
+fn membership_entries_are_incompatible_with_spatial_queries() {
+    let mut project = project();
+    project["accessProfiles"]["member"]["permissions"]["records"][0]["spatialQueries"] =
+        json!({"bbox": {"maximumLongitudeSpanDegrees": 5, "maximumLatitudeSpanDegrees": 5}});
+    assert_refusal(
+        &project,
+        "breg.access.membership-spatial-unsupported",
+        MEMBER_ROW,
+    );
+}
+
+#[test]
+fn a_module_defines_membership_and_its_profile_round_trips() {
+    use registry_breg::compiler::module_digest;
+    use registry_breg::contract::parse_module_yaml;
+
+    let mut project = project();
+    let grant = project["accessProfiles"]["member"]["permissions"]["records"][0].clone();
+    let mut profile = grant.as_object().unwrap().clone();
+    profile.remove("recordType");
+    profile.insert(
+        "requiredScopes".into(),
+        json!(["records:read", "membership:use"]),
+    );
+    profile.insert("principalClaim".into(), json!("principal"));
+    profile.insert("default".into(), json!(true));
+    project["accessProfiles"]
+        .as_object_mut()
+        .unwrap()
+        .remove("member");
+    let records = project["recordTypes"].as_object_mut().unwrap();
+    let mut facility = records.remove("facility").unwrap();
+    facility["accessProfiles"] = json!({"member":profile});
+    let module = json!({
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+        "id":"membership-core","version":"1",
+        "recordTypes":{"facility":facility,"membership":records.remove("membership").unwrap()}
+    });
+    let module = parse_module_yaml(&serde_json::to_vec(&module).unwrap()).unwrap();
+    let serialized = serde_json::to_value(&module).unwrap();
+    assert_eq!(
+        serialized.pointer("/recordTypes/facility/accessProfiles/member/rowBoundaries"),
+        grant.get("rowBoundaries")
+    );
+    project["modules"] = json!({"membership-core":{"version":"1","digest":module_digest(&module)}});
+    let project = parse_project_yaml(&serde_json::to_vec(&project).unwrap()).unwrap();
+    let registry = compile_project(&project, &[module], CompileProfile::Authoring).unwrap();
+    assert_eq!(
+        registry.entities()["facility"].membership_boundaries["member"].len(),
+        1
+    );
+    assert!(registry.entities()["membership"].membership.is_some());
+}
+
+#[test]
+fn an_open_membership_target_requires_sub_even_for_immediate_invoke() {
+    let mut project = action_project();
+    let profile = &mut project["accessProfiles"]["registrar"];
+    profile["requiredScopes"] = json!("unrestricted");
+    profile["principalClaim"] = json!("email");
+    profile["permissions"]["actions"][0]["targets"][1]["rowBoundaries"] =
+        json!([{"field":"parent","membership":"membership"}]);
+    let failure = compile(&project).unwrap_err();
+    assert!(
+        failure
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.code == "breg.access.open-membership-principal-not-sub"),
+        "{failure:?}"
+    );
+    assert!(
+        failure
+            .diagnostics()
+            .iter()
+            .all(|diagnostic| diagnostic.code != "breg.access.membership-read-only"),
+        "{failure:?}"
+    );
+}
+
+#[test]
+fn membership_ids_are_checked_without_repeating_invalid_values() {
+    let canary = "CANARY SECRET VALUE";
+    for path in [
+        "/recordTypes/membership/membership/key",
+        "/recordTypes/membership/membership/principal",
+        "/recordTypes/membership/membership/active",
+        "/accessProfiles/member/permissions/records/0/rowBoundaries/0/membership",
+        "/accessProfiles/member/permissions/records/0/rowBoundaries/0/field",
+    ] {
+        let mut project = project();
+        *project.pointer_mut(path).unwrap() = json!(canary);
+        let report = registry_breg::contract::read_project_yaml(
+            "registry.yaml",
+            &serde_json::to_vec(&project).unwrap(),
+        )
+        .unwrap_err();
+        assert!(!format!("{report:?}").contains(canary));
+    }
+}
+
+#[test]
+fn membership_requirements_do_not_hide_removed_keys() {
+    let mut project = project();
+    project["recordTypes"]["facility"]["accessRequirements"] =
+        json!({"rowBoundaries":[{"field":"organization","membership":"membership"}]});
+    project["accessProfiles"]["member"]["permissions"]["records"][0]["membershipBoundaries"] =
+        json!([]);
+    let report = registry_breg::contract::read_project_yaml(
+        "registry.yaml",
+        &serde_json::to_vec(&project).unwrap(),
+    )
+    .unwrap_err();
+    for code in [
+        "breg.access.membership-access-requirement-unsupported",
+        "config.removed-key",
+    ] {
+        assert!(
+            report
+                .diagnostics()
+                .iter()
+                .any(|diagnostic| diagnostic.code == code),
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
+fn a_membership_source_cannot_have_a_membership_bounded_action_target() {
+    let mut project = action_project();
+    let child = &mut project["recordTypes"]["child"];
+    child["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"active", "type":"boolean", "classification":"internal"}));
+    child["membership"] = json!({"key":"parent","principal":"label","active":"active"});
+    project["accessProfiles"]["registrar"]["permissions"]["actions"][0]["targets"][1]
+        ["rowBoundaries"] = json!([{"field":"parent","membership":"membership"}]);
+    assert_refusal(
+        &project,
+        "breg.access.membership-source-recursive",
+        "recordTypes[id=child].membership",
+    );
+}
+
+#[test]
+fn answer_and_cancel_are_proposal_writes_for_admission() {
+    for operation in ["answer", "cancel"] {
+        let mut project = proposal_hooks_model::source(json!([]));
+        project["recordTypes"]["organization"] =
+            self::project()["recordTypes"]["organization"].clone();
+        project["recordTypes"]["organization"]["primaryDataset"] = json!("directory");
+        let target = &mut project["recordTypes"]["target"];
+        target["fields"].as_array_mut().unwrap().extend([
+            json!({"id":"organization","type":"reference","target":"organization","classification":"internal"}),
+            json!({"id":"active","type":"boolean","classification":"internal"}),
+        ]);
+        target["membership"] = json!({"key":"organization","principal":"name","active":"active"});
+        project["accessProfiles"]["clerk"]["requiredScopes"] = json!("unrestricted");
+        project["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["operations"] =
+            json!(["get", operation]);
+        let location = "accessProfiles[id=clerk].permissions.proposals[action=correct-name].targets[recordType=target].rowBoundaries";
+        assert_refusal(
+            &project,
+            "breg.access.open-write-without-principal-boundary",
+            location,
+        );
+        assert_refusal(
+            &project,
+            "breg.access.scopeless-membership-source-write",
+            location,
+        );
+    }
+}
+
+#[test]
+fn admission_diagnostics_do_not_render_malformed_target_references() {
+    let mut project = action_project();
+    let profile = &mut project["accessProfiles"]["registrar"];
+    profile["requiredScopes"] = json!("unrestricted");
+    profile["permissions"]["actions"][0]["targets"][1]["recordType"] = json!("CANARY SECRET VALUE");
+    let failure = compile(&project).unwrap_err();
+    assert!(!format!("{failure:?}").contains("CANARY SECRET VALUE"));
+}

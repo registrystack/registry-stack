@@ -55,37 +55,37 @@ fn membership_reference_uses_one_positioned_spelling() {
     let decoded = registry_breg::contract::read_project_yaml("registry.yaml", &bytes).unwrap();
     let wire = serde_json::to_value(&decoded.value).unwrap();
     assert_eq!(
-        wire.pointer(
-            "/accessProfiles/member/permissions/records/0/membershipBoundaries/0/membershipRecordType"
-        ),
+        wire.pointer("/accessProfiles/member/permissions/records/0/rowBoundaries/0/membership"),
         Some(&json!("membership"))
     );
-    for value in [json!("membership"), json!(""), serde_json::Value::Null] {
-        let mut previous = source.clone();
-        let boundary = previous
-            .pointer_mut("/accessProfiles/member/permissions/records/0/membershipBoundaries/0")
-            .unwrap()
-            .as_object_mut()
-            .unwrap();
-        boundary.remove("membershipRecordType");
-        boundary.insert("membershipEntity".to_owned(), value);
-        let report = registry_breg::contract::read_project_yaml(
-            "registry.yaml",
-            &serde_json::to_vec_pretty(&previous).unwrap(),
-        )
-        .expect_err("previous reference is refused");
-        let diagnostic = report
-            .diagnostics()
-            .iter()
-            .find(|diagnostic| diagnostic.code == "config.removed-key")
-            .expect("migration guidance is present");
-        assert_eq!(
-            diagnostic.path,
-            "/accessProfiles/member/permissions/records/0/membershipBoundaries/0/membershipEntity"
-        );
-        assert!(diagnostic.suggested_action.contains("membershipRecordType"));
-        assert!(diagnostic.source.as_ref().unwrap().line.is_some());
-    }
+}
+
+#[test]
+fn membership_boundaries_is_refused_with_its_replacement_named() {
+    let mut source = source("facility");
+    source["accessProfiles"]["member"]["permissions"]["records"][0]["membershipBoundaries"] =
+        json!([]);
+    let report = registry_breg::contract::read_project_yaml(
+        "registry.yaml",
+        &serde_json::to_vec_pretty(&source).unwrap(),
+    )
+    .expect_err("removed member is refused");
+    let diagnostic = report
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code == "config.removed-key")
+        .unwrap();
+    assert_eq!(
+        diagnostic.path,
+        "/accessProfiles/member/permissions/records/0/membershipBoundaries"
+    );
+    assert!(diagnostic
+        .suggested_action
+        .contains("membership: {key, principal, active}"));
+    assert!(diagnostic
+        .suggested_action
+        .contains("rowBoundaries entry {field, membership}"));
+    assert!(diagnostic.source.as_ref().unwrap().line.is_some());
 }
 
 #[test]
@@ -93,8 +93,8 @@ fn membership_boundaries_refuse_unenforced_authority_paths() {
     for (path, value, code) in [
         (
             "/accessProfiles/member/permissions/records/0/operations",
-            json!(["get", "patch"]),
-            "breg.access.membership-read-only",
+            json!(["get", "import"]),
+            "breg.access.membership-import-unsupported",
         ),
         (
             "/accessProfiles/member/requiredScopes",
@@ -102,23 +102,23 @@ fn membership_boundaries_refuse_unenforced_authority_paths() {
             "breg.access.requirements-scope-missing",
         ),
         (
-            "/accessProfiles/member/permissions/records/0/membershipBoundaries/0/field",
+            "/accessProfiles/member/permissions/records/0/rowBoundaries/0/field",
             json!("label"),
             "breg.access.membership-key-type",
         ),
         (
-            "/accessProfiles/member/permissions/records/0/membershipBoundaries/0/principalField",
+            "/recordTypes/membership/membership/principal",
             json!("active"),
             "breg.access.membership-principal-type",
         ),
         (
-            "/accessProfiles/member/permissions/records/0/membershipBoundaries/0/activeField",
+            "/recordTypes/membership/membership/active",
             json!("principal"),
             "breg.access.membership-active-type",
         ),
         (
-            "/accessProfiles/member/permissions/records/0/membershipBoundaries/0/membershipRecordType",
-            json!("facility"),
+            "/accessProfiles/member/permissions/records/0/recordType",
+            json!("membership"),
             "breg.access.membership-source-recursive",
         ),
         (
@@ -156,7 +156,7 @@ fn membership_boundaries_refuse_unenforced_authority_paths() {
     let mut action = action_requirements::project();
     action["accessProfiles"]["registrar"]["permissions"]["actions"][0]["membershipBoundaries"] =
         source("facility")["accessProfiles"]["member"]["permissions"]["records"][0]
-            ["membershipBoundaries"]
+            ["rowBoundaries"]
             .clone();
     let failure = registry_breg::parse_project_yaml(&serde_json::to_vec(&action).unwrap())
         .expect_err("an action grant must not silently ignore entity membership rules");
@@ -172,4 +172,77 @@ fn membership_boundaries_refuse_unenforced_authority_paths() {
             "project.accessProfiles.registrar.permissions.actions[0].membershipBoundaries"
         )]
     );
+}
+
+#[test]
+fn module_membership_boundaries_is_refused_with_its_replacement_named() {
+    for collection in ["recordTypes", "extendRecordTypes"] {
+        let module = json!({
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+            "kind":"BRegModule","id":"membership-core","version":"1",
+            collection: {"facility":{"accessProfiles":{"member":{"membershipBoundaries":[]}}}}
+        });
+        let bytes = serde_json::to_vec_pretty(&module).unwrap();
+        let report = registry_breg::contract::read_module_yaml("module.yaml", &bytes).unwrap_err();
+        let code = report
+            .diagnostics()
+            .iter()
+            .find(|diagnostic| diagnostic.code == "config.removed-key")
+            .unwrap();
+        assert_eq!(
+            code.path,
+            format!("/{collection}/facility/accessProfiles/member/membershipBoundaries")
+        );
+        assert!(code
+            .suggested_action
+            .contains("membership: {key, principal, active}"));
+        assert!(code
+            .suggested_action
+            .contains("rowBoundaries entry {field, membership}"));
+    }
+}
+
+#[test]
+fn a_project_record_profile_refuses_membership_boundaries_with_its_replacement_named() {
+    let mut source = source("facility");
+    source["recordTypes"]["facility"]["accessProfiles"] =
+        json!({"member":{"membershipBoundaries":[]}});
+    let report = registry_breg::contract::read_project_yaml(
+        "registry.yaml",
+        &serde_json::to_vec_pretty(&source).unwrap(),
+    )
+    .unwrap_err();
+    let diagnostic = report
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code == "config.removed-key")
+        .unwrap();
+    assert_eq!(
+        diagnostic.path,
+        "/recordTypes/facility/accessProfiles/member/membershipBoundaries"
+    );
+    assert!(diagnostic
+        .suggested_action
+        .contains("membership: {key, principal, active}"));
+    assert!(diagnostic
+        .suggested_action
+        .contains("rowBoundaries entry {field, membership}"));
+}
+
+#[test]
+fn an_extension_cannot_declare_membership() {
+    let module = json!({
+        "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+        "kind":"BRegModule","id":"membership-core","version":"1",
+        "extendRecordTypes":{"facility":{"membership":{"key":"organization","principal":"principal","active":"active"}}}
+    });
+    let report = registry_breg::contract::read_module_yaml(
+        "module.yaml",
+        &serde_json::to_vec_pretty(&module).unwrap(),
+    )
+    .unwrap_err();
+    assert!(report.diagnostics().iter().any(|diagnostic| {
+        diagnostic.code == "config.unknown-key"
+            && diagnostic.path == "/extendRecordTypes/facility/membership"
+    }));
 }

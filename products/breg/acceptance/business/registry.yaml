@@ -423,7 +423,7 @@
     },
     "business-registrar": {
       "principalClaim": "registry_principal",
-      "requiredScopes": "unrestricted",
+      "requiredScopes": ["business:register"],
       "requiredPurposes": [
         "business-registry"
       ],

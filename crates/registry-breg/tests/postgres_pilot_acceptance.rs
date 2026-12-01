@@ -38,9 +38,9 @@ async fn real_postgres_five_domain_pilot_is_configured_production_closed_and_sou
 }
 
 async fn asset_site_placement_journey(harness: &PilotHarness) {
-    let token = harness.token("asset-management", &[]);
+    let token = harness.token_with_scopes("asset-management", &[], &["asset:manage"]);
     assert_fixture_surface(harness, "asset-operator", &token, "asset").await;
-    let planner_token = harness.token("site-planning", &[]);
+    let planner_token = harness.token_with_scopes("site-planning", &[], &["asset:plan"]);
     let planner_openapi =
         assert_fixture_surface(harness, "site-planner", &planner_token, "asset").await;
     assert!(planner_openapi["paths"]
@@ -414,7 +414,7 @@ async fn establishments_journey(harness: &PilotHarness) {
 }
 
 async fn inspection_journey(harness: &PilotHarness) {
-    let token = harness.token("facility-inspection", &[]);
+    let token = harness.token_with_scopes("facility-inspection", &[], &["inspection:manage"]);
     let openapi =
         assert_fixture_surface(harness, "inspection-inspector", &token, "inspection").await;
     assert_eq!(
@@ -592,13 +592,15 @@ async fn inspection_journey(harness: &PilotHarness) {
 }
 
 async fn facility_journey(harness: &PilotHarness) {
-    let north_token = harness.token(
+    let north_token = harness.token_with_scopes(
         "facility-registry",
         &[("administrative_boundaries", json!(["north-district"]))],
+        &["registry:facility:operate"],
     );
-    let south_token = harness.token(
+    let south_token = harness.token_with_scopes(
         "facility-registry",
         &[("administrative_boundaries", json!(["south-district"]))],
+        &["registry:facility:operate"],
     );
     let openapi =
         assert_fixture_surface(harness, "facility-operator", &north_token, "facility").await;
@@ -851,7 +853,7 @@ async fn facility_journey(harness: &PilotHarness) {
 }
 
 async fn business_journey(harness: &PilotHarness) {
-    let token = harness.token("business-registry", &[]);
+    let token = harness.token_with_scopes("business-registry", &[], &["business:register"]);
     assert_fixture_surface(harness, "business-registrar", &token, "business").await;
     let legal_entity = create_record(
         harness,

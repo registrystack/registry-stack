@@ -1782,7 +1782,7 @@ fn action_for(code: &str, severity: Severity) -> &'static str {
         "breg.disclosure.derived-reads-unreadable-source" => "Grant the profile get on the record type the derived SQL reads, with only its link fields readable and the rowBoundaries of the profile's grant on the record type that owns the derived field. Or remove the derived field from the profile.",
         "breg.disclosure.derived-reads-source-boundary" => "Give the profile's grant on the record type the derived SQL reads the same rowBoundaries as its grant on the record type that owns the derived field, and no requiredPurposes unless they include every purpose that grant requires. Or remove the derived field from the profile.",
         "breg.disclosure.derived-reads-other-owner-rows" => "Read the record type that owns the derived field once, in the top-level FROM, with its own id as the key, and group or pick DISTINCT ON by nothing or by that id. A read path reader may instead read that record type under the rowBoundaries and requiredPurposes of its grant on the path's root. Or remove the derived field from the profile.",
-        "breg.disclosure.derived-reads-withheld-source-rows" => "Accept this finding if the derived value should leave out the rows the record condition, membershipBoundaries or requireConsent hides, or that rowBoundaries hide from a subquery that refers to no column of the row. Otherwise add the profile to exemptProfiles of the condition, link the subquery to the row, or remove the derived field from the profile.",
+        "breg.disclosure.derived-reads-withheld-source-rows" => "Accept this finding if the derived value should leave out the rows the record condition, a membership entry in rowBoundaries or requireConsent hides, or that rowBoundaries hide from a subquery that refers to no column of the row. Otherwise add the profile to exemptProfiles of the condition, link the subquery to the row, or remove the derived field from the profile.",
         "breg.disclosure.row-boundary-withheld-field" => "Bound the profile's rows by a field no condition withholds from it, or add the profile to exemptProfiles.",
         "breg.disclosure.membership-boundary-withheld-field" => "Bound the profile's rows by a membership on a field no condition withholds from it, or add the profile to exemptProfiles.",
         "breg.disclosure.consent-boundary-withheld-field" => "Point requireConsent on at a field no condition withholds from the profile, or add the profile to exemptProfiles.",
@@ -2060,7 +2060,7 @@ mod tests {
         assert_ne!(action, REVIEW_FINDING, "{code}");
         for setting in [
             "rowBoundaries",
-            "membershipBoundaries",
+            "a membership entry in rowBoundaries",
             "requireConsent",
             "exemptProfiles",
         ] {
