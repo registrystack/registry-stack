@@ -55,28 +55,6 @@ fn formats() -> [DevFormat; 3] {
     ]
 }
 
-#[derive(schemars::JsonSchema)]
-#[schemars(deny_unknown_fields)]
-#[allow(
-    dead_code,
-    reason = "This type defines the schema for role-only service files."
-)]
-struct ServiceFile {
-    /// Jobs that development people and deployment principals can hold.
-    #[schemars(default, schema_with = "roles_schema")]
-    roles: Option<service_roles::ServiceRoles>,
-}
-
-fn roles_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    let mut schema = plan::keyed_schema::<LocalId, ServiceRole>(generator);
-    schema.insert("minProperties".to_owned(), 1.into());
-    schema
-}
-
-fn service_schema() -> schemars::Schema {
-    schemars::schema_for!(ServiceFile)
-}
-
 /// Every development file schema under its committed file name,
 /// `<format>.<version>.schema.json`.
 pub fn documents() -> Result<BTreeMap<String, String>, serde_json::Error> {
