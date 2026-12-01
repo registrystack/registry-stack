@@ -1945,6 +1945,23 @@ def catalog_of(contract: dict) -> dict[str, dict]:
     return {entry["code"]: entry for entry in contract["entries"]}
 
 
+def publish_path_parameters(openapi: dict) -> None:
+    # The source proofs use the router's capture names. Publish the names
+    # consumed by OpenAPI clients after those proofs have run.
+    names = {"hold_id": "holdId", "appointment_id": "appointmentId"}
+    paths = {}
+    for path, operations in openapi["paths"].items():
+        for authored, published in names.items():
+            path = path.replace("{" + authored + "}", "{" + published + "}")
+        for operation in operations.values():
+            for parameter in operation.get("parameters", []):
+                if parameter["in"] == "path":
+                    name = parameter["name"]
+                    parameter["name"] = names.get(name, name)
+        paths[path] = operations
+    openapi["paths"] = paths
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="verify the committed document instead of writing it")
@@ -1959,6 +1976,7 @@ def main() -> int:
         verify_handler_wiring(repository_root, openapi["paths"], variants)
         verify_dto_schemas(repository_root, openapi)
         verify_operation_problems(openapi, contract, catalog_of(contract), variants)
+        publish_path_parameters(openapi)
         rendered = json.dumps(openapi, indent=2, sort_keys=True) + "\n"
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print(f"OpenAPI source check failed: {error}", file=sys.stderr)

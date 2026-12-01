@@ -130,10 +130,10 @@ class ProductContractTests(unittest.TestCase):
         document = json.loads((PRODUCT / "generated/registry-casework.openapi.json").read_text())
         paths = document["paths"]
         selector_free = [
-            ("post", "/v1/task-grants/{grant_id}/assertion"),
-            ("get", "/v1/task-grants/{grant_id}/status"),
+            ("post", "/v1/task-grants/{grantId}/assertion"),
+            ("get", "/v1/task-grants/{grantId}/status"),
             ("get", "/v1/delegated-staff/review-tasks"),
-            ("get", "/v1/delegated-staff/review-tasks/{task_id}/context"),
+            ("get", "/v1/delegated-staff/review-tasks/{taskId}/context"),
         ]
         for method, path in selector_free:
             with self.subTest(route=f"{method.upper()} {path}"):

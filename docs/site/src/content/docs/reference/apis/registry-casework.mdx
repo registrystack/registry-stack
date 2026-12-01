@@ -34,38 +34,38 @@ A role that a row does not name is refused with `operation.not-authorized`.
 | GET | `/health`, `/ready` | Anyone, no token | `200`; `/ready` answers `503` while storage or the audit journal is unavailable |
 | GET | `/.well-known/jwks.json` | Anyone, no token | Keys that verify task assertions |
 | GET | `/v1/casework` | Any profile | The deployed project, without providers, calendars, or clocks for a requester |
-| GET | `/v1/review-policies`, `/v1/review-policies/{policy_id}` | Any profile | The compiled ReviewPolicy closures the caller may use |
+| GET | `/v1/review-policies`, `/v1/review-policies/{policyId}` | Any profile | The compiled ReviewPolicy closures the caller may use |
 | POST | `/v1/review-requests` | Requester | `201` with the accepted [ReviewRequest](../../glossary/#review-request), `200` on recovery |
-| GET | `/v1/review-requests/{request_id}` | Requester | The request's state |
-| POST | `/v1/review-requests/{request_id}/cancel` | Requester | The cancellation |
-| GET | `/v1/review-requests/{request_id}/result` | Requester | `200` with the ReviewResult; bodiless `202` pending, `410` erased |
+| GET | `/v1/review-requests/{requestId}` | Requester | The request's state |
+| POST | `/v1/review-requests/{requestId}/cancel` | Requester | The cancellation |
+| GET | `/v1/review-requests/{requestId}/result` | Requester | `200` with the ReviewResult; bodiless `202` pending, `410` erased |
 | GET | `/v1/review-results` | Requester | A resumable page of settled results |
 | GET | `/v1/review-asks` | Requester | A resumable page of ask announcements, `410` past retention |
-| GET | `/v1/review-requests/{request_id}/asks/{ask_id}` | Requester that created the request | The ask; an empty `404` for any other ask |
-| POST | `/v1/review-requests/{request_id}/asks/{ask_id}/answer` | Requester that created the request | The answered ask; `409` `review.ask-not-open` when it is not open |
-| GET | `/v1/review-requests/{request_id}/history`, `/clocks` | Reviewer or requester | History; clocks |
-| POST | `/v1/review-requests/{request_id}/notes` | Reviewer; requester for requester-audience notes | The entry |
+| GET | `/v1/review-requests/{requestId}/asks/{askId}` | Requester that created the request | The ask; an empty `404` for any other ask |
+| POST | `/v1/review-requests/{requestId}/asks/{askId}/answer` | Requester that created the request | The answered ask; `409` `review.ask-not-open` when it is not open |
+| GET | `/v1/review-requests/{requestId}/history`, `/clocks` | Reviewer or requester | History; clocks |
+| POST | `/v1/review-requests/{requestId}/notes` | Reviewer; requester for requester-audience notes | The entry |
 | GET | `/v1/review-tasks`, `/next`, `/holdings`, `/own-decisions` | Staff, supervisor | ReviewTasks |
 | GET | `/v1/review-tasks/supervision` | Supervisor | Tasks in served queues |
-| GET | `/v1/review-tasks/{task_id}`, `/context` | Staff, supervisor | The task; its review context |
+| GET | `/v1/review-tasks/{taskId}`, `/context` | Staff, supervisor | The task; its review context |
 | GET | `/v1/delegated-staff/review-tasks` | Configured delegated reader representing staff | A page of tasks assigned to the represented staff member, in due order |
-| GET | `/v1/delegated-staff/review-tasks/{task_id}/context` | Configured delegated reader representing the holder | The held task's review context |
-| POST | `/v1/review-tasks/{task_id}/claim`, `/release` | Staff, supervisor | The task |
-| POST | `/v1/review-tasks/{task_id}/assign` | Supervisor serving the queue | The task |
-| POST | `/v1/review-tasks/{task_id}/delegate` | A reviewer whose profile decides the stage | The task |
-| GET, PUT, DELETE | `/v1/review-tasks/{task_id}/draft` | The holder | The private draft; `204` on delete |
-| POST | `/v1/review-tasks/{task_id}/decisions` | The holder | `204` |
-| POST | `/v1/review-tasks/{task_id}/asks` | The holder, at a stage that declares `asks` | The task with its `waiting` marker, and the ask |
-| GET | `/v1/review-tasks/{task_id}/task-templates` | Staff, supervisor | Task grant previews |
-| GET, POST | `/v1/review-tasks/{task_id}/task-grants` | Staff, supervisor | Grants on the task; the approved grant |
-| POST | `/v1/review-tasks/{task_id}/task-grants/{grant_id}/revoke` | Staff, supervisor | The revocation |
-| POST | `/v1/task-grants/{grant_id}/assertion` | The grant's agent, scope `casework:grants:assert` | A signed task assertion |
-| GET | `/v1/task-grants/{grant_id}/status` | A service, scope `casework:grants:status` | Current status |
-| GET | `/v1/review-accountability/{event_id}` | Supervisor | The accountability record |
-| GET, PUT | `/v1/directory`, `/v1/directory/teams/{team_id}`; POST `/v1/directory/bootstrap` | Administrator | The directory |
+| GET | `/v1/delegated-staff/review-tasks/{taskId}/context` | Configured delegated reader representing the holder | The held task's review context |
+| POST | `/v1/review-tasks/{taskId}/claim`, `/release` | Staff, supervisor | The task |
+| POST | `/v1/review-tasks/{taskId}/assign` | Supervisor serving the queue | The task |
+| POST | `/v1/review-tasks/{taskId}/delegate` | A reviewer whose profile decides the stage | The task |
+| GET, PUT, DELETE | `/v1/review-tasks/{taskId}/draft` | The holder | The private draft; `204` on delete |
+| POST | `/v1/review-tasks/{taskId}/decisions` | The holder | `204` |
+| POST | `/v1/review-tasks/{taskId}/asks` | The holder, at a stage that declares `asks` | The task with its `waiting` marker, and the ask |
+| GET | `/v1/review-tasks/{taskId}/task-templates` | Staff, supervisor | Task grant previews |
+| GET, POST | `/v1/review-tasks/{taskId}/task-grants` | Staff, supervisor | Grants on the task; the approved grant |
+| POST | `/v1/review-tasks/{taskId}/task-grants/{grantId}/revoke` | Staff, supervisor | The revocation |
+| POST | `/v1/task-grants/{grantId}/assertion` | The grant's agent, scope `casework:grants:assert` | A signed task assertion |
+| GET | `/v1/task-grants/{grantId}/status` | A service, scope `casework:grants:status` | Current status |
+| GET | `/v1/review-accountability/{eventId}` | Supervisor | The accountability record |
+| GET, PUT | `/v1/directory`, `/v1/directory/teams/{teamId}`; POST `/v1/directory/bootstrap` | Administrator | The directory |
 | GET | `/v1/directory/targets` | By purpose | Nameable people and queues |
-| GET, POST, PUT, DELETE | `/v1/directory/absences`, `/{absence_id}` | Staff for self, supervisor for team, administrator | Absences |
-| POST, GET | `/v1/directory/holidays`, `/{id}/revisions/{revision}` | Administrator | Holiday set revisions |
+| GET, POST, PUT, DELETE | `/v1/directory/absences`, `/{absenceId}` | Staff for self, supervisor for team, administrator | Absences |
+| POST, GET | `/v1/directory/holidays`, `/{holidayId}/revisions/{holidayRevision}` | Administrator | Holiday set revisions |
 | POST | `/v1/directory/clocks/recompute/preview`, `/apply` | Administrator | Preview, then result |
 | POST | `/v1/directory/caseload/preview`, `/apply` | Supervisor | Preview, then result |
 
@@ -127,7 +127,7 @@ carries `Cache-Control: no-store`.
 
 `POST /v1/review-requests` names a policy `id`. Omit `version` and `digest` to take the
 ReviewPolicy active at admission, or send both to require the `identity` that
-`GET /v1/review-policies/{policy_id}` returned; a differing pin is `review.policy-mismatch`. The
+`GET /v1/review-policies/{policyId}` returned; a differing pin is `review.policy-mismatch`. The
 ReviewResult repeats the accepted binding with the subject and `submissionDigest`; the consumer
 checks that correlation and authorises any business change itself.
 
