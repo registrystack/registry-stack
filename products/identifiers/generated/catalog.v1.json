@@ -6703,7 +6703,7 @@
       "description": "rstack error report JSON Schema.",
       "source": {
         "path": "crates/registry-rstack/src/cli.rs",
-        "sha256": "0209f48a97b06ad7c2a75ef86788b17d56b170db41d3a70a1a1ceb6298972b8c"
+        "sha256": "bcfb6c9aaa0911db294ea36fec384039ff55bc06ad84d9669bc78071a648d6b4"
       },
       "artifact": {
         "path": "products/platform/schemas/rstack-dev-error.v1.schema.json",
@@ -6829,11 +6829,11 @@
       "description": "Development plan, journey, and service JSON Schemas that `rstack dev` reads.",
       "source": {
         "path": "crates/registry-rstack-dev/src/schema.rs",
-        "sha256": "a88d6d3441d7dec228dfdc61df4d8242c7d3b355003e65cda0459061f4fe9230"
+        "sha256": "2b59beddda31e056f775b8cde4256eeeace76bc9a01c0df3b3cbff3197e9a503"
       },
       "artifact": {
         "path": "products/platform/generated/dev/dev.v1alpha1.schema.json",
-        "sha256": "e7e6b3f9a96d482cee80a837f3900d345cb6c75f6a075597dc24b3e2208b07c7",
+        "sha256": "b22f51c0b03704dfab13513765c70acc631e4a01807703bbfb279dc9120afcde",
         "mediaType": "application/schema+json"
       }
     },
@@ -6847,7 +6847,7 @@
       "description": "Development plan, journey, and service JSON Schemas that `rstack dev` reads.",
       "source": {
         "path": "crates/registry-rstack-dev/src/schema.rs",
-        "sha256": "a88d6d3441d7dec228dfdc61df4d8242c7d3b355003e65cda0459061f4fe9230"
+        "sha256": "2b59beddda31e056f775b8cde4256eeeace76bc9a01c0df3b3cbff3197e9a503"
       },
       "artifact": {
         "path": "products/platform/generated/dev/journeys.v1alpha1.schema.json",
@@ -6865,11 +6865,11 @@
       "description": "Development plan, journey, and service JSON Schemas that `rstack dev` reads.",
       "source": {
         "path": "crates/registry-rstack-dev/src/schema.rs",
-        "sha256": "a88d6d3441d7dec228dfdc61df4d8242c7d3b355003e65cda0459061f4fe9230"
+        "sha256": "2b59beddda31e056f775b8cde4256eeeace76bc9a01c0df3b3cbff3197e9a503"
       },
       "artifact": {
         "path": "products/platform/generated/dev/service.v1alpha1.schema.json",
-        "sha256": "422e4e3463899ab69f798c0414d18baca54a9a3674ad60a116b08c5d6afbdb5f",
+        "sha256": "e410d8aec61cc9029f3a22c03e8435476870b6a4c5166b2ae2231f6bd00b4618",
         "mediaType": "application/schema+json"
       }
     },
