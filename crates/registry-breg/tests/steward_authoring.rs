@@ -157,6 +157,36 @@ fn the_identifier_field_is_refused_when_the_key_references_another_record_type()
     assert_refused(&project, "breg.access.membership-key-type");
 }
 
+#[test]
+fn the_identifier_field_bounds_reads_and_referenced_targets_only() {
+    // A write bounded by the row's own identifier is refused: a create has
+    // no identifier to probe, and the steward needs only reads and the
+    // reference their Actions check.
+    let mut project = with_organisation_read(base());
+    let grant = &mut stewards(&mut project)[0];
+    grant["operations"] = json!(["get", "patch"]);
+    grant["writableFields"] = json!(["name"]);
+    assert_refused(&project, "breg.access.membership-key-type");
+
+    let mut project = steward_project();
+    project["actions"]["rename-organisation"] = json!({
+        "execution":{"mode":"immediate"},
+        "inputs":[{"id":"organization","type":"reference","target":"organization","required":true,
+                   "classification":"internal"}],
+        "plan":{"type":"fixed","effects":[{
+            "id":"organization","target":{"fromInput":"organization"},"operation":"patch",
+            "set":{"name":{"value":"renamed"}}
+        }]}
+    });
+    project["accessProfiles"][STEWARD]["permissions"]["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"action":"rename-organisation","operations":["invoke"],"results":["organization"],
+            "targets":[{"recordType":"organization",
+                        "rowBoundaries":[{"field":"id","membership":"stewardship"}]}]}));
+    assert_refused(&project, "breg.access.membership-key-type");
+}
+
 // One level of membership over a different leaf.
 
 #[test]
@@ -216,4 +246,44 @@ fn a_steward_profile_without_scopes_cannot_change_members() {
     project["accessProfiles"][STEWARD]["requiredScopes"] = json!("unrestricted");
     project["accessProfiles"][STEWARD]["requesterClients"] = json!(["bounded-client"]);
     assert_refused(&project, "breg.access.scopeless-membership-source-write");
+}
+
+#[test]
+fn a_chain_through_an_action_target_stays_refused() {
+    // Bounding a `stewardship` Action target by `membership` makes the leaf
+    // that `membership` relies on depend on `membership` in turn.
+    let mut project = with_member_read(base());
+    project["actions"] = json!({"confirm-stewardship": {
+        "execution":{"mode":"immediate"},
+        "inputs":[{"id":"stewardship","type":"reference","target":"stewardship","required":true,
+                   "classification":"internal"}],
+        "plan":{"type":"fixed","effects":[{
+            "id":"stewardship","target":{"fromInput":"stewardship"},"operation":"patch",
+            "set":{"active":{"value":true}}
+        }]}
+    }});
+    project["accessProfiles"][STEWARD]["permissions"]["actions"] = json!([
+        {"action":"confirm-stewardship","operations":["invoke"],"results":["stewardship"],
+         "targets":[{"recordType":"stewardship",
+                     "rowBoundaries":[{"field":"organization","membership":"membership"}]}]}
+    ]);
+    assert_refused(&project, "breg.access.membership-source-recursive");
+}
+
+#[test]
+fn a_membership_source_over_a_source_that_is_not_a_leaf_stays_refused() {
+    // `membership` is one level over `stewardship`. A third source bounded
+    // by `membership` would be a second level.
+    let mut project = with_member_read(base());
+    let mut delegation = project["recordTypes"]["membership"].clone();
+    delegation["route"] = json!("delegations");
+    delegation["indexes"][0]["id"] = json!("delegation-principal-key");
+    project["recordTypes"]["delegation"] = delegation;
+    stewards(&mut project).push(json!({
+        "recordType":"delegation",
+        "rowBoundaries":[{"field":"organization","membership":"membership"}],
+        "operations":["get"],
+        "readableFields":["organization"]
+    }));
+    assert_refused(&project, "breg.access.membership-source-recursive");
 }

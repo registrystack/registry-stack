@@ -381,8 +381,10 @@ fn production_admits_membership_on_proposal_start_and_lifecycle_targets() {
             );
         }
     }
+    // A source bounded by itself stays refused; one level over a different
+    // leaf is admitted (see steward_authoring.rs).
     project["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["targets"][0]
-        ["rowBoundaries"] = json!([{"field":"organization","membership":"membership"}]);
+        ["rowBoundaries"] = json!([{"field":"organization","membership":"target"}]);
     let target = &mut project["recordTypes"]["target"];
     target["fields"]
         .as_array_mut()
@@ -559,7 +561,7 @@ fn membership_requirements_do_not_hide_removed_keys() {
 }
 
 #[test]
-fn a_membership_source_cannot_have_a_membership_bounded_action_target() {
+fn a_membership_source_cannot_bound_its_own_action_target() {
     let mut project = action_project();
     let child = &mut project["recordTypes"]["child"];
     child["fields"]
@@ -568,7 +570,7 @@ fn a_membership_source_cannot_have_a_membership_bounded_action_target() {
         .push(json!({"id":"active", "type":"boolean", "classification":"internal"}));
     child["membership"] = json!({"key":"parent","principal":"label","active":"active"});
     project["accessProfiles"]["registrar"]["permissions"]["actions"][0]["targets"][1]
-        ["rowBoundaries"] = json!([{"field":"parent","membership":"membership"}]);
+        ["rowBoundaries"] = json!([{"field":"parent","membership":"child"}]);
     assert_refusal(
         &project,
         "breg.access.membership-source-recursive",
