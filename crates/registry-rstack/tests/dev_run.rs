@@ -2154,6 +2154,47 @@ fn semantic_diagnostic_escapes_authored_mapping_keys_only_in_its_pointer() {
 }
 
 #[test]
+fn dev_check_reports_unknown_products_in_unassigned_service_roles() {
+    let scratch = tempfile::tempdir().unwrap();
+    let state = scratch.path().join("state");
+    semantic_project(scratch.path(), "breg", "");
+    for (product, code) in [("casework", 0), ("unknown-role-product", 1)] {
+        service(
+            scratch.path(),
+            &format!(
+                "  operator: {{actorKind: service, accessProfiles: {{breg: [operator]}}}}\n  unused:\n    actorKind: human\n    accessProfiles:\n      {product}: [private-profile-marker]\n"
+            ),
+        );
+        let checked = check(scratch.path(), &state, true);
+        assert_eq!(checked.status.code(), Some(code), "{checked:?}");
+        let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+        if code == 1 {
+            let [diagnostic] = report["diagnostics"].as_array().unwrap().as_slice() else {
+                panic!("expected one service reference diagnostic: {report}");
+            };
+            assert_eq!(diagnostic["code"], "identity.deployment.unknown-product");
+            assert_eq!(diagnostic["artifact"], "RStackService");
+            assert_eq!(
+                diagnostic["path"],
+                "/roles/unused/accessProfiles/unknown-role-product"
+            );
+            assert_eq!(
+                diagnostic["source"]["file"],
+                utf8(&scratch.path().join("service.yaml"))
+            );
+            assert_eq!(diagnostic["source"]["line"], 8);
+            assert_eq!(diagnostic["source"]["column"], 7);
+            assert_eq!(
+                diagnostic["suggestedAction"],
+                "Use a recognized product key in service.yaml or remove this reference."
+            );
+            assert!(!diagnostic.to_string().contains("private-profile-marker"));
+        }
+        assert!(!state.exists());
+    }
+}
+
+#[test]
 fn start_reports_an_actionable_value_free_role_for_an_unstarted_product() {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
@@ -2172,6 +2213,10 @@ fn start_reports_an_actionable_value_free_role_for_an_unstarted_product() {
         .as_str()
         .unwrap()
         .ends_with("/service.yaml"));
+    assert_eq!(
+        diagnostic["suggestedAction"],
+        "List this product in dev.yaml if supported, or change the role in service.yaml."
+    );
     assert!(!diagnostic.to_string().contains("private-profile-marker"));
     assert!(!state.exists());
 
@@ -2191,8 +2236,9 @@ fn start_reports_an_actionable_value_free_role_for_an_unstarted_product() {
         "{error}"
     );
     assert!(
-        error
-            .contains("Supply identity facts for this product or change the role in service.yaml."),
+        error.contains(
+            "List this product in dev.yaml if supported, or change the role in service.yaml."
+        ),
         "{error}"
     );
     for supplied in [
