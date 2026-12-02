@@ -295,10 +295,12 @@ pub fn run(request: &CheckRequest<'_>, stdout: &mut dyn Write, stderr: &mut dyn 
             .iter()
             .map(|setting| {
                 format!(
-                    "Explicit production setting {} at {}. {}.\n",
-                    setting.code,
-                    setting.pointer.as_deref().unwrap_or(""),
-                    setting.summary
+                    "{}\n",
+                    registry_platform_config::explicit_setting_notice(
+                        setting.code,
+                        setting.pointer.as_deref().unwrap_or(""),
+                        setting.summary,
+                    )
                 )
             })
             .collect::<String>()

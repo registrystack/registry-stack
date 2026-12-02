@@ -1877,12 +1877,7 @@ fn with_posture(mut value: Value, declared: DeclaredPosture) -> Value {
 
 fn print_explicit_settings(settings: &[registry_cli_report::ExplicitSettingLine]) {
     for setting in settings {
-        println!(
-            "Explicit production setting {} at {}. {}.",
-            setting.code,
-            setting.pointer.as_deref().unwrap_or_default(),
-            setting.summary
-        );
+        println!("{}", setting.notice());
     }
 }
 
