@@ -14,7 +14,7 @@ use registry_platform_httputil::{
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use std::{collections::BTreeMap, path::Path};
-use url::{Host, Url};
+use url::Url;
 use zeroize::Zeroizing;
 
 pub const API_VERSION: &str = "id.registrystack.org/formats/coordinator/runtime/v1alpha1";
@@ -1624,17 +1624,8 @@ fn config_error(field: &str, action: &str) -> CoordinatorError {
     .at("runtime.yaml", pointer(field))
     .suggest(action)
 }
-fn is_loopback(url: &Url) -> bool {
-    match url.host() {
-        Some(Host::Ipv4(ip)) => registry_platform_httputil::loopback::loopback_address(ip.into()),
-        Some(Host::Ipv6(ip)) => registry_platform_httputil::loopback::loopback_address(ip.into()),
-        _ => false,
-    }
-}
-
 fn check_endpoint(url: &Url) -> Result<()> {
-    let loopback = is_loopback(url);
-    if !(url.scheme() == "https" || (loopback && url.scheme() == "http"))
+    if crate::outbound::select_endpoint(url).is_none()
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
@@ -1780,7 +1771,7 @@ fn request_link<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<S
         1,
     );
     let url = Url::parse(&sample).map_err(|_| invalid())?;
-    let loopback = is_loopback(&url);
+    let loopback = crate::outbound::numeric_loopback(&url);
     if !(url.scheme() == "https" || (loopback && url.scheme() == "http"))
         || url.host_str().is_none()
         || sample.contains(['{', '}'])
@@ -2008,7 +1999,7 @@ mod loopback_tests {
             })
             .expect("the example binds payments");
         assert_eq!(connection.base_url.scheme(), "http");
-        assert!(is_loopback(&connection.base_url));
+        assert!(crate::outbound::numeric_loopback(&connection.base_url));
         config.validate().unwrap();
     }
 
@@ -2021,7 +2012,7 @@ mod loopback_tests {
             "http://[::ffff:127.0.0.1]:8080",
         ] {
             let url = Url::parse(loopback).unwrap();
-            assert!(is_loopback(&url), "{loopback}");
+            assert!(crate::outbound::numeric_loopback(&url), "{loopback}");
             check_endpoint(&url).unwrap_or_else(|error| panic!("{loopback}: {error}"));
         }
         for other in [
@@ -2031,7 +2022,7 @@ mod loopback_tests {
             "http://example.test:8080",
         ] {
             let url = Url::parse(other).unwrap();
-            assert!(!is_loopback(&url), "{other}");
+            assert!(!crate::outbound::numeric_loopback(&url), "{other}");
             assert!(check_endpoint(&url).is_err(), "{other}: cleartext refused");
         }
     }
