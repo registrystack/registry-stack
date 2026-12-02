@@ -120,6 +120,7 @@ jobs:
       breg_contracts_lanes: ${{ steps.filter.outputs.breg_contracts_lanes }}
       casework_postgres: ${{ steps.filter.outputs.casework_postgres }}
       scheduling_postgres: ${{ steps.filter.outputs.scheduling_postgres }}
+      scheduling_managed_journey: ${{ steps.filter.outputs.scheduling_managed_journey }}
       evidence_doctor: ${{ steps.filter.outputs.evidence_doctor }}
       evidence_contracts: ${{ steps.filter.outputs.evidence_contracts }}
       evidence_assurance: ${{ steps.filter.outputs.evidence_assurance }}
@@ -1410,7 +1411,9 @@ jobs:
     needs: [changes, rust-policy]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.scheduling_postgres == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # The managed task-authority journey adds a build of its composed
+    # products and one ThunderID run when it is selected.
+    timeout-minutes: 45
     services:
       postgres:
         image: docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
@@ -1504,6 +1507,35 @@ jobs:
             -- --ignored \
             | tee "${RUNNER_TEMP}/platform-hooks-postgres.log"
           grep -Eq 'test result: ok\. [1-9][0-9]* passed' "${RUNNER_TEMP}/platform-hooks-postgres.log" || { echo "::error::expected at least one passing PostgreSQL test for registry-platform-hooks"; exit 1; }
+
+      # The managed Scheduling task-authority journey: a strict ThunderID
+      # own-provider run whose rstack dev Scheduling runtime is bound to one
+      # live Casework task authority. The product script fails unless the run
+      # proves all four outcomes and leaves no container behind.
+      - name: Pull the ThunderID issuer image
+        if: needs.changes.outputs.scheduling_managed_journey == 'true'
+        run: |
+          image=$(jq -er '.image | select(test("@sha256:[0-9a-f]{64}$"))' crates/registry-thunderid-tooling/thunderid-version.json)
+          docker pull "$image"
+      - name: Build the managed Scheduling journey binaries
+        if: needs.changes.outputs.scheduling_managed_journey == 'true'
+        run: >-
+          cargo build --locked
+          -p registry-breg -p registry-bregctl -p registry-casework -p registry-caseworkctl
+          -p registry-scheduling -p registry-schedulingctl -p registry-rstack
+          --features registry-breg/runtime --bins
+      - name: Build the ThunderID journey fixture
+        if: needs.changes.outputs.scheduling_managed_journey == 'true'
+        run: >-
+          cargo build --locked -p registry-thunderid-tooling
+          --features session --example journey-issuer
+      - name: Run the managed Scheduling task-authority journey
+        if: needs.changes.outputs.scheduling_managed_journey == 'true'
+        run: >-
+          uv run --no-project --with PyYAML==6.0.2
+          products/scheduling/scripts/run_managed_task_authority_journey.py
+          --bin-dir "${GITHUB_WORKSPACE}/target/debug"
+          --out "${RUNNER_TEMP}/journeys/scheduling-managed"
 
   messaging-contracts:
     name: Messaging product contracts and vendor neutrality

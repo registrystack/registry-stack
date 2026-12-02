@@ -290,6 +290,30 @@ JOURNEY_PACKAGES = frozenset(
 # The journey scripts, their tables, the realm and the per-product inputs.
 JOURNEY_INPUTS = ("products/platform/journeys/**",)
 
+# The managed Scheduling task-authority journey: the ThunderID own-provider
+# journey with an rstack dev Scheduling runtime bound to one live Casework task
+# authority. Scheduling, the shared task-grant code that Scheduling links (the
+# reverse-dependency closure reaches it), the rstack dev runner, Casework as
+# the grant issuer and the ThunderID fixture select it, and so do the harness
+# files the run reads. It runs in the scheduling-postgres job.
+SCHEDULING_MANAGED_JOURNEY_PACKAGES = frozenset(
+    {
+        "registry-casework",
+        "registry-caseworkctl",
+        "registry-rstack",
+        "registry-rstack-dev",
+        "registry-thunderid-tooling",
+    }
+)
+SCHEDULING_MANAGED_JOURNEY_INPUTS = (
+    "products/platform/journeys/own-provider.sh",
+    "products/platform/journeys/lib.sh",
+    "products/platform/journeys/projects/composed_fixtures.py",
+    "products/platform/journeys/expected-failures-thunderid.yaml",
+    "products/scheduling/scripts/run_managed_task_authority_journey.py",
+    "crates/registry-thunderid-tooling/thunderid-version.json",
+)
+
 # The token fixture corpus, read by the corpus test in
 # registry-platform-testing and by the token characterisation test of every
 # runtime that verifies a token. The corpus is not a crate, so its path names
@@ -1878,6 +1902,12 @@ def classify(
         or bool(affected & JOURNEY_PACKAGES)
     )
 
+    scheduling_managed_journey = integration and (
+        complete
+        or any(matches(path, *SCHEDULING_MANAGED_JOURNEY_INPUTS) for path in paths)
+        or bool(affected & (SCHEDULING_PACKAGES | SCHEDULING_MANAGED_JOURNEY_PACKAGES))
+    )
+
     # Running dev_run for a host change does not make the harness itself
     # an input change for tutorial and product contract jobs.
     rust_packages = affected | ({"registry-rstack"} if affected & RSTACK_DEV_HOST_PACKAGES else set())
@@ -1989,9 +2019,13 @@ def classify(
             or breg_contracts
             or "registry-scheduling" in affected
         ),
+        # The managed journey runs inside the scheduling-postgres job, so
+        # selecting it selects that job.
         "scheduling_postgres": (
-            integration or "registry-platform-activation" in affected
-        ) and bool(affected & (SCHEDULING_PACKAGES | {"registry-platform-dispatch"})),
+            (integration or "registry-platform-activation" in affected)
+            and bool(affected & (SCHEDULING_PACKAGES | {"registry-platform-dispatch"}))
+        ) or scheduling_managed_journey,
+        "scheduling_managed_journey": scheduling_managed_journey,
         "messaging_contracts": bool(affected & MESSAGING_PACKAGES),
         "messaging_postgres": bool(affected & MESSAGING_PACKAGES),
         "documents_contracts": bool(affected & DOCUMENTS_PACKAGES),
