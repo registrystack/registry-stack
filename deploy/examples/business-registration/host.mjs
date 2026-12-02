@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readFile, realpath } from 'node:fs/promises'
+import { readdir, readFile, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { serve } from 'srvx/node'
@@ -27,6 +27,16 @@ async function readBundleFile(root, path) {
   return readFile(resolved)
 }
 
+// Every bundle path below the root, files and links alike, sorted by bytes.
+async function bundlePaths(root, directory = '') {
+  const paths = []
+  for (const entry of await readdir(join(root, directory), { withFileTypes: true })) {
+    const path = join(directory, entry.name)
+    paths.push(...entry.isDirectory() ? await bundlePaths(root, path) : [path])
+  }
+  return paths.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
+}
+
 async function readBundle(directory) {
   if (!isAbsolute(directory ?? '')) throw new Error('Use an absolute preview bundle directory.')
   const root = await realpath(directory)
@@ -38,10 +48,12 @@ async function readBundle(directory) {
     throw new Error('Use the business-registration preview bundle.')
   }
   const modulePath = 'functions/' + functionName + '.mjs'
-  const files = new Map([['manifest.json', manifestBytes]])
+  const files = new Map()
+  for (const path of await bundlePaths(root)) files.set(path, await readBundleFile(root, path))
   for (const path of [modulePath, ...Array.from(pages.keys(), name => join(manifest.staticOutput, name))]) {
-    files.set(path, await readBundleFile(root, path))
+    if (!files.has(path)) await readBundleFile(root, path)
   }
+  // The digest rstack dev export-preview prints: every bundle file, sorted by path.
   const hashes = Array.from(files, ([path, bytes]) => [path, createHash('sha256').update(bytes).digest('hex')])
   const digest = createHash('sha256').update(JSON.stringify(hashes)).digest('hex')
   return {
