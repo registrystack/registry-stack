@@ -508,6 +508,9 @@ enum ActionSource {
         input: Map<String, Value>,
         #[serde(default)]
         idempotency_key: Option<String>,
+        /// The text a `message` step writes to the Proposal's thread.
+        #[serde(default)]
+        text: Option<String>,
     },
     Import {
         #[serde(deserialize_with = "members::http_objects")]

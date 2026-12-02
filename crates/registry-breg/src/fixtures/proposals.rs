@@ -19,6 +19,10 @@ pub(super) enum ProposalJourneyOperation {
     Apply,
     GetReviewContext,
     GetReviewStatus,
+    /// Write `text` to the Proposal's message thread.
+    Message,
+    /// Mark the thread read through the newest message the capture shows.
+    ReadMessages,
 }
 
 impl ProposalJourneyOperation {
@@ -35,6 +39,7 @@ impl ProposalJourneyOperation {
             Self::Apply => ProposalOperation::Apply,
             Self::GetReviewContext => ProposalOperation::GetReviewContext,
             Self::GetReviewStatus => ProposalOperation::GetReviewStatus,
+            Self::Message | Self::ReadMessages => ProposalOperation::Message,
         })
     }
     fn path(self) -> &'static str {
@@ -50,6 +55,8 @@ impl ProposalJourneyOperation {
             Self::Apply => "apply",
             Self::GetReviewContext => "review-context",
             Self::GetReviewStatus => "review-status",
+            Self::Message => "messages",
+            Self::ReadMessages => "messages/read",
         }
     }
     fn reads(self) -> bool {
@@ -102,6 +109,7 @@ pub(super) fn validate_step(
         submission_capture,
         input,
         idempotency_key,
+        text,
     } = &step.request
     else {
         return Err(FixtureError::JourneyShapeRefused);
@@ -155,6 +163,10 @@ pub(super) fn validate_step(
         || is_start && (etag_capture.is_some() || submission_capture.is_some())
         || *operation != ProposalJourneyOperation::Apply && submission_capture.is_some()
         || operation.reads() && (etag_capture.is_some() || idempotency_key.is_some())
+        // Only a message writes text; mark-read takes neither a condition nor a key.
+        || (*operation == ProposalJourneyOperation::Message) != text.is_some()
+        || *operation == ProposalJourneyOperation::ReadMessages
+            && (etag_capture.is_some() || idempotency_key.is_some())
     {
         return Err(FixtureError::JourneyShapeRefused);
     }
@@ -185,7 +197,12 @@ pub(super) fn validate_step(
     if expect.fields.keys().any(|key| {
         !matches!(
             key.as_str(),
-            "state" | "submissionVersion" | "effectDigest" | "applicationStatus"
+            "state"
+                | "submissionVersion"
+                | "effectDigest"
+                | "applicationStatus"
+                | "status"
+                | "turn"
         )
     }) {
         return Err(FixtureError::JourneyShapeRefused);
@@ -291,6 +308,7 @@ pub(super) fn request(
         submission_capture,
         input,
         idempotency_key,
+        text,
     } = &step.action
     else {
         return Err(FixtureError::RequestConstructionRefused);
@@ -303,7 +321,7 @@ pub(super) fn request(
             .as_str()
             .ok_or(FixtureError::RequestConstructionRefused)?;
         path = path.replace("{proposal_id}", id);
-        if !operation.reads() {
+        if !operation.reads() && *operation != ProposalJourneyOperation::ReadMessages {
             if_match = Some(
                 etag_capture
                     .as_deref()
@@ -332,6 +350,20 @@ pub(super) fn request(
             let (document, _) = observed(observations, reference)?;
             json!({"submissionVersion":document["submissionVersion"],"effectDigest":document["effectDigest"]})
         }
+        ProposalJourneyOperation::Message => {
+            json!({"text":text.as_deref().ok_or(FixtureError::RequestConstructionRefused)?})
+        }
+        // Read through the newest message the captured document shows.
+        ProposalJourneyOperation::ReadMessages => {
+            let reference = proposal_capture
+                .as_ref()
+                .ok_or(FixtureError::RequestConstructionRefused)?;
+            let (document, _) = observed(observations, reference)?;
+            let through = document["messages"]["items"][0]["id"]
+                .as_str()
+                .ok_or(FixtureError::RequestConstructionRefused)?;
+            json!({ "through": through })
+        }
         _ => json!({}),
     };
     let mut request = authenticated_json_request(
@@ -347,7 +379,7 @@ pub(super) fn request(
     if operation.reads() {
         *request.body_mut() = Body::empty();
         request.headers_mut().remove(CONTENT_TYPE);
-    } else {
+    } else if *operation != ProposalJourneyOperation::ReadMessages {
         let key = format!(
             "fixture-{journey}-{}-{}",
             step.action_id
@@ -375,17 +407,23 @@ pub(super) fn assert_response(step: &ValidatedStep, document: &Value) -> Result<
     let ActionSource::Proposal { operation, .. } = &step.action else {
         return Err(FixtureError::ResponseShapeRefused);
     };
-    if !matches!(
+    // A thread command answers a reviewer without Get with the review context.
+    let review_document = matches!(
         *operation,
         ProposalJourneyOperation::GetReviewContext | ProposalJourneyOperation::GetReviewStatus
-    ) && (document["actionId"].as_str() != step.action_id.as_deref()
-        || document["id"]
-            .as_str()
-            .is_none_or(|id| uuid::Uuid::parse_str(id).is_err())
-        || !matches!(
-            document["state"].as_str(),
-            Some("draft" | "submitted" | "applied" | "cancelled" | "rejected")
-        ))
+    ) || matches!(
+        *operation,
+        ProposalJourneyOperation::Message | ProposalJourneyOperation::ReadMessages
+    ) && document.get("context").is_some();
+    if !review_document
+        && (document["actionId"].as_str() != step.action_id.as_deref()
+            || document["id"]
+                .as_str()
+                .is_none_or(|id| uuid::Uuid::parse_str(id).is_err())
+            || !matches!(
+                document["state"].as_str(),
+                Some("draft" | "submitted" | "applied" | "cancelled" | "rejected")
+            ))
     {
         return Err(FixtureError::ResponseShapeRefused);
     }
@@ -541,6 +579,133 @@ mod tests {
         assert!(
             validate_fixture_journeys(&serde_json::to_vec(&changed).unwrap(), &registry).is_err()
         );
+    }
+
+    const MESSAGE_PROJECT: &[u8] =
+        include_bytes!("../../tests/fixtures/message-journeys/project.yaml");
+
+    const MESSAGE_JOURNEY: &[u8] =
+        include_bytes!("../../tests/fixtures/message-journeys/journeys.yaml");
+
+    fn message_registry() -> CompiledRegistry {
+        crate::compiler::compile_project(
+            &parse_project_yaml(MESSAGE_PROJECT).unwrap(),
+            &[],
+            CompileProfile::Authoring,
+        )
+        .unwrap()
+    }
+
+    fn message_step<'a>(suite: &'a ValidatedFixtureJourneys, id: &str) -> &'a ValidatedStep {
+        suite.journeys[0]
+            .steps
+            .iter()
+            .find(|step| step.id == id)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn message_journeys_write_through_the_thread_route_and_read_through_the_newest_message() {
+        let registry = message_registry();
+        let suite = validate_fixture_journeys(MESSAGE_JOURNEY, &registry).unwrap();
+        let id = uuid::Uuid::new_v4();
+        let newest = uuid::Uuid::new_v4();
+        let observations = BTreeMap::from([
+            (
+                "office-view".to_owned(),
+                Observation {
+                    kind: ObservationKind::Proposal {
+                        document: json!({"id":id}),
+                        etag: "\"office-condition\"".to_owned(),
+                    },
+                },
+            ),
+            (
+                "applicant-view".to_owned(),
+                Observation {
+                    kind: ObservationKind::Proposal {
+                        document: json!({"id":id,"messages":{"items":[{"id":newest},{"id":uuid::Uuid::new_v4()}]}}),
+                        etag: "\"applicant-condition\"".to_owned(),
+                    },
+                },
+            ),
+        ]);
+
+        let write = fixture_request(
+            "thread",
+            message_step(&suite, "office-writes"),
+            &observations,
+            "synthetic-token",
+        )
+        .unwrap();
+        assert_eq!(write.method(), Method::POST);
+        assert_eq!(write.uri().path(), format!("/v1/proposals/{id}/messages"));
+        assert_eq!(write.uri().query(), Some("accessProfile=office"));
+        assert_eq!(write.headers()[IF_MATCH], "\"office-condition\"");
+        assert!(write.headers().contains_key("idempotency-key"));
+        let bytes = axum::body::to_bytes(write.into_body(), 4096).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body, json!({"text":"Please add the full address."}));
+
+        let read = fixture_request(
+            "thread",
+            message_step(&suite, "applicant-reads"),
+            &observations,
+            "synthetic-token",
+        )
+        .unwrap();
+        assert_eq!(read.method(), Method::POST);
+        assert_eq!(
+            read.uri().path(),
+            format!("/v1/proposals/{id}/messages/read")
+        );
+        // Mark-read only moves the reader's side forward: no condition, no key.
+        assert!(!read.headers().contains_key(IF_MATCH));
+        assert!(!read.headers().contains_key("idempotency-key"));
+        let bytes = axum::body::to_bytes(read.into_body(), 4096).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body, json!({"through":newest}));
+    }
+
+    #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "tests edit an inline synthetic journey to assert refusals"
+    )]
+    fn message_steps_take_text_only_where_they_write_and_need_the_grant() {
+        let registry = message_registry();
+        let original: Value = serde_norway::from_slice(MESSAGE_JOURNEY).unwrap();
+        let edit = |id: &str, change: &dyn Fn(&mut Value)| {
+            let mut changed = original.clone();
+            let step = changed["journeys"][0]["steps"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|step| step["id"] == id)
+                .unwrap();
+            change(step);
+            validate_fixture_journeys(&serde_json::to_vec(&changed).unwrap(), &registry)
+        };
+        // A message without text, text on a step that writes none, and a
+        // mark-read that names a key are each refused.
+        assert!(edit("office-writes", &|step| {
+            step["request"].as_object_mut().unwrap().remove("text");
+        })
+        .is_err());
+        assert!(edit("applicant-view", &|step| {
+            step["request"]["text"] = json!("Not a message");
+        })
+        .is_err());
+        assert!(edit("applicant-reads", &|step| {
+            step["request"]["idempotencyKey"] = json!("read-once");
+        })
+        .is_err());
+        // The applicant's grant holds message; a profile without it cannot
+        // be named for a message step.
+        assert!(edit("office-writes", &|step| {
+            step["accessProfile"] = json!("missing-profile");
+        })
+        .is_err());
     }
 
     #[test]

@@ -250,6 +250,92 @@ async fn fixture_import_uses_real_ingestion_and_leaves_no_open_authority() {
     database.cleanup().await;
 }
 
+const MESSAGE_PROJECT_SOURCE: &[u8] = include_bytes!("fixtures/message-journeys/project.yaml");
+const MESSAGE_JOURNEY_SOURCE: &[u8] = include_bytes!("fixtures/message-journeys/journeys.yaml");
+
+fn person_token(idp: &MockIdp, principal: &str, scope: &str) -> String {
+    idp.mint_token(json!({
+        "aud": AUDIENCE,
+        "registry_actor_kind": "human",
+        "registry_principal": principal,
+        "scope": scope,
+        "purpose": "note-handling",
+    }))
+}
+
+/// The `message` and `read-messages` journey steps drive the real thread
+/// routes: the office writes, the applicant sees it is their turn, and
+/// reading the thread hands the turn back without moving the status.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fixture_message_journey_writes_reads_and_moves_the_turn() {
+    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
+    let compiled = compile_project(
+        &parse_project_yaml(MESSAGE_PROJECT_SOURCE).expect("message project parses"),
+        &[],
+        CompileProfile::Authoring,
+    )
+    .expect("message project compiles");
+    let schema_fingerprint = measure_compiled_schema_fingerprint(&compiled).await;
+    let package = package_fixture_with_modules(
+        MESSAGE_PROJECT_SOURCE,
+        &schema_fingerprint,
+        MESSAGE_JOURNEY_SOURCE,
+        Vec::new(),
+    );
+    let suite = validate_fixture_journeys(MESSAGE_JOURNEY_SOURCE, &compiled)
+        .expect("message journey preflights");
+    let database = TestDatabase::create(8).await;
+    let idp = MockIdp::start().await;
+    let config_path = package.write_runtime_config_for_actor_kind(&database, &idp, "human");
+    let config =
+        load_runtime_config(&config_path, DEVELOPMENT_POSTURE).expect("runtime config loads");
+    let prepared_database = prepare_schema_test_database_with_connection_configs_for_test(
+        &config,
+        &package.prepared,
+        &database.migration_config,
+        &database.runtime_config,
+    )
+    .await
+    .expect("database prepares");
+    let applicant = || person_token(&idp, "synthetic-applicant", "notes:file");
+    let officer = || person_token(&idp, "synthetic-officer", "notes:office");
+    let credentials = credential_bindings_for_tokens(
+        &suite,
+        [
+            ("thread", "start-note", applicant()),
+            ("thread", "submit-note", applicant()),
+            ("thread", "office-view", officer()),
+            ("thread", "office-writes", officer()),
+            ("thread", "applicant-view", applicant()),
+            ("thread", "applicant-reads", applicant()),
+        ],
+    );
+    let receipt = execute_schema_test(
+        prepared_database,
+        &config,
+        &package.prepared,
+        &suite,
+        credentials,
+    )
+    .await
+    .expect("message journey completes");
+    assert_eq!(receipt.successful_journey_ids(), ["thread"]);
+    let messages: i64 = database
+        .admin
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_proposal_messages WHERE side='official'",
+            &[],
+        )
+        .await
+        .expect("thread reads")
+        .get(0);
+    assert_eq!(messages, 1);
+
+    idp.stop().await;
+    drop(package);
+    database.cleanup().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fixture_test_runs_strict_journeys_through_the_real_postgres_router() {
     let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
@@ -1226,6 +1312,16 @@ fn spatial_package_fixture(project: &[u8], schema_fingerprint: &str) -> PackageF
 
 impl PackageFixture {
     fn write_runtime_config(&self, database: &TestDatabase, idp: &MockIdp) -> PathBuf {
+        self.write_runtime_config_for_actor_kind(database, idp, "service")
+    }
+
+    /// The issuer asserts one actor kind for every token it signs.
+    fn write_runtime_config_for_actor_kind(
+        &self,
+        database: &TestDatabase,
+        idp: &MockIdp,
+        actor_kind: &str,
+    ) -> PathBuf {
         let secrets = self.directory.join("secrets");
         fs::create_dir_all(&secrets).expect("fixture secret root creates");
         write_private(&secrets.join("database-url"), b"unused-by-test-startup");
@@ -1282,7 +1378,7 @@ authentication:
         accessTokenType: JWT
         scopeClaim: scope
         scopeSeparator: " "
-        actorKind: service
+        actorKind: {actor_kind}
         allowedClients: unrestricted
         maximumTokenLifetimeSeconds: 3600
         leewayMilliseconds: 60000
