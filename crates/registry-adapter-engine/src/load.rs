@@ -2158,9 +2158,7 @@ audit: {retentionDays: 90}
         std::fs::set_permissions(&token, std::fs::Permissions::from_mode(0o600))
             .expect("private mode");
         let providers = SecretProvidersConfig {
-            file: Some(FileSecretProviderConfig {
-                root: root.path().to_path_buf(),
-            }),
+            file: Some(FileSecretProviderConfig::new(root.path().to_path_buf())),
             environment: None,
         };
 

@@ -93,7 +93,7 @@ fn diagnostics(config: &StoreProvisionDocument, defers: impl Fn(&str) -> bool) -
     let mut block = |error: registry_platform_config::ConfigBlockError| {
         findings.push(Diagnostic::error(
             "evidence.store-provision.configuration",
-            &format!("/{}", error.field().replace('.', "/")),
+            format!("/{}", error.field().replace('.', "/")),
             error.to_string(),
             "Correct the named field in the provisioning file.",
         ));
@@ -254,7 +254,13 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
             )
         })?;
     let resolve = |member: &str, reference: &str| {
-        secrets.resolve(reference).map_err(|error| {
+        // The CA bundle is a public document; the URLs are secrets.
+        let read = if member == "caBundleRef" {
+            secrets.resolve_public_document(reference)
+        } else {
+            secrets.resolve(reference)
+        };
+        read.map_err(|error| {
             refuse(
                 "evidence.store-provision.secret-unavailable",
                 &format!("/database/{member}"),

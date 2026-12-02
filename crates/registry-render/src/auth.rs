@@ -71,9 +71,12 @@ async fn entry_verifier(
         }
         registry_platform_config::JwksSource::Static { document_ref }
         | registry_platform_config::JwksSource::TestIssuer { document_ref } => {
-            let bytes = crate::runtime::resolve_secret(runtime, witness, document_ref)?;
+            let document = crate::runtime::resolve_public_document(runtime, witness, document_ref)
+                .map_err(|error| {
+                    RenderProblem::new(ProblemKind::RuntimeInvalid, format!("{error}"))
+                })?;
             let keys =
-                registry_platform_oidc::parse_static_jwks(&bytes).map_err(|error| match error {
+                registry_platform_oidc::parse_static_jwks(document.expose_secret()).map_err(|error| match error {
                     OidcError::StaticKeySet(refused) => RenderProblem::new(
                         ProblemKind::RuntimeInvalid,
                         format!(

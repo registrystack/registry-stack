@@ -639,7 +639,7 @@ fn tls(
     let _ = rustls::crypto::ring::default_provider().install_default();
     if let Some(r) = &database.ca_bundle_ref {
         let value = secrets
-            .resolve(r)
+            .resolve_public_document(r)
             .map_err(|_| fail("make the database TLS root available"))?;
         use rustls::pki_types::pem::PemObject as _;
         let mut roots = rustls::RootCertStore::empty();

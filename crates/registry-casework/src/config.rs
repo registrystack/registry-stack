@@ -1881,13 +1881,15 @@ async fn issuer_keys(
                 issuer: id.to_owned(),
                 reason,
             };
-            let document = secrets.resolve(document_ref).map_err(|error| {
-                jwks_secret(describe_secret_failure(
-                    &format!("authentication.oidc.issuers.{id}.jwksSource.documentRef"),
-                    document_ref,
-                    &error,
-                ))
-            })?;
+            let document = secrets
+                .resolve_public_document(document_ref)
+                .map_err(|error| {
+                    jwks_secret(describe_secret_failure(
+                        &format!("authentication.oidc.issuers.{id}.jwksSource.documentRef"),
+                        document_ref,
+                        &error,
+                    ))
+                })?;
             let jwks =
                 parse_static_jwks(document.expose_secret()).map_err(|error| match error {
                     OidcError::StaticKeySet(refusal) => jwks_secret(refusal.to_string()),

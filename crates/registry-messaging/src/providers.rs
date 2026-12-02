@@ -91,9 +91,18 @@ pub fn activate_providers(
                                     .to_owned(),
                             )
                         })?;
-                        Some(resolve(secrets, "bundleRef", &profile.bundle_ref).map_err(
-                            |reason| refused(format!("tlsTrustProfiles.{name}: {reason}")),
-                        )?)
+                        Some(
+                            secrets
+                                .resolve_public_document(&profile.bundle_ref)
+                                .map_err(|error| {
+                                    let reason = describe_secret_failure(
+                                        "bundleRef",
+                                        &profile.bundle_ref,
+                                        &error,
+                                    );
+                                    refused(format!("tlsTrustProfiles.{name}: {reason}"))
+                                })?,
+                        )
                     }
                 };
                 let provider = Arc::new(

@@ -91,7 +91,7 @@ fn secret_providers_resolver_relaxes_secret_file_permissions_only_with_a_develop
         .expect("set 0644");
 
     let config = SecretProvidersConfig {
-        file: Some(FileSecretProviderConfig { root: canonical }),
+        file: Some(FileSecretProviderConfig::new(canonical)),
         environment: None,
     };
 
@@ -126,6 +126,57 @@ fn secret_providers_resolver_relaxes_secret_file_permissions_only_with_a_develop
         .resolve("secret:file/token")
         .expect("development loads 0644 secret file");
     assert_eq!(secret.expose_secret(), b"shared-secret-canary");
+}
+
+#[test]
+fn compose_native_mount_is_an_explicit_production_setting_at_its_member() {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Runtime {
+        secret_providers: SecretProvidersConfig,
+    }
+
+    let loader = crate::RuntimeConfigLoader::new(
+        crate::RuntimeEnvelope {
+            api_version: "registry.registrystack.org/example/v1alpha1",
+            kind: "ExampleRuntimeConfig",
+        },
+        crate::DeclaredPosture {
+            posture: crate::Posture::Production,
+            source: crate::PostureSource::Flag,
+        },
+    );
+    let strict = "apiVersion: registry.registrystack.org/example/v1alpha1\nkind: ExampleRuntimeConfig\nsecretProviders:\n  file:\n    root: /run/secrets\n";
+    let omitted = loader.parse_str::<Runtime>(strict, |_| None).unwrap();
+    assert!(omitted.posture.explicit_settings().is_empty());
+
+    let explicit = format!("{strict}    mountPolicy: compose-native\n");
+    let loaded = loader.parse_str::<Runtime>(&explicit, |_| None).unwrap();
+    assert!(loaded.development.is_none());
+    loaded.config.secret_providers.check().unwrap();
+    let [notice] = loaded.posture.explicit_settings() else {
+        panic!("one explicit setting is recorded");
+    };
+    assert_eq!(
+        notice.setting.code,
+        "platform.posture.compose-native-secret-mount"
+    );
+    assert_eq!(
+        notice.pointer.as_deref(),
+        Some("/secretProviders/file/mountPolicy")
+    );
+    assert!(notice.position.is_some());
+    assert!(loaded
+        .posture
+        .ready_member()
+        .get("explicitProductionSettings")
+        .is_none());
+    assert!(loader
+        .parse_str::<Runtime>(
+            &explicit.replace("compose-native", "allow-world-readable"),
+            |_| None
+        )
+        .is_err());
 }
 
 #[test]

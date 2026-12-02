@@ -80,9 +80,7 @@ pub fn config(
         event_sources: BTreeMap::new(),
         deployment: None,
         secret_providers: SecretProvidersConfig {
-            file: Some(FileSecretProviderConfig {
-                root: root.to_path_buf(),
-            }),
+            file: Some(FileSecretProviderConfig::new(root.to_path_buf())),
             environment: Some(EnvironmentSecretProviderConfig {}),
         },
         database: registry_platform_config::DatabaseConfig {

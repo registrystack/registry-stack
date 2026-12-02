@@ -218,8 +218,13 @@ impl S3Settings {
             .connect_timeout(connect_timeout(self.timeout))
             .destination(&self.destination);
         if let Some(reference) = &self.ca_bundle_ref {
-            builder =
-                builder.trusted_root_certificates(resolve(reference)?.expose_secret().to_vec());
+            builder = builder.trusted_root_certificates(
+                resolver
+                    .resolve_public_document_reference(reference)
+                    .map_err(|_| ObjectStoreError::Secret)?
+                    .expose_secret()
+                    .to_vec(),
+            );
         }
         let scope = hex::encode(Sha256::digest(scope_input.as_bytes()));
         let binding_digest = binding_digest(namespace, &self.bucket_url, &self.region, &scope)?;
