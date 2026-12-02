@@ -47,10 +47,12 @@ cargo build --release --locked -p registry-bregctl --target "${target}"
 cargo build --release --locked -p registry-casework --bin casework --target "${target}"
 cargo build --release --locked -p registry-caseworkctl --target "${target}"
 cargo build --release --locked -p registry-schedulingctl --bin schedulingctl --target "${target}"
-if [[ "$(python3 release/scripts/release_roster.py rstack-in-release "${version}")" == true ]]; then
+rstack_in_release="$(python3 release/scripts/release_roster.py rstack-in-release "${version}")"
+if [[ "${rstack_in_release}" == true ]]; then
   cargo build --release --locked -p registry-rstack --bin rstack --target "${target}"
 fi
-if [[ "$(python3 release/scripts/release_roster.py breg-services-in-release "${version}")" == true ]]; then
+breg_services_in_release="$(python3 release/scripts/release_roster.py breg-services-in-release "${version}")"
+if [[ "${breg_services_in_release}" == true ]]; then
   cargo build --release --locked -p registry-breg-mcp --bin breg-mcp --target "${target}"
   cargo build --release --locked -p registry-breg-review --bin breg-review --target "${target}"
 fi

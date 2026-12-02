@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import re
 import sys
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -289,6 +290,24 @@ class ReleaseRosterTest(TestCase):
                     result = release_roster.main(["relay-in-release", version])
                 self.assertEqual(0, result)
                 self.assertEqual(expected, stdout.getvalue())
+
+
+    def test_shell_scripts_assign_roster_output_before_comparing(self) -> None:
+        # set -e does not abort on a failing command substitution inside a
+        # test, so `[[ "$(release_roster.py ...)" == true ]]` reads a roster
+        # failure as "not in this release". An assignment fails the script.
+        assignment = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*="\$\(python3 [^ ]*release_roster\.py"? ')
+        found = 0
+        for script in sorted(SCRIPT_DIR.glob("*.sh")):
+            logical = re.sub(r"\\\n\s*", " ", script.read_text(encoding="utf-8"))
+            for line in logical.splitlines():
+                line = line.strip()
+                if line.startswith("#") or not re.search(r"\$\(python3 [^ ]*release_roster\.py", line):
+                    continue
+                found += 1
+                with self.subTest(script=script.name, line=line):
+                    self.assertRegex(line, assignment)
+        self.assertGreater(found, 0)
 
 
 if __name__ == "__main__":

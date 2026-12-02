@@ -134,13 +134,15 @@ if ((version_major > 0 || version_minor >= 36)); then
   include_schedulingctl=1
 fi
 include_rstack=0
-if [[ "$(python3 "${script_dir}/release_roster.py" \
-  rstack-in-release "${version}")" == true ]]; then
+rstack_in_release="$(python3 "${script_dir}/release_roster.py" \
+  rstack-in-release "${version}")"
+if [[ "${rstack_in_release}" == true ]]; then
   include_rstack=1
 fi
 include_language_server=0
-if [[ "$(python3 "${script_dir}/release_roster.py" \
-  language-server-in-release "${version}")" == true ]]; then
+language_server_in_release="$(python3 "${script_dir}/release_roster.py" \
+  language-server-in-release "${version}")"
+if [[ "${language_server_in_release}" == true ]]; then
   include_language_server=1
 fi
 
