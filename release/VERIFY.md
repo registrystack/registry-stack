@@ -223,7 +223,9 @@ jq -e --arg tag "${tag}" '
    elif $version.minor >= 21 then ["evidence", "mint", "relay"]
    else ["relay"] end) as $roster |
   ([.distribution_components[]?.images[].name]) as $carried |
-  ($roster - $carried) as $image_names |
+  (if ($version.major > 0 or $version.minor >= 52)
+   then ["coordinator", "registry-session"] else [] end) as $host_images |
+  (($roster + $host_images - $carried) | sort) as $image_names |
   ((.schema_version == "registry-stack.release-candidate.v2" and
     (has("distribution_components") | not)) or
    (.schema_version == "registry-stack.release-candidate.v3" and
