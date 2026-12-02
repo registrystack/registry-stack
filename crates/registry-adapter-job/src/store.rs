@@ -10,7 +10,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::str::FromStr as _;
 use std::time::{Duration, SystemTime};
 
 use deadpool_postgres::{
@@ -679,18 +678,15 @@ fn driver_config(
     resolve: &registry_platform_config::HostResolver,
 ) -> Result<(tokio_postgres::Config, bool), StoreError> {
     let invalid = |what: &str| StoreError::Pool(format!("store: {what}"));
-    let postgres = tokio_postgres::Config::from_str(url)
-        .map_err(|_| invalid("the connection url is invalid"))?;
+    let database = config.database_config();
+    let postgres = registry_platform_postgres::parse_runtime_url(url, &database, development)
+        .map_err(job_store_transport_error)?;
     if postgres.get_user().is_none() || postgres.get_dbname().is_none() {
         return Err(invalid("the connection url names no user or database"));
     }
-    let (transport, mut postgres) = registry_platform_postgres::postgres_connection(
-        &config.database_config(),
-        postgres,
-        development,
-        resolve,
-    )
-    .map_err(job_store_transport_error)?;
+    let (transport, mut postgres) =
+        registry_platform_postgres::postgres_connection(&database, postgres, development, resolve)
+            .map_err(job_store_transport_error)?;
     let verified_tls = !config.test_only_plaintext
         && transport == registry_platform_config::DatabaseTransport::VerifiedTls;
     postgres.ssl_mode(if verified_tls {
@@ -2311,6 +2307,26 @@ mod storage_time_tests {
 #[cfg(test)]
 mod driver_config_tests {
     use super::*;
+
+    #[test]
+    fn verify_full_reaches_the_verified_tls_pool() {
+        let config: JobStoreConfig = serde_json::from_value(serde_json::json!({
+            "runtimeUrlRef": "secret:env/JOB_STORE_URL",
+        }))
+        .unwrap();
+        let (postgres, tls) = driver_config(
+            &config,
+            "postgresql://app@db.example/registry?sslmode=verify-full",
+            None,
+            &|_| panic!("TLS retains the name for certificate verification"),
+        )
+        .unwrap();
+        assert!(tls);
+        assert_eq!(
+            postgres.get_ssl_mode(),
+            tokio_postgres::config::SslMode::Require
+        );
+    }
 
     #[test]
     fn a_loopback_name_reaches_the_pool_as_numeric_loopback_addresses() {

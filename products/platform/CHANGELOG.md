@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- PostgreSQL URLs accept `sslmode=verify-full` for transports that verify the server certificate chain and hostname. Unsupported modes, including `verify-ca`, receive a value-free diagnostic naming `sslmode` and the accepted values.
+
 ## 0.51.0 - 2026-12-03
 
 - `rstack dev check` refuses incompatible owner reports and mismatched identity facts.

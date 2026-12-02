@@ -6,10 +6,11 @@
 //! `tokio_postgres::Config` that dials only those addresses, so the
 //! configuration crate stays free of a PostgreSQL client.
 
-use std::net::IpAddr;
 #[cfg(unix)]
 use std::path::PathBuf;
+use std::{borrow::Cow, error::Error as _, net::IpAddr};
 
+use percent_encoding::percent_decode_str;
 use registry_platform_config::{
     check_database_hosts, CheckedHost, DatabaseConfig, DatabaseHost, DatabaseTransport,
     DatabaseTransportError, DevelopmentWitness, HostResolver, PermittedTransport,
@@ -19,6 +20,90 @@ use tokio_postgres::Config;
 
 /// The port the driver uses for a host when the configuration names none.
 const DEFAULT_PORT: u16 = 5432;
+
+/// Parse a runtime's connection string for the transport it will use.
+pub fn parse_runtime_url(
+    input: &str,
+    database: &DatabaseConfig,
+    witness: Option<&DevelopmentWitness>,
+) -> Result<Config, DatabaseTransportError> {
+    let transport = database.declared_transport(witness)?;
+    parse_database_url(
+        input,
+        transport == DatabaseTransport::VerifiedTls && !database.test_only_plaintext,
+    )
+}
+
+/// Parse a PostgreSQL connection string without exposing values in errors.
+/// Set `verified_tls` only when the caller uses a connector that verifies the
+/// server certificate chain and hostname. In a URL, `verify-full` then maps
+/// to the driver's required TLS mode while retaining the original hostname.
+pub fn parse_database_url(
+    input: &str,
+    verified_tls: bool,
+) -> Result<Config, DatabaseTransportError> {
+    let input = if input.starts_with("postgres://") || input.starts_with("postgresql://") {
+        normalize_sslmode(input, verified_tls)?
+    } else {
+        Cow::Borrowed(input)
+    };
+    input.parse::<Config>().map_err(|error| {
+        if error
+            .source()
+            .is_some_and(|cause| cause.to_string() == "invalid value for option `sslmode`")
+        {
+            DatabaseTransportError::UnsupportedSslMode { verify_full: false }
+        } else {
+            DatabaseTransportError::InvalidUrl
+        }
+    })
+}
+
+fn normalize_sslmode(
+    input: &str,
+    verified_tls: bool,
+) -> Result<Cow<'_, str>, DatabaseTransportError> {
+    // Match the driver's first-at-sign rule for userinfo. Preserve the raw
+    // spelling of every field except the sslmode value we translate.
+    let authority = input.find('@').map_or(0, |index| index + 1);
+    let Some(offset) = input[authority..].find('?') else {
+        return Ok(Cow::Borrowed(input));
+    };
+    let (endpoint, query) = input.split_at(authority + offset + 1);
+    let mut translated = false;
+    let mut seen = false;
+    let pairs = query
+        .split('&')
+        .map(|pair| {
+            let Some((key, value)) = pair.split_once('=') else {
+                return Ok(pair);
+            };
+            if percent_decode_str(key).decode_utf8().as_deref() != Ok("sslmode") {
+                return Ok(pair);
+            }
+            let mode = percent_decode_str(value).decode_utf8();
+            if seen && (translated || mode.as_deref() == Ok("verify-full")) {
+                return Err(DatabaseTransportError::DuplicateSslMode);
+            }
+            seen = true;
+            match mode.as_deref() {
+                Ok("disable" | "prefer" | "require") => Ok(pair),
+                Ok("verify-full") if verified_tls => {
+                    translated = true;
+                    Ok("sslmode=require")
+                }
+                _ => Err(DatabaseTransportError::UnsupportedSslMode {
+                    verify_full: verified_tls,
+                }),
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if translated {
+        Ok(Cow::Owned(format!("{endpoint}{}", pairs.join("&"))))
+    } else {
+        Ok(Cow::Borrowed(input))
+    }
+}
 
 /// Check every host and `hostaddr` of a parsed PostgreSQL configuration, as
 /// [`DatabaseConfig::permitted_transport`] does, with the host names looked
@@ -289,6 +374,54 @@ mod tests {
         DevelopmentWitness, LoadedRuntimeConfig, Posture, PostureSource, RuntimeConfigLoader,
         RuntimeEnvelope,
     };
+
+    #[test]
+    fn verify_full_requires_verified_tls_and_preserves_the_server_name() {
+        let url = "postgresql://app:synthetic%2Bpassword@db.example/registry?application_name=a+b&hostaddr=127.0.0.1&%73slmode=verify%2Dfull";
+        let config = super::parse_database_url(url, true).unwrap();
+        assert_eq!(
+            config.get_ssl_mode(),
+            tokio_postgres::config::SslMode::Require
+        );
+        assert!(matches!(config.get_hosts(), [Host::Tcp(host)] if host == "db.example"));
+        assert_eq!(
+            config.get_hostaddrs(),
+            &["127.0.0.1".parse::<IpAddr>().unwrap()]
+        );
+        assert_eq!(
+            config.get_password(),
+            Some(b"synthetic+password".as_slice())
+        );
+        assert_eq!(config.get_application_name(), Some("a+b"));
+
+        let error = super::parse_database_url(url, false).unwrap_err();
+        assert_eq!(error.code(), "platform.database.unsupported-sslmode");
+    }
+
+    #[test]
+    fn verify_full_cannot_be_overridden_by_another_sslmode() {
+        let error = super::parse_database_url(
+            "postgresql://app@db.example/registry?sslmode=verify-full&%73slmode=disable",
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "platform.database.duplicate-sslmode");
+    }
+
+    #[test]
+    fn sslmode_errors_do_not_expose_connection_values() {
+        for input in [
+            "postgresql://app:secret-sentinel@db.example/registry?sslmode=verify-ca",
+            "postgresql://app:secret-sentinel@db.example/registry?sslmode=secret-sentinel",
+            "host=db.example password='secret-sentinel' sslmode='secret-sentinel'",
+        ] {
+            let error = super::parse_database_url(input, true).unwrap_err();
+            assert_eq!(error.code(), "platform.database.unsupported-sslmode");
+            let display = error.to_string();
+            assert!(display.contains("sslmode") && display.contains("require"));
+            assert!(!format!("{error:?} {error}").contains("secret-sentinel"));
+        }
+    }
 
     use super::postgres_connection;
 
