@@ -25,8 +25,8 @@ The service is a relying party, not an identity provider or token issuer.
 It uses authorisation-code sign-in with PKCE and obtains one token set per distinct audience.
 The provider must return JWT access tokens with a readable audience, a lifetime and refresh tokens.
 
-Build `registry-session` from the workspace source with `cargo build --locked -p registry-session`.
-It is held out of numbered releases.
+Numbered releases from v0.51.0 publish `registry-session` for Linux amd64, Linux arm64 and macOS arm64, beside the release's `SHA256SUMS`.
+`rstack` does not install it: download the asset for your platform, or build it from the workspace source with `cargo build --locked -p registry-session`.
 Use `registry-session --help` for its command tree.
 
 {/* Evidence: crates/registry-session/src/signin.rs authorization_location, complete;
