@@ -200,6 +200,35 @@ async function business(page, url, expectedName = 'Harbour Bicycle Cooperative')
   return { matchingRecords: records.length, revision: Number(record.revisionId) }
 }
 
+async function functionFreeBusiness(browser, url) {
+  const page = await browser.newPage()
+  try {
+    await page.goto(url.href)
+    assert.equal(await page.title(), 'Function-free registration')
+    const result = await page.evaluate(async () => {
+      const prefix = '/registry/businesses/v1'
+      const registrationNumber = 'BR-BROWSER-FUNCTION-FREE-001'
+      const headers = { 'Registry-Client': 'page', 'Content-Type': 'application/json' }
+      const action = await fetch(prefix + '/actions/register-business', {
+        method: 'POST',
+        headers: { ...headers, 'Idempotency-Key': 'register-function-free-browser' },
+        body: JSON.stringify({ input: { legalName: 'Function Free Cooperative', registrationNumber } }),
+      })
+      const records = await fetch(prefix + '/records/businesses', { headers })
+      const { items } = await records.json()
+      const unavailable = await fetch('/api/functions/register-business', { method: 'POST', headers })
+      return {
+        actionStatus: action.status, listStatus: records.status, functionStatus: unavailable.status,
+        matches: items.filter(record => record.domainData.registrationNumber === registrationNumber).length,
+      }
+    })
+    assert.deepEqual(result, { actionStatus: 200, listStatus: 200, functionStatus: 404, matches: 1 })
+    return result
+  } finally {
+    await page.close()
+  }
+}
+
 // Same-origin gateway call as that actor's page would make it.
 async function actorCall(origin, path, init = {}) {
   const response = await fetch(new URL(path, origin), {
@@ -323,6 +352,7 @@ async function permitReview(browser, url, report, coordinatorOnly) {
       method: 'POST', headers: { 'X-Registry-Preview-Caller-Kind': 'coordinator' },
     })
     assert.equal(refused.status, 404, 'The applicant cannot call a Coordinator-only function.')
+    assert.deepEqual(refused.body, { message: 'Unknown preview route' })
   }
   for (const path of ['/', '/app.js', '/service.css']) {
     const bodies = await Promise.all([applicantUrl, neighbourUrl, officerUrl].map(async origin => {
@@ -600,23 +630,27 @@ async function main() {
       url = loopback(report.preview ?? report.application)
       assert.equal(loopback(status.preview ?? status.application).href, url.href)
       const marker = join(dirname(report.logs), 'application-preview-function-origin')
-      privateOrigin = await readPrivateOrigin(marker)
-      assert.notEqual(privateOrigin.origin, url.origin)
-      const anonymous = await fetch(new URL(`/functions/${functionName}`, privateOrigin), {
-        method: 'POST',
-        signal: AbortSignal.timeout(2_000),
-        redirect: 'error',
-      })
-      assert.equal(anonymous.status, 401, 'The private function must require a caller.')
-      await anonymous.body?.cancel()
-      const wrongOrigin = await fetch(new URL(`/api/functions/${functionName}`, url), {
-        method: 'POST',
-        headers: { Origin: 'https://other.invalid', 'Registry-Client': 'page' },
-        signal: AbortSignal.timeout(2_000),
-        redirect: 'error',
-      })
-      assert.equal(wrongOrigin.status, 403, 'The preview gateway allowed a different browser origin.')
-      await wrongOrigin.body?.cancel()
+      if (functionName === null) {
+        await assert.rejects(stat(marker), { code: 'ENOENT' })
+      } else {
+        privateOrigin = await readPrivateOrigin(marker)
+        assert.notEqual(privateOrigin.origin, url.origin)
+        const anonymous = await fetch(new URL(`/functions/${functionName}`, privateOrigin), {
+          method: 'POST',
+          signal: AbortSignal.timeout(2_000),
+          redirect: 'error',
+        })
+        assert.equal(anonymous.status, 401, 'The private function must require a caller.')
+        await anonymous.body?.cancel()
+        const wrongOrigin = await fetch(new URL(`/api/functions/${functionName}`, url), {
+          method: 'POST',
+          headers: { Origin: 'https://other.invalid', 'Registry-Client': 'page' },
+          signal: AbortSignal.timeout(2_000),
+          redirect: 'error',
+        })
+        assert.equal(wrongOrigin.status, 403, 'The preview gateway allowed a different browser origin.')
+        await wrongOrigin.body?.cancel()
+      }
       result = await drive(browser, url, journey, report)
     } finally {
       const stopped = await dev('stop', report.run_id, '--clean')
@@ -628,7 +662,7 @@ async function main() {
       keepScratch = false
     }
     const actorOrigins = Object.values(report.previewActors ?? {}).map(loopback)
-    for (const address of [url, privateOrigin, ...actorOrigins]) {
+    for (const address of [url, ...(privateOrigin ? [privateOrigin] : []), ...actorOrigins]) {
       await assert.rejects(fetch(address, { signal: AbortSignal.timeout(2_000) }), { name: 'TypeError' })
     }
     assert.equal(await treeDigest(project), before, 'Preview modified the authored project.')
@@ -637,6 +671,19 @@ async function main() {
 
   try {
     await mkdir(state, { mode: 0o700 })
+    let pageOnlyRun
+    if (!managed) {
+      const pageOnly = await installProject('business-registration', 'function-free-business-registration')
+      const service = join(pageOnly, 'service.yaml')
+      const plan = join(pageOnly, 'dev.yaml')
+      await rm(join(pageOnly, 'functions'), { recursive: true })
+      await writeFile(service, (await readFile(service, 'utf8')).replace('functions: [register-business]\n', ''))
+      await writeFile(plan, (await readFile(plan, 'utf8')).replace(
+        '  functions: [register-business]', '    post: [/v1/actions/register-business]\n  functions: []',
+      ))
+      await writeFile(join(pageOnly, 'web', 'src', 'page.ts'), 'document.title = "Function-free registration"\n')
+      pageOnlyRun = await runProject(pageOnly, null, null, undefined, functionFreeBusiness)
+    }
     const medicalProject = await installProject('medical-renewal')
     const businessProject = await installProject('business-registration')
     const medical = await runProject(medicalProject, 'renew', renewal)
@@ -655,7 +702,7 @@ async function main() {
         const plan = join(permitProject, 'dev.yaml')
         await writeFile(plan, (await readFile(plan, 'utf8')).replace(
           '  functions: [assess-permit, digest-application]',
-          '  functions: [assess-permit]\n  coordinatorFunctions: [digest-application]',
+          '  functions: []\n  coordinatorFunctions: [assess-permit, digest-application]',
         ))
         const digest = join(permitProject, 'functions', 'digest-application', 'index.ts')
         await writeFile(digest, (await readFile(digest, 'utf8')).replace(
@@ -676,6 +723,8 @@ async function main() {
         ? { name: 'permit-review', ...permit.result, directAnonymousStatus: 401, wrongOriginStatus: 403 }
         : { name: 'permit-review', skipped: 'This release ships no Coordinator.' },
     ]
+
+    if (pageOnlyRun) results.push({ name: 'function-free-business-registration', ...pageOnlyRun.result })
 
     if (!managed) {
       const entry = join(businessProject, 'functions', 'register-business', 'index.ts')
