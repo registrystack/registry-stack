@@ -32,8 +32,8 @@ name.
   They open network connections. `admin_config` and `admin_config_with_transport`
   accept only a `postgres://` or `postgresql://` URL naming one TCP host. By
   default (`DatabaseTransport::VerifiedTls`) every connection uses TLS verified
-  against `caBundleRef` or the platform roots (`sslmode=verify-ca` is checked as
-  `verify-full`). Under `DatabaseTransport::LoopbackPlaintext`, connections use
+  against `caBundleRef` or the platform roots and checks the hostname. The URL accepts
+  `sslmode=require` and `sslmode=verify-full`. Under `DatabaseTransport::LoopbackPlaintext`, connections use
   plaintext to a numeric loopback address or `localhost` resolving only to
   loopback addresses, with `sslmode` omitted or `disable`, and dial the checked
   addresses directly. `DatabaseTransport::PrivateNetworkPlaintext` is refused

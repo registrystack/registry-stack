@@ -215,7 +215,8 @@ Back up each key file under custody separate from the database.
 
 The database URLs are secrets too.
 `database.runtimeUrlRef` names the runtime role's URL and `database.migrationUrlRef` the migration role's URL; only `apply` resolves the migration URL.
-Institutional connections use `sslmode=require`.
+Use `sslmode=verify-full` or `sslmode=require` for verified TLS. Both check the server
+certificate chain and hostname. The URL parser refuses `sslmode=verify-ca`.
 Coordinator verifies the database certificate against the system roots, or against `database.caBundleRef` for a private root.
 
 Enter each URL at a hidden prompt, so its password stays out of shell history.
@@ -267,7 +268,7 @@ Without a `deployment` block, `provision` creates the role the runtime URL names
 Run it as a PostgreSQL administrator that can create roles and databases (`CREATEROLE` and `CREATEDB`).
 It needs no superuser.
 Put the administrator URL in a file or an environment variable, never on the command line.
-By default the connection uses verified TLS: it trusts the certificate authority behind `database.caBundleRef` when the runtime file names one, and the system roots otherwise, with `sslmode` omitted or set to `require`, `verify-ca`, or `verify-full`.
+By default the connection uses verified TLS: it trusts the certificate authority behind `database.caBundleRef` when the runtime file names one, and the system roots otherwise, with `sslmode` omitted or set to `require` or `verify-full`.
 When the runtime file sets `database.transport: loopback-plaintext`, `provision` connects in plaintext to a loopback host (`127.0.0.1`, `::1`, or `localhost` resolving only to loopback) with `sslmode` omitted or set to `disable`.
 The administrator URL must name the same host and port as the two product URLs, or `provision` refuses it as `platform.provision.target-mismatch`.
 It must also name a database other than the product database, such as `postgres`, or `provision` refuses it as `platform.provision.target-invalid`.

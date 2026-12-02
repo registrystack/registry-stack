@@ -2200,7 +2200,7 @@ mod tests {
         assert_eq!(run.exit, 2);
         assert_eq!(
             first_diagnostic(&run)["code"],
-            "platform.provision.admin-url-invalid"
+            "platform.database.unsupported-sslmode"
         );
     }
 

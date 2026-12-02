@@ -62,6 +62,7 @@ impl From<PostgresKernelError> for HistoryMaintenanceError {
         match error {
             PostgresKernelError::RoleInvariant(_) => Self::MigrationAuthority,
             PostgresKernelError::Configuration(_)
+            | PostgresKernelError::DatabaseTransport(_)
             | PostgresKernelError::FieldPatternSyntax { .. }
             | PostgresKernelError::FieldPatternExistingRows { .. }
             | PostgresKernelError::FieldEncryptionBlindCollision { .. }

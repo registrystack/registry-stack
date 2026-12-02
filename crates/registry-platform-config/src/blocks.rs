@@ -583,6 +583,12 @@ pub enum DatabaseHost {
 /// refuses: never a name, a port or a credential.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DatabaseTransportError {
+    /// The connection string could not be parsed.
+    InvalidUrl,
+    /// The URL uses a value the selected TLS policy cannot honour.
+    UnsupportedSslMode { verify_full: bool },
+    /// Two sslmode options would leave the requested verification ambiguous.
+    DuplicateSslMode,
     /// A host is not one the plaintext transport permits.
     HostMismatch(DatabaseTransport),
     /// The transport is development-only and the caller holds no witness.
@@ -603,6 +609,9 @@ impl DatabaseTransportError {
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
+            Self::InvalidUrl => "platform.database.invalid-url",
+            Self::UnsupportedSslMode { .. } => "platform.database.unsupported-sslmode",
+            Self::DuplicateSslMode => "platform.database.duplicate-sslmode",
             Self::HostMismatch(_) => "platform.database.transport-host-mismatch",
             Self::DevelopmentOnly(refused) => refused.setting.code,
             Self::Conflict => "platform.database.transport-conflict",
@@ -615,6 +624,14 @@ impl DatabaseTransportError {
     #[must_use]
     pub const fn suggested_action(&self) -> &'static str {
         match self {
+            Self::InvalidUrl => "Supply a valid PostgreSQL connection URL.",
+            Self::UnsupportedSslMode { verify_full: true } => {
+                "Set sslmode to verify-full or require. The verified TLS transport checks the server certificate and hostname."
+            }
+            Self::UnsupportedSslMode { verify_full: false } => {
+                "Set sslmode to disable, prefer, or require, or omit it. Use a URL with verified-tls to request verify-full."
+            }
+            Self::DuplicateSslMode => "Keep only one sslmode query parameter.",
             Self::HostMismatch(DatabaseTransport::PrivateNetworkPlaintext) => {
                 "Name a Unix socket, a loopback address, a private-network address or a name that resolves only to such addresses, or write database.transport: verified-tls."
             }
@@ -631,11 +648,19 @@ impl DatabaseTransportError {
             }
         }
     }
-}
 
-impl fmt::Display for DatabaseTransportError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = match self {
+    /// The value-free description shared by runtime and CLI diagnostics.
+    #[must_use]
+    pub const fn message(&self) -> &'static str {
+        match self {
+            Self::InvalidUrl => "the PostgreSQL connection URL is invalid",
+            Self::UnsupportedSslMode { verify_full: true } => {
+                "unsupported PostgreSQL sslmode; accepted values are disable, prefer, require, and verify-full"
+            }
+            Self::UnsupportedSslMode { verify_full: false } => {
+                "unsupported PostgreSQL sslmode; accepted values are disable, prefer, and require"
+            }
+            Self::DuplicateSslMode => "the PostgreSQL URL must specify sslmode only once",
             Self::HostMismatch(_) => {
                 "a database host is not one the configured plaintext transport permits"
             }
@@ -644,14 +669,22 @@ impl fmt::Display for DatabaseTransportError {
             }
             Self::Conflict => "database.transport and database.testOnlyPlaintext are both set",
             Self::TestOnlyPlaintext => "database.testOnlyPlaintext is accepted only by test builds",
-            Self::BracketedHost(address) => {
-                return write!(
-                    formatter,
-                    "the database host [{address}] is written in brackets in a keyword connection string"
-                );
+            Self::BracketedHost(_) => {
+                "the database host is an IP address written in brackets in a keyword connection string"
             }
-        };
-        formatter.write_str(text)
+        }
+    }
+}
+
+impl fmt::Display for DatabaseTransportError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Self::BracketedHost(address) = self {
+            return write!(
+                formatter,
+                "the database host [{address}] is written in brackets in a keyword connection string"
+            );
+        }
+        formatter.write_str(self.message())
     }
 }
 
@@ -670,6 +703,20 @@ impl DatabaseConfig {
             return Err(DatabaseTransportError::TestOnlyPlaintext);
         }
         Ok(())
+    }
+
+    /// The named transport, defaulting to verified TLS, before checking hosts.
+    pub fn declared_transport(
+        &self,
+        witness: Option<&DevelopmentWitness>,
+    ) -> Result<DatabaseTransport, DatabaseTransportError> {
+        match &self.transport {
+            None => Ok(DatabaseTransport::VerifiedTls),
+            Some(gated) => gated
+                .get(witness)
+                .copied()
+                .map_err(DatabaseTransportError::DevelopmentOnly),
+        }
     }
 
     /// The transport the connection uses, once `hosts` are known, and under a
@@ -739,12 +786,7 @@ pub(crate) fn permitted_transport_with(
     witness: Option<&DevelopmentWitness>,
     resolve: &dyn Fn(&str) -> std::io::Result<Vec<IpAddr>>,
 ) -> Result<PermittedTransport, DatabaseTransportError> {
-    let transport = match &config.transport {
-        None => DatabaseTransport::VerifiedTls,
-        Some(gated) => *gated
-            .get(witness)
-            .map_err(DatabaseTransportError::DevelopmentOnly)?,
-    };
+    let transport = config.declared_transport(witness)?;
     check_database_hosts(transport, hosts, resolve)
 }
 

@@ -4,7 +4,6 @@ use std::{
     cell::Cell,
     future::Future,
     net::IpAddr,
-    str::FromStr,
     thread,
     time::{Duration, Instant},
 };
@@ -1338,10 +1337,10 @@ fn admin_config_with_resolver(
         match key.as_ref() {
             "sslmode" => {
                 let next = match value.as_ref() {
-                    "require" | "verify-ca" | "verify-full" => DatabaseTransport::VerifiedTls,
+                    "require" | "verify-full" => DatabaseTransport::VerifiedTls,
                     "disable" => DatabaseTransport::LoopbackPlaintext,
                     _ => bail!(
-                        "the PostgreSQL admin URL sslmode must be require, verify-ca, or \
+                        "platform.database.unsupported-sslmode: the PostgreSQL admin URL sslmode must be require or \
                          verify-full for verified TLS, or disable for loopback plaintext"
                     ),
                 };
@@ -1376,12 +1375,11 @@ fn admin_config_with_resolver(
         requested_transport.unwrap_or(DatabaseTransport::VerifiedTls)
     };
 
-    // tokio-postgres does not parse verify-ca or verify-full, and the runner
-    // sets its own TLS mode, so the checked sslmode is not passed on.
+    // Remove the runner's transport option before handing the URL to the driver.
     let mut sanitized = parsed.clone();
     let kept: Vec<(String, String)> = parsed
         .query_pairs()
-        .filter(|(key, _)| key != "sslmode" && key != "transport")
+        .filter(|(key, _)| key != "transport")
         .map(|(key, value)| (key.into_owned(), value.into_owned()))
         .collect();
     if kept.is_empty() {
@@ -1389,8 +1387,17 @@ fn admin_config_with_resolver(
     } else {
         sanitized.query_pairs_mut().clear().extend_pairs(kept);
     }
-    let mut config = Config::from_str(sanitized.as_str())
-        .map_err(|_| anyhow!("the PostgreSQL admin URL has an invalid query parameter value"))?;
+    let mut config = registry_platform_postgres::parse_database_url(
+        sanitized.as_str(),
+        transport == DatabaseTransport::VerifiedTls,
+    )
+    .map_err(|error| {
+        if error == registry_platform_config::DatabaseTransportError::InvalidUrl {
+            anyhow!("the PostgreSQL admin URL has an invalid query parameter value")
+        } else {
+            anyhow!("{}: {error}", error.code())
+        }
+    })?;
     config.keepalives_idle(KEEPALIVE_IDLE);
     if config.get_hosts().len() != 1
         || !matches!(config.get_hosts().first(), Some(Host::Tcp(_)))
@@ -1879,7 +1886,6 @@ mod tests {
         );
         for accepted in [
             "sslmode=require",
-            "sslmode=verify-ca",
             "sslmode=verify-full",
             "connect_timeout=5",
             "application_name=rstack",
@@ -1891,6 +1897,7 @@ mod tests {
         }
         for (query, expected) in [
             ("sslmode=disable", "numeric loopback address or localhost"),
+            ("sslmode=verify-ca", "platform.database.unsupported-sslmode"),
             (
                 "sslmode=allow",
                 "verified TLS, or disable for loopback plaintext",

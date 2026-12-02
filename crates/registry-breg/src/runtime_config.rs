@@ -2217,9 +2217,12 @@ impl RuntimeConfig {
         let secret = self.secret_resolver()?.resolve_reference(url_ref)?;
         let url =
             std::str::from_utf8(secret.expose_secret()).map_err(|_| RuntimeConfigError::Secret)?;
-        let postgres = url
-            .parse::<tokio_postgres::Config>()
-            .map_err(|_| RuntimeConfigError::InvalidDatabase)?;
+        let postgres = registry_platform_postgres::parse_runtime_url(
+            url,
+            &self.database.transport,
+            self.development_witness(),
+        )
+        .map_err(RuntimeConfigError::DatabaseTransport)?;
         if postgres.get_user() != Some(expected_role.as_str()) {
             return Err(RuntimeConfigError::InvalidDatabase);
         }

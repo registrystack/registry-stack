@@ -250,7 +250,9 @@ install -d -m 0700 /etc/breg/secrets
 
 The audit key and the cursor secret each need at least 32 bytes. Percent-encode a password that
 carries reserved characters. The user in each URL must equal the role the file names under
-`database.roles`. The URL needs no `sslmode` parameter: the runtime requires TLS itself.
+`database.roles`. Use `sslmode=verify-full` or `sslmode=require` for verified TLS. Both check the server
+certificate chain and hostname. The URL parser refuses `sslmode=verify-ca`.
+The runtime also requires TLS when `sslmode` is omitted.
 
 In a container platform that injects secrets as environment variables, declare
 `secretProviders.environment` and write `secret:env/<NAME>` instead.
