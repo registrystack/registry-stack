@@ -18,10 +18,10 @@ use crate::model::{
     ActionRouteKind, CompiledAccessInventory, CompiledAction, CompiledActionInput,
     CompiledActionInventory, CompiledActionRoute, CompiledEntity, CompiledEventDeliveryInventory,
     CompiledManifestProjection, CompiledMetadataInventory, CompiledModuleIdentity,
-    CompiledQueryInventory, CompiledQueryKind, CompiledQueryOperation,
-    CompiledQueryTemporalBinding, CompiledQueryTemporalSemantics, CompiledQueryTemporalValueKind,
-    CompiledRecipients, CompiledRevisionKind, CompiledRoute, CompiledRouteInventory,
-    CompiledStatisticalDataset, DisclosureWithhold, HttpMethod,
+    CompiledPlanMutation, CompiledPlanValue, CompiledQueryInventory, CompiledQueryKind,
+    CompiledQueryOperation, CompiledQueryTemporalBinding, CompiledQueryTemporalSemantics,
+    CompiledQueryTemporalValueKind, CompiledRecipients, CompiledRevisionKind, CompiledRoute,
+    CompiledRouteInventory, CompiledStatisticalDataset, DisclosureWithhold, HttpMethod,
 };
 use crate::physical_names::{hex_prefix, PhysicalNameInventory};
 use crate::record_profile::{link_header_value, CONTEXT_IDENTIFIER, PROFILE_IDENTIFIER};
@@ -1883,20 +1883,59 @@ fn invoke_may_refuse_write(
             .iter()
             .any(|profile_id| action_may_refuse_write(action, entities, profile_id)),
         OpenApiAccessProfiles::Selected(profile_id) => {
-            action_may_refuse_write(action, entities, profile_id)
+            route
+                .access_profiles
+                .iter()
+                .any(|profile| profile == profile_id)
+                && action_may_refuse_write(action, entities, profile_id)
         }
     }
 }
 
-/// Whether the plan of `action`, written as `profile_id`, may be refused as
-/// outside what the profile may write, as `operation_may_refuse_write`
-/// decides for a record route. A plan Create is refused when the profile's
-/// target grant for it has row boundaries, or when a bound `record`
-/// condition withholds the state it writes. A plan Patch is refused
-/// when any bound condition applies: a `record` condition that withholds the
-/// resulting state, or a `fields` or `history` condition whose mark the
-/// Patch would lift or whose withheld field it would overwrite.
-pub(crate) fn action_may_refuse_write(
+fn action_may_refuse_write(
+    action: &CompiledAction,
+    entities: &BTreeMap<String, CompiledEntity>,
+    profile_id: &str,
+) -> bool {
+    if action_may_refuse_disclosure_write(action, entities, profile_id) {
+        return true;
+    }
+    if !action.evidence.is_empty() {
+        return false;
+    }
+    let Some(grant) = action.permissions.iter().find(|grant| {
+        grant.profile_id == profile_id && grant.operations.contains(&Operation::Invoke)
+    }) else {
+        return false;
+    };
+    action.effects.iter().any(|effect| {
+        effect.operation == Operation::Create
+            && !effect.mutations.iter().any(|mutation| {
+                matches!(
+                    mutation,
+                    CompiledPlanMutation::Set {
+                        value: CompiledPlanValue::FromEffect { .. },
+                        ..
+                    }
+                )
+            })
+            && grant.targets.iter().any(|target| {
+                target.operation == Operation::Create
+                    && target.entity_id == effect.target.entity_id
+                    && entities.get(&target.entity_id).is_some_and(|entity| {
+                        target.row_boundaries.iter().any(|boundary| {
+                            entity
+                                .fields
+                                .get(&boundary.field)
+                                .is_none_or(|field| field.generate.is_none())
+                        })
+                    })
+            })
+    })
+}
+
+/// Whether disclosure conditions can refuse a Create or Patch by this profile.
+pub(crate) fn action_may_refuse_disclosure_write(
     action: &CompiledAction,
     entities: &BTreeMap<String, CompiledEntity>,
     profile_id: &str,
@@ -1907,22 +1946,10 @@ pub(crate) fn action_may_refuse_write(
         };
         let disclosure = crate::disclosure::plan(entity, profile_id);
         match effect.operation {
-            Operation::Create => {
-                action
-                    .permissions
-                    .iter()
-                    .filter(|grant| grant.profile_id == profile_id)
-                    .flat_map(|grant| &grant.targets)
-                    .any(|target| {
-                        target.entity_id == effect.target.entity_id
-                            && target.operation == Operation::Create
-                            && !target.row_boundaries.is_empty()
-                    })
-                    || disclosure
-                        .conditions()
-                        .iter()
-                        .any(|condition| matches!(condition.withhold, DisclosureWithhold::Record))
-            }
+            Operation::Create => disclosure
+                .conditions()
+                .iter()
+                .any(|condition| matches!(condition.withhold, DisclosureWithhold::Record)),
             Operation::Patch => !disclosure.is_empty(),
             _ => false,
         }
