@@ -1108,7 +1108,10 @@ project, as the BReg binding does. It gives the Coordinator connection the Casew
 the identity's Casework profile and a machine client on the run-local token endpoint, so its
 token carries the identity's subject and Casework audience. It binds Casework's completion
 destination to the Coordinator's review completion route. Both sides use one owner-only key
-of random bytes written for the run, so Casework wakes the waiting run.
+of random bytes written for the run, so Casework wakes the waiting run. The permit-review service
+preview's browser journey runs this binding with the real Casework and Coordinator: the
+Coordinator refuses, with 401, a completion that the run key did not sign, and the run keeps
+waiting until Casework sends the officer's decision.
 A live Coordinator run binds the connection's address, and the Casework origin changes with
 each start. Let a waiting Coordinator run finish, or start with `--clean`, before you start again.
 
