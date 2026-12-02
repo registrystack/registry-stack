@@ -58,6 +58,8 @@ concepts:
     meaning: The run identifier and its time to live.
   - id: header-file
     meaning: The file that holds a ready authorisation header.
+  - id: idempotency-key
+    meaning: The key that identifies the original submission for a receipt read.
   - id: short-lived-token
     meaning: A token with a five minute lifetime.
   - id: runtime-file

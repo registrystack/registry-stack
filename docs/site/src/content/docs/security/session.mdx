@@ -5,7 +5,7 @@ status: current
 owner: registry-docs
 source_repos:
   - registry-stack
-last_reviewed: "2026-11-27"
+last_reviewed: "2026-12-01"
 doc_type: explanation
 locale: en
 standards_referenced: []
@@ -78,12 +78,17 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
    A private bind alone does not establish that restriction.
 4. Regenerate the gateway fragments after every runtime change.
    Splice them and verify the assembled static configuration before deploying it.
+   For a checked standalone assembly, regenerate the assembly and re-export the inventory after
+   every runtime change. The inventory describes every configured module and page and names one
+   selected browser binding. Its two digests bind the Envoy JSON bytes and the sign-in projection.
+   Envoy and Session enforce the live routing and sign-in policy.
 5. Terminate TLS in front of the public listener.
    The service accepts `development-loopback` only in development posture.
    Use it for local HTTP in a browser that supports `Secure` cookies on loopback.
    For checked browser route export, use the dedicated loopback HTTPS Envoy assembly and deploy
    the verified configuration. The browser verifies the ingress certificate. The operator
    controls the gateway namespace, private Session sockets and upstream endpoints.
+   The standalone HTTPS assembly requires TLS 1.2 or later.
 6. Name every host HTTP filter in `gateway.hostFilters`.
    Retain a filter on a module or page only through `upstream.keepHostFilters`.
    A retained filter must preserve the path, route cache and authorisation header.

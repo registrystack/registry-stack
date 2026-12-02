@@ -21,13 +21,40 @@
 # Run it from anywhere:
 #   products/platform/journeys/rstack-dev.sh --bin-dir DIR [--product ID]...
 #     [--out DIR] [--expected FILE [--strict]] [--keep]
+#   Use --product breg --attachments compose for the sibling receiver and
+#   unpublished private PostgreSQL attachment proof.
+#   Use --product casework --planted-error casework-missing-scope for the
+#   disposable scope diagnostic probe after T1.
 
 set -euo pipefail
 
 # shellcheck disable=SC1091 # lib.sh is checked on its own
 source "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 
-journey_init rstack-dev -- "$@"
+journey_init rstack-dev --value-option attachments --value-option planted-error -- "$@"
+journey_option_value planted-error RSTACK_PLANTED_ERROR
+case "$RSTACK_PLANTED_ERROR" in
+'') ;;
+casework-missing-scope)
+	[[ "${JOURNEY_PRODUCTS[*]}" == casework && "$JOURNEY_KEEP" == 0 ]] ||
+		journey_usage_error "--planted-error casework-missing-scope requires --product casework and no --keep"
+	;;
+*) journey_usage_error "--planted-error $RSTACK_PLANTED_ERROR: choose casework-missing-scope" ;;
+esac
+journey_option_value attachments RSTACK_ATTACHMENTS
+RSTACK_ATTACHMENTS=${RSTACK_ATTACHMENTS:-loopback}
+case "$RSTACK_ATTACHMENTS" in
+loopback) ;;
+compose)
+	[[ "${JOURNEY_PRODUCTS[*]}" == breg && "$JOURNEY_KEEP" == 0 ]] ||
+		journey_usage_error "--attachments compose requires --product breg and no --keep"
+	docker compose version >/dev/null || journey_usage_error "--attachments compose requires Docker Compose"
+	# shellcheck source=/dev/null # The opt-in fixture shares this runner's lifecycle.
+	source "$JOURNEY_LIB_DIR/projects/rstack-attachments.sh"
+	journey_at_cleanup stop_compose_attachments
+	;;
+*) journey_usage_error "--attachments $RSTACK_ATTACHMENTS: choose loopback or compose" ;;
+esac
 journey_require_docker
 
 # The tools every selected product's init needs, and rstack itself.
@@ -210,7 +237,7 @@ recipe() {
 	messaging)
 		PERSON=case-system
 		CALL_METHOD=POST
-		CALL_PATH=/v1/messages
+		CALL_PATH=/v1/messages/receipt
 		CALL_BODY='{"senderProfile":"reminders-sms","to":{"phone":"+15555550100"},"template":{"id":"appointment-reminder-sms","version":"1"},"locale":"en","data":{"name":"Ada Lovelace","day":"2026-10-01","office":"Central Registry Office"}}'
 		;;
 	breg)
@@ -400,9 +427,11 @@ write_keep() {
 		field='.requestId'
 		;;
 	messaging)
-		KEEP_PATH=/v1/messages/$message_id
-		KEEP_EXPECT=$message_id
-		return
+		path=/v1/messages
+		body=$CALL_BODY
+		field='.id'
+		options+=(--expect-status 202
+			--typed "curl -H @HEADER_FILE -H 'Idempotency-Key:journey-keep' --json '$body' $url$path")
 		;;
 	scheduling)
 		local config
@@ -433,20 +462,23 @@ write_keep() {
 	[[ "$product" != casework ]] || write_path="$path?accessProfile=requester"
 	journey_http "$step" "${options[@]}" --data-file "$work/keep-body.json" --capture "$field" saved_id "$method" "$url$write_path" || unexpected_answer "$step"
 	case "$product" in
-	breg | coordinator) KEEP_PATH=$path/$saved_id ;;
+	breg | coordinator | messaging) KEEP_PATH=$path/$saved_id ;;
 	casework) KEEP_PATH=$path/$saved_id ;;
 	adapter) KEEP_PATH=$path ;;
 	esac
 	KEEP_EXPECT=$saved_id
+	if [[ "$product" == messaging && "$saved_id" == "$message_id" ]]; then
+		journey_harness_failure "the retention send did not create a distinct message"
+	fi
 }
 
 # start_run STEP PROJECT: `rstack dev start` on PROJECT as part of STEP. Sets
 # RUN, BASE_URL and START_FILE (the report) on success. Returns the command's
 # status; the caller records the outcome.
 start_run() {
-	local step=$1 project=$2 status=0
-	journey_step "$step" --timeout 240 --concepts run-id-and-ttl,journey-file \
-		--typed "rstack dev start $project" -- rstack_dev start "$project" || status=$?
+	local step=$1 project=$2 status=0 project_arg=./${2##*/}
+	journey_step "$step" --cwd "${project%/*}" --timeout 240 --concepts run-id-and-ttl,journey-file \
+		--typed "rstack dev start $project_arg" -- rstack_dev start "$project_arg" || status=$?
 	START_FILE=$JOURNEY_STEP_STDOUT
 	if [[ $status -eq 0 ]]; then
 		RUN=$(jq -er '.run_id' "$START_FILE") || journey_harness_failure "the start report of $CELL names no run id; see $START_FILE"
@@ -477,6 +509,43 @@ issue_token() {
 	journey_secret_register "token-$variable" "$variable"
 }
 
+# Scope fixtures share an inert scope so both signed tokens remain access
+# tokens. Their only authorization difference is the required staff scope.
+prepare_casework_scope_probe() {
+	perl -0pi -e '
+		my $entry = qr/^  staff:\n((?:^ {4}[^\n]*\n)+)/m;
+		!/^  staff-missing-scope:/m && /$entry/ or die "expected a generated staff plan entry\n";
+		my $staff = $1;
+		my $control = $staff;
+		my $required = "        - casework:staff\n";
+		my $shared = "        - casework:diagnostic-control\n";
+		$control =~ s/^\Q$required\E/$shared/m or die "generated staff scope is missing\n";
+		$staff =~ s/^\Q$required\E/$required$shared/m or die "generated staff scope is missing\n";
+		s/$entry/  staff:\n$staff  staff-missing-scope:\n$control/;
+	' "$1"
+}
+
+record_casework_scope_probe() {
+	# shellcheck disable=SC2034 # issue_token and --bearer use control by name.
+	local run=$1 url=$2 path=$3 work=$4 control='' trace
+	issue_token call "$run" staff-missing-scope control ||
+		journey_harness_failure "cannot issue the Casework missing-scope control"
+	journey_http call --expect-status 403 --bearer control GET "$url$path" ||
+		journey_harness_failure "Casework did not refuse the missing-scope control with HTTP 403"
+	journey_count errors-that-say-what-to-change 0
+	trace=$(jq -er 'select(.code == "profile.not-authorized" and .failedCheck == "scope")
+		| .traceId | strings | select(test("^[0-9a-f]{32}$"))' "$JOURNEY_STEP_STDOUT") || return 0
+	# shellcheck disable=SC2016 # jq binds $trace.
+	if journey_poll 5 -- jq -Rse --arg trace "$trace" '
+		first(split("\n")[] | fromjson? | .fields |
+			select(.trace_id == $trace and .failed_check == "scope"
+				and .scope_claim == "scope" and .required_scope == "casework:staff") |
+			{trace_id, failed_check, scope_claim, required_scope})' \
+		"$STATE_DIR/$run/logs/casework-runtime.log" >"$work/casework-scope-diagnostic.json"; then
+		journey_count errors-that-say-what-to-change
+	fi
+}
+
 # unexpected_answer STEP: the call answered with a status this journey has no
 # code for. It is a harness failure so that a new kind of refusal is looked at
 # and named, never recorded under a code the product did not print.
@@ -503,8 +572,8 @@ walk_product() {
 	project=$work/project
 
 	# init: the product's own init.
-	init_command "$product" "$project"
-	journey_step init --concepts project -- "${INIT_COMMAND[@]}" || status=$?
+	init_command "$product" ./project
+	journey_step init --cwd "$work" --concepts project -- "${INIT_COMMAND[@]}" || status=$?
 	if [[ $status -ne 0 ]]; then
 		fail_with_product_code init "$JOURNEY_STEP_STDOUT" "$JOURNEY_STEP_STDERR"
 		journey_cell_end
@@ -534,12 +603,20 @@ walk_product() {
 
 	# start: one command, after supplying the optional fixture endpoints.
 	case "$product" in
-	breg) add_contact_hook "$project" ;;
+	breg)
+		add_contact_hook "$project"
+		[[ "$RSTACK_ATTACHMENTS" != compose ]] || prepare_compose_attachments "$project" "$work"
+		;;
 	documents) add_documents_hooks "$project" ;;
 	casework)
-		# Use the generated test person's issuer for the starter's
-		# trusted producer on this disposable project.
-		perl -pi -e 's@^    issuer: http://127[.]0[.]0[.]1:8093$@    issuer: https://identity.casework.example.test@' "$project/casework.yaml"
+		# Released starters can still name the old loopback issuer.
+		if grep -Fxq '    issuer: http://127.0.0.1:8093' "$project/casework.yaml"; then
+			perl -pi -e 's@^    issuer: http://127[.]0[.]0[.]1:8093$@    issuer: https://identity.casework.example.test@' "$project/casework.yaml"
+		fi
+		if [[ "${RSTACK_PLANTED_ERROR:-}" == casework-missing-scope ]]; then
+			prepare_casework_scope_probe "$project/dev.yaml" ||
+				journey_harness_failure "cannot prepare the Casework missing-scope control"
+		fi
 		;;
 	adapter) start_adapter_source "$project" "$work" ;;
 	evidence) start_evidence_source "$project" ;;
@@ -600,37 +677,47 @@ walk_product() {
 	case "$product" in
 	coordinator) call_options+=(--capture '.workflowRevision' workflow_revision) ;;
 	casework) CALL_PATH+='?accessProfile=staff' ;;
+	messaging)
+		# Start already submitted the exact starter request. The receipt route
+		# uses its original request and key and does not submit another message.
+		printf '%s\n' "$CALL_BODY" >"$work/call-body.json"
+		call_options+=(--expect-status 200 --header 'Content-Type: application/json' --header 'Idempotency-Key: send-a-reminder-sms'
+			--data-file "$work/call-body.json" --capture '.id | strings | select(length > 0)' message_id --concepts idempotency-key
+			--typed "curl -H @HEADER_FILE -H 'Idempotency-Key:send-a-reminder-sms' --json '$CALL_BODY' $url$CALL_PATH")
+		;;
 	esac
-	if [[ -n "$CALL_BODY" ]]; then
-		printf '%s\n' "$CALL_BODY" | journey_write_file "$work/call-body.json"
-		call_options+=(--header 'Content-Type: application/json' --header 'Idempotency-Key: journey-first-call' --data-file "$work/call-body.json" --capture '.id' message_id)
-	fi
 	journey_http call "${call_options[@]}" "$CALL_METHOD" "$url$CALL_PATH" || status=$?
 	if [[ $status -ne 0 ]]; then
 		unexpected_answer call
 	fi
 	if [[ "$product" == messaging ]]; then
-		journey_http call --expect-status 200 --bearer token GET "$url/v1/messages/$message_id" || unexpected_answer call
-		jq -e --arg id "$message_id" '.id == $id' "$JOURNEY_STEP_STDOUT" >/dev/null ||
-			journey_harness_failure "the message read did not return the submitted message"
+		jq -e --arg id "$message_id" '.links.self == ("/v1/messages/" + $id)' "$JOURNEY_STEP_STDOUT" >/dev/null ||
+			journey_harness_failure "the starter message receipt did not identify its retained message"
 	fi
-	journey_pass call
 	if [[ "$product" == messaging || ("$CALL_METHOD" == GET && -n "$PERSON") ]]; then
 		journey_reached t1
 		first_read=1
 	fi
+	if [[ "$product" == casework && "${RSTACK_PLANTED_ERROR:-}" == casework-missing-scope ]]; then
+		record_casework_scope_probe "$run" "$url" "$CALL_PATH" "$work"
+	fi
+	journey_pass call
 
 	# The BReg and Documents writes also test retention after restart.
 	case "$product" in
 	breg)
 		local sink
 		write_keep "$product" "$work" "$project" "$url" "$run"
-		sink=$(jq -er '.bregHookSink.receivedUrl' "$START_FILE")
-		journey_poll 30 -- hook_received "$sink" "$KEEP_EXPECT" ||
-			journey_harness_failure "the BReg hook sink did not receive the retained contact's creation event"
-		journey_http hook GET "$sink" || unexpected_answer hook
-		breg_hook_matches "$KEEP_EXPECT" "$JOURNEY_STEP_STDOUT" ||
-			journey_harness_failure "the BReg hook receipt does not contain the retained contact's creation event"
+		if [[ "$RSTACK_ATTACHMENTS" == compose ]]; then
+			verify_sibling_hook "$KEEP_EXPECT" managed
+		else
+			sink=$(jq -er '.bregHookSink.receivedUrl' "$START_FILE")
+			journey_poll 30 -- hook_received "$sink" "$KEEP_EXPECT" ||
+				journey_harness_failure "the BReg hook sink did not receive the retained contact's creation event"
+			journey_http hook GET "$sink" || unexpected_answer hook
+			breg_hook_matches "$KEEP_EXPECT" "$JOURNEY_STEP_STDOUT" ||
+				journey_harness_failure "the BReg hook receipt does not contain the retained contact's creation event"
+		fi
 		journey_pass hook
 		;;
 	documents)
@@ -703,6 +790,10 @@ walk_product() {
 			documents_ready_matches "$documents_receipt" "$JOURNEY_STEP_STDOUT" ||
 				journey_harness_failure "the retained document no longer identifies the ready version"
 		fi
+		if [[ "$product" == messaging ]]; then
+			jq -e --arg id "$KEEP_EXPECT" '.id == $id' "$JOURNEY_STEP_STDOUT" >/dev/null ||
+				journey_harness_failure "the retained read did not return the distinct message sent before restart"
+		fi
 		if [[ "$method" == GET && $first_read -eq 0 ]]; then
 			journey_reached t1
 		fi
@@ -721,7 +812,11 @@ walk_product() {
 
 	# attach: only products with a database accept a PostgreSQL server.
 	if [[ "$uses_postgres" == true ]]; then
-		attach_database "$project" || status=$?
+		if [[ "$RSTACK_ATTACHMENTS" == compose ]]; then
+			attach_compose_database "$project" "$work" || status=$?
+		else
+			attach_database "$project" || status=$?
+		fi
 		if [[ $status -ne 0 ]]; then
 			stop_live_runs
 			journey_cell_end
@@ -740,6 +835,7 @@ walk_product() {
 	journey_poll 30 -- state_is_empty || journey_harness_failure "the state of run $last did not go after its stop"
 	journey_check_absent "$(run_containers "$last" | head -n 1)" "$(run_containers "$last" | tail -n 1)" ||
 		journey_harness_failure "a container of run $last remains after its stop"
+	[[ "$RSTACK_ATTACHMENTS" != compose ]] || verify_compose_services_running
 	journey_pass stop
 	[[ "$product" != evidence ]] || stop_evidence_source
 	journey_cell_end

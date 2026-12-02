@@ -277,8 +277,16 @@ fn gateway_writes_a_deterministic_checked_standalone_configuration() {
 fn gateway_inventory_requires_the_exact_verified_assembly() {
     let root = tempfile::tempdir().expect("directory");
     let runtime = root.path().join("runtime.yaml");
-    let runtime_source =
-        standalone_runtime().replace("https://app.example", "https://127.0.0.1:8080");
+    let runtime_source = standalone_runtime()
+        .replace("https://app.example", "https://127.0.0.1:8080")
+        .replace(
+            "session:\n",
+            "  reviewer:\n    clientId: reviewer-app\n    clientSecretRef: secret:file/reviewer-secret\n    scopes: [registry:read]\nsession:\n",
+        )
+        .replace(
+            "pages:\n",
+            "  - id: functions\n    product: breg\n    prefix: /api/functions/\n    audience: person\n    upstream: {cluster: functions, prefixRewrite: /functions/}\npages:\n",
+        );
     std::fs::write(&runtime, &runtime_source).expect("runtime");
     let assembly = root.path().join("envoy.json");
     let routes = root.path().join("routes.json");
@@ -296,37 +304,51 @@ fn gateway_inventory_requires_the_exact_verified_assembly() {
         )
     };
     let verify = || export(&routes);
-    generate_standalone(&runtime, &assembly);
-    assert_eq!(verify().0, 1, "ordinary plaintext assembly must not export");
-    assert!(!routes.exists());
-
-    let assemble = || {
-        run_command(
-            runtime_command(&runtime)
-                .args(["gateway", "envoy", "--standalone-out"])
-                .arg(&assembly)
-                .args([
-                    "--listen",
-                    "127.0.0.1:8080",
-                    "--upstream",
-                    "registry=127.0.0.1:8100",
-                    "--upstream",
-                    "pages=127.0.0.1:8200",
-                ])
+    let assemble = |tls| {
+        let mut command = runtime_command(&runtime);
+        command
+            .args(["gateway", "envoy", "--standalone-out"])
+            .arg(&assembly)
+            .args([
+                "--listen",
+                "127.0.0.1:8080",
+                "--upstream",
+                "registry=127.0.0.1:8100",
+                "--upstream",
+                "pages=127.0.0.1:8200",
+                "--upstream",
+                "functions=127.0.0.1:8300",
+            ]);
+        if tls {
+            command
                 .arg("--tls-certificate")
                 .arg(&certificate)
                 .arg("--tls-key")
-                .arg(&key),
-        )
+                .arg(&key);
+        }
+        run_command(&mut command)
     };
-    let (exit, _, stderr) = assemble();
+    assert_eq!(assemble(false).0, 0);
+    assert_eq!(verify().0, 1, "ordinary plaintext assembly must not export");
+    assert!(!routes.exists());
+    let (exit, _, stderr) = assemble(true);
     assert_eq!(exit, 0, "{stderr}");
+    let assembled: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&assembly).expect("assembly")).expect("Envoy JSON");
+    assert_eq!(
+        assembled.pointer(concat!(
+            "/static_resources/listeners/0/filter_chains/0/transport_socket/typed_config",
+            "/common_tls_context/tls_params/tls_minimum_protocol_version"
+        )),
+        Some(&json!("TLSv1_2"))
+    );
     let (exit, _, stderr) = verify();
     assert_eq!(exit, 0, "{stderr}");
     let first = std::fs::read(&routes).expect("route inventory");
     let inventory: serde_json::Value = serde_json::from_slice(&first).expect("JSON inventory");
     assert_eq!(inventory["kind"], "PlatformSessionRouteInventory");
     assert_eq!(inventory["publicOrigin"], "https://127.0.0.1:8080");
+    assert_eq!(inventory["selectedModule"], "breg");
     let digest = |file: &std::path::Path| {
         let bytes = std::fs::read(file).expect("assembly bytes");
         registry_platform_config::sha256_uri(&bytes)
@@ -349,13 +371,12 @@ fn gateway_inventory_requires_the_exact_verified_assembly() {
     }
     assert_eq!(
         inventory["modules"],
-        json!([{
-            "id": "breg",
-            "product": "breg",
-            "prefix": "/api/registry/",
-            "prefixRewrite": "/",
-            "signIns": ["citizen"]
-        }])
+        json!([
+            {"id": "breg", "product": "breg", "prefix": "/api/registry/",
+             "prefixRewrite": "/", "signIns": ["citizen", "reviewer"]},
+            {"id": "functions", "product": "breg", "prefix": "/api/functions/",
+             "prefixRewrite": "/functions/", "signIns": ["citizen", "reviewer"]}
+        ])
     );
     assert_eq!(
         inventory["pages"],
@@ -377,12 +398,42 @@ fn gateway_inventory_requires_the_exact_verified_assembly() {
     assert_eq!(exit, 0, "{stderr}");
     assert_eq!(std::fs::read(&routes).expect("regenerated routes"), first);
 
+    let changed_sign_in = runtime_source.replace("    signIn: citizen", "    signIn: reviewer");
+    assert_ne!(changed_sign_in, runtime_source);
+    std::fs::write(&runtime, changed_sign_in).expect("changed sign-in");
+    assert_eq!(verify().0, 0);
+    let changed: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&routes).expect("updated inventory")).unwrap();
+    assert_eq!(changed["gatewayDigest"], inventory["gatewayDigest"]);
+    assert_ne!(changed["signInDigest"], inventory["signInDigest"]);
+    assert_eq!(changed["pages"][0]["signIn"], "reviewer");
+
+    let restricted_function = runtime_source.replace(
+        "    prefix: /api/functions/\n    audience: person",
+        "    prefix: /api/functions/\n    audience: person\n    signIns: [reviewer]",
+    );
+    assert_ne!(restricted_function, runtime_source);
+    std::fs::write(&runtime, restricted_function).expect("changed function admission");
+    let (exit, _, stderr) = verify();
+    assert_eq!(exit, 0, "{stderr}");
+    let changed: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&routes).expect("changed function inventory"))
+            .unwrap();
+    assert_eq!(changed["gatewayDigest"], inventory["gatewayDigest"]);
+    assert_eq!(changed["pages"], inventory["pages"]);
+    assert_eq!(changed["modules"][1]["signIns"], json!(["reviewer"]));
+    assert_ne!(changed["signInDigest"], inventory["signInDigest"]);
+
+    std::fs::write(&runtime, &runtime_source).expect("restore literal test fixture");
+    assert_eq!(verify().0, 0);
+    assert_eq!(std::fs::read(&routes).expect("restored inventory"), first);
+
     for (field, deferred) in [
         (
             "module sign-ins",
             runtime_source.replace(
                 "    audience: person\n",
-                "    audience: person\n    signIns: [citizen, '${MODULE_SIGN_IN}']\n",
+                "    audience: person\n    signIns: [citizen, reviewer, '${MODULE_SIGN_IN}']\n",
             ),
         ),
         (
@@ -392,7 +443,14 @@ fn gateway_inventory_requires_the_exact_verified_assembly() {
     ] {
         assert_ne!(deferred, runtime_source);
         std::fs::write(&runtime, deferred).expect("deferred runtime");
-        assert_eq!(verify().0, 1, "refuse deferred {field}");
+        let (exit, _, error) = verify();
+        assert_eq!(exit, 1, "refuse deferred {field}");
+        let pointer = if field == "module sign-ins" {
+            "/modules/0/signIns"
+        } else {
+            "/pages/0/signIn"
+        };
+        assert!(error.contains(pointer), "{error}");
         assert_eq!(std::fs::read(&routes).expect("retained inventory"), first);
     }
     std::fs::write(&runtime, &runtime_source).expect("restore literal test fixture");
@@ -455,13 +513,20 @@ fn gateway_inventory_requires_the_exact_verified_assembly() {
     assert_eq!(verify().0, 1);
     assert_eq!(std::fs::read(&routes).expect("retained inventory"), first);
 
-    let unsafe_page = runtime_source.replace("/apply/", "/apply;/");
-    assert_ne!(unsafe_page, runtime_source);
-    std::fs::write(&runtime, unsafe_page).expect("runtime with broader page prefix");
-    let (exit, _, stderr) = assemble();
-    assert_eq!(exit, 0, "{stderr}");
-    assert_eq!(verify().0, 1, "refuse a page path that live checks reject");
-    assert_eq!(std::fs::read(&routes).expect("retained inventory"), first);
+    for (prefix, changed) in [
+        ("page", runtime_source.replace("/apply/", "/apply;/")),
+        (
+            "module",
+            runtime_source.replace("/api/functions/", "/api/functions;/"),
+        ),
+    ] {
+        assert_ne!(changed, runtime_source);
+        std::fs::write(&runtime, changed).expect("runtime with a broader route prefix");
+        let (exit, _, stderr) = assemble(true);
+        assert_eq!(exit, 0, "{stderr}");
+        assert_eq!(verify().0, 1, "refuse unsafe {prefix} path");
+        assert_eq!(std::fs::read(&routes).expect("retained inventory"), first);
+    }
 }
 
 #[test]
