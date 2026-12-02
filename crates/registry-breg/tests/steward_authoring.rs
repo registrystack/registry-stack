@@ -713,3 +713,159 @@ fn a_membership_source_requiring_consent_read_through_itself_is_refused() {
         failure.diagnostics()
     );
 }
+
+// Who a membership source names, and for which key, is authority. A grant
+// bounded by claims on the source row cannot set its key or principal; an
+// Action whose reference target is bounded can.
+
+const KEY_WRITE: &str = "breg.access.membership-source-key-write";
+const CLERK: &str = "membership-clerk";
+
+/// A clerk whose membership grant is bounded by a claim on the row itself.
+fn with_clerk(grant: Value) -> Value {
+    let mut project = base();
+    project["recordTypes"]["membership"]["tombstone"] = json!(true);
+    project["recordTypes"]["membership"]["batch"] = json!({"maximumItems":4,"maximumBytes":8192});
+    let mut grant = grant;
+    grant["recordType"] = json!("membership");
+    grant["readableFields"] = json!(["organization", "principal", "active", "private-note"]);
+    if grant.get("rowBoundaries").is_none() {
+        grant["rowBoundaries"] =
+            json!([{"field":"private-note","claim":"team","operator":"equals"}]);
+    }
+    project["accessProfiles"][CLERK] = json!({
+        "principalClaim":"principal","requiredScopes":["records:manage","membership:use"],
+        "permissions":{"records":[grant]}
+    });
+    project
+}
+
+#[test]
+fn a_claim_bounded_grant_cannot_set_a_sources_key_or_principal() {
+    let at =
+        |member: &str| format!("recordTypes[id=membership].accessProfiles[id={CLERK}].{member}");
+    let all = json!(["organization", "principal", "active", "private-note"]);
+    assert_refused_at(
+        &with_clerk(json!({"operations":["get","create"],"writableFields":all})),
+        KEY_WRITE,
+        &at("operations"),
+    );
+    for operation in ["batch", "import"] {
+        assert_refused(
+            &with_clerk(json!({"operations":["get", operation],"writableFields":all})),
+            KEY_WRITE,
+        );
+    }
+    for field in ["organization", "principal"] {
+        assert_refused_at(
+            &with_clerk(json!({"operations":["get","patch"],"writableFields":[field]})),
+            KEY_WRITE,
+            &at("writableFields"),
+        );
+    }
+}
+
+#[test]
+fn unrestricted_membership_bounded_and_non_key_writes_stay_admitted() {
+    for grant in [
+        json!({"operations":["get","patch"],"writableFields":["active","private-note"]}),
+        json!({"operations":["get","tombstone"]}),
+        json!({"operations":["get","create","patch"],"rowBoundaries":"unrestricted",
+               "writableFields":["organization","principal","active"]}),
+    ] {
+        assert_compiles(&with_clerk(grant));
+    }
+    // The steward writes membership rows bounded by stewardship, so each key
+    // it writes is checked against the steward's own stewardship.
+    let mut project = steward_project();
+    let grant = stewards(&mut project)
+        .iter_mut()
+        .find(|grant| grant["recordType"] == "membership")
+        .unwrap();
+    grant["operations"] = json!(["get", "list", "create"]);
+    grant["writableFields"] = json!(["organization", "principal", "active"]);
+    assert_compiles(&project);
+}
+
+fn clerk_action(effect: Value, mode: &str) -> Value {
+    let mut project = with_clerk(json!({"operations":["get"]}));
+    let mut action = stewardship_action(mode);
+    action["inputs"] = json!([
+        {"id":"organization","type":"reference","target":"organization","required":true,
+         "classification":"internal"},
+        {"id":"membership","type":"reference","target":"membership","required":false,
+         "classification":"internal"},
+        {"id":"principal","type":"string","maximumLength":80,"required":true,
+         "classification":"restricted"}
+    ]);
+    action["plan"] = json!({"type":"fixed","effects":[effect]});
+    project["actions"] = json!({"change-membership": action});
+    let claim = json!([{"field":"private-note","claim":"team","operator":"equals"}]);
+    let targets = json!([
+        {"recordType":"membership","rowBoundaries":claim},
+        {"recordType":"organization","rowBoundaries":[{"field":"name","claim":"team","operator":"equals"}]}
+    ]);
+    if mode == "proposal" {
+        project["accessProfiles"][CLERK]["permissions"]["actions"] = json!([
+            {"action":"change-membership","operations":["start"],"targets":targets.clone()}
+        ]);
+        project["accessProfiles"][CLERK]["permissions"]["proposals"] = json!([
+            {"action":"change-membership","operations":["get","submit","apply"],
+             "ownership":"caller","targets":targets}
+        ]);
+    } else {
+        project["accessProfiles"][CLERK]["permissions"]["actions"] = json!([
+            {"action":"change-membership","operations":["invoke"],"results":["membership"],
+             "targets":targets}
+        ]);
+    }
+    project
+}
+
+#[test]
+fn an_action_sets_a_key_only_through_a_bounded_reference() {
+    let path = "accessProfiles[id=membership-clerk].permissions.actions[action=change-membership].targets[recordType=membership]";
+    // Admitted: a created row's key comes from a reference input whose
+    // target grant is bounded, and its principal is set with it.
+    assert_compiles(&clerk_action(
+        json!({"id":"membership","target":{"recordType":"membership"},"operation":"create",
+               "set":{"organization":{"fromInput":"organization"},"principal":{"fromInput":"principal"},
+                      "active":{"value":true}}}),
+        "immediate",
+    ));
+    // Refused: a principal moved on an existing row. A fixed plan sets a
+    // key only from a reference input, whose target grant is checked.
+    let moved = json!({"id":"membership","target":{"fromInput":"membership"},"operation":"patch",
+                       "set":{"principal":{"fromInput":"principal"}}});
+    assert_refused_at(&clerk_action(moved.clone(), "immediate"), KEY_WRITE, path);
+    assert_refused_at(
+        &clerk_action(moved, "proposal"),
+        KEY_WRITE,
+        "accessProfiles[id=membership-clerk].permissions.proposals[action=change-membership].targets[recordType=membership]",
+    );
+}
+
+#[test]
+fn a_function_ceiling_cannot_set_a_key_on_a_claim_bounded_target() {
+    let mut project = clerk_action(
+        json!({"id":"membership","target":{"fromInput":"membership"},"operation":"patch",
+               "set":{"active":{"value":false}}}),
+        "immediate",
+    );
+    project["actions"]["change-membership"]["inputs"][1]["required"] = json!(true);
+    project["actions"]["change-membership"]["plan"] = json!({"type":"function",
+        "function":"rename","inputs":["membership","organization"],
+        "writes":[{"id":"membership","target":{"fromInput":"membership"},
+                   "operation":"patch","fields":["organization"]}]});
+    project["functions"] = json!({"rename": {"runtime":"rhai","source":"scripts/rename.rhai",
+        "entrypoint":"handle","abi":"registry.action-plan/v1"}});
+    let failure = compile_with_script(&project, "membership").expect_err("refused");
+    assert!(
+        failure
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.code == KEY_WRITE),
+        "{:?}",
+        failure.diagnostics()
+    );
+}
