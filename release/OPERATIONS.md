@@ -364,11 +364,14 @@ images and exact digests published for a release.
    with the intended v0.52.0 roster. Use `unit=stack`, `version=0.52.0`, a
    unique `host-images-baseline-bootstrap-...` request ID, and
    `advisory_evidence=true`. Omit `release_id`. This run has no publication
-   permission.
+   permission. Do not substitute a macOS binary, another service's
+   fingerprint, or an unreviewed placeholder baseline.
 4. Review the exact source, OCI config and digest, Syft and Grype reports,
    exported rootfs and exposure evidence for both images. Review the
    `registry-session`, `coordinator` and `coordinatorctl` executables. Author
    the two v4 baselines from that evidence and review any exception separately.
+   Keep advisory acceptance and package visibility decisions with the release
+   owner.
 5. Run strict onboarding and the read-only rehearsal. The normal candidate
    builds each image once and binds its digest and security evidence. Promote
    those exact digests and run `verify-public`.
