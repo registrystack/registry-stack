@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from release.scripts import release_candidate, rstack_components
@@ -89,6 +90,17 @@ class ComponentManifestTests(unittest.TestCase):
             "registry-language-server",
             rstack_components.DISTRIBUTION_ONLY_BINARIES,
         )
+
+    def test_session_is_a_distribution_only_binary_when_it_joins_the_release(self) -> None:
+        with mock.patch.object(release_candidate.release_roster, "SESSION_FIRST_RELEASE", (0, 51, 0)):
+            current = payloads("0.51.0")
+        self.assertIn(
+            "registry-session-v0.51.0-linux-amd64",
+            {payload["name"] for payload in current},
+        )
+        document = rstack_components.build_component_manifest("0.51.0", current)
+        self.assertNotIn("session", document["components"])
+        self.assertIn("registry-session", rstack_components.DISTRIBUTION_ONLY_BINARIES)
 
     def test_rstack_validator_exempts_the_same_distribution_only_binaries(self) -> None:
         model = (

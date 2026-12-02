@@ -246,6 +246,18 @@ fn distribution_only_language_server_needs_no_component() {
 }
 
 #[test]
+fn distribution_only_session_needs_no_component() {
+    let mut value = stack_v3_document();
+    for platform in ["linux-amd64", "linux-arm64", "macos-arm64.tar.gz"] {
+        push_binary_payload(&mut value, &format!("registry-session-v0.44.0-{platform}"));
+    }
+
+    let manifest = ReleaseManifest::parse(&serde_json::to_vec(&value).unwrap())
+        .expect("the session service is a release asset, not an rstack component");
+    assert!(!manifest.components.components.contains_key("session"));
+}
+
+#[test]
 fn unclassified_binary_payload_is_rejected() {
     for name in [
         "unclassified-v0.44.0-linux-amd64",
@@ -253,6 +265,8 @@ fn unclassified_binary_payload_is_rejected() {
         "registry-language-server-v0.44.0-windows-amd64",
         "registry-language-server-v0.44.0-macos-arm64",
         "registry-language-server-extra-v0.44.0-linux-amd64",
+        "registry-session-v0.44.0-macos-arm64",
+        "registry-session-v0.44.0-windows-amd64",
     ] {
         let mut value = stack_v3_document();
         push_binary_payload(&mut value, name);

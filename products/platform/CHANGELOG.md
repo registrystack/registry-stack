@@ -4,6 +4,13 @@
 
 - `rstack dev check` refuses incompatible owner reports and mismatched identity facts.
   For Messaging it also checks the staged package, runtime input and tool around facts generation.
+- Numbered releases ship `registry-session` for Linux amd64, Linux arm64 and
+  macOS arm64. It is a standalone release asset: `rstack` does not install it,
+  and it has no installer or container image. Upgrade: `rstack update` from
+  v0.44.0 to v0.50.0 refuses this release, because those `rstack` versions do
+  not recognise the `registry-session` asset. Run this release's `rstack`
+  installer as for a first installation, naming the components you use.
+  Later updates work from this release.
 - `rstack dev` can attach to PostgreSQL on an isolated development network
   when the administrator URL selects `transport=private-network-plaintext`.
   The runner pins the checked numeric address in the generated product URLs.
