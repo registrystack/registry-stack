@@ -52,11 +52,17 @@ pub fn loopback_postgres_connection(
     postgres: Config,
     resolve: &HostResolver,
 ) -> Result<Config, DatabaseTransportError> {
-    let permitted = check_database_hosts(
-        DatabaseTransport::LoopbackPlaintext,
-        &database_hosts(&postgres),
-        resolve,
-    )?;
+    connection_for_transport(postgres, DatabaseTransport::LoopbackPlaintext, resolve)
+}
+
+/// Pin a parsed PostgreSQL configuration after the caller has admitted an
+/// explicit transport. The caller still sets the matching driver TLS mode.
+pub fn connection_for_transport(
+    postgres: Config,
+    transport: DatabaseTransport,
+    resolve: &HostResolver,
+) -> Result<Config, DatabaseTransportError> {
+    let permitted = check_database_hosts(transport, &database_hosts(&postgres), resolve)?;
     pinned(&permitted, postgres)
 }
 

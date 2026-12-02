@@ -135,7 +135,7 @@ formats:
     # Isolate the path role: other functions keep their shared source file
     # when the corpus moves or symlinks this one outside the project.
     set:
-      /functions/notice-route/source: notice-route.rhai
+      /transforms/notice-route/source: notice-route.rhai
     write:
       notice-route.rhai: |
         fn notice_route(args) {
