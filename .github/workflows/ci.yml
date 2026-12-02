@@ -191,6 +191,9 @@ jobs:
       - name: Test the acceptance journey tables
         run: uv run --no-project --with PyYAML==6.0.2 python -m unittest products/platform/journeys/test_journey_tables.py
 
+      - name: Test the acceptance journey harness
+        run: bash products/platform/journeys/test_lib.sh
+
       - name: Install pinned actionlint
         shell: bash
         run: |
@@ -2970,6 +2973,31 @@ jobs:
             | tee "${RUNNER_TEMP}/evidence-source-recipes.log"
           grep -q 'test result: ok\. 1 passed' "${RUNNER_TEMP}/evidence-source-recipes.log" || { echo "::error::expected exactly one passing test for curated_source_recipes_import_check_and_run_the_existing_evaluator"; exit 1; }
 
+      - name: Test opt-in Evidence authoring cases
+        shell: bash
+        env:
+          EVIDENCE_BIN: ${{ github.workspace }}/target/debug/evidence
+        run: |
+          set -euo pipefail
+          while read -r suite case_name; do
+            printf 'Running %s::%s\n' "${suite}" "${case_name}"
+            log="${RUNNER_TEMP}/evidence-${case_name}.log"
+            CARGO_TERM_COLOR=never cargo test --locked -p registry-evidencectl \
+              --test "${suite}" "${case_name}" -- --ignored --exact | tee "${log}"
+            if ! grep -qx 'test result: ok\. 1 passed; 0 failed;.*' "${log}"; then
+              printf '::error::expected exactly one passing test for %s::%s\n' "${suite}" "${case_name}"
+              exit 1
+            fi
+          done <<'CASES'
+          scaffold the_generated_openapi_starter_passes_check_and_test
+          source_recipes source_review_commands_accept_a_local_target_only_under_development
+          production_handoff production_package_accepts_the_real_package_check_digest
+          production_handoff offline_production_check_closes_without_target_host_mounts
+          production_handoff explain_refuses_unknown_source_members_without_disclosing_values
+          production_handoff offline_check_makes_private_staging_under_umask_022
+          production_handoff explicit_evidence_grade_target_applies_its_own_strict_source_rules
+          CASES
+
       - name: Test the public certificate check example
         shell: bash
         env:
@@ -4198,6 +4226,64 @@ jobs:
             "${client_dir}/node_modules/playwright-core/index.mjs" \
             "${RUNNER_TEMP}/${name}"
 
+  typescript-live:
+    name: TypeScript live against running products
+    needs: [changes, rust-policy]
+    if: >-
+      ${{ !cancelled() && needs.changes.result == 'success' && needs.rust-policy.result == 'success'
+      && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && needs.changes.outputs.full_sweep == 'true')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.11.0
+          cache: npm
+          cache-dependency-path: clients/typescript/package-lock.json
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: 2.9.7
+
+      - name: Cache Cargo registry
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          shared-key: workspace-registry
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build the product binaries from source
+        run: >-
+          cargo build --locked --bins --features registry-breg/runtime
+          -p registry-adapter -p registry-adapterctl -p registry-breg -p registry-bregctl
+          -p registry-casework -p registry-caseworkctl -p registry-coordinator
+          -p registry-discovery -p registry-discoveryctl -p registry-documents
+          -p registry-documentsctl -p registry-evidence -p registry-evidence-oid4vci
+          -p registry-evidence-oid4vp -p registry-evidencectl -p registry-mcp
+          -p registry-messaging -p registry-messagingctl -p registry-render
+          -p registry-rstack -p registry-scheduling -p registry-schedulingctl -p registry-session
+
+      - name: Build the TypeScript package and install Chromium
+        working-directory: clients/typescript
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+          node node_modules/playwright-core/cli.js install --with-deps chromium
+
+      - name: Run live Node, Deno and Chromium tests
+        working-directory: clients/typescript
+        run: npm run test:live -- --require-deno
+
   ci-result:
     name: CI result
     if: always()
@@ -4246,12 +4332,14 @@ jobs:
       - docs
       - client-bindings
       - typescript-clients
+      - typescript-live
       - release-linux-node-clients
       - deployment
     runs-on: ubuntu-slim
     timeout-minutes: 5
     env:
       CI_JOB_RESULTS: ${{ toJSON(needs) }}
+      TYPESCRIPT_LIVE_REQUIRED: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && needs.changes.outputs.full_sweep == 'true') }}
     steps:
       - name: Require every selected CI job
         run: |
@@ -4286,6 +4374,8 @@ jobs:
           for name, output in selected_by.items():
               if selection.get(output) == "true" and jobs[name]["result"] != "success":
                   failed[name] = jobs[name]["result"]
+          if os.environ.get("TYPESCRIPT_LIVE_REQUIRED") == "true" and jobs["typescript-live"]["result"] != "success":
+              failed["typescript-live"] = jobs["typescript-live"]["result"]
           if failed:
               print(f"CI jobs did not pass: {failed}", file=sys.stderr)
               raise SystemExit(1)
