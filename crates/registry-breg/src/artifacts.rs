@@ -1929,24 +1929,21 @@ fn action_may_refuse_write(
 
 fn create_effect_may_be_request_only(action: &CompiledAction, effect: &CompiledPlanEffect) -> bool {
     if let Some(handler) = &action.handler {
-        // Scripted effects list the slot's fields but leave their values to
-        // the plan. A required reference with only a create source must use
-        // FromEffect. An optional reference can be omitted.
-        return handler
-            .writes
-            .iter()
-            .find(|slot| slot.id == effect.id)
-            .is_none_or(|slot| {
-                !slot
-                    .ceiling
-                    .reference_sources
-                    .iter()
-                    .any(|(field, sources)| {
-                        slot.ceiling.required_fields.contains(field)
-                            && sources.inputs.is_empty()
-                            && !sources.create_entities.is_empty()
-                    })
-            });
+        let Some(slot) = handler.writes.iter().find(|slot| slot.id == effect.id) else {
+            return false;
+        };
+        let ceiling = &slot.ceiling;
+        let can_set_without_effect = |field: &String| {
+            ceiling
+                .reference_sources
+                .get(field)
+                .is_none_or(|sources| !sources.inputs.is_empty())
+        };
+        // A request-only emission must supply every required field and at
+        // least one mutation, unless the ceiling admits a generated-only Create.
+        return ceiling.allows_empty_mutations()
+            || (ceiling.required_fields.iter().all(can_set_without_effect)
+                && ceiling.fields.iter().any(can_set_without_effect));
     }
     !effect.mutations.iter().any(|mutation| {
         matches!(

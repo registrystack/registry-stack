@@ -404,6 +404,16 @@ pub struct CompiledPlanWrite {
     pub reference_sources: BTreeMap<String, CompiledPlanReferenceSources>,
 }
 
+impl CompiledPlanWrite {
+    pub(crate) fn allows_empty_mutations(&self) -> bool {
+        // The compiler accepts an empty Create ceiling only for a target
+        // with a server-generated field and no required authored fields.
+        self.operation == Operation::Create
+            && self.fields.is_empty()
+            && self.required_fields.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledPlanReferenceSources {
