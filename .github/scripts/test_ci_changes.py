@@ -4384,6 +4384,7 @@ on:
             "products/platform/scripts/test-service-previews.mjs",
             # The end-to-end export check serves the bundle with the reference host.
             "deploy/examples/business-registration/host.mjs",
+            "deploy/examples/business-registration/tests/build-host-client.mjs",
             # permit-review starts Casework and the Coordinator.
             "crates/registry-casework/src/lib.rs",
             "crates/registry-caseworkctl/src/main.rs",
