@@ -20,6 +20,7 @@ import candidate_host_inputs as inputs
 WORKFLOW = ROOT / ".github/workflows/release-candidate.yml"
 RECIPE = ROOT / "deploy/examples/business-registration"
 OVERLAY = ROOT / "release/scripts/candidate-host.compose.yaml"
+DRIVER = ROOT / "release/scripts/candidate-host-smoke.sh"
 DIGEST = "sha256:" + "1" * 64
 
 
@@ -125,39 +126,77 @@ class CandidateHostSmokeTest(unittest.TestCase):
                 inputs.require_digest_match(asset, expected)
 
     @unittest.skipUnless(shutil.which("docker"), "Compose v2 is required")
-    def test_merged_recipe_has_only_digest_images_and_no_build(self):
+    def test_merged_recipe_has_only_digest_images_and_one_read_only_admin_mount(self):
         with tempfile.TemporaryDirectory() as work:
-            result = subprocess.run(
-                ["docker", "compose", "--env-file", "/dev/null", "--profile", "setup",
-                 "--file", str(RECIPE / "compose.yaml"), "--file", str(OVERLAY),
-                 "config", "--format", "json"],
-                check=True,
-                capture_output=True,
-                text=True,
-                env={
-                    **os.environ,
-                    "REFERENCE_CONFIG": work,
-                    "REFERENCE_ARTIFACTS": work,
-                    "REFERENCE_SESSION_DIGEST": DIGEST,
-                    "REFERENCE_HOST": work,
-                    "BUSINESS_BUNDLE": work,
-                    "BUSINESS_BUNDLE_SHA256": "1" * 64,
-                    "CANDIDATE_BREG_IMAGE": candidate_ref("breg"),
-                    "CANDIDATE_SESSION_IMAGE": candidate_ref("registry-session"),
-                },
-            )
-        services = json.loads(result.stdout)["services"]
-        for name, service in services.items():
-            self.assertRegex(service["image"], r"@sha256:[0-9a-f]{64}$", name)
-            self.assertNotIn("build", service, name)
-        self.assertEqual(services["session"]["image"], candidate_ref("registry-session"))
-        self.assertEqual(services["breg"]["image"], candidate_ref("breg"))
-        self.assertEqual(services["breg-admin"]["image"], candidate_ref("breg"))
-        for name in ("session", "breg", "breg-admin"):
-            self.assertTrue(all("/opt/native" not in v["target"]
-                                for v in services[name]["volumes"]), name)
-        self.assertIn("/opt/native/registry-session",
-                      [v["target"] for v in services["gateway-check"]["volumes"]])
+            for area in ("admin", "rehearsal"):
+                with self.subTest(area=area):
+                    admin_dir = str(Path(work) / "breg" / area)
+                    result = subprocess.run(
+                        ["docker", "compose", "--env-file", "/dev/null", "--profile", "setup",
+                         "--file", str(RECIPE / "compose.yaml"), "--file", str(OVERLAY),
+                         "config", "--format", "json"],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                        env={
+                            **os.environ,
+                            "REFERENCE_CONFIG": work,
+                            "REFERENCE_ARTIFACTS": work,
+                            "REFERENCE_SESSION_DIGEST": DIGEST,
+                            "REFERENCE_HOST": work,
+                            "BUSINESS_BUNDLE": work,
+                            "BUSINESS_BUNDLE_SHA256": "1" * 64,
+                            "CANDIDATE_BREG_IMAGE": candidate_ref("breg"),
+                            "CANDIDATE_SESSION_IMAGE": candidate_ref("registry-session"),
+                            "CANDIDATE_BREG_ADMIN_DIR": admin_dir,
+                        },
+                    )
+                    services = json.loads(result.stdout)["services"]
+                    for name, service in services.items():
+                        self.assertRegex(service["image"], r"@sha256:[0-9a-f]{64}$", name)
+                        self.assertNotIn("build", service, name)
+                    self.assertEqual(services["session"]["image"], candidate_ref("registry-session"))
+                    self.assertEqual(services["breg"]["image"], candidate_ref("breg"))
+                    self.assertEqual(services["breg-admin"]["image"], candidate_ref("breg"))
+                    for name in ("session", "breg", "breg-admin"):
+                        self.assertTrue(all("/opt/native" not in v["target"]
+                                            for v in services[name]["volumes"]), name)
+                    self.assertIn("/opt/native/registry-session",
+                                  [v["target"] for v in services["gateway-check"]["volumes"]])
+                    for name, source in (
+                        ("breg-admin", admin_dir),
+                        ("breg", str(Path(work) / "breg" / "runtime")),
+                    ):
+                        mounts = [v for v in services[name]["volumes"] if v["target"] == "/run/breg"]
+                        self.assertEqual(len(mounts), 1)
+                        self.assertEqual(mounts[0]["source"], source)
+                        self.assertIs(mounts[0]["read_only"], True)
+
+    def test_driver_selects_rehearsal_mount_without_cli_override(self):
+        driver = DRIVER.read_text()
+        self.assertIn('export CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/admin"', driver)
+        self.assertIn('CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/rehearsal"', driver)
+        self.assertNotRegex(driver, r'--volume[^\n]*:/run/breg:ro')
+
+    def test_driver_gates_first_smoke_on_bounded_serving_probes(self):
+        driver = DRIVER.read_text()
+        wait = driver.index("wait_for_serving || refuse")
+        self.assertLess(driver.index('cmp "$REFERENCE_CONFIG/gateway/envoy.json"'), wait)
+        self.assertLess(wait, driver.index('bash "$recipe/tests/smoke.sh"'))
+        self.assertIn("SECONDS + 45", driver)
+        self.assertIn("SECONDS < deadline", driver)
+        self.assertIn("--max-time 2", driver)
+        self.assertIn("timeout --kill-after=1s 4s", driver)
+        for endpoint in ("/session/me", "/apply/", "8100/ready", "8200/", "8300/functions/register-business"):
+            self.assertIn(endpoint, driver)
+
+    def test_driver_uses_locked_playwright_and_explicit_dependency_opt_in(self):
+        driver = DRIVER.read_text()
+        self.assertIn('[[ $# == 3 && $3 == --with-deps ]]', driver)
+        self.assertIn("chromium_options+=(--with-deps)", driver)
+        install = driver.index('npm --prefix "$dependencies" ci --ignore-scripts')
+        chromium = driver.index('playwright-core/cli.js" install "${chromium_options[@]}" chromium')
+        self.assertLess(install, chromium)
 
     def test_workflow_is_same_run_and_read_only(self):
         jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
@@ -180,6 +219,8 @@ class CandidateHostSmokeTest(unittest.TestCase):
         self.assertLess(verify, pull)
         self.assertLess(pull, run)
         self.assertNotIn("env", steps[run])
+        self.assertIn('"${RUNNER_TEMP}/candidate-host-receipt.json" --with-deps',
+                      steps[run]["run"])
         self.assertIn("docker logout", steps[pull]["run"])
         self.assertIn("docker pull --platform linux/amd64", steps[pull]["run"])
         self.assertEqual(steps[-1]["with"]["path"], "${{ runner.temp }}/candidate-host-receipt.json")

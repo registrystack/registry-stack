@@ -7,6 +7,12 @@ refuse() {
 	printf 'Candidate host proof refused. %s\n' "$1" >&2
 	exit 1
 }
+chromium_options=()
+if [[ $# == 3 && $3 == --with-deps ]]; then
+	chromium_options+=(--with-deps)
+elif [[ $# != 2 ]]; then
+	refuse 'Pass the stage and receipt paths, followed by optional --with-deps.'
+fi
 [[ "$stage" == /* && "$receipt" == /* && ! -e "$receipt" && ! -L "$receipt" ]] ||
 	refuse 'Use an absolute stage path and a new absolute receipt path.'
 [[ "$(uname -s):$(uname -m)" == Linux:x86_64 && "$(id -u)" != 0 ]] ||
@@ -56,6 +62,7 @@ scratch=$(realpath -- "$(mktemp -d)")
 project=candidate-host-$(openssl rand -hex 8)
 printf 'Reference project %s, scratch directory %s\n' "$project" "$scratch" >&2
 export REFERENCE_CONFIG="$scratch/input"
+export CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/admin"
 export REFERENCE_HOST="$scratch/host"
 export BUSINESS_BUNDLE="$scratch/bundle"
 export BUSINESS_BUNDLE_SHA256=preparing
@@ -122,7 +129,7 @@ cp "$client/"{package.json,package-lock.json} "$dependencies/"
 cp -R "$root/products/platform/examples/service-previews/business-registration" "$preview"
 npm --prefix "$REFERENCE_HOST" ci --omit=dev --ignore-scripts --no-audit --no-fund
 npm --prefix "$dependencies" ci --ignore-scripts --no-audit --no-fund
-node "$dependencies/node_modules/playwright-core/cli.js" install chromium
+node "$dependencies/node_modules/playwright-core/cli.js" install "${chromium_options[@]}" chromium
 yaml="$dependencies/node_modules/yaml/dist/index.js"
 node --input-type=module - "$root" "$preview" "$stage/client.tgz" "$version" <<'JS'
 import assert from 'node:assert/strict'
@@ -191,15 +198,17 @@ sudo -n chmod -R u=rwX,go= "$REFERENCE_CONFIG/postgres"
 
 # The receipt comes from a distinct TLS-backed schema-test database. The
 # exact candidate operator verifies it and seals the serving package.
-rehearse=("${run[@]}" --volume "$REFERENCE_CONFIG/breg/rehearsal:/run/breg:ro"
-	--volume "$scratch/rehearsal:/run/rehearsal"
-	--volume "$preview/project:/run/project:ro" breg-admin)
+rehearse() {
+	CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/rehearsal" \
+		"${run[@]}" --volume "$scratch/rehearsal:/run/rehearsal" \
+		--volume "$preview/project:/run/project:ro" breg-admin "$@"
+}
 install -d "$scratch/rehearsal"
-"${rehearse[@]}" provision --posture production --runtime-config /run/breg/runtime.yaml \
+rehearse provision --posture production --runtime-config /run/breg/runtime.yaml \
 	--admin-url-file /run/breg/secrets/admin-database-url
-"${rehearse[@]}" test /run/project --posture production --runtime-config /run/breg/runtime.yaml \
+rehearse test /run/project --posture production --runtime-config /run/breg/runtime.yaml \
 	--credentials /run/breg/credentials.yaml --output /run/rehearsal/receipt.json
-"${rehearse[@]}" package /run/project --posture production --test-receipt /run/rehearsal/receipt.json \
+rehearse package /run/project --posture production --test-receipt /run/rehearsal/receipt.json \
 	--output /run/rehearsal/build --format json >"$scratch/package.json"
 digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$scratch/package.json")
 cp -R "$scratch/rehearsal/build/package" "$REFERENCE_CONFIG/breg/admin/package"
@@ -260,6 +269,46 @@ for svc in session breg; do
 
 done
 cmp "$REFERENCE_CONFIG/gateway/envoy.json" "$REFERENCE_CONFIG/gateway-checked/envoy.json"
+
+# TLS requests through the published gateway reach both Session listeners.
+# The application shares the private loopback used by BReg and both app listeners.
+serving_ready() {
+	local status
+	local -a https=(curl --disable --silent --noproxy '*' --cacert "$REFERENCE_CONFIG/trust/https-ca.pem"
+		--max-time 2 --output /dev/null --write-out '%{http_code}')
+	status=$("${https[@]}" https://127.0.0.1:8443/session/me) && [[ "$status" == 401 ]] || return 1
+	status=$("${https[@]}" https://127.0.0.1:8443/apply/) && [[ "$status" == 302 ]] || return 1
+	timeout --kill-after=1s 4s "${compose[@]}" exec -T application node --input-type=module - <<'JS'
+const endpoints = [
+  ['http://127.0.0.1:8100/ready', 200],
+  ['http://127.0.0.1:8200/', 200],
+  ['http://127.0.0.1:8300/functions/register-business', 405],
+]
+const ready = await Promise.all(endpoints.map(async ([url, expected]) => {
+  try {
+    const response = await fetch(url, {
+      method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(1500),
+    })
+    return response.status === expected
+  } catch {
+    return false
+  }
+}))
+if (!ready.every(Boolean)) process.exitCode = 1
+JS
+}
+wait_for_serving() {
+	local deadline=$((SECONDS + 45))
+	while ((SECONDS < deadline)); do
+		if serving_ready; then
+			return 0
+		fi
+		sleep 1
+	done
+	return 1
+}
+wait_for_serving || refuse 'Gateway, Session, BReg or the application did not become ready.'
+
 bash "$recipe/tests/smoke.sh" "$REFERENCE_CONFIG/trust/https-ca.pem"
 node "$recipe/tests/browser.mjs" "$dependencies/node_modules/playwright-core/index.mjs" \
 	"$REFERENCE_CONFIG" "$REFERENCE_CONFIG/browser-passwords" "$BUSINESS_BUNDLE" >"$scratch/browser.json"
