@@ -1549,6 +1549,7 @@ journey_cell_begin() {
 	_jc_lines=0
 	_jc_chars=0
 	_jc_doc_words=0
+	_jc_reading_sections=''
 	_jc_idp=0
 	_jc_certs=0
 	_jc_refusals=0
@@ -1603,6 +1604,7 @@ journey__declare_concepts() {
 }
 
 journey__count_command() {
+	[[ -n "$1" ]] || return 0
 	_jc_steps=$((_jc_steps + 1))
 	_jc_chars=$((_jc_chars + ${#1}))
 }
@@ -2477,11 +2479,12 @@ journey__counters_json() {
 		--argjson characters "$_jc_chars" --argjson words "$_jc_doc_words" --argjson idp "$_jc_idp" \
 		--argjson certificates "$_jc_certs" --argjson refusals "$_jc_refusals" --argjson named "$_jc_named" \
 		--argjson assists "$_jc_assist_count" --argjson seconds "$_jc_seconds" \
-		--arg concepts "$_jc_concepts" --arg files_list "$_jc_touched" --argjson model "$_journey_model_json" \
+		--arg reading "$_jc_reading_sections" --arg concepts "$_jc_concepts" --arg files_list "$_jc_touched" --argjson model "$_journey_model_json" \
 		'($concepts | split("\n") | map(select(length > 0))) as $c |
 		 {
 		   steps: $steps, filesTouched: $files, files: ($files_list | split("\n") | map(select(length > 0))),
 		   linesWritten: $lines, charactersTyped: $characters, documentationWords: $words,
+		   readingSections: ($reading | split("\n") | map(select(length > 0))),
 		   identityProviderChanges: $idp, certificatesMade: $certificates, concepts: $c,
 		   conceptCount: ($c | length), refusalsMet: $refusals, assistsUsed: $assists,
 		   errorsThatSayWhatToChange: $named, machineSeconds: $seconds,
@@ -2494,6 +2497,43 @@ journey__counters_json() {
 		     + $assists * $model.minutesPerAssistUsed) * 100 | round / 100)
 		 }')" || journey_harness_failure "cannot compute the counters of $_jc_product"
 	printf -v "$1" '%s' "$_jr_json"
+}
+
+# Count the maintained prose assigned to the current step. Record the section
+# IDs in the receipt so the estimate can be reproduced at the run revision.
+journey_read_recipe() {
+	local section words
+	journey__require_cell
+	for section in "$@"; do
+		journey__in_list "$section" "$_jc_reading_sections" && continue
+		words=$(perl -e '
+			my ($section, $path) = @ARGV;
+			open my $doc, "<", $path or die "cannot read $path: $!\n";
+			my ($active, $count) = (0, 0);
+			while (<$doc>) {
+				if (/^## (.+)\s*$/) {
+					$active = ($1 eq $section);
+					next;
+				}
+				$count += () = /\S+/g if $active;
+			}
+			die "missing recipe section $section\n" unless $count;
+			print $count;
+		' "$section" "$JOURNEY_LIB_DIR/first-hour-reading.md") ||
+			journey_harness_failure "cannot count recipe reading for $section"
+		journey_count documentation-words "$words"
+		_jc_reading_sections+="$section"$'\n'
+	done
+}
+
+# The JSON log must describe this particular refusal, including the operator
+# remedy for a wrong audience. A 401 or a remedy for another request is insufficient.
+journey_audience_remedy_at_trace() {
+	local trace=$1
+	shift
+	jq -Rne --arg trace "$trace" 'any(inputs | fromjson? | .fields;
+		.trace_id == $trace and .decision == "refused" and .failed_check == "token-audience"
+		and ((.remedy // "") | contains("aud claim") and contains("audience")))' "$@" >/dev/null
 }
 
 # journey_reached t1|t2: the open cell reached an end point of the pass rule

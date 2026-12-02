@@ -171,6 +171,20 @@ lists the outcome, verdict, and each counter's value, threshold, direction,
 and status. An unrecorded planted-error measurement is missing. A recorded
 zero is compared against the minimum.
 
+Each product cell reads the maintained prose in
+[first-hour-reading.md](first-hour-reading.md). Its raw counters record the
+section IDs as `readingSections` alongside `documentationWords`, with the
+source revision in `run.json`. This is a fixed recipe input for modeled
+reading effort. A live harness run measures machine behavior without measuring
+a human reader. Explicit `--typed ''` marks a harness-only command or HTTP
+control whose output is still recorded but whose command and characters are
+excluded from reader effort. Generated fixture contents carry no typing charge.
+
+The ThunderID journey counts its wrong-audience control only when the refusal
+log names the `aud` claim and audience configuration on that request's trace.
+The managed Casework scope control remains opt-in. The unexercised controls
+do not contribute to the required count of three.
+
 T1 is captured at the first successful authenticated read. If the local
 journey's first operation is a write, its authenticated readback can provide
 T1. T2 is captured after the runner has verified the write across a restart
