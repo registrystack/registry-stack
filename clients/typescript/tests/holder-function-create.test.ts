@@ -117,8 +117,9 @@ function setup(prepare: (input: RegistrationInput) => unknown = prepareRegistrat
       if (earlier.command !== command) return refuse(409, 'idempotency.key-reused')
       return receipt(earlier.recordId)
     }
-    // The plan fixes the office; the row boundary refuses a caller from another office.
-    if (identity.office !== plannedOffice) return refuse(403, 'action.target-not-authorized')
+    // The plan fixes the office. Natively, the row policy's check on the Action target's row
+    // boundary refuses the insert for a caller from another office with 412 precondition.failed.
+    if (identity.office !== plannedOffice) return refuse(412, 'precondition.failed')
     const recordId = `00000000-0000-4000-8000-${String(++next).padStart(12, '0')}`
     committed.set(receiptKey, { command, recordId })
     records.set(recordId, {
@@ -240,7 +241,7 @@ test('a create binding product refusal stays a refusal', async () => {
   for (const [authorization, status] of [
     ['Bearer synthetic-reader', 403], ['Bearer synthetic-other-audience', 401],
     // A registrar outside the planned office: the Action target's row boundary refuses it.
-    ['Bearer synthetic-north-registrar', 403],
+    ['Bearer synthetic-north-registrar', 412],
   ] as const) {
     const { handle, records } = setup()
     const answer = await handle(request({ authorization }))
