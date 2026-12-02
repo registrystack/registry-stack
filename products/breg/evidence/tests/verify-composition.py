@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
-"""Offline native BReg-to-Evidence composition proof with matching binaries.
+"""Native BReg-to-Evidence composition proof with matching binaries.
 
-Requires bregctl, evidencectl, evidence and PyYAML. Starts no services. The
-adopter flow uses ordinary authored files and public CLIs, not this harness.
+Requires bregctl, evidencectl, evidence and PyYAML. With breg and rstack, also
+serve a synthetic licence public check against a disposable PostgreSQL database.
 """
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
+from urllib.error import HTTPError
+from urllib.request import build_opener, ProxyHandler, Request
 
 import yaml
 
@@ -122,15 +126,7 @@ def facts_schema(pack_root: Path) -> dict:
     return read(pack_root / pack["sourceRoutes"][0]["evidence"]["factsSchema"]["path"])
 
 
-def verify_public_check(workspace: Path, binaries: dict[str, Path],
-                        environment: dict[str, str], offline_cases: dict[str, int]) -> dict:
-    """A public check reads the registry through a `--public-check` export.
-
-    Evidence compares the check code only after the Source lookup succeeds, so
-    this export states types only and the definition's derivation checks content.
-    """
-    registry, project = workspace / "check-registry", workspace / "check-evidence"
-    target, candidate = workspace / "check-target", workspace / "check-candidate"
+def public_check_registry(registry: Path) -> None:
     shutil.copytree(INPUTS / "registry", registry)
     model = read(registry / "registry.yaml")
     model["recordTypes"]["record"]["fields"].append({
@@ -140,14 +136,47 @@ def verify_public_check(workspace: Path, binaries: dict[str, Path],
     for profile in model["accessProfiles"].values():
         for permission in profile["permissions"]["records"]:
             permission["readableFields"].append("check-code")
+            if "create" in permission["operations"]:
+                permission["writableFields"].append("check-code")
     write(registry / "registry.yaml", model)
-    arguments = (
+
+
+def public_check_arguments(registry: Path, authentication: str) -> tuple:
+    return (
         "generate", "evidence-source", registry,
         "--access-profile", "evidence-source", "--record-type", "record",
         "--selector", "by-code", "--fields", "status,check-code",
         "--source-id", "registry-check", "--connection", "registry",
-        "--authentication", "oauth2-private-key-jwt",
+        "--authentication", authentication,
     )
+
+
+def author_public_check(project: Path, export: Path, binaries: dict[str, Path],
+                        environment: dict[str, str]) -> None:
+    run(binaries["evidencectl"], "init", project, "--starter",
+        INPUTS / "offline-starter", "--profile", "local", environment=environment)
+    run(binaries["evidencectl"], "source", "import", export, "--project", project,
+        environment=environment)
+    authored = read(project / "evidence.yaml")
+    fragment = read(PUBLIC_CHECK / "definitions.yaml.fragment")
+    authored["functions"].update(fragment["functions"])
+    authored["assertionDefinitions"].update(fragment["assertionDefinitions"])
+    write(project / "evidence.yaml", authored)
+    for name in ["functions", "fixtures", "schemas"]:
+        shutil.copytree(PUBLIC_CHECK / name, project / name, dirs_exist_ok=True)
+
+
+def verify_public_check(workspace: Path, binaries: dict[str, Path],
+                        environment: dict[str, str], offline_cases: dict[str, int]) -> dict:
+    """A public check reads the registry through a `--public-check` export.
+
+    Evidence compares the check code only after the Source lookup succeeds, so
+    this export states types only and the definition's derivation checks content.
+    """
+    registry, project = workspace / "check-registry", workspace / "check-evidence"
+    target, candidate = workspace / "check-target", workspace / "check-candidate"
+    public_check_registry(registry)
+    arguments = public_check_arguments(registry, "oauth2-private-key-jwt")
     ordinary, exported = workspace / "check-ordinary-export", workspace / "check-export"
     run(binaries["bregctl"], *arguments, "--output", ordinary, environment=environment)
     run(binaries["bregctl"], *arguments, "--public-check", "--output", exported,
@@ -174,28 +203,14 @@ def verify_public_check(workspace: Path, binaries: dict[str, Path],
     assert "breg.evidence-source.refused" in refused, refused
     assert not (workspace / "check-refused-export").exists()
 
-    fragment = read(PUBLIC_CHECK / "definitions.yaml.fragment")
-
-    def author(directory: Path, export: Path) -> None:
-        run(binaries["evidencectl"], "init", directory, "--starter",
-            INPUTS / "offline-starter", "--profile", "local", environment=environment)
-        run(binaries["evidencectl"], "source", "import", export, "--project", directory,
-            environment=environment)
-        authored = read(directory / "evidence.yaml")
-        authored["functions"].update(fragment["functions"])
-        authored["assertionDefinitions"].update(fragment["assertionDefinitions"])
-        write(directory / "evidence.yaml", authored)
-        for name in ["functions", "fixtures", "schemas"]:
-            shutil.copytree(PUBLIC_CHECK / name, directory / name, dirs_exist_ok=True)
-
     # Evidence refuses the same definition over the ordinary export.
     mistaken = workspace / "check-ordinary-evidence"
-    author(mistaken, ordinary)
+    author_public_check(mistaken, ordinary, binaries, environment)
     refused = run(binaries["evidencectl"], "check", mistaken, environment=environment,
                   refused=True)
     assert "public-check-facts-content" in refused, refused
 
-    author(project, exported)
+    author_public_check(project, exported, binaries, environment)
     new_local_target(project, target, binaries, environment)
     # Declaring publicCheck opens nothing. The target authority activates it.
     settings = read(target / "target.yaml")
@@ -229,6 +244,256 @@ def verify_public_check(workspace: Path, binaries: dict[str, Path],
             if item["path"] == "fixtures/record-check.yaml"
         ),
     }
+
+
+class DevCleanupPending(RuntimeError):
+    """Keep the private launcher state available for recovery."""
+
+
+def start_development(command: list[str], env: dict[str, str]):
+    interrupted = None
+    with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          start_new_session=True) as process:
+        try:
+            # The released launcher owns the first deadline (360 seconds).
+            stdout, stderr = process.communicate(timeout=390)
+        except (KeyboardInterrupt, subprocess.TimeoutExpired) as error:
+            interrupted = error
+            process.send_signal(signal.SIGINT)
+            try:
+                stdout, stderr = process.communicate(timeout=30)
+            except (KeyboardInterrupt, subprocess.TimeoutExpired) as cleanup:
+                process.kill()
+                process.wait()
+                raise DevCleanupPending("launcher cancellation did not settle") from cleanup
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr), interrupted
+
+
+@contextmanager
+def dev_workspace(parent: Path):
+    scratch = Path(tempfile.mkdtemp(prefix="licence-run-", dir=parent))
+    preserve = False
+    try:
+        yield scratch
+    except DevCleanupPending as error:
+        preserve = True
+        raise DevCleanupPending(f"{error}. Private recovery state: {scratch}") from error
+    finally:
+        if not preserve:
+            shutil.rmtree(scratch)
+
+
+@contextmanager
+def managed_product(binaries: dict[str, Path], state: Path, project: Path, product: str):
+    env = dict(os.environ)
+    env.pop("RSTACK_DEV_DATABASE_URL", None)
+    env.pop("RSTACK_DEV_DATABASE_CA", None)
+    env["RSTACK_DEV_STATE_DIR"] = str(state)
+    env["EVIDENCE_BIN"] = str(binaries["evidence"])
+    for name in ("breg", "bregctl", "evidence", "evidencectl"):
+        env[f"RSTACK_{name.upper()}_BIN"] = str(binaries[name])
+    command = [str(binaries["rstack"]), "--install-root", str(state.parent / "install"),
+               "--format", "json", "dev"]
+
+    def decode(result: subprocess.CompletedProcess, action: str) -> dict:
+        report = json.loads(result.stdout)
+        if result.returncode:
+            detail = report.get("error", {}).get("message") if action != "token" else None
+            raise RuntimeError(f"{product} dev {action} exited {result.returncode}: {detail}")
+        return report
+
+    def dev(action: str, *args: object) -> dict:
+        result = subprocess.run(
+            [*command, action, *map(str, args)], env=env, capture_output=True, timeout=180, check=False,
+        )
+        return decode(result, action)
+
+    start, interrupted = start_development([*command, "start", str(project), "--ttl", "5m"], env)
+    if interrupted is not None and start.returncode:
+        if start.returncode < 0:
+            raise DevCleanupPending(f"{product} launcher exited on a signal") from interrupted
+        raise interrupted
+    try:
+        started = decode(start, "start")
+        run_id = started["run_id"]
+    except (ValueError, KeyError) as error:
+        raise DevCleanupPending(f"{product} launcher returned no recoverable run ID") from error
+
+    try:
+        if interrupted is not None:
+            # Readiness can race cancellation. Stop a run whose ID was returned.
+            raise interrupted
+        assert started["status"] == "ready"
+        origin = started["products"][product]
+        assert origin.startswith("http://127.0.0.1:")
+        yield origin, lambda alias: dev("token", run_id, "--as", alias)
+    finally:
+        try:
+            clean = ["--clean"] if started["database"]["mode"] == "managed" else []
+            stopped = dev("stop", run_id, *clean)
+            assert stopped["status"] == "stopped"
+        except (Exception, KeyboardInterrupt) as error:
+            raise DevCleanupPending(f"{product} run {run_id} could not be confirmed stopped") from error
+
+
+def verify_live_public_check(workspace: Path, binaries: dict[str, Path]) -> dict:
+    environment = dict(os.environ)
+    versions = {
+        name: run(path, "--version", environment=environment).strip().split()[-1]
+        for name, path in binaries.items()
+    }
+    assert len(set(versions.values())) == 1, versions
+    expected_file = PUBLIC_CHECK / f"bregctl-v{versions['bregctl']}.SHA256SUMS"
+    assert expected_file.is_file(), f"no reviewed export for bregctl {versions['bregctl']}"
+    expected = {
+        name: digest
+        for digest, name in (line.split(maxsplit=1) for line in expected_file.read_text().splitlines())
+    }
+    registry = workspace / "licence-registry"
+    public_check_registry(registry)
+    journey_path = registry / "dev-journeys.yaml"
+    journey = read(journey_path)
+    active, no_code, _ = journey["journeys"][0]["steps"]
+    code = "K7QWM4XRT5PZ3NB6VHJYDC2A"
+    number, legacy_number = "SYNTHETIC-LICENCE-001", "SYNTHETIC-LICENCE-LEGACY"
+    active["body"]["data"].update(code=number, checkCode=code)
+    no_code["body"]["data"]["code"] = legacy_number
+    write(journey_path, journey)
+
+    arguments = public_check_arguments(registry, "static-authorization")
+    exported = workspace / "licence-source"
+    repeated = workspace / "licence-source-repeat"
+    for output in (exported, repeated):
+        run(binaries["bregctl"], *arguments, "--public-check", "--output", output,
+            environment=environment)
+    export_bytes = authored_snapshot(exported)
+    snapshot = {
+        name: hashlib.sha256(content).hexdigest()
+        for name, content in sorted(export_bytes.items())
+    }
+    assert export_bytes == authored_snapshot(repeated)
+    assert snapshot == expected, "the native export differs from the reviewed release inventory"
+    facts = facts_schema(exported / "adapter-packs/registry-check")
+    assert facts["properties"] == {
+        "check-code": {"type": "string"}, "status": {"type": "string"},
+    }
+    assert not facts.get("required")
+    project = workspace / "licence-evidence"
+    author_public_check(project, exported, binaries, environment)
+    project_path = project / "evidence.yaml"
+    authored = read(project_path)
+    authored["assertionDefinitions"].pop("extract-record-active")
+    authored["functions"].pop("extract-record-active")
+    authored["lookups"].pop("record-by-code-v1")
+    authored["sources"].pop("record-status")
+    write(project_path, authored)
+    fixture_path = project / "fixtures/record-check.yaml"
+    fixture = read(fixture_path)
+    for case in fixture["cases"]:
+        acquisition = case.get("acquisition")
+        if acquisition is not None:
+            acquisition["intercepts"] = [
+                entry for entry in acquisition["intercepts"] if entry["type"] != "token-endpoint"
+            ]
+            acquisition["exchanges"] = [
+                exchange for exchange in acquisition["exchanges"]
+                if not exchange["request"].get("tokenRequest")
+            ]
+    write(fixture_path, fixture)
+
+    with dev_workspace(workspace.parent) as scratch:
+        local = scratch / "evidence"
+        shutil.copytree(project, local)
+        with managed_product(binaries, scratch / "breg-state", registry, "breg") as (origin, token):
+            target_path = local / "local-target.yaml"
+            target = read(target_path)
+            authority_path = local / target["authority"]
+            authority = read(authority_path)
+            authority["publicCheck"] = {"definition": "record-check"}
+            # Packaging also exercises signed synthetic fixtures. They enter
+            # through the ordinary relying-service profile.
+            [grant] = authority["accessProfiles"]["local-service"]["grants"]
+            grant["definition"] = "record-check"
+            [subject] = grant["subjects"]
+            subject["lookup"] = "breg-8-registry-6-record-7-by-code"
+            write(authority_path, authority)
+            target.pop("extracts")
+            target["connections"].pop("record-status-extract")
+            target["connections"]["registry"] = {"endpoints": {"registry": {
+                "origin": origin,
+                "authentication": {"type": "static-authorization",
+                                   "tokenRef": "secret:file/licence-source-token"},
+            }}}
+            write(target_path, target)
+            write(local / "dev.yaml", {
+                "apiVersion": "id.registrystack.org/formats/rstack/dev/v1alpha1",
+                "kind": "RStackDev", "issuer": "run",
+                "products": [{"product": "evidence", "project": ".",
+                              "audience": "urn:example:licence-public-check"}],
+                "journeyFile": "dev-journeys.yaml",
+                "people": {"caller": {
+                    "subject": "urn:example:caller:public-check-fixture",
+                    "client": "caller",
+                    "grants": {"evidence": {
+                        "profile": "local-service",
+                        "scopes": ["evidence:request"],
+                        "claims": {"evidence_audience": "urn:example:audience:local-evidence"},
+                    }},
+                }},
+            })
+            write(local / "dev-journeys.yaml", {
+                "apiVersion": "id.registrystack.org/formats/rstack/journeys/v1alpha1",
+                "kind": "RStackJourneys",
+                "journeys": [{"id": "public-check-ready", "steps": [{
+                    "id": "definitions", "product": "evidence", "as": "caller",
+                    "method": "GET", "path": "/v1/evidence-definitions",
+                    "expect": {"status": 200},
+                }]}],
+            })
+            # rstack creates this short-lived fixture credential. Keep it
+            # out of retained authoring artifacts and diagnostic output.
+            [credential] = token("source")["credentials"]
+            header = Path(credential["header_file"]).read_text().strip()
+            name, scheme, value = header.split(maxsplit=2)
+            assert name.lower() == "authorization:" and scheme == "Bearer"
+            secret_path = local / ".generated/secrets/licence-source-token"
+            secret_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd = os.open(secret_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "w") as secret:
+                secret.write(value)
+
+            with managed_product(binaries, scratch / "evidence-state", local, "evidence") as (evidence, _):
+                client = build_opener(ProxyHandler({}))
+
+                def check(document_number: str, **fields: str) -> tuple[int, dict]:
+                    request = Request(
+                        evidence + "/v1/public-check",
+                        data=json.dumps({"documentNumber": document_number, **fields}).encode(),
+                        headers={"Content-Type": "application/json"},
+                    )
+                    try:
+                        with client.open(request, timeout=15) as result:
+                            return result.status, json.load(result)
+                    except HTTPError as error:
+                        with error:
+                            return error.code, json.load(error)
+
+                status, result = check(number, checkCode=code)
+                assert status == 200 and result.pop("observedAt"), (status, result)
+                assert result == {"schema": "registry.evidence.public-check/v1alpha1",
+                                  "status": "valid", "fields": {"recordStatus": "active"}}
+                missing_status, missing = check(number)
+                assert (missing_status, missing["code"]) == (400, "evidence.invalid-request")
+                unresolved = []
+                for document_number, check_code in [
+                    (number, "A" * 24), (legacy_number, code), ("SYNTHETIC-LICENCE-ABSENT", code),
+                ]:
+                    status, problem = check(document_number, checkCode=check_code)
+                    assert (status, problem["code"]) == (404, "resource.not-found")
+                    problem.pop("traceId", None)
+                    unresolved.append(problem)
+                assert unresolved[0] == unresolved[1] == unresolved[2]
+    return {"versions": versions, "publicCheckExportSha256": snapshot, "servedCases": 5}
 
 
 def verify(workspace: Path, binaries: dict[str, Path]) -> dict:
@@ -481,10 +746,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ["bregctl", "evidencectl", "evidence"]:
         parser.add_argument(f"--{name}", type=Path, default=shutil.which(name))
+    parser.add_argument("--breg", type=Path, help="native BReg runtime for the served licence check")
+    parser.add_argument("--rstack", type=Path, help="native launcher for the served licence check")
     parser.add_argument("--work-dir", type=Path, help="new private directory retaining synthetic outputs")
     args = parser.parse_args()
     binaries = {}
-    for name in ["bregctl", "evidencectl", "evidence"]:
+    if bool(args.breg) != bool(args.rstack):
+        parser.error("provide both --breg and --rstack for the served licence check")
+    names = ["bregctl", "evidencectl", "evidence"]
+    if args.breg:
+        names.extend(["breg", "rstack"])
+    for name in names:
         path = getattr(args, name)
         if path is None or not path.is_file():
             parser.error(f"provide --{name} with a matching native executable")
@@ -492,10 +764,11 @@ def main() -> None:
     if args.work_dir:
         workspace = args.work_dir.resolve()
         workspace.mkdir(mode=0o700)
-        report = verify(workspace, binaries)
+        report = verify_live_public_check(workspace, binaries) if args.breg else verify(workspace, binaries)
     else:
         with tempfile.TemporaryDirectory(prefix="breg-evidence-composition-") as directory:
-            report = verify(Path(directory).resolve(), binaries)
+            workspace = Path(directory).resolve()
+            report = verify_live_public_check(workspace, binaries) if args.breg else verify(workspace, binaries)
     print(json.dumps(report, indent=2))
 
 
