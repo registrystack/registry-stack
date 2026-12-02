@@ -5,8 +5,138 @@
 //! Each template is a working project: its policy passes the check with zero
 //! findings and its fixtures replay all-Pass offline, which the tests prove
 //! end to end. The files are the committed examples under
-//! `products/scheduling/examples`, so the two cannot drift, and every file
-//! carries its schema modeline on its first line.
+//! `products/scheduling/examples`, dated as of a common reference day.
+//! Init moves their date groups together so the live supply is usable and
+//! each fixture still proves the same scenario. Every file carries its
+//! schema modeline on its first line.
+
+use std::borrow::Cow;
+
+use anyhow::{ensure, Result};
+use chrono::{Datelike, Days, NaiveDate, Offset, TimeDelta, TimeZone, Weekday};
+use chrono_tz::America::New_York;
+
+#[cfg(test)]
+pub(super) const EXAMPLE_DATE: NaiveDate = example_date(10, 1);
+const EXAMPLE_COUNTER: NaiveDate = example_date(10, 5);
+const EXAMPLE_ARRIVAL: NaiveDate = example_date(10, 10);
+const EXAMPLE_FOLD: NaiveDate = example_date(11, 1);
+
+const fn example_date(month: u32, day: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, month, day).expect("valid starter reference date")
+}
+
+pub(super) fn date_file<'a>(
+    template: &str,
+    relative: &str,
+    contents: &'a str,
+    today: NaiveDate,
+) -> Result<Cow<'a, str>> {
+    let counter_shift = || {
+        // The example opens on the Thursday before the Monday fixture. Shift
+        // by whole weeks and choose a Monday whose opening has begun today.
+        let monday = on_or_after(today - Days::new(2), Weekday::Mon);
+        monday - EXAMPLE_COUNTER
+    };
+    let fold_shift = || next_new_york_fold(today).map(|fold| fold - EXAMPLE_FOLD);
+    Ok(match (template, relative) {
+        ("standalone-exact-time", "scheduling.yaml") => {
+            let counter = counter_shift();
+            let fold = fold_shift()?;
+            shift_dates(contents, |date| {
+                date + if date == EXAMPLE_FOLD { fold } else { counter }
+            })
+        }
+        ("standalone-exact-time", "fixtures/counter-stations.yaml") => {
+            let shift = counter_shift();
+            shift_dates(contents, |date| date + shift)
+        }
+        ("standalone-exact-time", "records.yaml" | "fixtures/fold-day-rebooking.yaml")
+        | ("resource-reservations", "records.yaml" | "fixtures/named-intervals.yaml") => {
+            let shift = fold_shift()?;
+            shift_dates(contents, |date| date + shift)
+        }
+        (
+            "standalone-arrival-window",
+            "scheduling.yaml"
+            | "records.yaml"
+            | "fixtures/household-morning.yaml"
+            | "fixtures/household-afternoon.yaml",
+        ) => {
+            // Both named blocks need to be on the same Saturday, far enough
+            // ahead for their lead time and the example cancellation cutoff.
+            let saturday = on_or_after(today + Days::new(7), Weekday::Sat);
+            let shift = saturday - EXAMPLE_ARRIVAL;
+            shift_dates(contents, |date| date + shift)
+        }
+        ("resource-reservations", "scheduling.yaml") => {
+            let year = next_new_york_fold(today)?.year();
+            // Cover the fixture's November fold and the live dates leading up
+            // to it, including when the fold will land in the next year.
+            shift_dates(contents, |date| {
+                let shifted = date.with_year(year).expect("valid opening date");
+                if date == example_date(1, 1) {
+                    shifted.min(today)
+                } else {
+                    shifted
+                }
+            })
+        }
+        _ => Cow::Borrowed(contents),
+    })
+}
+
+fn on_or_after(date: NaiveDate, weekday: Weekday) -> NaiveDate {
+    date + Days::new(u64::from(weekday.days_since(date.weekday())))
+}
+
+fn next_new_york_fold(today: NaiveDate) -> Result<NaiveDate> {
+    // America/New_York returns to standard time on the first Sunday in November.
+    let fold = |year| {
+        let november = NaiveDate::from_ymd_opt(year, 11, 1).expect("valid November date");
+        on_or_after(november, Weekday::Sun)
+    };
+    let this_year = fold(today.year());
+    let fold = if this_year > today {
+        this_year
+    } else {
+        fold(today.year() + 1)
+    };
+    // Both fixtures keep their original UTC clock times. Verify the offset
+    // change at precisely 06:00 UTC with the same timezone data as replay.
+    let transition = fold.and_hms_opt(6, 0, 0).expect("valid UTC time");
+    let offset_seconds = |instant| {
+        New_York
+            .offset_from_utc_datetime(&instant)
+            .fix()
+            .local_minus_utc()
+    };
+    ensure!(
+        offset_seconds(transition - TimeDelta::seconds(1)) == -4 * 3600
+            && offset_seconds(transition) == -5 * 3600,
+        "America/New_York fold on {fold} does not match the starter's 06:00 UTC transition in the installed timezone data"
+    );
+    Ok(fold)
+}
+
+/// Move ISO date prefixes in the built-in YAML, including the dates in UTC
+/// timestamps. Keep the emitted file formatting and all clock times intact.
+fn shift_dates(contents: &str, shift: impl Fn(NaiveDate) -> NaiveDate) -> Cow<'_, str> {
+    let date_char = |c: char| c.is_ascii_digit() || c == '-';
+    let mut output = String::with_capacity(contents.len());
+    for token in contents.split_inclusive(|c| !date_char(c)) {
+        let date = token.trim_end_matches(|c| !date_char(c));
+        if date.len() == 10 {
+            if let Ok(parsed) = NaiveDate::parse_from_str(date, "%Y-%m-%d") {
+                output.push_str(&shift(parsed).format("%Y-%m-%d").to_string());
+                output.push_str(&token[date.len()..]);
+                continue;
+            }
+        }
+        output.push_str(token);
+    }
+    Cow::Owned(output)
+}
 
 /// The example directory one template's files are read from.
 macro_rules! example {

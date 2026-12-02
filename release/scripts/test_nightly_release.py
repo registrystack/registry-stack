@@ -48,6 +48,20 @@ os.replace(sys.argv[-2], sys.argv[-1])
 
 
 class NightlyTest(unittest.TestCase):
+    def test_numbered_session_does_not_change_frozen_nightly_inventory(self):
+        version = "0.51.0"
+        tag = f"v{version}-nightly.20261201.{SHA}"
+        before = nightly.current_roster(version, tag)
+        with patch.object(nightly.release_roster, "SESSION_FIRST_RELEASE", (0, 51, 0)):
+            self.assertEqual(before, nightly.current_roster(version, tag))
+            inventory = release_candidate._release_payload_inventory(version, nightly=True)
+        expected = sorted(
+            name.replace(f"v{version}", tag)
+            for name, kind in inventory.items()
+            if kind in {"binary", "notice"}
+        )
+        self.assertEqual(before["payloads"], expected)
+
     def test_current_platform_roster_preserves_historical_manifest_meaning(self):
         tag = f"v0.44.0-nightly.20261023.{SHA}"
         roster = nightly.current_roster("0.44.0", tag)

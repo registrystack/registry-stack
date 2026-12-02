@@ -173,6 +173,20 @@ codes matched by the initial production startup and check. It is `null` until
 the comparison was measured, and `0` when the comparison found no refusals.
 The existing `total.refusalsMet` counts refusals across the cell.
 
+The stock Keycloak BReg editor requests an optional client scope for the
+fixture's static claims. Keycloak keeps the issued `scope` claim unchanged.
+The no-mapper control obtains a fresh token for that same service account
+without the optional scope and checks the refusal against the response's
+trace ID. The foreign caller also gets a fresh token for its exact-record
+assertion.
+
+The BReg setup records `fixtureOnlyProducts: ["breg"]` in
+`own-provider.json`. Promotion reports `journey.promote.no-input` for this
+fixture. A passing BReg input directory that predates the marker is refused as
+`legacy-unmarked`. A present marker with any other value is refused as
+`invalid-fixture-marker`. These refusals happen before production startup.
+An explicitly kept input is still taken over and cleaned up.
+
 In `rstack-dev`, the run log and `cells.tsv` mark the hook step `unexercised`
 when the journey has no hook delivery to check. The cell still runs its later
 steps, including retention and cleanup.

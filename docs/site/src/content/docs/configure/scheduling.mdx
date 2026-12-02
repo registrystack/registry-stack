@@ -36,36 +36,50 @@ openings:
     weekdays: [mon, tue, wed, thu, fri]
     startTime: "09:00"
     endTime: "12:30"
-    effectiveFrom: "2026-10-01"
-    effectiveUntil: "2026-12-31"
+    effectiveFrom: "<first-date>"
+    effectiveUntil: "<last-date>"
 ```
 
-Times are wall-clock times at the location, read in the time zone its location record names, so
-the counter opens at 09:00 Bangkok time on weekdays. The opening ends on `effectiveUntil`; from
-2027 this offering publishes no starts until you extend that date and deploy the change.
+Times are local to the time zone in the location record. The counter opens at 09:00 Bangkok time
+on weekdays. Read `effectiveFrom` and `effectiveUntil`
+in your file for the dates `init` generated when you created the project. Both dates are
+inclusive. To publish starts after `effectiveUntil`, set a new approved range and deploy the
+change. A single opening can span at most 3,650 days between its first and last dates.
+
+{/* Evidence: crates/registry-schedulingctl/src/templates.rs, date_file();
+    crates/registry-scheduling-core/src/policy.rs, PatternSpanTooLarge. */}
 
 ## Close a public holiday
 
 Every opening names a [holiday set](../../reference/glossary/#holiday-set), and a date in that set
-closes the opening for the whole day. The starter's set closes nothing yet. Close Tuesday 13
-October 2026:
+closes the opening for the whole day. Use Python 3 to add the Tuesday after the counter fixture's
+Monday `now` to `office-holidays.dates`. Add a booking case for 09:00 Bangkok time that day.
+This keeps the holiday inside the fixture's booking horizon and leaves its Monday cases intact.
 
-```diff test-edit title="scheduling/scheduling.yaml"
-   office-holidays:
-     revision: 1
-+    dates:
-+      - "2026-10-13"
-     label: Public holidays observed by the registry offices.
-```
+```sh
+python3 - <<'PY'
+from datetime import datetime, timedelta
+from pathlib import Path
 
-Prove it with a case at the end of the counter fixture. A booking at 09:00 that day must be
-refused:
+project = Path("scheduling")
+fixture = project / "fixtures/counter-stations.yaml"
+fixture_text = fixture.read_text(encoding="utf-8")
+fixture_now = next(line.split(": ", 1)[1] for line in fixture_text.splitlines()
+                   if line.startswith("now: "))
+holiday = datetime.strptime(fixture_now, "%Y-%m-%dT%H:%M:%SZ").date() + timedelta(days=1)
 
-```yaml title="scheduling/fixtures/counter-stations.yaml" test-append
+policy = project / "scheduling.yaml"
+policy_text = policy.read_text(encoding="utf-8")
+holiday_set = "  office-holidays:\n    revision: 1\n"
+before, after = policy_text.split(holiday_set, 1)
+if after.startswith("    dates:") or "the-holiday-is-not-served" in fixture_text:
+    raise SystemExit("The starter already has holiday dates or has recorded the holiday case.")
+policy.write_text(f'{before}{holiday_set}    dates:\n      - "{holiday}"\n{after}', encoding="utf-8")
+fixture.write_text(fixture_text + f"""\
   - name: the-holiday-is-not-served
     request:
       offering: registry-update-30
-      start: 2026-10-13T02:00:00Z
+      start: {holiday}T02:00:00Z
       party:
         recipients: 1
         attendees: 1
@@ -74,6 +88,8 @@ refused:
     expect:
       type: refused
       code: schedule.unpublished
+""", encoding="utf-8")
+PY
 ```
 
 ```sh
@@ -96,15 +112,16 @@ does not establish source reachability or deployment readiness.
 `schedule.unpublished` is the answer for any start the policy does not publish, whether the day
 is a holiday, a weekend, or outside the opening hours.
 
-A closure that affects one location for part of a day is not policy. It is an exception record in
-`records.yaml`, which the operator applies to a running deployment without a new package:
+A closure that affects one location for part of a day is an exception record in `records.yaml`.
+The operator applies it to a running deployment without a new package. Read the `hall-prep`
+exception in your starter for the date of the New York clock change the fixture exercises.
 
 ```yaml title="scheduling/records.yaml" test-excerpt="scheduling/records.yaml"
 exceptions:
   - id: hall-prep
     location: new-york-hall
     kind: closure
-    date: "2026-11-01"
+    date: "<fold-date>"
     startTime: "00:15"
     endTime: "00:45"
 ```
@@ -256,8 +273,10 @@ schedulingctl explain ./arrival --format json
 }
 ```
 
-The window itself is a record in `./arrival/records.yaml`, with its start, end, and `units`. A
-`subquotas` entry caps how many of those units one channel, `public` or `assisted`, may take. A
+The window itself is a record in `./arrival/records.yaml`, with its start, end, and `units`.
+The starter dates both windows on the same upcoming Saturday. After those windows pass, publish
+new dated records for future bookings.
+A `subquotas` entry caps how many of those units one channel, `public` or `assisted`, may take. A
 subquota is a ceiling, not a reservation: the other channel may still use units the first leaves
 free.
 A channel the policy declares but gives no subquota draws from the window's total alone, and a request naming an undeclared channel is refused.

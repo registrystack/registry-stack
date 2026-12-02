@@ -1198,6 +1198,45 @@ class QuantityTests(ConventionsTestCase):
         }
         self.assertFinding(self.repo.run(), "CFG-QTY-4", P, at(PROJECT_SCHEMA, "/$defs/Queue/properties/retryCount"))
 
+    def passive_report(self) -> dict:
+        entry = self.repo.fmt(R)
+        entry.update(
+            passiveReport=True,
+            reader={"crate": "registry-casework-core", "file": CONFIG_RS, "function": "load", "type": "untyped"},
+            check="rstack dev check --owner-report {file} --owner-report-format casework-report",
+        )
+        self.repo.report["properties"]["filesChecked"] = {
+            "type": "integer", "format": "uint64", "minimum": 0, "maximum": 2**64 - 1,
+        }
+        return entry
+
+    def test_cfg_qty_4_accepts_explicit_native_passive_report_bounds(self) -> None:
+        self.passive_report()
+        report = self.repo.run()
+        self.assertEqual(report.errors, [])
+        self.assertNoFinding(report, "CFG-QTY-4")
+
+    def test_cfg_qty_4_passive_report_flag_cannot_exempt_authored_config(self) -> None:
+        self.passive_report()["audience"] = "authored"
+        report = self.repo.run()
+        self.assertTrue(any("passiveReport requires" in error for error in report.errors))
+        self.assertFinding(report, "CFG-QTY-4", R, at(REPORT_SCHEMA, "/properties/filesChecked"))
+
+    def test_cfg_qty_4_passive_report_requires_a_maintained_corpus_check(self) -> None:
+        self.passive_report()["check"] = "true {file}"
+        report = self.repo.run()
+        self.assertTrue(any("passiveReport requires" in error for error in report.errors))
+        self.assertFinding(report, "CFG-QTY-4", R, at(REPORT_SCHEMA, "/properties/filesChecked"))
+
+    def test_cfg_qty_4_passive_report_still_requires_both_bounds(self) -> None:
+        self.passive_report()
+        fields = self.repo.report["properties"]["filesChecked"]
+        for bound in ("minimum", "maximum"):
+            with self.subTest(bound=bound):
+                value = fields.pop(bound)
+                self.assertFinding(self.repo.run(), "CFG-QTY-4", R, at(REPORT_SCHEMA, "/properties/filesChecked"))
+                fields[bound] = value
+
     def test_cfg_qty_4_accepts_a_bounded_type_whose_stated_minimum_is_zero(self) -> None:
         self.queue()["leewayMilliseconds"] = {"type": "integer", "format": "uint64", "minimum": 0, "maximum": 300000}
         self.assertNoFinding(self.repo.run(), "CFG-QTY-4")
