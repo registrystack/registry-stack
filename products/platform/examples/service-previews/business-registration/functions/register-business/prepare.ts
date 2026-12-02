@@ -6,5 +6,5 @@ export type Registration = { legalName: string; registrationNumber: string }
  * reviewed client and the caller's credential; this function never sees either.
  */
 export function prepare({ legalName, registrationNumber }: Registration): Registration {
-  return { legalName: legalName.trim(), registrationNumber: registrationNumber.trim().toUpperCase() }
+  return { legalName: legalName.trim(), registrationNumber: registrationNumber.trim() }
 }
