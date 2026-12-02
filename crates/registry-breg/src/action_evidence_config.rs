@@ -104,7 +104,9 @@ pub fn activate(
         let keys = secrets
             .resolve_public_document_reference(&binding.trusted_jwks_ref)
             .map_err(|_| Error::Secret)?;
-        let jwks = registry_platform_crypto::parse_json_strict(keys.expose_secret())
+        // The key set may be readable by everyone, so it must hold public keys
+        // only: a private or symmetric member is refused, not loaded.
+        let jwks = registry_platform_oidc::public_jwks_document(keys.expose_secret())
             .map_err(|_| Error::InvalidBinding)?;
         let jwks = serde_json::from_value(jwks).map_err(|_| Error::InvalidBinding)?;
         let mut config = registry_evidence_client::EvidenceClientConfig::new(
@@ -422,11 +424,36 @@ mod tests {
         };
         assert!(activate(
             &compiled,
-            &BTreeMap::from([("farmer-registry".into(), binding)]),
+            &BTreeMap::from([("farmer-registry".into(), binding.clone())]),
             &secrets,
             registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
         )
         .unwrap()
         .is_some());
+
+        // The same key set with a private member staged by mistake.
+        let public = std::fs::read_to_string(directory.path().join("jwks")).unwrap();
+        let private = public.replacen(
+            "\"kty\": \"EC\",",
+            "\"kty\": \"EC\",\n      \"d\": \"AAAA\",",
+            1,
+        );
+        assert_ne!(private, public, "the private member is written");
+        let path = directory.path().join("private-jwks");
+        std::fs::write(&path, private).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let binding = EvidenceProviderConfig {
+            trusted_jwks_ref: SecretReference::parse("secret:file/private-jwks").unwrap(),
+            ..binding
+        };
+        assert!(matches!(
+            activate(
+                &compiled,
+                &BTreeMap::from([("farmer-registry".into(), binding)]),
+                &secrets,
+                registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+            ),
+            Err(crate::runtime_config::RuntimeConfigError::InvalidBinding)
+        ));
     }
 }

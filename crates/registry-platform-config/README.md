@@ -12,7 +12,8 @@ apply the same provider allowlist, regular-file checks, size bounds, redacted
 diagnostics, and zeroization. The consumer validates its key format and
 length; the resolver does not decode, trim, or reinterpret file contents.
 
-A secret file is read through one rule. The name may be a relative link that
+A secret file is read through one rule, with two explicit widenings described
+below. The name may be a relative link that
 stays below `secretProviders.file.root` (downward steps only, at most 8 links,
 no `..`, no absolute target). The file it reaches must be a regular file with
 one hard link and no write access for others, and either owned by the runtime
@@ -24,6 +25,17 @@ carrying a `SecretFileCheck`, whose `code()` is `platform.secret-file.<check>`,
 and `SecretError::suggested_action()` gives the fix for any failure.
 `SecretResolver::inspect_reference` runs the same checks without reading the
 bytes.
+
+The file provider's `mountPolicy: compose-native` also accepts a root-owned,
+single-link file at mode exactly 0444, the Docker Compose secret mount shape.
+It is an explicit production setting: startup, `check` and the `provision`
+tools report it. A public document, such as a static JWKS or a CA bundle, is
+read with `resolve_public_document`, which keeps the walk, owner, link and
+write checks but lets group and others read the file. Its refusals are
+`SecretError::UnsafePublicDocument`, worded for a public document, and it
+refuses a file holding a PEM private key block
+(`SecretError::PrivateKeyInPublicDocument`). `inspect_public_document` checks
+one without reading it.
 
 ## Loader
 
@@ -111,9 +123,15 @@ accepted reference through the explicitly enabled environment or file provider.
 
 - `SecretProvidersConfig`: `file.root` enables `secret:file/name`, and
   `environment: {}` enables `secret:env/NAME`. At least one must be declared,
-  and a reference to an undeclared provider is refused.
+  and a reference to an undeclared provider is refused. `file.mountPolicy`
+  is the Compose mount setting above, and `compose_native_mounts()` lets a
+  product whose contract keeps the strict rule refuse it.
+- `StrictSecretProvidersConfig`: the same providers without `mountPolicy`, for
+  operator-local files read outside any runtime, such as saved CLI
+  connections and task connections.
 - `DatabaseConfig`: `runtimeUrlRef`, `migrationUrlRef`, and an optional
-  `caBundleRef`.
+  `caBundleRef`. `DatabaseMember` names each of them and reads it with the
+  rule it takes: the CA bundle as a public document, each URL as a secret.
 - `DestinationTransport`: `verified-tls`, `loopback-plaintext` or
   `private-network-plaintext`. Only the last is an explicit production setting.
 - `PrivateRanges`: the `allowedPrivateCidrs` list of `PrivateRange` values from

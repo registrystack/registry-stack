@@ -501,6 +501,12 @@ holds the duties no service-side control can hold for you:
     products/evidence/contracts/runtime.schema.yaml, secretProviders;
     crates/registry-evidence/src/bundle.rs, validate_read_only. */}
 
+Registry Evidence and both wallet adapters refuse `secretProviders.file.mountPolicy`, so their
+key files keep the owner-only rule on Docker Compose too. See the
+[hardening checklist](../hardening-checklist/#secret-files).
+
+{/* Evidence: crates/registry-evidence/src/config.rs, COMPOSE_NATIVE_REFUSED_ACTION. */}
+
 ## Report a vulnerability
 
 Report a suspected vulnerability through the process in

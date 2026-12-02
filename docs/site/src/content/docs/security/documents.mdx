@@ -223,6 +223,13 @@ The guarantees hold only when you meet these obligations.
     an_exhausted_transfer_budget_refuses_uploads_and_downloads;
     crates/registry-documents/src/config.rs allow_insecure_http. */}
 
+Secret files follow the [hardening checklist](../hardening-checklist/#secret-files). The
+explicit `secretProviders.file.mountPolicy: compose-native` setting lets every user in the
+container read root-owned `0444` secret mounts. Write it only for a container that runs this
+service alone under one runtime identity.
+
+{/* Evidence: crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}
+
 ## Accepted residuals
 
 Related rows are the neighbouring enforced behaviour, not the residual itself.

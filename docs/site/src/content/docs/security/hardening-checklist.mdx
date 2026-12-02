@@ -137,12 +137,22 @@ refusal holds in development. Production refuses all of them.
   regular file with one link and mode exactly `0444` under the declared root. Every user in the
   container can read such a file, so use it in a container that runs one service under one
   runtime identity. Startup and the production check report the setting as
-  `platform.posture.compose-native-secret-mount`. Writable files, other owners, extra links and
-  paths outside the root stay refused. The
+  `platform.posture.compose-native-secret-mount`, and the `provision` tools print it when they
+  read the runtime file. Writable files, other owners, extra links and paths outside the root
+  stay refused. A runtime that runs as root gains only the `0444` shape: stage its own files at
+  `0400` or `0600`, because a root-owned `0440` file is still refused. Registry Evidence and both
+  wallet adapters refuse the setting, since their key rule never lets other users read a key
+  file. Saved CLI connections and task connection files do not accept it.
+  The
   [Messaging Compose setup](../../operate/messaging/#mount-secret-files-with-docker-compose)
   shows both routes.
 
 {/* Evidence: crates/registry-evidence/src/bundle.rs, validate_secret_root;
+    crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT, StrictSecretProvidersConfig;
+    crates/registry-platform-config/src/secrets_tests.rs, compose_native_adds_only_root_owned_single_link_mode_0444;
+    crates/registry-platform-config/src/blocks_tests.rs, compose_native_mount_is_an_explicit_production_setting_at_its_member;
+    crates/registry-evidence/src/config.rs, COMPOSE_NATIVE_REFUSED_ACTION;
+    crates/registry-platform-provision/src/cli.rs, the_runtime_file_explicit_settings_are_printed_on_stderr;
     deploy/helm/registry-stack/templates/evidence-deployment.yaml, stage-evidence-inputs;
     deploy/helm/registry-stack/README.md, Images and workload security. */}
 
@@ -156,7 +166,9 @@ changes which keys or certificates your deployment trusts.
   runtime then reads it under `secretProviders.file.root` with the walk, owner and link rules of a
   secret, but group and other may read it. A root-owned Compose mount at mode `0444` needs no
   setting. Group or other write access, an execute bit, another owner or a second link is still
-  refused. The runtime still parses the JWKS or PEM before use.
+  refused, with a fix worded for a public document. A file that holds a PEM private key block is
+  refused, and a key set with a private or symmetric member is refused, so key material staged in
+  the wrong file never loads. The runtime still parses the JWKS or PEM before use.
 - If a runtime checks its configuration path with the shared trusted path rule, give it an absolute,
   normalised path without symbolic links. In production, root or the runtime user must own the file
   and its ancestors. Clear group and other write access. The rule permits a root-owned sticky
@@ -165,9 +177,11 @@ changes which keys or certificates your deployment trusts.
   product's production configuration check, then confirm readiness. To verify a CA or key set,
   also exercise an operation that connects to the configured peer or verifies its token.
 
-{/* Evidence: crates/registry-platform-config/src/blocks.rs, JwksSource, DatabaseConfig;
+{/* Evidence: crates/registry-platform-config/src/blocks.rs, JwksSource, DatabaseConfig, DatabaseMember;
     crates/registry-platform-config/src/loader.rs, require_trusted_runtime_path;
-    crates/registry-platform-config/src/secrets.rs, SecretResolver, resolve_public_document, open_secret_file. */}
+    crates/registry-platform-config/src/secrets.rs, SecretResolver, resolve_public_document, open_secret_file;
+    crates/registry-platform-config/src/secrets_tests.rs, a_public_document_drops_only_the_read_checks, a_public_document_holding_a_private_key_is_refused;
+    crates/registry-breg/src/action_evidence_config.rs, public_jwks_document. */}
 
 ## Check BReg and Casework authority
 

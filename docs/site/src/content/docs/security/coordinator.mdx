@@ -927,6 +927,13 @@ The residuals refer to them by number.
     caller_policies_list_the_exact_subjects_they_admit,
     every_connection_credential_states_its_client_assertion_audience. */}
 
+Secret files follow the [hardening checklist](../hardening-checklist/#secret-files). The
+explicit `secretProviders.file.mountPolicy: compose-native` setting lets every user in the
+container read root-owned `0444` secret mounts. Write it only for a container that runs this
+service alone under one runtime identity.
+
+{/* Evidence: crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}
+
 ## Accepted residuals
 
 Each residual names the condition under which it applies, its consequence, and the mitigation.

@@ -111,36 +111,54 @@ async fn main() -> ExitCode {
 
     if let Command::Check(arguments) = cli.command {
         let given = &runtime_config;
-        let (report, unavailable) = match registry_breg_mcp::check::absolute_runtime_path(given) {
-            Some(path) => {
-                let (mut report, unavailable) = RuntimeConfig::check_status_with_posture(
-                    &path,
-                    arguments.environment,
-                    declared,
-                );
-                registry_breg_mcp::check::restore_diagnostic_path(
-                    report.diagnostics_mut(),
-                    &path,
-                    given,
-                );
-                (report, unavailable)
-            }
-            None => {
-                use registry_platform_yaml::{Diagnostic, Report, Source};
-                let mut diagnostic = Diagnostic::error(
-                    "platform.runtime-config.unavailable",
-                    "",
-                    "the runtime file path could not be made absolute",
-                    "Name the runtime file by an absolute path, then run the check again.",
-                );
-                diagnostic.source = Some(Source {
-                    file: given.display().to_string(),
-                    line: None,
-                    column: None,
+        let (report, unavailable, settings) =
+            match registry_breg_mcp::check::absolute_runtime_path(given) {
+                Some(path) => {
+                    let (mut report, unavailable, settings) =
+                        RuntimeConfig::check_with_settings(&path, arguments.environment, declared);
+                    registry_breg_mcp::check::restore_diagnostic_path(
+                        report.diagnostics_mut(),
+                        &path,
+                        given,
+                    );
+                    (report, unavailable, settings)
+                }
+                None => {
+                    use registry_platform_yaml::{Diagnostic, Report, Source};
+                    let mut diagnostic = Diagnostic::error(
+                        "platform.runtime-config.unavailable",
+                        "",
+                        "the runtime file path could not be made absolute",
+                        "Name the runtime file by an absolute path, then run the check again.",
+                    );
+                    diagnostic.source = Some(Source {
+                        file: given.display().to_string(),
+                        line: None,
+                        column: None,
+                    });
+                    (Report::new(vec![diagnostic]), true, Vec::new())
+                }
+            };
+        // Each explicit production setting the file states, as every check
+        // reports it: a fact for review, not a diagnostic.
+        let explicit: Vec<serde_json::Value> = settings
+            .iter()
+            .map(|found| {
+                let mut line = serde_json::json!({
+                    "code": found.setting.code,
+                    "file": given.display().to_string(),
+                    "summary": found.setting.summary,
                 });
-                (Report::new(vec![diagnostic]), true)
-            }
-        };
+                if let Some(pointer) = &found.pointer {
+                    line["pointer"] = pointer.as_str().into();
+                }
+                if let Some(position) = found.position {
+                    line["line"] = position.line.into();
+                    line["column"] = position.column.into();
+                }
+                line
+            })
+            .collect();
         let failed = unavailable
             || report.has_errors()
             || (arguments.deny_warnings
@@ -154,9 +172,14 @@ async fn main() -> ExitCode {
                 };
                 eprintln!("{headline}\n{}", report.render_human());
             }
-            Format::Human => print!("{}", report.render_human()),
+            Format::Human => {
+                for found in &settings {
+                    eprintln!("{}", found.notice());
+                }
+                print!("{}", report.render_human());
+            }
             Format::Json => match serde_json::to_string_pretty(
-                &serde_json::json!({"ok":!failed,"command":"check","status":if unavailable {"operational-failure"} else if failed {"domain-refusal"} else {"complete"},"apiVersion":"id.registrystack.org/formats/platform/mcp-ctl-report/v1alpha1","kind":"PlatformMcpCtlReport","version":env!("CARGO_PKG_VERSION"),"filesChecked":1,"errors":report.error_count(),"warnings":report.warning_count(),"diagnostics":report.to_json_value(),"posture":{"value":declared.posture.as_str(),"source":declared.source.as_str()}}),
+                &serde_json::json!({"ok":!failed,"command":"check","status":if unavailable {"operational-failure"} else if failed {"domain-refusal"} else {"complete"},"apiVersion":"id.registrystack.org/formats/platform/mcp-ctl-report/v1alpha1","kind":"PlatformMcpCtlReport","version":env!("CARGO_PKG_VERSION"),"filesChecked":1,"errors":report.error_count(),"warnings":report.warning_count(),"diagnostics":report.to_json_value(),"posture":{"value":declared.posture.as_str(),"source":declared.source.as_str()},"explicitProductionSettings":explicit}),
             ) {
                 Ok(json) => println!("{json}"),
                 Err(_) => {

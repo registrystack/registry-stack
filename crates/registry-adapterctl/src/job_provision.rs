@@ -4,7 +4,7 @@ use std::path::Path;
 
 use registry_adapter::engine::job_sources::{job_runtime_diagnostic, JobRuntimeConfig};
 use registry_adapter_core::ADAPTER_JOB_RUNTIME_KIND;
-use registry_platform_config::{describe_secret_failure, DeclaredPosture};
+use registry_platform_config::{describe_secret_failure, DatabaseMember, DeclaredPosture};
 use registry_platform_provision::{
     provision_transport, ProductDatabase, ProvisionInput, SchemaLayout,
 };
@@ -79,13 +79,8 @@ pub(crate) fn load(
             error.suggested_action(),
         )
     })?;
-    let resolve = |member: &str, reference: &SecretReference| {
-        // The CA bundle is a public document; the URLs are secrets.
-        let read = if member == "caBundleRef" {
-            resolver.resolve_public_document(reference.as_str())
-        } else {
-            resolver.resolve(reference.as_str())
-        };
+    let resolve = |member: DatabaseMember, reference: &SecretReference| {
+        let read = member.read(&resolver, reference.as_str());
         read.map_err(|error| {
             refuse(
                 &format!("/store/{member}"),
@@ -94,7 +89,7 @@ pub(crate) fn load(
             )
         })
     };
-    let url = |member: &str, reference: &SecretReference| {
+    let url = |member: DatabaseMember, reference: &SecretReference| {
         let secret = resolve(member, reference)?;
         std::str::from_utf8(secret.expose_secret())
             .map(|text| Zeroizing::new(text.trim().to_owned()))
@@ -113,14 +108,15 @@ pub(crate) fn load(
             btree_gist: false,
             spatial: None,
         },
-        migration_url: url("migrationUrlRef", migration)?,
-        runtime_url: url("runtimeUrlRef", &store.runtime_url_ref)?,
+        migration_url: url(DatabaseMember::MigrationUrl, migration)?,
+        runtime_url: url(DatabaseMember::RuntimeUrl, &store.runtime_url_ref)?,
         ca_pem: store
             .ca_bundle_ref
             .as_ref()
-            .map(|reference| resolve("caBundleRef", reference))
+            .map(|reference| resolve(DatabaseMember::CaBundle, reference))
             .transpose()?
             .map(|secret| secret.expose_secret().to_vec()),
         transport: provision_transport(&store.database_config()),
+        explicit_settings: runtime.posture.explicit_setting_notices(),
     })
 }

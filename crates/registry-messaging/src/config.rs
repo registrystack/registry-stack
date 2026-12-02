@@ -2370,6 +2370,15 @@ pub(crate) mod tests {
     /// key source from it.
     #[cfg(unix)]
     async fn static_key_source(document: &str) -> Result<(), RuntimeConfigError> {
+        static_key_source_with_mode(document, 0o600).await
+    }
+
+    /// [`static_key_source`] with the key set file at `mode`.
+    #[cfg(unix)]
+    async fn static_key_source_with_mode(
+        document: &str,
+        mode: u32,
+    ) -> Result<(), RuntimeConfigError> {
         use std::os::unix::fs::PermissionsExt as _;
 
         let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
@@ -2378,7 +2387,7 @@ pub(crate) mod tests {
         std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700)).unwrap();
         let file = secrets.join("issuer-jwks");
         std::fs::write(&file, document).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
         let mut runtime = runtime_value(root.path());
         runtime["authentication"]["oidc"]["issuers"]["main"]["jwksSource"] =
             json!({"type": "static", "documentRef": "secret:file/issuer-jwks"});
@@ -2401,6 +2410,17 @@ pub(crate) mod tests {
             key[name] = value.clone();
         }
         key
+    }
+
+    /// A key set is a public document: a world-readable file loads, where a
+    /// secret at the same mode is refused.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_world_readable_static_key_set_loads_as_a_public_document() {
+        let document = json!({"keys": [static_key(json!({}))]});
+        static_key_source_with_mode(&document.to_string(), 0o644)
+            .await
+            .expect("a world-readable key set loads");
     }
 
     #[cfg(unix)]

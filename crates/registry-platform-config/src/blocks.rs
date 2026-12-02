@@ -20,7 +20,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::{
     DestinationTransport, DevelopmentClass, DevelopmentOnlyRefused, DevelopmentSetting,
     DevelopmentWitness, ExplicitClass, ExplicitProductionSetting, Gated, PrivateRanges,
-    SecretError, SecretProvider, SecretReference, SecretResolver, Stated, MAX_SECRET_BYTES,
+    ProtectedSecret, SecretError, SecretProvider, SecretReference, SecretResolver, Stated,
+    MAX_SECRET_BYTES,
 };
 
 /// The schema pattern of a field that must name an enabled secret provider.
@@ -145,8 +146,8 @@ pub struct FileSecretProviderConfig {
     /// `compose-native` also accepts a root-owned regular file with one hard
     /// link and mode exactly 0444, the shape of a Docker Compose secret mount.
     /// Every user in the container can read such a file. Startup and `check`
-    /// report this explicit production setting. Absent, the stricter rule
-    /// above applies.
+    /// report this explicit production setting. Without it, only the file
+    /// shapes `root` describes are accepted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(with = "Stated<SecretMountPolicy>"))]
     mount_policy: Option<Stated<SecretMountPolicy>>,
@@ -248,6 +249,18 @@ impl SecretProvidersConfig {
         providers
     }
 
+    /// Whether the file provider states `mountPolicy: compose-native`. A
+    /// product whose contract keeps the strict file rule refuses the block
+    /// when this is true.
+    #[must_use]
+    pub fn compose_native_mounts(&self) -> bool {
+        self.file.as_ref().is_some_and(|file| {
+            file.mount_policy
+                .as_ref()
+                .is_some_and(|policy| *policy.get() == SecretMountPolicy::ComposeNative)
+        })
+    }
+
     /// A resolver for exactly the providers this block enables. When the
     /// process holds a [`DevelopmentWitness`], the file provider relaxes the
     /// read and mode-bit checks to a warning.
@@ -263,16 +276,88 @@ impl SecretProvidersConfig {
         )
         .map(|resolver| {
             let resolver = resolver.in_development(witness);
-            if self.file.as_ref().is_some_and(|file| {
-                file.mount_policy
-                    .as_ref()
-                    .is_some_and(|policy| *policy.get() == SecretMountPolicy::ComposeNative)
-            }) {
+            if self.compose_native_mounts() {
                 resolver.with_compose_native_mounts()
             } else {
                 resolver
             }
         })
+    }
+}
+
+/// The secret providers of an operator-local file read outside any runtime,
+/// such as a saved CLI connection or a task connection. It enables the same
+/// providers as a runtime's `secretProviders` without the Compose mount
+/// policy: nothing reports an explicit production setting for these files,
+/// so the strict file rule always applies.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(
+    feature = "schema",
+    schemars(extend("anyOf" = [
+        {"required": ["file"], "properties": {"file": {"$ref": "#/$defs/StrictFileSecretProviderConfig"}}},
+        {"required": ["environment"], "properties": {"environment": {"$ref": "#/$defs/EnvironmentSecretProviderConfig"}}}
+    ]))
+)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StrictSecretProvidersConfig {
+    /// Enables `secret:file/name` references, read from files under `root`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "StrictFileSecretProviderConfig"))]
+    pub file: Option<StrictFileSecretProviderConfig>,
+    /// Enables `secret:env/NAME` references, read from the process
+    /// environment. Declared as an empty mapping: `environment: {}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "EnvironmentSecretProviderConfig"))]
+    pub environment: Option<EnvironmentSecretProviderConfig>,
+}
+
+/// The file secret provider of an operator-local file.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StrictFileSecretProviderConfig {
+    /// Absolute directory holding one file per secret. A name may be a
+    /// relative link that stays below this directory, through at most 8 links.
+    /// The file it reaches must be a regular file with one hard link, owned by
+    /// the user running the tool with mode 0400 or 0600, or owned by root with
+    /// no access beyond group read (0440 or 0640) when that user is not root.
+    /// A command that declared development loads a file with looser read or
+    /// mode bits and logs a warning.
+    #[cfg_attr(feature = "schema", schemars(extend("pattern" = "^/")))]
+    pub root: PathBuf,
+}
+
+impl StrictSecretProvidersConfig {
+    /// The same providers as a runtime block with no `mountPolicy`, which is
+    /// how every check and the resolver read them.
+    #[must_use]
+    pub fn as_runtime_block(&self) -> SecretProvidersConfig {
+        SecretProvidersConfig {
+            file: self
+                .file
+                .as_ref()
+                .map(|file| FileSecretProviderConfig::new(file.root.clone())),
+            environment: self.environment.clone(),
+        }
+    }
+
+    /// See [`SecretProvidersConfig::check`].
+    pub fn check(&self) -> Result<(), ConfigBlockError> {
+        self.as_runtime_block().check()
+    }
+
+    /// See [`SecretProvidersConfig::check_reference`].
+    pub fn check_reference(&self, field: &str, raw: &str) -> Result<(), ConfigBlockError> {
+        self.as_runtime_block().check_reference(field, raw)
+    }
+
+    /// A resolver with the strict file rule. See [`SecretProvidersConfig::resolver`].
+    pub fn resolver(
+        &self,
+        witness: Option<&DevelopmentWitness>,
+    ) -> Result<SecretResolver, SecretError> {
+        self.as_runtime_block().resolver(witness)
     }
 }
 
@@ -300,6 +385,16 @@ pub fn describe_secret_failure(field: &str, _reference: &str, error: &SecretErro
             check.message(),
             check.code(),
             check.suggested_action()
+        ),
+        SecretError::UnsafePublicDocument(check) => format!(
+            "{} ({}). {}",
+            check.public_message(),
+            check.code(),
+            check.public_suggested_action()
+        ),
+        SecretError::PrivateKeyInPublicDocument => format!(
+            "the public document holds a PEM private key block. {}",
+            error.suggested_action()
         ),
         SecretError::Read => "the secret could not be read".to_owned(),
         SecretError::InvalidValue => format!(
@@ -336,6 +431,59 @@ pub struct DatabaseConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(with = "Gated<DatabaseTransport>"))]
     pub transport: Option<Gated<DatabaseTransport>>,
+}
+
+/// One secret reference of a database block, and how a tool reads it: the CA
+/// bundle is a public document, and each URL is a secret. A provisioning tool
+/// names the member it reads, so the read follows the member and a renamed key
+/// cannot fall back to the wrong rule.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DatabaseMember {
+    RuntimeUrl,
+    MigrationUrl,
+    CaBundle,
+}
+
+impl DatabaseMember {
+    /// The member's key in the database block.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::RuntimeUrl => "runtimeUrlRef",
+            Self::MigrationUrl => "migrationUrlRef",
+            Self::CaBundle => "caBundleRef",
+        }
+    }
+
+    /// Read the member's reference with the rule the member takes.
+    pub fn read(
+        self,
+        resolver: &SecretResolver,
+        reference: &str,
+    ) -> Result<ProtectedSecret, SecretError> {
+        match self {
+            Self::CaBundle => resolver.resolve_public_document(reference),
+            Self::RuntimeUrl | Self::MigrationUrl => resolver.resolve(reference),
+        }
+    }
+
+    /// [`Self::read`] for a parsed reference.
+    pub fn read_reference(
+        self,
+        resolver: &SecretResolver,
+        reference: &SecretReference,
+    ) -> Result<ProtectedSecret, SecretError> {
+        match self {
+            Self::CaBundle => resolver.resolve_public_document_reference(reference),
+            Self::RuntimeUrl | Self::MigrationUrl => resolver.resolve_reference(reference),
+        }
+    }
+}
+
+impl fmt::Display for DatabaseMember {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.key())
+    }
 }
 
 impl fmt::Debug for DatabaseConfig {

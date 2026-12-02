@@ -9,7 +9,9 @@
 
 use std::collections::BTreeMap;
 
-use registry_platform_config::{ConfigBlockErrorKind, SecretProvidersConfig, SecretReference};
+use registry_platform_config::{
+    ConfigBlockErrorKind, SecretReference, StrictSecretProvidersConfig,
+};
 use registry_platform_yaml::{
     escape_pointer_segment, ApiVersion, Decoded, Diagnostic, Document, EnvelopeRule, Expect,
     ExternalId, FormatSpec, Reader, RemovedKey, Report, Severity, UniqueList, Url,
@@ -78,7 +80,7 @@ pub(crate) struct TaskConnection {
     /// assertion: an absolute URI without a fragment or user information.
     pub(crate) bootstrap_resource: ExternalId,
     /// The providers that resolve each client's `assertionKeyRef`.
-    pub(crate) secret_providers: SecretProvidersConfig,
+    pub(crate) secret_providers: StrictSecretProvidersConfig,
     /// The registered clients, by client id: 1 to 32. A client id is 1 to
     /// 64 lowercase letters, digits, or `-`, since it also names the header
     /// file a grant is written to.
@@ -451,6 +453,22 @@ clients:
                     "/clients/task-agent/assertionKeyRef"
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn a_task_connection_refuses_the_compose_mount_policy() {
+        let text = VALID.replace(
+            "    root: /home/operator/.task-keys\n",
+            "    root: /home/operator/.task-keys\n    mountPolicy: compose-native\n",
+        );
+        assert_ne!(text, VALID, "the member is written");
+        assert_eq!(
+            codes(&text),
+            [pair(
+                "config.unknown-key",
+                "/secretProviders/file/mountPolicy"
+            )]
         );
     }
 

@@ -18,7 +18,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{anyhow, Context, Result};
-use registry_platform_config::{SecretProvider, SecretResolver};
+use registry_platform_config::SecretResolver;
 use registry_scheduling::audit::{with_event_id, SchedulingAudit};
 use registry_scheduling::config::RuntimeConfig;
 use registry_scheduling::runtime::open_audit;
@@ -223,23 +223,14 @@ fn counts(facts: &SchedulingFacts) -> Value {
     })
 }
 
+/// The runtime's own resolver: the providers it enables, its file mount
+/// policy and its development witness, so the tool reads a secret exactly
+/// as the runtime does.
 pub(crate) fn secret_resolver(config: &RuntimeConfig) -> Result<SecretResolver> {
-    let mut providers = Vec::new();
-    if config.secret_providers.file.is_some() {
-        providers.push(SecretProvider::File);
-    }
-    if config.secret_providers.environment.is_some() {
-        providers.push(SecretProvider::Environment);
-    }
-    SecretResolver::new(
-        providers,
-        config
-            .secret_providers
-            .file
-            .as_ref()
-            .map_or_else(|| Path::new(""), |file| file.root.as_path()),
-    )
-    .context("configuring the Scheduling secret providers")
+    config
+        .secret_providers
+        .resolver(config.development_witness())
+        .context("configuring the Scheduling secret providers")
 }
 
 #[cfg(test)]

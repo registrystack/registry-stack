@@ -2818,6 +2818,48 @@ audit:
     }
 
     #[test]
+    fn the_compose_mount_policy_is_listed_by_check_and_recorded_for_startup() {
+        let (root, path) = project("");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let providers = "secretProviders:\n  environment: {}\n";
+        assert!(text.contains(providers), "{text}");
+        let secrets = root.path().canonicalize().unwrap().join("secrets");
+        std::fs::write(
+            &path,
+            text.replace(
+                providers,
+                &format!(
+                    "{providers}  file:\n    root: {}\n    mountPolicy: compose-native\n",
+                    secrets.display()
+                ),
+            ),
+        )
+        .unwrap();
+        let (exit, report) = check_json(&path);
+        assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+        assert!(
+            report["explicitProductionSettings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(
+                    |line| line["code"] == "platform.posture.compose-native-secret-mount"
+                        && line["pointer"] == "/secretProviders/file/mountPolicy"
+                ),
+            "{report}"
+        );
+        // Startup logs every setting the loaded posture records.
+        let config = RuntimeConfig::load(&path, registry_messaging::config::DEFAULT_POSTURE)
+            .expect("the runtime file loads");
+        assert!(config
+            .posture_report()
+            .explicit_setting_notices()
+            .iter()
+            .any(|notice| notice
+                .contains("compose-native-secret-mount at /secretProviders/file/mountPolicy")));
+    }
+
+    #[test]
     fn a_check_lists_the_explicit_production_settings_the_runtime_states() {
         let (_root, path) = project("");
         let (exit, report) = check_json(&path);
