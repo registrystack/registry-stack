@@ -237,6 +237,15 @@ fn load_gateway_config(
             continue;
         }
         for index in 0..count {
+            if checked_routes {
+                let field = if list == "modules" {
+                    "signIns"
+                } else {
+                    "signIn"
+                };
+                let binding = format!("/{list}/{index}/{field}");
+                require(&binding, file.defers_within(&binding));
+            }
             for field in ["id", "prefix", "upstream", "product"] {
                 let pointer = format!("/{list}/{index}/{field}");
                 require(
@@ -829,6 +838,8 @@ mod verify;
 pub use verify::{
     verify_assembled, write_standalone, write_verified_route_inventory, StandaloneTls,
 };
+#[cfg(feature = "schema")]
+pub(crate) use verify::{ROUTE_INVENTORY_API_VERSION, ROUTE_INVENTORY_KIND};
 
 #[cfg(test)]
 mod tests {
