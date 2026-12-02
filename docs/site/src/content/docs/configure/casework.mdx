@@ -127,7 +127,10 @@ must see the source's current record sets `mode: current-source` and names a
 [context provider](../../reference/glossary/#context-provider), as
 [Review a Proposal in Casework](../../tutorials/review-breg-changes-in-casework/) does.
 `trustedProducers` names each calling system: its access profile, issuer, subject, source
-namespaces, and the policies it may request.
+namespaces, and the policies it may request. When one of those policies excludes its initiator,
+the producer also sets `trustedInitiatorIssuer` and `trustedInitiatorPrincipalClaim`. The latter
+must equal the `principalClaim` on every human Casework profile. A producer such as BReg sends
+that claim name with the initiator's value, and Casework refuses the request if either pin differs.
 
 The digest covers the policy's behaviour and everything it depends on: stages, context, outcomes,
 access profiles, queues, teams, producers, and the clocks and calendars it uses. A producer that
@@ -137,7 +140,7 @@ the active digest changes.
 
 {/* Evidence: crates/registry-casework-core/src/review.rs, digest_with();
     crates/registry-casework-core/src/config.rs, policy_dependencies(), ReviewProducerPolicy;
-    crates/registry-review-protocol/src/lib.rs, PolicySelection::matches;
+    crates/registry-review-protocol/src/lib.rs, PolicySelection::matches, HumanIdentity;
     crates/registry-casework-core/src/http.rs, REVIEW_POLICY_MISMATCH_PROBLEM;
     crates/registry-casework-core/src/context.rs, ReviewContextPolicy. */}
 

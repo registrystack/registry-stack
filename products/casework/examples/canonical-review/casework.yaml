@@ -6,19 +6,19 @@ project:
   version: "1"
 accessProfiles:
   staff:
-    principalClaim: sub
+    principalClaim: registry_principal
     requiredScopes: [casework:staff]
     actsAs: staff
   supervisor:
-    principalClaim: sub
+    principalClaim: registry_principal
     requiredScopes: [casework:supervisor]
     actsAs: supervisor
   administrator:
-    principalClaim: sub
+    principalClaim: registry_principal
     requiredScopes: [casework:admin]
     actsAs: administrator
   requester:
-    principalClaim: sub
+    principalClaim: registry_principal
     requiredScopes: [casework:request]
     actsAs: requester
 queues:
@@ -110,6 +110,7 @@ trustedProducers:
     issuer: https://identity.example.test
     subject: facility-registry-review-producer
     trustedInitiatorIssuer: https://identity.example.test
+    trustedInitiatorPrincipalClaim: registry_principal
     sourceNamespaces: [facility-registry]
     reviewPolicies: [facility-address-review]
     retention: {receiptRetentionDays: 30}

@@ -53,9 +53,16 @@ pub(crate) struct PinnedReviewGroup {
     pub active_stage_index: usize,
     pub reviews: u64,
 }
+#[derive(Clone, Debug)]
+pub(crate) struct RetainedInitiatorGroup {
+    pub policy: ReviewPolicyClosure,
+    pub producer_id: String,
+    pub reviews: u64,
+}
 #[derive(Default)]
 pub(crate) struct PinnedWorkInventory {
     pub reviews: Vec<PinnedReviewGroup>,
+    pub retained_initiators: Vec<RetainedInitiatorGroup>,
 }
 pub async fn stranded_pinned_work(
     store: &PostgresStore,
@@ -194,7 +201,59 @@ pub(crate) fn compare_pinned_work(
             });
         }
     }
+    let active_human_claim = human_principal_claim(
+        &project.access_profiles,
+        project
+            .trusted_producers
+            .iter()
+            .map(|producer| producer.profile.as_str()),
+    );
+    for group in &inventory.retained_initiators {
+        let retained_claim = group
+            .policy
+            .dependencies
+            .trusted_producers
+            .iter()
+            .find(|producer| producer.id == group.producer_id)
+            .and_then(|producer| {
+                let claim = producer.trusted_initiator_principal_claim.as_deref()?;
+                (human_principal_claim(
+                    &group.policy.dependencies.access_profiles,
+                    group
+                        .policy
+                        .dependencies
+                        .trusted_producers
+                        .iter()
+                        .map(|producer| producer.profile.as_str()),
+                ) == Some(claim))
+                .then_some(claim)
+            });
+        let reason = match (retained_claim, active_human_claim) {
+            (Some(retained), Some(active)) if retained == active => continue,
+            (Some(_), Some(_)) => "the retained initiator principal claim changed",
+            _ => "the retained initiator principal claim cannot be established",
+        };
+        conflicts.push(StrandedWork {
+            policy: group.policy.identity.id.clone(),
+            version: group.policy.identity.version.clone(),
+            reviews: group.reviews,
+            reason: reason.to_owned(),
+        });
+    }
     conflicts
+}
+
+fn human_principal_claim<'a>(
+    profiles: &'a [registry_casework_core::AccessProfile],
+    producer_profiles: impl Iterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let producer_profiles: BTreeSet<_> = producer_profiles.collect();
+    let claims: BTreeSet<_> = profiles
+        .iter()
+        .filter(|profile| !producer_profiles.contains(profile.id.as_str()))
+        .map(|profile| profile.principal_claim.as_str())
+        .collect();
+    (claims.len() == 1).then(|| *claims.first().expect("one human principal claim"))
 }
 
 fn profile_preserved(project: &CaseworkProject, policy: &ReviewPolicyClosure, id: &str) -> bool {

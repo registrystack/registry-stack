@@ -158,10 +158,10 @@ fn project(root: &std::path::Path, idp: &MockIdp, context: &BregContextExport) -
         "apiVersion":"id.registrystack.org/formats/casework/project/v1alpha1","kind":"CaseworkProject",
         "project":{"id":"facility-review-journey","version":"1"},
         "accessProfiles":{
-            "staff":{"principalClaim":"sub","requiredScopes":["casework:staff"],"actsAs":"staff"},
-            "supervisor":{"principalClaim":"sub","requiredScopes":["casework:supervisor"],"actsAs":"supervisor"},
-            "administrator":{"principalClaim":"sub","requiredScopes":["casework:admin"],"actsAs":"administrator"},
-            "requester":{"principalClaim":"sub","requiredScopes":["casework:reviews:request"],"actsAs":"requester"}
+            "staff":{"principalClaim":"registry_principal","requiredScopes":["casework:staff"],"actsAs":"staff"},
+            "supervisor":{"principalClaim":"registry_principal","requiredScopes":["casework:supervisor"],"actsAs":"supervisor"},
+            "administrator":{"principalClaim":"registry_principal","requiredScopes":["casework:admin"],"actsAs":"administrator"},
+            "requester":{"principalClaim":"registry_principal","requiredScopes":["casework:reviews:request"],"actsAs":"requester"}
         },
         "queues":{"review":{"label":"Facility reviews"}},
         "teams":{"reviewers":{"label":"Reviewers","serves":["review"],"memberProfiles":["staff"],"supervisorProfiles":["supervisor"]}},
@@ -178,7 +178,7 @@ fn project(root: &std::path::Path, idp: &MockIdp, context: &BregContextExport) -
                 "rejected":{"label":"Reject","settlement":"rejected","reasonRequired":true,"publicReason":"required"},
                 "changes-requested":{"label":"Request changes","settlement":"changes-requested","reasonRequired":true,"publicReason":"optional"}}}},
         "trustedProducers":{"facility-registry":{"profile":"requester","issuer":idp.issuer(),
-            "subject":"facility-review-producer","trustedInitiatorIssuer":idp.issuer(),
+            "subject":"facility-review-producer","trustedInitiatorIssuer":idp.issuer(),"trustedInitiatorPrincipalClaim":"registry_principal",
             "sourceNamespaces":[SOURCE],"reviewPolicies":["facility-address-review"],"retention":{"receiptRetentionDays":7}}}
     });
     fs::write(
@@ -236,21 +236,21 @@ fn approval_pattern_project(
     .unwrap();
     let (profiles, queues, stages, team_profiles) = match pattern {
         ApprovalPattern::SingleReviewer => (
-            json!({"staff":{"principalClaim":"sub","requiredScopes":["casework:staff"],"actsAs":"staff"}}),
+            json!({"staff":{"principalClaim":"registry_principal","requiredScopes":["casework:staff"],"actsAs":"staff"}}),
             json!({"reviews":{"label":"Reviews awaiting approval"}}),
             json!([{"id":"review","queue":"reviews","decidingProfiles":["staff"],"requiredApprovals":1,"excludeInitiator":true}]),
             json!(["staff"]),
         ),
         ApprovalPattern::TwoPeer => (
-            json!({"staff":{"principalClaim":"sub","requiredScopes":["casework:staff"],"actsAs":"staff"}}),
+            json!({"staff":{"principalClaim":"registry_principal","requiredScopes":["casework:staff"],"actsAs":"staff"}}),
             json!({"reviews":{"label":"Reviews awaiting approval"}}),
             json!([{"id":"review","queue":"reviews","decidingProfiles":["staff"],"requiredApprovals":2,"excludeInitiator":true}]),
             json!(["staff"]),
         ),
         ApprovalPattern::TechnicalThenAuthorization => (
             json!({
-                "technical-reviewer":{"principalClaim":"sub","requiredScopes":["casework:technical-reviewer"],"actsAs":"staff"},
-                "authorizer":{"principalClaim":"sub","requiredScopes":["casework:authorizer"],"actsAs":"staff"}
+                "technical-reviewer":{"principalClaim":"registry_principal","requiredScopes":["casework:technical-reviewer"],"actsAs":"staff"},
+                "authorizer":{"principalClaim":"registry_principal","requiredScopes":["casework:authorizer"],"actsAs":"staff"}
             }),
             json!({
                 "technical-checks":{"label":"Technical checks"},
@@ -266,9 +266,9 @@ fn approval_pattern_project(
     let mut access_profiles = profiles.as_object().unwrap().clone();
     access_profiles.extend(
         json!({
-            "requester":{"principalClaim":"sub","requiredScopes":["casework:reviews:request"],"actsAs":"requester"},
-            "supervisor":{"principalClaim":"sub","requiredScopes":["casework:supervisor"],"actsAs":"supervisor"},
-            "administrator":{"principalClaim":"sub","requiredScopes":["casework:admin"],"actsAs":"administrator"}
+            "requester":{"principalClaim":"registry_principal","requiredScopes":["casework:reviews:request"],"actsAs":"requester"},
+            "supervisor":{"principalClaim":"registry_principal","requiredScopes":["casework:supervisor"],"actsAs":"supervisor"},
+            "administrator":{"principalClaim":"registry_principal","requiredScopes":["casework:admin"],"actsAs":"administrator"}
         })
         .as_object()
         .unwrap()
@@ -299,7 +299,7 @@ fn approval_pattern_project(
                 "changes-requested":{"label":"Request changes","settlement":"changes-requested","reasonRequired":true,"publicReason":"optional"}
             }}},
         "trustedProducers":{"facility-registry":{"profile":"requester","issuer":idp.issuer(),
-            "subject":"facility-review-producer","trustedInitiatorIssuer":idp.issuer(),
+            "subject":"facility-review-producer","trustedInitiatorIssuer":idp.issuer(),"trustedInitiatorPrincipalClaim":"registry_principal",
             "sourceNamespaces":[SOURCE],"reviewPolicies":[pattern.id()],"retention":{"receiptRetentionDays":7}}}
     });
     fs::write(

@@ -736,6 +736,7 @@ impl RegistryAuthenticator {
         let human_identity = if actor_kind == Some(registry_platform_oidc::ActorKind::Human) {
             Some(registry_review_client::HumanIdentity {
                 issuer: rules.issuer.clone(),
+                principal_claim: self.principal_claim.clone(),
                 subject: principal.clone(),
             })
         } else {

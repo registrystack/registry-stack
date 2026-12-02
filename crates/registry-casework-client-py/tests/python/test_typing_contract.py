@@ -285,6 +285,12 @@ class TypingContractTests(unittest.TestCase):
         }
         optional = classes["_ReviewCreateRequestOptional"]
         request = classes["ReviewCreateRequest"]
+        identity = classes["HumanIdentity"]
+
+        self.assertEqual(
+            {node.target.id for node in identity.body if isinstance(node, ast.AnnAssign)},
+            {"issuer", "principalClaim", "subject"},
+        )
 
         self.assertEqual(
             {node.target.id for node in optional.body if isinstance(node, ast.AnnAssign)},

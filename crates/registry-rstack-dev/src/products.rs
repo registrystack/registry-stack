@@ -5945,6 +5945,7 @@ mod tests {
         });
         if with_initiator {
             producer["trustedInitiatorIssuer"] = json!("https://initiator.example.invalid/");
+            producer["trustedInitiatorPrincipalClaim"] = json!("sub");
         }
         let casework = json!({
             "name": "synthetic-project",

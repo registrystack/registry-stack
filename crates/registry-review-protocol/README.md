@@ -23,6 +23,10 @@ on both 201 creation and 200 recovery. The accepted JSON envelope is unchanged.
 
 The submission digest covers the authenticated producer, source namespace,
 and complete create request, including its original `PolicySelection`.
+When a request names a human initiator, `HumanIdentity` carries the issuer,
+the principal claim name, and that claim's value. A provider uses the claim
+name only to verify its configured identity agreement. It never reads another
+claim from the producer's token.
 The default selector is `{"id":"review-policy"}` and delegates version choice
 to the trusted provider at first acceptance. Strict mode adds both `version`
 and `digest`; partial pins are invalid. The provider atomically persists the

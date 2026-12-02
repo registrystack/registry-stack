@@ -506,6 +506,7 @@ async fn seed_retention_initiator(
         serde_json::from_value(value).unwrap();
     request.initiator = Some(registry_review_client::HumanIdentity {
         issuer: "https://retention-issuer.example.test".into(),
+        principal_claim: "sub".into(),
         subject: "retention-initiator-canary".into(),
     });
     request.check().unwrap();

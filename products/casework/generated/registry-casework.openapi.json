@@ -1203,12 +1203,16 @@
           "issuer": {
             "type": "string"
           },
+          "principalClaim": {
+            "type": "string"
+          },
           "subject": {
             "type": "string"
           }
         },
         "required": [
           "issuer",
+          "principalClaim",
           "subject"
         ],
         "type": "object"
@@ -4365,6 +4369,13 @@
           },
           "trustedInitiatorIssuer": {
             "$ref": "#/components/schemas/Url"
+          },
+          "trustedInitiatorPrincipalClaim": {
+            "description": "The claim the trusted initiator issuer uses to name the person. It must\nmatch the one human Casework profiles read.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

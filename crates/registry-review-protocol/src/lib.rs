@@ -324,17 +324,44 @@ impl From<PolicyBinding> for PolicySelection {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HumanIdentity {
     pub issuer: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(required))]
+    pub principal_claim: String,
     pub subject: String,
+}
+
+impl<'de> Deserialize<'de> for HumanIdentity {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Wire {
+            issuer: String,
+            #[serde(default)]
+            principal_claim: String,
+            subject: String,
+        }
+
+        let wire = Wire::deserialize(deserializer)?;
+        Ok(Self {
+            issuer: wire.issuer,
+            principal_claim: wire.principal_claim,
+            subject: wire.subject,
+        })
+    }
 }
 
 impl HumanIdentity {
     pub fn check(&self) -> Result<(), ProtocolError> {
         check_bounded_text(&self.issuer, MAXIMUM_REFERENCE_BYTES)?;
+        check_bounded_text(&self.principal_claim, MAXIMUM_IDENTIFIER_BYTES)?;
         check_bounded_text(&self.subject, MAXIMUM_REFERENCE_BYTES)
     }
 }
@@ -949,6 +976,7 @@ mod tests {
             requester_reference: "source-request-7".to_owned(),
             initiator: Some(HumanIdentity {
                 issuer: "https://issuer.example".to_owned(),
+                principal_claim: "registry_principal".to_owned(),
                 subject: "person-2".to_owned(),
             }),
             context: ReviewContext::CurrentSource {
@@ -958,6 +986,18 @@ mod tests {
             },
             result_constraints: None,
         }
+    }
+
+    #[test]
+    fn a_human_identity_requires_its_principal_claim_binding() {
+        let mut value = serde_json::to_value(request()).unwrap();
+        value["initiator"]
+            .as_object_mut()
+            .unwrap()
+            .remove("principalClaim");
+        let decoded: ReviewCreateRequest =
+            serde_json::from_value(value).expect("retained pre-binding requests remain decodable");
+        assert_eq!(decoded.check(), Err(ProtocolError::Text));
     }
 
     #[test]

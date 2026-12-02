@@ -748,6 +748,7 @@ mod tests {
     fn authenticated_context_preserves_identity_values_larger_than_review_protocol_bounds() {
         let identity = registry_review_client::HumanIdentity {
             issuer: format!("https://identity.example/{}", "i".repeat(300)),
+            principal_claim: "sub".to_owned(),
             subject: "s".repeat(300),
         };
         let claims = VerifiedRequestClaims::authenticated(

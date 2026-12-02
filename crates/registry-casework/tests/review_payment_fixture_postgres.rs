@@ -438,6 +438,7 @@ fn project(issuer: &str) -> CaseworkProject {
             issuer: issuer.to_owned(),
             subject: "payment-service".to_owned(),
             trusted_initiator_issuer: None,
+            trusted_initiator_principal_claim: None,
             initiator_profile: None,
             reads_asks: false,
             source_namespaces: vec!["payments".to_owned()],

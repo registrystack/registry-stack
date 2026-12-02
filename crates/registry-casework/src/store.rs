@@ -871,6 +871,7 @@ pub(crate) async fn pinned_work_inventory_in(
 ) -> Result<crate::pinned_work::PinnedWorkInventory, StoreError> {
     refuse_reviews_stored_by_an_earlier_release(tx).await?;
     let rows=tx.query("SELECT policy_snapshot,producer_id,source_namespace,active_stage_index,count(*) FROM casework_review_requests WHERE lifecycle='reviewing' GROUP BY policy_snapshot,producer_id,source_namespace,active_stage_index",&[]).await?;
+    let retained_initiators=tx.query("SELECT policy_snapshot,producer_id,count(*) FROM casework_review_requests WHERE initiator_issuer IS NOT NULL AND initiator_subject IS NOT NULL GROUP BY policy_snapshot,producer_id",&[]).await?;
     Ok(crate::pinned_work::PinnedWorkInventory {
         reviews: rows
             .into_iter()
@@ -882,6 +883,17 @@ pub(crate) async fn pinned_work_inventory_in(
                     active_stage_index: usize::try_from(row.get::<_, i32>(3))
                         .map_err(|_| StoreError::Corrupt)?,
                     reviews: u64::try_from(row.get::<_, i64>(4))
+                        .map_err(|_| StoreError::Corrupt)?,
+                })
+            })
+            .collect::<Result<Vec<_>, StoreError>>()?,
+        retained_initiators: retained_initiators
+            .into_iter()
+            .map(|row| {
+                Ok(crate::pinned_work::RetainedInitiatorGroup {
+                    policy: stored_policy(row.get(0))?,
+                    producer_id: row.get(1),
+                    reviews: u64::try_from(row.get::<_, i64>(2))
                         .map_err(|_| StoreError::Corrupt)?,
                 })
             })

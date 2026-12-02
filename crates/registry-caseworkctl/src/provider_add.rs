@@ -297,6 +297,7 @@ struct AddPlan {
     inputs_only_alternative: Option<ProviderAddNotice>,
     service_profile: String,
     service_scopes: Vec<String>,
+    human_principal_claim: String,
 }
 
 fn bregctl_version(bregctl: &Path) -> Result<()> {
@@ -1197,6 +1198,13 @@ fn plan(
                 .is_some_and(|profile| record_grants_ready(access, profile, &required_reads))
     });
     let human_permission = complete_human_permission.or_else(|| human_permissions.first().copied());
+    let human_principal_claim = access["claimContract"]["principalClaims"]
+        .as_array()
+        .filter(|claims| claims.len() == 1)
+        .and_then(|claims| claims[0].as_str())
+        .or_else(|| human_permission.and_then(|permission| permission["principalClaim"].as_str()))
+        .unwrap_or("registry_principal")
+        .to_owned();
     let human_profile = human_permission
         .and_then(|permission| permission["profileId"].as_str())
         .map_or_else(
@@ -1422,6 +1430,7 @@ fn plan(
         inputs_only_alternative,
         service_profile,
         service_scopes,
+        human_principal_claim,
     })
 }
 
@@ -1479,6 +1488,13 @@ fn configure_project(
     let provider_id = local_id(action_id, "context");
     let description = format!("context-providers/{provider_id}.json");
     let mut document = crate::templates::approval_project(pattern)?;
+    for profile in document["accessProfiles"]
+        .as_object_mut()
+        .into_iter()
+        .flat_map(|profiles| profiles.values_mut())
+    {
+        profile["principalClaim"] = json!(plan.human_principal_claim);
+    }
     document["project"]["id"] = json!(plan.policy_id);
     let template_policy = document["reviewPolicies"]
         .as_object_mut()
@@ -1507,6 +1523,7 @@ fn configure_project(
             "issuer":"https://identity.example.test",
             "subject":format!("{producer_id}.example.test"),
             "trustedInitiatorIssuer":"https://identity.example.test",
+            "trustedInitiatorPrincipalClaim":plan.human_principal_claim,
             "sourceNamespaces":[plan.source_namespace],
             "reviewPolicies":[plan.policy_id],
             "retention":{"receiptRetentionDays":30}
@@ -1707,6 +1724,15 @@ fn existing_agreement(
     {
         return Err(ProviderAddFailure::ExistingMismatch {
             path: format!("/trustedProducers/{producer_id}/trustedInitiatorIssuer"),
+            remedy: PATTERN_REMEDY,
+        }
+        .into());
+    }
+    if producer["trustedInitiatorPrincipalClaim"].as_str()
+        != Some(plan.human_principal_claim.as_str())
+    {
+        return Err(ProviderAddFailure::ExistingMismatch {
+            path: format!("/trustedProducers/{producer_id}/trustedInitiatorPrincipalClaim"),
             remedy: PATTERN_REMEDY,
         }
         .into());

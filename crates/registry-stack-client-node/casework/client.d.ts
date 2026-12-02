@@ -230,7 +230,7 @@ export interface SubjectBinding { source: string; type: string; id: string; vers
 export interface PolicyBinding { id: string; version: string; digest: ContentDigest }
 /** Select the current admitted policy by ID, or require one complete exact pin. */
 export type PolicySelection = { id: string; version?: never; digest?: never } | PolicyBinding
-export interface HumanIdentity { issuer: string; subject: string }
+export interface HumanIdentity { issuer: string; principalClaim: string; subject: string }
 export type ReviewContext =
   | { mode: 'submitted'; snapshot: Readonly<Record<string, JsonValue>> }
   | { mode: 'current-source'; binding: { reference: string } }
