@@ -114,12 +114,13 @@ async function stagePreview(plan, directory) {
     throw new Error('The preview output must resolve below the UI project.')
   }
   const policy = previewPolicy(plan.preview)
-  const entries = Object.entries(plan.functions)
-  if (!entries.length || entries.some(([name]) => !localId.test(name)) ||
-    [...policy.functions].some(name => !Object.hasOwn(plan.functions, name))) {
+  const inventory = Object.entries(plan.functions)
+  const selected = new Set([...policy.functions, ...policy.coordinatorFunctions])
+  if (!inventory.length || inventory.some(([name]) => !localId.test(name)) ||
+    [...selected].some(name => !Object.hasOwn(plan.functions, name))) {
     throw new Error('Declare each preview function in the service inventory.')
   }
-  for (const [name, path] of entries) {
+  for (const [name, path] of inventory) {
     if (path !== join(project, 'functions', name, 'index.ts')) {
       throw new Error('Preview function paths must match their declared entries.')
     }
@@ -154,7 +155,8 @@ async function stagePreview(plan, directory) {
     await symlink(clientPackage, join(stagedModules, 'client'), 'dir')
   }
   return {
-    entries: entries.map(([name, path]) => [name, join(staged, relative(project, path))]),
+    entries: inventory.filter(([name]) => selected.has(name))
+      .map(([name, path]) => [name, join(staged, relative(project, path))]),
     pageEntry: join(stagedUi, 'src', 'page.ts'), publicInput: join(stagedUi, 'public'),
     staged, staticOutput, policy,
   }

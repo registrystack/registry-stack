@@ -891,8 +891,11 @@ Enforcement:
   live Run cannot be moved to another function.
 - The connection holds exactly one credential: an OAuth `authorization` without `taskAuthority`,
   or a `hostKeyRef` key only the function host accepts.
-  `rstack dev` generates a per-run host key for the preview function host, and that host hands
-  a Coordinator-called function a fixed placeholder bearer, never the key.
+  `rstack dev` generates a per-run host key for the preview function host. After validating the key,
+  the host removes it and passes the caller kind to the binding as an in-process argument.
+  The binding strips credential headers and gives Coordinator-called functions a registry client
+  that refuses before dispatch. The host rejects gateway handoffs to functions in
+  `preview.coordinatorFunctions`. Calls to `preview.functions` admit both caller kinds.
   It also generates a separate per-run review completion key, shared only by the run's Casework
   completion hook and Coordinator connection, and removes both keys first when the run stops.
   Its Coordinator bindings also register per-run machine client signing keys for the review
@@ -929,6 +932,10 @@ Coordinator's audience, and task authority on a function connection.
     normalised_resource, validate_workflow_effect_bindings;
     crates/registry-coordinator/src/adapters.rs distinct_function_keys;
     crates/registry-coordinator/src/external_http.rs ServiceFunctionConfig;
+    clients/typescript/preview/host.mjs startFunctionHost, functionHostAuthorizer;
+    clients/typescript/generate-service.ts generatePreviewFunctionBinding;
+    clients/typescript/tests/generate-preview.test.ts;
+    clients/typescript/preview/tests/preview.test.mjs;
     crates/registry-coordinator/tests/service_function.rs
     a_call_posts_to_the_bound_function_with_the_function_host_credential,
     a_refusal_is_handed_to_the_interpretation_and_a_redirect_is_not_followed,

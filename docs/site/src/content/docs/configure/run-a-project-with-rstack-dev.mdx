@@ -80,7 +80,7 @@ sign-in: the terminal prints it on a `Substitution` line, and the JSON report li
 Casework and the Coordinator are reachable only through `actors`, by their service product ID
 under `/registry/`, and the Coordinator path takes no query. An actors preview reaches one
 Casework project and one Coordinator project at most.
-Every actor has a BReg grant, so every preview function is callable from every actor's origin,
+Every actor has a BReg grant, so functions in `preview.functions` are callable from every actor's origin,
 and runs under that actor's own BReg credential.
 One built page serves every actor, so it asks its own origin which actor it serves:
 `GET /_rstack/actor` answers `{"actor": NAME}`. It carries no credential and selects nothing,
@@ -105,18 +105,27 @@ preview:
       casework: {get: [/v1/review-tasks], post: ["/v1/review-tasks/{taskId}/decisions"]}
 ```
 
-A Coordinator `service-function` connection calls a preview function directly. The run
-reserves the function listener's loopback port before products start and writes one
-owner-only host key for the run, which the Coordinator presents as its bearer. The function
-listener then hands the function a fixed placeholder bearer instead of the key, so the key
-never leaves the listener and no product accepts what the function receives.
-Only the generated server binding hides the caller's headers from the handler. A function
-runs inside the function listener's process, at its trust level, so a function that does not
-export the generated binding reads the raw request, which by then carries the placeholder.
-The same function stays callable from the page through the gateway, with the page actor's
-authority, so write a Coordinator-bound function for both callers.
-One run key admits the gateway and the Coordinator to every preview function, not only the
-one a connection binds. The reserved port is released a moment before the function listener
+A Coordinator `service-function` connection calls a preview function directly.
+The run reserves a loopback port and writes an owner-only host key.
+Coordinator presents that key as its bearer. The host validates the key, removes it
+from the request, and passes the authenticated caller kind to the binding inside
+the process. The binding takes the kind from this argument.
+Use the third argument to your `defineFunction` handler to read `page` or
+`coordinator`. The binding removes `Authorization`, `Cookie` and
+`Proxy-Authorization` from the handler's request. The page actor's client carries that actor's credential.
+The Coordinator caller's client has no credential and refuses registry operations
+before network dispatch.
+
+List functions in `preview.functions` to make them callable by both the page
+and Coordinator. Use `preview.coordinatorFunctions` for functions that only
+Coordinator may call. Each selection names a function declared in `service.yaml`.
+Each name can appear in one list. Use `functions: []` when you only need
+Coordinator functions. The gateway omits Coordinator-only routes from the page,
+and the function host refuses a gateway handoff for those routes.
+
+The function runs at the trust level of the function host process.
+The run key admits Coordinator to every selected preview function.
+The reserved port is released a moment before the function listener
 binds it, as the other reserved ports are, so another local process could take it in that
 window and receive the key.
 
@@ -126,7 +135,8 @@ window and receive the key.
     crates/registry-rstack-dev/src/products.rs;
     clients/typescript/preview/build.mjs;
     clients/typescript/preview/gateway.mjs;
-    clients/typescript/preview/host.mjs, functionHostAuthorizer, coordinatorBearer;
+    clients/typescript/preview/host.mjs, functionHostAuthorizer, startFunctionHost;
+    clients/typescript/generate-service.ts, generatePreviewFunctionBinding;
     clients/typescript/tests/generate-preview.test.ts;
     products/platform/examples/service-previews/README.md;
     products/platform/scripts/test-service-previews.mjs. */}

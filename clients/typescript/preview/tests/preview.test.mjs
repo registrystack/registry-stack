@@ -1,10 +1,10 @@
 import { strict as assert } from 'node:assert'
-import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer, request } from 'node:http'
 import { test } from 'node:test'
-import { coordinatorBearer, functionHostAuthorizer, startFunctionHost } from '../host.mjs'
+import { functionHostAuthorizer, startFunctionHost } from '../host.mjs'
 import { actorGatewayOptions, collectStaticFiles, compileRoutes, previewPolicy, startPreviewGateway } from '../gateway.mjs'
 import { configure, prepareRuntimeConfig, readHostKey } from '../config.mjs'
 import { buildPreview, generationError, generatorArguments } from '../build.mjs'
@@ -128,7 +128,7 @@ test('gateway permits exact paths and forwards only the chosen principal', async
       assert.equal(request.headers.get('x-registry-preview-function'), null)
       return new Response('renewed')
     }],
-  ]), { authorize: request => request.headers.get('x-registry-preview-function') === 'test-only-function-key' })
+  ]), { authorize: request => request.headers.get('x-registry-preview-function') === 'test-only-function-key' && 'gateway' })
   t.after(() => privateHost.close())
   const product = createServer((request, response) => {
     productCount++
@@ -210,6 +210,84 @@ test('build refuses a changed declaration or a linked function before staging', 
   }, join(root, 'artifact')), /source resolves outside/i)
 })
 
+test('preview build bundles the page and Coordinator-only selections', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'registry-preview-selection-')))
+  t.after(() => rm(root, { recursive: true }))
+  const file = join(root, 'service.yaml')
+  const ui = join(root, 'web')
+  const artifact = join(root, 'artifact')
+  const generator = join(root, 'generator')
+  await mkdir(join(ui, 'src'), { recursive: true })
+  await mkdir(join(ui, 'public'))
+  await writeFile(file, 'fixture declaration')
+  await writeFile(join(ui, 'src', 'page.ts'), 'document.title = "Preview"')
+  await writeFile(join(ui, 'public', 'index.html'), '<script src="/app.js"></script>')
+  await writeFile(generator, '#!/usr/bin/env bash\nset -euo pipefail\n', { mode: 0o700 })
+  const functions = {}
+  for (const name of ['draft', 'publish', 'unused']) {
+    const directory = join(root, 'functions', name)
+    await mkdir(directory, { recursive: true })
+    functions[name] = join(directory, 'index.ts')
+    await writeFile(functions[name], 'export default () => () => new Response(null)')
+  }
+  const plan = {
+    file, workspaceRoot: root, declarationDigest: createHash('sha256').update('fixture declaration').digest('hex'),
+    product: { id: 'permits', member: 'permits', project: root, profile: 'reader' },
+    ui: { project: ui, output: join(ui, 'dist') }, functions,
+    preview: { page: '/', functions: ['draft'], coordinatorFunctions: ['publish'], breg: {} },
+  }
+  const execPath = process.execPath
+  process.execPath = generator
+  try {
+    await buildPreview(plan, artifact)
+  } finally {
+    process.execPath = execPath
+  }
+  const manifest = JSON.parse(await readFile(join(artifact, 'manifest.json'), 'utf8'))
+  assert.deepEqual(manifest.functions.sort(), ['draft', 'publish'])
+  assert.deepEqual((await readdir(join(artifact, 'functions'))).sort(), ['draft.mjs', 'publish.mjs'])
+  const args = generatorArguments(plan, join(artifact, 'project'))
+  assert.deepEqual(args.filter((_, index) => args[index - 1] === '--preview-function'), ['draft'])
+})
+
+test('a Coordinator-only function refuses the page gateway and only admits the host key', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-coordinator-only-'))
+  t.after(() => rm(root, { recursive: true }))
+  await writeFile(join(root, 'index.html'), '<p>Preview</p>')
+  const key = 'synthetic-function-host-key-0123456789abcdefghij'
+  const admitted = []
+  const handle = (request, caller) => {
+    admitted.push([caller, request.headers.get('authorization')])
+    return new Response(null, { status: 204 })
+  }
+  const host = await startFunctionHost(new Map([['publish', handle], ['draft', handle]]), {
+    authorize: functionHostAuthorizer(key), coordinatorOnly: new Set(['publish']),
+  })
+  t.after(() => host.close())
+  const gateway = await startPreviewGateway({
+    origin: null, port: 0, productId: 'permits', profile: 'reader',
+    breg: 'http://127.0.0.1:12345', application: host.origin, functionKey: key,
+    authorization: () => 'Bearer synthetic-page', publicDirectory: root,
+    preview: { page: '/', functions: ['draft'], coordinatorFunctions: ['publish'], breg: {} },
+  })
+  t.after(() => gateway.close())
+  const page = {
+    origin: gateway.origin, 'registry-client': 'page', 'x-registry-preview-caller-kind': 'coordinator',
+    'x-registry-preview-function': 'forged', authorization: 'Bearer forged',
+  }
+  const post = (url, headers) => fetch(url, { method: 'POST', headers })
+  assert.equal((await post(gateway.origin + '/api/functions/publish', page)).status, 404)
+  assert.equal((await post(gateway.origin + '/api/functions/draft', page)).status, 204)
+  assert.equal((await post(host.origin + '/functions/publish', {
+    authorization: 'Bearer synthetic-page', 'x-registry-preview-function': key,
+    'x-registry-preview-caller-kind': 'coordinator',
+  })).status, 404)
+  assert.equal((await post(host.origin + '/functions/publish', {
+    authorization: 'Bearer ' + key, 'x-registry-preview-caller-kind': 'page',
+  })).status, 204)
+  assert.deepEqual(admitted, [['page', 'Bearer synthetic-page'], ['coordinator', null]])
+})
+
 test('the function host binds its reserved port and admits only the run host key', async (t) => {
   const key = 'synthetic-function-host-key-0123456789abcdefghij'
   const authorize = functionHostAuthorizer(key)
@@ -245,8 +323,7 @@ test('the function host binds its reserved port and admits only the run host key
   assert.equal((await fetch(route, { method: 'POST', headers: { authorization: 'Bearer other.token' } })).status, 401)
   const answer = await fetch(route, { method: 'POST', headers: { authorization: 'Bearer ' + key } })
   assert.equal(await answer.text(), 'renewed')
-  // The function receives a fixed placeholder, never the host key.
-  assert.equal(seen, coordinatorBearer)
+  assert.equal(seen, null)
 })
 
 test('the run host key file must be owner-only, in the run directory, and well formed', async t => {
