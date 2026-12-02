@@ -578,7 +578,7 @@ async function exercise(browser, url, journey) {
 // and require identical bytes, one digest, no host path in any exported file,
 // a refused existing output, and a reference host that serves the bundle as
 // exported under the digest rstack printed.
-export async function exportPreview({ rstack, devArgs, env, project, copy, scratch }) {
+export async function exportPreview({ rstack, devArgs, env, project, copy, scratch, bregctl }) {
   const before = await treeDigest(project)
   const exports = []
   for (const [name, source, state] of [
@@ -627,14 +627,25 @@ export async function exportPreview({ rstack, devArgs, env, project, copy, scrat
     await cp(join(referenceHost, name), join(host, name))
   }
   await command('npm', ['ci', '--prefix', host, '--ignore-scripts', '--no-audit', '--no-fund'])
+  const generated = join(scratch, 'reference-host-client')
+  await command(process.execPath, [join(referenceHost, 'tests', 'build-host-client.mjs'), project, generated],
+    { ...env, RSTACK_BREGCTL_BIN: bregctl })
+  await cp(join(generated, 'host-client.mjs'), join(host, 'host-client.mjs'))
+
   const { bundleDigest, startHost } = await import(pathToFileURL(join(host, 'host.mjs')).href)
   assert.equal(await bundleDigest(first.output), first.report.bundleDigest)
-  const served = await startHost(first.output, first.report.bundleDigest, { functionsPort: 0, pagesPort: 0 })
+  const served = await startHost(first.output, first.report.bundleDigest,
+    { functionsPort: 0, pagesPort: 0, report: () => {} })
   try {
     const page = await fetch(served.pagesOrigin, { signal: AbortSignal.timeout(2_000) })
     assert.equal(page.status, 200)
     const staticOutput = JSON.parse(manifest).staticOutput
     assert.ok(Buffer.from(await page.arrayBuffer()).equals(await readFile(join(first.output, staticOutput, 'index.html'))))
+    const anonymous = await fetch(new URL('/functions/register-business', served.functionsOrigin), {
+      method: 'POST',
+      signal: AbortSignal.timeout(2_000),
+    })
+    assert.equal(anonymous.status, 401, 'The exported function must require a caller in the reference host.')
   } finally {
     await served.close()
   }
@@ -756,7 +767,10 @@ async function main() {
     const medicalProject = await installProject('medical-renewal')
     const businessProject = await installProject('business-registration')
     const businessCopy = await installProject('business-registration', join('copies', 'elsewhere', 'business-registration'))
-    const exported = await exportPreview({ rstack, devArgs, env, project: businessProject, copy: businessCopy, scratch })
+    const bregctl = managed
+      ? join(roots[0], 'current', 'components', 'breg', 'bregctl', 'bregctl')
+      : env.RSTACK_BREGCTL_BIN ?? 'bregctl'
+    const exported = await exportPreview({ rstack, devArgs, env, project: businessProject, copy: businessCopy, scratch, bregctl })
     const medical = await runProject(medicalProject, 'renew', renewal)
     const registered = await runProject(businessProject, 'register-business', business)
     assert.notEqual(medical.volume, registered.volume)
