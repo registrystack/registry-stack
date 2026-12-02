@@ -47,6 +47,7 @@ use registry_platform_httputil::destination::{
     MAX_DESTINATION_REQUEST_BODY_BYTES, MAX_DESTINATION_REQUEST_HEADERS,
     MAX_DESTINATION_REQUEST_HEADER_BYTES, MAX_DESTINATION_TARGET_BYTES,
 };
+use registry_platform_httputil::select::{select_credential_destination, select_destination};
 use registry_platform_httputil::{TransportKind, MAXIMUM_TOKEN_RESPONSE_BYTES};
 use registry_platform_yaml::{BoundedU64, ExternalId, SecretReference, Url};
 use serde_json::Value;
@@ -1202,7 +1203,9 @@ impl EndpointEgress {
         cidrs: &[Cidr],
         material: Option<registry_platform_httputil::destination::DestinationTlsMaterial>,
     ) -> Result<DataDestinationPolicy, EgressFault> {
-        let profile = destination_profile(parsed_base);
+        let profile = destination_profile(parsed_base).ok_or(EgressFault::Auth(
+            AuthError::Plan(AuthPlanFault::CredentialRequiresProtectedTransport),
+        ))?;
         let origin_id = binding.endpoint.as_str().to_ascii_lowercase();
         let networks: Vec<_> = cidrs.iter().map(Cidr::network).collect();
         let policy =
@@ -2137,49 +2140,50 @@ fn script_template(
     )
 }
 
-/// The destination profile one pinned origin freezes: HTTPS carries the
-/// production address controls; plain HTTP is development on loopback
-/// and one private service hop everywhere else. Under the postgres-test
-/// feature an https loopback origin takes the platform's pinned
-/// loopback test profile, so the TLS suites can drive the same
-/// frozen-policy send against a locally terminated certificate; a
-/// build without the feature serves the same origin as production.
-pub(crate) fn destination_profile(parsed_base: &url::Url) -> DestinationProfile {
+/// The destination profile one pinned origin freezes, chosen by the
+/// shared outbound selector with no declared transport: HTTPS carries the
+/// production address controls, and plain HTTP is admitted only to an
+/// origin that explicitly denotes loopback. `None` refuses every other
+/// origin; the binding's authentication policy has already refused it
+/// before the freeze, so this is the fail-closed runtime side. Under the
+/// postgres-test feature an https loopback origin takes the platform's
+/// pinned loopback test profile, so the TLS suites can drive the same
+/// frozen-policy send against a locally terminated certificate; a build
+/// without the feature serves the same origin as production.
+pub(crate) fn destination_profile(parsed_base: &url::Url) -> Option<DestinationProfile> {
     #[cfg(feature = "postgres-test")]
-    if parsed_base.scheme() == "https" && denotes_loopback(parsed_base) {
-        return DestinationProfile::PinnedLoopbackHttpsTest;
+    if let Some(profile) = pinned_loopback_test_profile(parsed_base) {
+        return Some(profile);
     }
-    match parsed_base.scheme() {
-        "https" => DestinationProfile::ProductionHttps,
-        _ if denotes_loopback(parsed_base) => DestinationProfile::LoopbackHttp,
-        _ => DestinationProfile::PrivateServiceHttp,
-    }
+    select_destination(parsed_base, None, &[])
+        .ok()
+        .map(|selected| selected.profile())
 }
 
-/// Whether the origin's host explicitly denotes loopback: the name
-/// `localhost` or a loopback address literal, the platform's own
-/// admission rule for the development profile. The destination policy pins
-/// the name to loopback addresses when it connects.
-pub(crate) fn denotes_loopback(origin: &url::Url) -> bool {
-    origin
+/// The profile a fixed token endpoint freezes. It carries the client's
+/// credential, so it takes the credential selection: HTTPS or explicit
+/// loopback plain HTTP, the same profiles the data path serves, decided
+/// for the plan-level compile and the frozen credential policy alike so
+/// they can never disagree about one endpoint.
+pub(crate) fn token_destination_profile(token_endpoint: &url::Url) -> Option<DestinationProfile> {
+    #[cfg(feature = "postgres-test")]
+    if let Some(profile) = pinned_loopback_test_profile(token_endpoint) {
+        return Some(profile);
+    }
+    select_credential_destination(token_endpoint, None, &[])
+        .ok()
+        .map(|selected| selected.profile())
+}
+
+/// The pinned loopback test profile for an https origin whose host
+/// explicitly denotes loopback, the name `localhost` or a loopback
+/// literal; the destination policy pins the name to loopback addresses.
+#[cfg(feature = "postgres-test")]
+fn pinned_loopback_test_profile(origin: &url::Url) -> Option<DestinationProfile> {
+    let loopback = origin
         .host_str()
-        .is_some_and(|host| registry_platform_httputil::loopback::loopback_host(host).is_some())
-}
-
-/// Whether a destination profile admits a token endpoint: the same
-/// profiles the data path serves, decided by the same predicate the
-/// plan-level compile applies, so a load refusal and the frozen
-/// credential policy can never disagree about one endpoint. Plain HTTP
-/// stays development-only loopback, the private service hop never
-/// carries a credential request, and the pinned loopback test profile
-/// is admitted only under the feature that enables it.
-pub(crate) fn profile_admits_token_endpoints(profile: DestinationProfile) -> bool {
-    match profile {
-        DestinationProfile::ProductionHttps | DestinationProfile::LoopbackHttp => true,
-        #[cfg(feature = "postgres-test")]
-        DestinationProfile::PinnedLoopbackHttpsTest => true,
-        _ => false,
-    }
+        .is_some_and(|host| registry_platform_httputil::loopback::loopback_host(host).is_some());
+    (origin.scheme() == "https" && loopback).then_some(DestinationProfile::PinnedLoopbackHttpsTest)
 }
 
 /// One endpoint's wired token transport, compiled once at startup: the
@@ -2300,10 +2304,9 @@ fn freeze_token_send(
     // the authoring checks, failing closed.
     let refused_plan = || EgressFault::Auth(AuthError::Plan(AuthPlanFault::TokenEndpointNotUsable));
     let parsed = url::Url::parse(token_plan.url()).map_err(|_| refused_plan())?;
-    let profile = destination_profile(&parsed);
-    if !profile_admits_token_endpoints(profile) {
+    let Some(profile) = token_destination_profile(&parsed) else {
         return Err(refused_plan());
-    }
+    };
     // The token endpoint is a fixed credential destination: its origin
     // is the endpoint the policy pins, its fixed path is the path the
     // declared endpoint carries. Clearing the parts the pin refuses
@@ -3735,100 +3738,89 @@ mod tests {
         }
     }
 
-    /// The destination profile follows the pinned origin: HTTPS is
-    /// production, plain HTTP is development on loopback and a private
-    /// service hop everywhere else, matching the platform's own
-    /// loopback admission rule.
+    /// The shared outbound selector chooses the profile a pinned origin
+    /// freezes: HTTPS is production and plain HTTP is admitted only to an
+    /// origin that explicitly denotes loopback. Every other plain-HTTP
+    /// origin is refused here, as the binding's authentication policy
+    /// already refused it before the freeze.
     #[test]
-    fn the_destination_profile_follows_the_pinned_origin() {
-        let https = url::Url::parse("https://records.example.internal:8443/").expect("parsed");
-        let loopback = url::Url::parse("http://127.0.0.1:8080/").expect("parsed");
-        let localhost = url::Url::parse("http://localhost:8080/").expect("parsed");
-        let private = url::Url::parse("http://10.0.0.7:8080/").expect("parsed");
-        let public_name = url::Url::parse("http://upstream.example.invalid:80/").expect("parsed");
+    fn the_destination_profile_follows_the_selector() {
+        let profile =
+            |spelled: &str| destination_profile(&url::Url::parse(spelled).expect("parsed"));
         assert_eq!(
-            destination_profile(&https),
-            DestinationProfile::ProductionHttps
-        );
-        assert_eq!(
-            destination_profile(&loopback),
-            DestinationProfile::LoopbackHttp
-        );
-        assert_eq!(
-            destination_profile(&localhost),
-            DestinationProfile::LoopbackHttp
-        );
-        assert_eq!(
-            destination_profile(&private),
-            DestinationProfile::PrivateServiceHttp
-        );
-        assert_eq!(
-            destination_profile(&public_name),
-            DestinationProfile::PrivateServiceHttp
+            profile("https://records.example.internal:8443/"),
+            Some(DestinationProfile::ProductionHttps)
         );
         for spelled in [
+            "http://127.0.0.1:8080/",
+            "http://localhost:8080/",
             "http://127.0.0.2:8080/",
             "http://[::1]:8080/",
             "http://[::ffff:127.0.0.1]:8080/",
         ] {
-            let origin = url::Url::parse(spelled).expect("parsed");
             assert_eq!(
-                destination_profile(&origin),
-                DestinationProfile::LoopbackHttp,
+                profile(spelled),
+                Some(DestinationProfile::LoopbackHttp),
                 "{spelled}"
             );
         }
-        for spelled in ["http://a.localhost:8080/", "http://localhost.:8080/"] {
-            let origin = url::Url::parse(spelled).expect("parsed");
-            assert_eq!(
-                destination_profile(&origin),
-                DestinationProfile::PrivateServiceHttp,
-                "{spelled}"
-            );
+        for spelled in [
+            "http://10.0.0.7:8080/",
+            "http://upstream.example.invalid:80/",
+            "http://a.localhost:8080/",
+            "http://localhost.:8080/",
+        ] {
+            assert_eq!(profile(spelled), None, "{spelled}");
+        }
+    }
+
+    /// A token endpoint carries a credential, so it takes the credential
+    /// selection: HTTPS and explicit loopback plain HTTP, the profiles
+    /// the token transport freezes, and nothing else.
+    #[test]
+    fn the_token_endpoint_takes_the_credential_selection() {
+        let profile =
+            |spelled: &str| token_destination_profile(&url::Url::parse(spelled).expect("parsed"));
+        assert_eq!(
+            profile("https://token.example.invalid/token"),
+            Some(DestinationProfile::ProductionHttps)
+        );
+        assert_eq!(
+            profile("http://127.0.0.1:9/token"),
+            Some(DestinationProfile::LoopbackHttp)
+        );
+        for spelled in [
+            "http://10.0.0.7/token",
+            "http://token.example.invalid/token",
+            "http://a.localhost/token",
+        ] {
+            assert_eq!(profile(spelled), None, "{spelled}");
         }
     }
 
     /// Under the postgres-test feature an https loopback origin takes
-    /// the platform's pinned loopback test profile, so the TLS suites
-    /// drive the same frozen-policy send against locally terminated
-    /// certificates; a named https origin stays production even under
-    /// the feature, and without the feature the loopback origin would
-    /// be production too.
+    /// the platform's pinned loopback test profile, for data and token
+    /// sends alike, so the TLS suites drive the same frozen-policy send
+    /// against locally terminated certificates; a named https origin
+    /// stays production even under the feature, and without the feature
+    /// the loopback origin would be production too.
     #[cfg(feature = "postgres-test")]
     #[test]
     fn the_pinned_loopback_https_profile_serves_only_under_its_feature() {
         let loopback = url::Url::parse("https://127.0.0.1:8443/").expect("parsed");
         assert_eq!(
             destination_profile(&loopback),
-            DestinationProfile::PinnedLoopbackHttpsTest
+            Some(DestinationProfile::PinnedLoopbackHttpsTest)
+        );
+        assert_eq!(
+            token_destination_profile(&loopback),
+            Some(DestinationProfile::PinnedLoopbackHttpsTest)
         );
         let named = url::Url::parse("https://records.example.internal:8443/").expect("parsed");
         assert_eq!(
             destination_profile(&named),
-            DestinationProfile::ProductionHttps
+            Some(DestinationProfile::ProductionHttps)
         );
-        assert!(profile_admits_token_endpoints(
-            DestinationProfile::PinnedLoopbackHttpsTest
-        ));
-    }
-
-    /// The token endpoint admission is the profile predicate the
-    /// egress layer serves: the profiles the token transport freezes
-    /// admit, every other profile refuses, fail-closed.
-    #[test]
-    fn the_profile_predicate_admits_exactly_the_served_profiles() {
-        assert!(profile_admits_token_endpoints(
-            DestinationProfile::ProductionHttps
-        ));
-        assert!(profile_admits_token_endpoints(
-            DestinationProfile::LoopbackHttp
-        ));
-        assert!(!profile_admits_token_endpoints(
-            DestinationProfile::PrivateServiceHttp
-        ));
-        assert!(!profile_admits_token_endpoints(
-            DestinationProfile::LocalPrivateDevelopmentHttp
-        ));
     }
 
     /// The declared-scheme slots a static authorization freezes: the
