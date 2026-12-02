@@ -160,7 +160,6 @@ async fn provision_then_initialize_and_run_with_split_roles() {
     for (member, name) in [
         ("runtimeUrlRef", "runtime-url"),
         ("migrationUrlRef", "migration-url"),
-        ("caBundleRef", "ca.pem"),
     ] {
         let secret = secrets.join(name);
         std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -207,8 +206,12 @@ async fn provision_then_initialize_and_run_with_split_roles() {
         "the failed initialization committed part of the schema"
     );
 
+    // A CA bundle is a public document: a world-readable one is read.
+    let ca_file = secrets.join("ca.pem");
+    std::fs::set_permissions(&ca_file, std::fs::Permissions::from_mode(0o644)).unwrap();
     let (first, second) =
         tokio::join!(run(job.clone(), init_args()), run(job.clone(), init_args()));
+    std::fs::set_permissions(&ca_file, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(first["ok"], true);
     assert_eq!(second["ok"], true);
 
