@@ -964,6 +964,22 @@ fn the_same_host_key_or_jwk_under_another_form_is_refused_at_startup() {
         .expect("one host key behind two references is refused");
     assert!(error.message.contains("decide"), "{error:?}");
 
+    // The host key is sent without its trailing newline, so a file that
+    // differs only by that newline holds the same key.
+    let host_key_line = format!("{HOST_KEY}\n");
+    let (_root, config) = with_secrets(
+        &document,
+        &[
+            ("function-host-key", &host_key_line),
+            ("decision-token", HOST_KEY),
+            ("registry-client-key", KEY),
+        ],
+    );
+    let error = registry_coordinator::adapters::HttpAdapters::new(&config)
+        .err()
+        .expect("a host key and the same key without its newline are refused");
+    assert!(error.message.contains("decide"), "{error:?}");
+
     // The same JWK written again with its members in another order and
     // spacing is the same key.
     let parsed: serde_json::Map<String, Value> = serde_json::from_str(KEY).unwrap();

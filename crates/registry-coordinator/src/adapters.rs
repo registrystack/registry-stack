@@ -484,9 +484,15 @@ fn distinct_function_keys(
             .ok()
             .and_then(|text| PrivateJwk::parse(text).ok())
             .and_then(|key| key.public().jkt().ok());
+        // A host key is sent without its trailing newlines, so bytes compare
+        // in that form: a file differing only by them holds the same key.
+        let trimmed = bytes
+            .iter()
+            .rposition(|byte| *byte != b'\n')
+            .map_or(&bytes[..0], |last| &bytes[..=last]);
         Ok(match jwk {
             Some(thumbprint) => format!("jwk:{thumbprint}"),
-            None => format!("bytes:{}", hex::encode(sha2::Sha256::digest(bytes))),
+            None => format!("bytes:{}", hex::encode(sha2::Sha256::digest(trimmed))),
         })
     };
     let mut functions = Vec::new();
