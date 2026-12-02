@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Run-local bindings between BReg and Casework.
+//! Run-local bindings between the products of one development run: BReg and
+//! Casework, and the Coordinator's Casework review producer and BReg client.
 //!
-//! The token endpoint exists only for one development run. It accepts the two
+//! The token endpoint exists only for one development run. It accepts the
 //! machine identities the plan explicitly binds, verifies their private-key
 //! JWT assertions, and mints the same bounded product token a named test person
 //! would receive. Keys, tokens, and assertion identifiers never enter reports
@@ -60,7 +61,7 @@ const TOKEN_LIFETIME_SECONDS: u64 = 300;
 const TOKEN_SERVER_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 const CLOCK_LEEWAY_SECONDS: u64 = 5;
 
-/// Run-local connections between BReg and Casework. Configuring either one requires both products.
+/// Run-local connections between products. The BReg and Casework bindings require both products; the Coordinator review producer requires Coordinator and Casework.
 #[derive(Default, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -71,6 +72,51 @@ pub(super) struct Bindings {
     /// Connects Casework to BReg as a context provider. Casework authenticates to BReg as a machine identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) casework_context_provider: Option<CaseworkContextProvider>,
+    /// Connects the Coordinator to Casework as one trusted review producer. The Coordinator authenticates to Casework as a machine identity, and Casework wakes its waiting run through a completion hook. Development runs only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) coordinator_review_producer: Option<CoordinatorReviewProducer>,
+    /// Gives one Coordinator BReg connection a machine identity on the run's token endpoint, with exactly one test person's BReg grant. BReg's own access profile and Action rules decide every call. Development runs only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) coordinator_breg_client: Option<CoordinatorBregClient>,
+}
+
+/// One Coordinator `breg` connection the run authenticates as one test
+/// person. The person's BReg grant is the only source of the connection's
+/// profile and scopes; nothing in dev.yaml adds to them.
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct CoordinatorBregClient {
+    /// The Coordinator `runtime.yaml` connection of type `breg`, without task authority.
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
+    pub(super) connection: String,
+    /// Name of the test person, in `people`, whose BReg grant the Coordinator uses.
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
+    pub(super) identity: String,
+}
+
+/// The Coordinator's Casework review producer connection that the run binds
+/// to Casework. Casework trusts exactly the producer the connection names, for
+/// the run issuer, only when its pinned issuer, profile and subject match the
+/// guards; nothing here widens what Casework trusts.
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct CoordinatorReviewProducer {
+    /// The Coordinator `runtime.yaml` connection of type `casework-review-producer`. Its `producer` names the Casework trusted producer.
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
+    pub(super) connection: String,
+    /// The Casework trusted producer in `casework.yaml`. It must be the producer the connection names.
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
+    pub(super) producer: String,
+    /// Name of the test person, in `people`, whose Casework grant the Coordinator uses to authenticate. Its profile and subject are the producer's.
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
+    pub(super) identity: String,
+    /// The completion `destinationId` the producer names in `casework.yaml`. The run binds it to the Coordinator's completion endpoint with a per-run key.
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
+    pub(super) completion_destination: String,
+    /// The exact source guards for binding this producer to the synthetic run issuer. It has no initiator guard.
+    pub(super) run_issuer_binding: ProducerIssuerBinding,
 }
 
 /// A BReg review authority that the run connects to Casework.
@@ -104,6 +150,15 @@ pub(super) struct RunIssuerBinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initiator: Option<RunInitiator>,
 }
+/// The run issuer guards of a binding that rebinds a producer only, never an
+/// initiator.
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ProducerIssuerBinding {
+    pub producer: RunProducer,
+}
+
 #[derive(Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -149,9 +204,16 @@ impl Bindings {
         self.breg_review_authority
             .as_ref()
             .is_some_and(|binding| binding.run_issuer_binding.is_some())
+            || self.coordinator_review_producer.is_some()
     }
 
     pub(super) fn validate(&self, plan: &Plan) -> plan::SemanticResult<()> {
+        if let Some(binding) = &self.coordinator_review_producer {
+            validate_coordinator_review_producer(plan, binding)?;
+        }
+        if let Some(binding) = &self.coordinator_breg_client {
+            validate_coordinator_breg_client(plan, binding)?;
+        }
         if self.breg_review_authority.is_none() && self.casework_context_provider.is_none() {
             return Ok(());
         }
@@ -205,6 +267,115 @@ impl Bindings {
         }
         Ok(())
     }
+}
+
+const COORDINATOR_BREG_CLIENT: &str = "/bindings/coordinatorBregClient";
+
+fn validate_coordinator_breg_client(
+    plan: &Plan,
+    binding: &CoordinatorBregClient,
+) -> plan::SemanticResult<()> {
+    plan::require(
+        product_position(plan, Product::Coordinator).is_some()
+            && product_position(plan, Product::Breg).is_some(),
+        "/bindings",
+        "The Coordinator BReg client binding requires the Coordinator and BReg products.",
+        "Add both products to products, or remove bindings.coordinatorBregClient.",
+    )?;
+    plan::require(
+        plan::identifier(&binding.connection),
+        &format!("{COORDINATOR_BREG_CLIENT}/connection"),
+        "The value must be a local identifier.",
+        "Set it to a lowercase local identifier of at most 64 characters.",
+    )?;
+    require_machine_person(
+        plan,
+        &binding.identity,
+        Product::Breg,
+        &format!("{COORDINATOR_BREG_CLIENT}/identity"),
+    )?;
+    // BReg attributes every Coordinator call to this person, so no other
+    // binding or preview actor may act as it.
+    let shared = [
+        plan.bindings
+            .breg_review_authority
+            .as_ref()
+            .map(|other| other.identity.as_str()),
+        plan.bindings
+            .casework_context_provider
+            .as_ref()
+            .map(|other| other.identity.as_str()),
+        plan.bindings
+            .coordinator_review_producer
+            .as_ref()
+            .map(|other| other.identity.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(
+        plan.preview
+            .iter()
+            .flat_map(|preview| preview.actor_names()),
+    )
+    .any(|other| other == binding.identity);
+    plan::require(
+        !shared,
+        &format!("{COORDINATOR_BREG_CLIENT}/identity"),
+        "The Coordinator's BReg identity must be a dedicated machine person that no other binding or preview actor uses.",
+        "Declare a separate test person for the Coordinator's BReg grant.",
+    )?;
+    // The run-local token endpoint signs with the run's key, which BReg
+    // trusts only through the run's own key set.
+    plan::require(
+        plan.jwks_uri().is_none(),
+        COORDINATOR_BREG_CLIENT,
+        "The Coordinator BReg client binding needs the run's own key set, so it cannot use externalJwksUri.",
+        "Remove externalJwksUri, or remove bindings.coordinatorBregClient.",
+    )
+}
+
+const COORDINATOR_PRODUCER: &str = "/bindings/coordinatorReviewProducer";
+
+fn validate_coordinator_review_producer(
+    plan: &Plan,
+    binding: &CoordinatorReviewProducer,
+) -> plan::SemanticResult<()> {
+    plan::require(
+        product_position(plan, Product::Coordinator).is_some()
+            && product_position(plan, Product::Casework).is_some(),
+        "/bindings",
+        "The Coordinator review producer binding requires the Coordinator and Casework products.",
+        "Add both products to products, or remove bindings.coordinatorReviewProducer.",
+    )?;
+    // Two machine identities never act as one Casework producer.
+    plan::require(
+        plan.bindings
+            .breg_review_authority
+            .as_ref()
+            .is_none_or(|other| other.producer != binding.producer),
+        &format!("{COORDINATOR_PRODUCER}/producer"),
+        "The BReg review authority binding already binds this Casework producer.",
+        "Bind a separate trusted producer for the Coordinator.",
+    )?;
+    for (member, value) in [
+        ("connection", &binding.connection),
+        ("producer", &binding.producer),
+        ("completionDestination", &binding.completion_destination),
+    ] {
+        plan::require(
+            plan::identifier(value),
+            &format!("{COORDINATOR_PRODUCER}/{member}"),
+            "The value must be a local identifier.",
+            "Set it to a lowercase local identifier of at most 64 characters.",
+        )?;
+    }
+    require_machine_person(
+        plan,
+        &binding.identity,
+        Product::Casework,
+        &format!("{COORDINATOR_PRODUCER}/identity"),
+    )
+    .map(|_| ())
 }
 
 fn product_position(plan: &Plan, product: Product) -> Option<usize> {
@@ -415,6 +586,14 @@ struct TokenServer {
 }
 
 const BREG_REVIEW_CLIENT: &str = "breg-review-client";
+const COORDINATOR_REVIEW_CLIENT: &str = "coordinator-review-client";
+const COORDINATOR_BREG_CLIENT_FILE: &str = "coordinator-breg-client";
+/// The run file holding the HMAC key Casework signs a Coordinator review
+/// completion with and the Coordinator verifies it with.
+pub(super) const COORDINATOR_COMPLETION_KEY: &str = "coordinator-review-completion-key";
+/// The Coordinator's review completion route, as `registry-review-protocol`
+/// declares it. rstack dev depends on no product protocol crate.
+pub(super) const REVIEW_COMPLETIONS_PATH: &str = "/v1/review-completions";
 const CASEWORK_CONTEXT_CLIENT: &str = "casework-context-client";
 
 #[derive(Default)]
@@ -435,14 +614,32 @@ impl RuntimeBindings {
         origins: &BTreeMap<Product, String>,
     ) -> Result<Self> {
         let bindings = &input.plan.bindings;
-        if bindings.breg_review_authority.is_none() && bindings.casework_context_provider.is_none()
+        if bindings.breg_review_authority.is_none()
+            && bindings.casework_context_provider.is_none()
+            && bindings.coordinator_review_producer.is_none()
+            && bindings.coordinator_breg_client.is_none()
         {
             return Ok(Self::default());
         }
         bindings.validate(&input.plan)?;
         ensure!(
-            origins.contains_key(&Product::Breg) && origins.contains_key(&Product::Casework),
+            bindings.coordinator_breg_client.is_none()
+                || (origins.contains_key(&Product::Coordinator)
+                    && origins.contains_key(&Product::Breg)),
+            "the Coordinator BReg client binding requires reserved Coordinator and BReg origins"
+        );
+        ensure!(
+            (bindings.breg_review_authority.is_none()
+                && bindings.casework_context_provider.is_none())
+                || (origins.contains_key(&Product::Breg)
+                    && origins.contains_key(&Product::Casework)),
             "run-local bindings require reserved BReg and Casework origins"
+        );
+        ensure!(
+            bindings.coordinator_review_producer.is_none()
+                || (origins.contains_key(&Product::Coordinator)
+                    && origins.contains_key(&Product::Casework)),
+            "the Coordinator review producer binding requires reserved Coordinator and Casework origins"
         );
 
         let mut clients = Vec::new();
@@ -463,6 +660,32 @@ impl RuntimeBindings {
                 &binding.identity,
                 Product::Breg,
                 CASEWORK_CONTEXT_CLIENT,
+                &mut clients,
+            )?;
+        }
+        if let Some(binding) = &bindings.coordinator_review_producer {
+            prepare_binding(
+                root,
+                &input,
+                &binding.identity,
+                Product::Casework,
+                COORDINATOR_REVIEW_CLIENT,
+                &mut clients,
+            )?;
+            // Casework signs each completion with this key and the
+            // Coordinator verifies it: exact random bytes, owner-only, per run.
+            let mut key = Zeroizing::new([0_u8; 32]);
+            getrandom::fill(key.as_mut())
+                .map_err(|_| anyhow::anyhow!("cannot generate the review completion key"))?;
+            write_private(&root.join(COORDINATOR_COMPLETION_KEY), key.as_ref())?;
+        }
+        if let Some(binding) = &bindings.coordinator_breg_client {
+            prepare_binding(
+                root,
+                &input,
+                &binding.identity,
+                Product::Breg,
+                COORDINATOR_BREG_CLIENT_FILE,
                 &mut clients,
             )?;
         }
@@ -529,6 +752,12 @@ fn render(
             });
         }
         Product::Casework => {
+            if let Some(binding) = plan.bindings.coordinator_review_producer.as_ref() {
+                config["destinations"]["hooks"][binding.completion_destination.as_str()] = json!({
+                    "url": format!("{}{REVIEW_COMPLETIONS_PATH}", origins[&Product::Coordinator]),
+                    "hmacSha256KeyRef": format!("secret:file/{COORDINATOR_COMPLETION_KEY}"),
+                });
+            }
             let Some(binding) = plan.bindings.casework_context_provider.as_ref() else {
                 return;
             };
@@ -547,6 +776,69 @@ fn render(
                 "clientIdRef": client_id_ref,
                 "clientAssertionKeyRef": client_assertion_key_ref,
             });
+        }
+        Product::Coordinator => {
+            if let Some(binding) = plan.bindings.coordinator_breg_client.as_ref() {
+                if let Some(connection) = config["connections"]
+                    .get_mut(binding.connection.as_str())
+                    .and_then(Value::as_object_mut)
+                {
+                    // The grant alone supplies the profile and scopes, and the
+                    // authorization is replaced whole, so no authored member
+                    // such as task authority survives.
+                    let person = &plan.people[&binding.identity];
+                    let grant = &person.grants[&Product::Breg];
+                    let (_, signing_key_ref) = client_refs(COORDINATOR_BREG_CLIENT_FILE);
+                    connection.insert("baseUrl".into(), json!(origins[&Product::Breg]));
+                    connection.insert("profile".into(), json!(grant.profile));
+                    connection.insert(
+                        "authorization".into(),
+                        json!({
+                            "tokenEndpoint": token_endpoint,
+                            "clientAssertionAudience": issuer,
+                            "clientId": person.client,
+                            "signingKeyRef": signing_key_ref,
+                            "resource": plan.product(Product::Breg).audience,
+                            "scopes": grant.scopes,
+                        }),
+                    );
+                }
+            }
+            let Some(binding) = plan.bindings.coordinator_review_producer.as_ref() else {
+                return;
+            };
+            let Some(connection) = config["connections"]
+                .get_mut(binding.connection.as_str())
+                .and_then(Value::as_object_mut)
+            else {
+                return;
+            };
+            let person = &plan.people[&binding.identity];
+            let grant = &person.grants[&Product::Casework];
+            let (_, signing_key_ref) = client_refs(COORDINATOR_REVIEW_CLIENT);
+            connection.insert("baseUrl".into(), json!(origins[&Product::Casework]));
+            connection.insert("profile".into(), json!(grant.profile));
+            connection.insert(
+                "authorization".into(),
+                json!({
+                    "tokenEndpoint": token_endpoint,
+                    "clientAssertionAudience": issuer,
+                    "clientId": person.client,
+                    "signingKeyRef": signing_key_ref,
+                    "resource": plan.product(Product::Casework).audience,
+                    "scopes": grant.scopes,
+                }),
+            );
+            if let Some(completion) = connection
+                .get_mut("completion")
+                .and_then(Value::as_object_mut)
+            {
+                completion.remove("previousHmacSha256KeyRef");
+                completion.insert(
+                    "hmacSha256KeyRef".into(),
+                    json!(format!("secret:file/{COORDINATOR_COMPLETION_KEY}")),
+                );
+            }
         }
         // Evidence has no bindings: a caller reaches it with a test token.
         // Messaging has no bindings: a caller reaches it with a test token.
@@ -584,6 +876,7 @@ pub(super) fn render_for_check(plan: &Plan, product: Product, config: &mut Value
     let origins = BTreeMap::from([
         (Product::Breg, CHECK_ORIGIN.to_owned()),
         (Product::Casework, CHECK_ORIGIN.to_owned()),
+        (Product::Coordinator, CHECK_ORIGIN.to_owned()),
     ]);
     render(
         plan,
@@ -1516,6 +1809,8 @@ mod tests {
                     identity: "context-reader".to_owned(),
                     action: "reviewed-change".to_owned(),
                 }),
+                coordinator_review_producer: None,
+                coordinator_breg_client: None,
             },
             journey_file: PathBuf::from("dev-journeys.yaml"),
             schema_test_people: BTreeMap::new(),
@@ -2980,5 +3275,580 @@ mod tests {
                     || error.contains("cannot adopt loopback listener")),
             "{error}"
         );
+    }
+
+    /// Casework and the Coordinator, with the Coordinator's `review`
+    /// connection bound as the `coordinator` producer.
+    fn coordinator_plan() -> Plan {
+        let mut value = plan();
+        value.products = vec![
+            ProductPlan {
+                product: Product::Casework,
+                project: PathBuf::from("casework"),
+                audience: "urn:dev:casework".to_owned(),
+            },
+            ProductPlan {
+                product: Product::Coordinator,
+                project: PathBuf::from("coordinator"),
+                audience: "urn:dev:coordinator".to_owned(),
+            },
+        ];
+        value.people = BTreeMap::from([(
+            "coordinator-producer".to_owned(),
+            TestPerson {
+                subject: "coordinator-producer".to_owned(),
+                display_name: None,
+                client: "coordinator-review-client".to_owned(),
+                grants: BTreeMap::from([(
+                    Product::Casework,
+                    grant("coordinator-producer", "casework:review"),
+                )]),
+            },
+        )]);
+        value.bindings = serde_json::from_value(json!({"coordinatorReviewProducer": {
+            "connection": "review", "producer": "coordinator", "identity": "coordinator-producer",
+            "completionDestination": "coordinator-wake",
+            "runIssuerBinding": {"producer": {
+                "expectedIssuer": "https://identity.example.test/producer",
+                "expectedProfile": "coordinator-producer",
+                "expectedSubject": "coordinator-producer"
+            }}
+        }}))
+        .unwrap();
+        value
+    }
+
+    fn coordinator_origins() -> BTreeMap<Product, String> {
+        BTreeMap::from([
+            (Product::Casework, "http://127.0.0.1:31002".to_owned()),
+            (Product::Coordinator, "http://127.0.0.1:31003".to_owned()),
+        ])
+    }
+
+    #[test]
+    fn a_coordinator_review_producer_needs_its_products_identity_and_a_closed_guard() {
+        let value = coordinator_plan();
+        value.bindings.validate(&value).unwrap();
+        // The bound Coordinator and Casework pair may use the run issuer.
+        assert!(value.paired_run_binding());
+        let refused = |change: fn(&mut Plan)| {
+            let mut value = coordinator_plan();
+            change(&mut value);
+            value.bindings.validate(&value).unwrap_err().to_string()
+        };
+        let error = refused(|plan| {
+            plan.products
+                .retain(|entry| entry.product != Product::Coordinator)
+        });
+        assert!(error.contains("/bindings"), "{error}");
+        let error = refused(|plan| {
+            plan.people
+                .get_mut("coordinator-producer")
+                .unwrap()
+                .grants
+                .clear();
+        });
+        assert!(
+            error.contains("/bindings/coordinatorReviewProducer/identity"),
+            "{error}"
+        );
+        // The schema has no initiator member for this binding.
+        let widened = serde_json::from_value::<Bindings>(json!({"coordinatorReviewProducer": {
+            "connection": "review", "producer": "coordinator", "identity": "coordinator-producer",
+            "completionDestination": "coordinator-wake",
+            "runIssuerBinding": {
+                "producer": {
+                    "expectedIssuer": "https://identity.example.test/producer",
+                    "expectedProfile": "coordinator-producer",
+                    "expectedSubject": "coordinator-producer"
+                },
+                "initiator": {"expectedIssuer": "https://identity.example.test/people", "trust": "run-test-people"}
+            }
+        }}));
+        assert!(widened.is_err());
+    }
+
+    #[test]
+    fn the_coordinator_review_producer_renders_both_sides_with_one_run_key() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let run = Arc::new(input(coordinator_plan()));
+        let issuer = Arc::new(Issuer::create(root.path()).unwrap());
+        let runtime =
+            RuntimeBindings::prepare(root.path(), run.clone(), issuer, &coordinator_origins())
+                .unwrap();
+        let endpoint = runtime.server.as_ref().unwrap().endpoint.clone();
+
+        let mut casework = json!({});
+        runtime.configure(Product::Casework, &mut casework);
+        assert_eq!(
+            casework["destinations"]["hooks"]["coordinator-wake"],
+            json!({
+                "url": "http://127.0.0.1:31003/v1/review-completions",
+                "hmacSha256KeyRef": "secret:file/coordinator-review-completion-key"
+            })
+        );
+
+        let mut coordinator = json!({"connections": {
+            "review": {
+                "type": "casework-review-producer", "baseUrl": "http://127.0.0.1:1",
+                "profile": "coordinator-producer", "producer": "coordinator",
+                "authorization": {"tokenEndpoint": "http://127.0.0.1:1/token", "clientId": "authored"},
+                "completion": {"recipientBinding": "coordinator-v1", "hmacSha256KeyRef": "secret:file/authored"}
+            },
+            "other": {"type": "breg", "baseUrl": "http://127.0.0.1:2"}
+        }});
+        runtime.configure(Product::Coordinator, &mut coordinator);
+        assert_eq!(
+            coordinator["connections"]["review"],
+            json!({
+                "type": "casework-review-producer", "baseUrl": "http://127.0.0.1:31002",
+                "profile": "coordinator-producer", "producer": "coordinator",
+                "authorization": {
+                    "tokenEndpoint": endpoint,
+                    "clientAssertionAudience": run.plan.issuer,
+                    "clientId": "coordinator-review-client",
+                    "signingKeyRef": "secret:file/coordinator-review-client-key",
+                    "resource": "urn:dev:casework",
+                    "scopes": ["casework:review"]
+                },
+                "completion": {
+                    "recipientBinding": "coordinator-v1",
+                    "hmacSha256KeyRef": "secret:file/coordinator-review-completion-key"
+                }
+            })
+        );
+        assert_eq!(
+            coordinator["connections"]["other"],
+            json!({"type": "breg", "baseUrl": "http://127.0.0.1:2"})
+        );
+
+        // One owner-only key of exact random bytes signs and verifies the wake-up.
+        let key = root.path().join("coordinator-review-completion-key");
+        assert_eq!(std::fs::read(&key).unwrap().len(), 32);
+        assert_eq!(
+            std::fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // Without the binding, nothing is rendered for either side.
+        let mut plain = coordinator_plan();
+        plain.bindings = Bindings::default();
+        let unbound = RuntimeBindings::prepare(
+            root.path(),
+            Arc::new(input(plain)),
+            Arc::new(Issuer::create(root.path()).unwrap()),
+            &coordinator_origins(),
+        )
+        .unwrap();
+        let mut untouched = json!({"connections": {"review": {"baseUrl": "http://127.0.0.1:1"}}});
+        unbound.configure(Product::Coordinator, &mut untouched);
+        assert_eq!(
+            untouched,
+            json!({"connections": {"review": {"baseUrl": "http://127.0.0.1:1"}}})
+        );
+    }
+
+    #[test]
+    fn the_coordinator_obtains_a_producer_token_from_the_run_token_server() {
+        use base64::Engine as _;
+        let root = tempfile::tempdir().unwrap();
+        let mut run = input(coordinator_plan());
+        // Casework names the subject claim for each profile it serves.
+        run.casework_principals
+            .insert("coordinator-producer".to_owned(), "sub".to_owned());
+        let input = Arc::new(run);
+        let issuer = Arc::new(Issuer::create(root.path()).unwrap());
+        let runtime =
+            RuntimeBindings::prepare(root.path(), input.clone(), issuer, &coordinator_origins())
+                .unwrap();
+        let mut coordinator = json!({"connections": {"review": {
+            "type": "casework-review-producer", "producer": "coordinator",
+            "completion": {"recipientBinding": "coordinator-v1", "hmacSha256KeyRef": "secret:file/authored"}
+        }}});
+        runtime.configure(Product::Coordinator, &mut coordinator);
+        let authorization = &coordinator["connections"]["review"]["authorization"];
+        let encoded = Zeroizing::new(
+            std::fs::read(root.path().join("coordinator-review-client-key")).unwrap(),
+        );
+        let key = PrivateJwk::parse(std::str::from_utf8(&encoded).unwrap()).unwrap();
+        // The client the Coordinator builds from its rendered authorization.
+        let provider = PrivateKeyJwt::new(
+            PrivateKeyJwtConfig::new(
+                authorization["tokenEndpoint"]
+                    .as_str()
+                    .unwrap()
+                    .parse()
+                    .unwrap(),
+                authorization["clientId"].as_str().unwrap(),
+                key,
+            )
+            .with_audience(authorization["clientAssertionAudience"].as_str().unwrap())
+            .with_resource(authorization["resource"].as_str().unwrap())
+            .with_scopes(vec!["casework:review".to_owned()]),
+        )
+        .unwrap();
+        let token = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(provider.bearer_token())
+            .expect("the Coordinator obtains a producer token");
+        let header = token.authorization_header_value();
+        let compact = header.to_str().unwrap().trim_start_matches("Bearer ");
+        let claims: Value = serde_json::from_slice(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(compact.split('.').nth(1).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(claims["sub"], "coordinator-producer");
+        assert_eq!(claims["aud"], "urn:dev:casework");
+        assert_eq!(claims["iss"], input.plan.issuer);
+    }
+
+    #[test]
+    fn one_casework_producer_is_bound_by_at_most_one_binding() {
+        let mut value = coordinator_plan();
+        value.products.push(ProductPlan {
+            product: Product::Breg,
+            project: PathBuf::from("registry"),
+            audience: "urn:dev:breg".to_owned(),
+        });
+        value.bindings.breg_review_authority = Some(BregReviewAuthority {
+            id: "casework".to_owned(),
+            producer: "coordinator".to_owned(),
+            identity: "coordinator-producer".to_owned(),
+            run_issuer_binding: None,
+        });
+        let error = value.bindings.validate(&value).unwrap_err().to_string();
+        assert!(
+            error.contains("/bindings/coordinatorReviewProducer/producer"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn each_start_writes_a_fresh_completion_key_that_nothing_else_carries() {
+        let read = || {
+            let root = tempfile::tempdir().unwrap();
+            let runtime = RuntimeBindings::prepare(
+                root.path(),
+                Arc::new(input(coordinator_plan())),
+                Arc::new(Issuer::create(root.path()).unwrap()),
+                &coordinator_origins(),
+            )
+            .unwrap();
+            let mut casework = json!({});
+            runtime.configure(Product::Casework, &mut casework);
+            let mut coordinator = json!({"connections": {"review": {
+                "type": "casework-review-producer", "producer": "coordinator",
+                "completion": {"recipientBinding": "coordinator-v1", "hmacSha256KeyRef": "secret:file/authored"}
+            }}});
+            runtime.configure(Product::Coordinator, &mut coordinator);
+            let key = std::fs::read(root.path().join(COORDINATOR_COMPLETION_KEY)).unwrap();
+            // Only the key file holds the key: no other run file and no rendered
+            // configuration carries its bytes in any common encoding.
+            use base64::Engine as _;
+            let encodings = [
+                key.iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>(),
+                base64::engine::general_purpose::STANDARD.encode(&key),
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&key),
+            ];
+            for rendered in [casework.to_string(), coordinator.to_string()] {
+                for encoded in &encodings {
+                    assert!(!rendered.contains(encoded.as_str()));
+                }
+            }
+            for entry in std::fs::read_dir(root.path()).unwrap() {
+                let path = entry.unwrap().path();
+                if path.file_name().unwrap() == COORDINATOR_COMPLETION_KEY || !path.is_file() {
+                    continue;
+                }
+                let bytes = std::fs::read(&path).unwrap();
+                assert!(
+                    !bytes
+                        .windows(key.len())
+                        .any(|window| window == key.as_slice()),
+                    "{}",
+                    path.display()
+                );
+                let text = String::from_utf8_lossy(&bytes);
+                for encoded in &encodings {
+                    assert!(!text.contains(encoded.as_str()), "{}", path.display());
+                }
+            }
+            key
+        };
+        assert_ne!(read(), read());
+    }
+
+    #[test]
+    fn the_completion_route_matches_the_review_protocol() {
+        let protocol = include_str!("../../registry-review-protocol/src/lib.rs");
+        assert!(
+            protocol.contains(&format!(
+                "pub const REVIEW_COMPLETIONS_PATH: &str = \"{REVIEW_COMPLETIONS_PATH}\";"
+            )),
+            "the review protocol moved its completion route"
+        );
+    }
+
+    /// BReg and the Coordinator, with the Coordinator's `registry` BReg
+    /// connection bound to the `coordinator-service` test person.
+    fn coordinator_breg_plan() -> Plan {
+        let mut value = plan();
+        value.products = vec![
+            ProductPlan {
+                product: Product::Breg,
+                project: PathBuf::from("registry"),
+                audience: "urn:dev:breg".to_owned(),
+            },
+            ProductPlan {
+                product: Product::Coordinator,
+                project: PathBuf::from("coordinator"),
+                audience: "urn:dev:coordinator".to_owned(),
+            },
+        ];
+        value.people = BTreeMap::from([(
+            "coordinator-service".to_owned(),
+            TestPerson {
+                subject: "coordinator-service".to_owned(),
+                display_name: None,
+                client: "coordinator-breg-client".to_owned(),
+                grants: BTreeMap::from([(
+                    Product::Breg,
+                    grant("permit-coordinator", "registry:actions:invoke"),
+                )]),
+            },
+        )]);
+        value.bindings = serde_json::from_value(json!({"coordinatorBregClient": {
+            "connection": "registry", "identity": "coordinator-service"
+        }}))
+        .unwrap();
+        value
+    }
+
+    fn coordinator_breg_origins() -> BTreeMap<Product, String> {
+        BTreeMap::from([
+            (Product::Breg, "http://127.0.0.1:31001".to_owned()),
+            (Product::Coordinator, "http://127.0.0.1:31003".to_owned()),
+        ])
+    }
+
+    #[test]
+    fn a_coordinator_breg_client_needs_its_products_and_a_breg_identity() {
+        let value = coordinator_breg_plan();
+        value.bindings.validate(&value).unwrap();
+        let refused = |change: fn(&mut Plan)| {
+            let mut value = coordinator_breg_plan();
+            change(&mut value);
+            value.bindings.validate(&value).unwrap_err().to_string()
+        };
+        let error = refused(|plan| plan.products.retain(|entry| entry.product != Product::Breg));
+        assert!(error.contains("/bindings"), "{error}");
+        let error = refused(|plan| {
+            plan.people
+                .get_mut("coordinator-service")
+                .unwrap()
+                .grants
+                .clear();
+        });
+        assert!(
+            error.contains("/bindings/coordinatorBregClient/identity"),
+            "{error}"
+        );
+        let error = refused(|plan| {
+            plan.bindings
+                .coordinator_breg_client
+                .as_mut()
+                .unwrap()
+                .connection = "Registry".to_owned();
+        });
+        assert!(
+            error.contains("/bindings/coordinatorBregClient/connection"),
+            "{error}"
+        );
+        // dev.yaml has no member that adds a profile or scope.
+        let widened = serde_json::from_value::<Bindings>(json!({"coordinatorBregClient": {
+            "connection": "registry", "identity": "coordinator-service",
+            "scopes": ["registry:records:write"]
+        }}));
+        assert!(widened.is_err());
+    }
+
+    #[test]
+    fn the_coordinator_breg_client_takes_profile_and_scopes_from_the_grant_only() {
+        let root = tempfile::tempdir().unwrap();
+        let run = Arc::new(input(coordinator_breg_plan()));
+        let issuer = Arc::new(Issuer::create(root.path()).unwrap());
+        let runtime = RuntimeBindings::prepare(
+            root.path(),
+            run.clone(),
+            issuer,
+            &coordinator_breg_origins(),
+        )
+        .unwrap();
+        let endpoint = runtime.server.as_ref().unwrap().endpoint.clone();
+        let mut coordinator = json!({"connections": {
+            "registry": {
+                "type": "breg", "baseUrl": "http://127.0.0.1:1", "profile": "authored-profile",
+                "authorization": {"tokenEndpoint": "http://127.0.0.1:1/token", "clientId": "authored",
+                    "scopes": ["registry:records:write"], "resource": "urn:elsewhere",
+                    // Members the binding never writes must not survive either.
+                    "taskAuthority": {"issuer": "https://casework.example"},
+                    "authoredOnly": "authored-value"}
+            },
+            "notices": {"type": "messaging", "baseUrl": "http://127.0.0.1:2"}
+        }});
+        runtime.configure(Product::Coordinator, &mut coordinator);
+        assert_eq!(
+            coordinator["connections"]["registry"],
+            json!({
+                "type": "breg", "baseUrl": "http://127.0.0.1:31001",
+                "profile": "permit-coordinator",
+                "authorization": {
+                    "tokenEndpoint": endpoint,
+                    "clientAssertionAudience": run.plan.issuer,
+                    "clientId": "coordinator-breg-client",
+                    "signingKeyRef": "secret:file/coordinator-breg-client-key",
+                    "resource": "urn:dev:breg",
+                    "scopes": ["registry:actions:invoke"]
+                }
+            })
+        );
+        assert_eq!(
+            coordinator["connections"]["notices"],
+            json!({"type": "messaging", "baseUrl": "http://127.0.0.1:2"})
+        );
+    }
+
+    #[test]
+    fn the_coordinator_obtains_a_breg_token_for_its_bound_identity() {
+        use base64::Engine as _;
+        let root = tempfile::tempdir().unwrap();
+        let run = Arc::new(input(coordinator_breg_plan()));
+        let issuer = Arc::new(Issuer::create(root.path()).unwrap());
+        let runtime = RuntimeBindings::prepare(
+            root.path(),
+            run.clone(),
+            issuer,
+            &coordinator_breg_origins(),
+        )
+        .unwrap();
+        let mut coordinator = json!({"connections": {"registry": {"type": "breg"}}});
+        runtime.configure(Product::Coordinator, &mut coordinator);
+        let authorization = &coordinator["connections"]["registry"]["authorization"];
+        let encoded =
+            Zeroizing::new(std::fs::read(root.path().join("coordinator-breg-client-key")).unwrap());
+        let key = PrivateJwk::parse(std::str::from_utf8(&encoded).unwrap()).unwrap();
+        let provider = PrivateKeyJwt::new(
+            PrivateKeyJwtConfig::new(
+                authorization["tokenEndpoint"]
+                    .as_str()
+                    .unwrap()
+                    .parse()
+                    .unwrap(),
+                authorization["clientId"].as_str().unwrap(),
+                key,
+            )
+            .with_audience(authorization["clientAssertionAudience"].as_str().unwrap())
+            .with_resource(authorization["resource"].as_str().unwrap())
+            .with_scopes(vec!["registry:actions:invoke".to_owned()]),
+        )
+        .unwrap();
+        let runtime_tokens = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let token = runtime_tokens
+            .block_on(provider.bearer_token())
+            .expect("the Coordinator obtains a BReg token");
+        let header = token.authorization_header_value();
+        let compact = header.to_str().unwrap().trim_start_matches("Bearer ");
+        let claims: Value = serde_json::from_slice(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(compact.split('.').nth(1).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(claims["sub"], "coordinator-service");
+        assert_eq!(claims["aud"], "urn:dev:breg");
+        // A scope the grant does not hold is refused.
+        let encoded =
+            Zeroizing::new(std::fs::read(root.path().join("coordinator-breg-client-key")).unwrap());
+        let key = PrivateJwk::parse(std::str::from_utf8(&encoded).unwrap()).unwrap();
+        let wider = PrivateKeyJwt::new(
+            PrivateKeyJwtConfig::new(
+                authorization["tokenEndpoint"]
+                    .as_str()
+                    .unwrap()
+                    .parse()
+                    .unwrap(),
+                authorization["clientId"].as_str().unwrap(),
+                key,
+            )
+            .with_audience(authorization["clientAssertionAudience"].as_str().unwrap())
+            .with_resource(authorization["resource"].as_str().unwrap())
+            .with_scopes(vec!["registry:records:write".to_owned()]),
+        )
+        .unwrap();
+        assert!(runtime_tokens.block_on(wider.bearer_token()).is_err());
+    }
+
+    #[test]
+    fn the_coordinator_breg_identity_is_a_dedicated_machine_person() {
+        // Shared with the Casework context provider.
+        let mut shared = coordinator_breg_plan();
+        shared.products.push(ProductPlan {
+            product: Product::Casework,
+            project: PathBuf::from("casework"),
+            audience: "urn:dev:casework".to_owned(),
+        });
+        shared.bindings.casework_context_provider = Some(CaseworkContextProvider {
+            id: "registry".to_owned(),
+            identity: "coordinator-service".to_owned(),
+            action: "reviewed-change".to_owned(),
+        });
+        let error = shared.bindings.validate(&shared).unwrap_err().to_string();
+        assert!(
+            error.contains("/bindings/coordinatorBregClient/identity"),
+            "{error}"
+        );
+        assert!(error.contains("dedicated"), "{error}");
+
+        // Shared with the preview actor.
+        let mut previewed = coordinator_breg_plan();
+        previewed.preview = Some(
+            serde_json::from_value(json!({
+                "actor": "coordinator-service", "page": "/", "breg": {}, "functions": ["renew"]
+            }))
+            .unwrap(),
+        );
+        let error = previewed
+            .bindings
+            .validate(&previewed)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("/bindings/coordinatorBregClient/identity"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_coordinator_breg_client_needs_the_run_key_set() {
+        let mut external = coordinator_breg_plan();
+        external.issuer = "http://127.0.0.1:41000".to_owned();
+        external.external_jwks_uri = Some("http://127.0.0.1:41000/keys".to_owned());
+        let error = external
+            .bindings
+            .validate(&external)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("/bindings/coordinatorBregClient"), "{error}");
+        assert!(error.contains("externalJwksUri"), "{error}");
     }
 }

@@ -231,6 +231,10 @@ pub(super) fn resolve(
                 .values()
                 .map(|person| person.client.clone())
                 .collect(),
+            bindings
+                .coordinator_review_producer
+                .as_ref()
+                .map(|binding| binding.completion_destination.as_str()),
             offline_check,
         )?
     };

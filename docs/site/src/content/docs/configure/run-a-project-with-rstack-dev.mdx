@@ -68,11 +68,50 @@ origin policy and provide no authentication of local processes.
 The separate function listener requires a private handoff from the gateway and
 returns 401 to an anonymous function request.
 
+To show several identities at once, replace `actor` and `breg` with `actors`. Each actor is a
+declared person with a BReg grant, and lists the BReg, Casework and Coordinator paths it may
+reach, with a grant for each of those products. The run serves the same built page to each
+actor on its own loopback gateway origin, with that actor's own credential and profile for each
+product. The terminal prints one `Actor NAME URL` line for each actor, and the JSON report
+lists the same origins under `previewActors`. The `application` URL is the first actor's, in
+name order. One origin per actor is a development substitution for one origin with real
+sign-in: the terminal prints it on a `Substitution` line, and the JSON report lists it under
+`substitutions`.
+Casework and the Coordinator are reachable only through `actors`, by their service product ID
+under `/registry/`, and the Coordinator path takes no query. An actors preview reaches one
+Casework project and one Coordinator project at most.
+Every actor has a BReg grant, so every preview function is callable from every actor's origin,
+and runs under that actor's own BReg credential.
+One built page serves every actor, so it asks its own origin which actor it serves:
+`GET /_rstack/actor` answers `{"actor": NAME}`. It carries no credential and selects nothing,
+and it answers only the page: a request without `Registry-Client: page`, or with a foreign
+`Origin` or a cross-site `Sec-Fetch-Site`, gets 403.
+The generated client names no Proposal author in an actors preview, because each actor's
+origin pins its own BReg profile. A register with Proposals therefore needs the single-actor
+form, and the build refuses it in an actors preview.
+A path may hold one `{recordId}`, `{taskId}` or `{runId}` segment, each matching only a UUID,
+for any product. The name documents the path and does not restrict where it may appear.
+
+```yaml
+preview:
+  page: /
+  functions: [assess-permit]
+  actors:
+    applicant:
+      breg: {post: [/v1/actions/submit-application]}
+      coordinator: {get: [/v1/workflows/permit-flow, "/v1/runs/{runId}"], post: [/v1/runs]}
+    officer:
+      casework: {get: [/v1/review-tasks], post: ["/v1/review-tasks/{taskId}/decisions"]}
+```
+
 A Coordinator `service-function` connection calls a preview function directly. The run
 reserves the function listener's loopback port before products start and writes one
 owner-only host key for the run, which the Coordinator presents as its bearer. The function
 listener then hands the function a fixed placeholder bearer instead of the key, so the key
 never leaves the listener and no product accepts what the function receives.
+Only the generated server binding hides the caller's headers from the handler. A function
+runs inside the function listener's process, at its trust level, so a function that does not
+export the generated binding reads the raw request, which by then carries the placeholder.
 The same function stays callable from the page through the gateway, with the page actor's
 authority, so write a Coordinator-bound function for both callers.
 One run key admits the gateway and the Coordinator to every preview function, not only the
@@ -1043,6 +1082,101 @@ The worker holds the reservation until cleanup.
     crates/registry-rstack-dev/src/plan.rs runIssuerBinding;
     crates/registry-rstack-dev/src/lib.rs casework-bound;
     crates/registry-rstack/tests/dev_run.rs casework_run_issuer_mismatch_names_the_dev_yaml_pointer. */}
+
+### Bind the Coordinator as a Casework review producer
+
+A development plan with the Coordinator and Casework may bind one Coordinator
+`casework-review-producer` connection to one existing Casework trusted producer.
+Use `issuer: run`. A plan with such a connection and no binding is refused.
+
+```yaml
+bindings:
+  coordinatorReviewProducer:
+    connection: review
+    producer: coordinator
+    identity: coordinator-producer
+    completionDestination: coordinator-wake
+    runIssuerBinding:
+      producer:
+        expectedIssuer: https://issuer.example.test
+        expectedProfile: coordinator-producer
+        expectedSubject: coordinator-producer
+```
+
+`check` refuses, at the `dev.yaml` pointer, a binding that does not match exactly:
+
+- the Coordinator `runtime.yaml` must name `connection` with type `casework-review-producer`,
+  the same `producer`, the identity's Casework grant profile, and a `completion`;
+- `casework.yaml` must trust `producer` with exactly the expected issuer, profile and subject,
+  the identity's subject and profile must match, and its Casework grant must include the
+  profile's required scopes;
+- the producer's `completion` must name `completionDestination` and the connection's
+  `recipientBinding`.
+
+`check` reads each product's identity facts with the binding's completion destination
+configured, as the run configures it. So when the binding is missing, or its
+`completionDestination` differs from the producer's, Casework refuses the project first, at the
+Casework project path, with `casework.runtime.unconfigured-review-completion-destination`. The
+binding's own diagnostic at the `dev.yaml` pointer follows once Casework accepts the project.
+
+An `initiator` guard is refused, as is a producer the BReg review authority binding already
+binds and a second `casework-review-producer` connection. The binding creates no producer,
+person, profile, client, scope or grant: it registers the existing test person's `client` on
+the run-local token endpoint with a per-run key. Like the BReg binding, the producer token carries
+the identity's whole Casework grant, which may include scopes beyond the required ones.
+`start` writes the run issuer into that one producer in a private copy of the Casework
+project, as the BReg binding does. It gives the Coordinator connection the Casework origin,
+the identity's Casework profile and a machine client on the run-local token endpoint, so its
+token carries the identity's subject and Casework audience. It binds Casework's completion
+destination to the Coordinator's review completion route. Both sides use one owner-only key
+of random bytes written for the run, so Casework wakes the waiting run. The permit-review service
+preview's browser journey runs this binding with the real Casework and Coordinator: the
+Coordinator refuses, with 401, a completion that the run key did not sign, and the run keeps
+waiting until Casework sends the officer's decision.
+A live Coordinator run binds the connection's address, and the Casework origin changes with
+each start. Let a waiting Coordinator run finish, or start with `--clean`, before you start again.
+
+{/* Evidence: crates/registry-rstack-dev/src/bindings.rs coordinatorReviewProducer,
+    the_coordinator_review_producer_renders_both_sides_with_one_run_key,
+    the_coordinator_obtains_a_producer_token_from_the_run_token_server;
+    crates/registry-rstack-dev/src/products.rs checked_coordinator_review_producer,
+    a_coordinator_review_producer_refuses_each_mismatch_at_its_pointer,
+    a_coordinator_casework_producer_without_its_binding_is_refused. */}
+
+### Give the Coordinator a BReg identity
+
+A development plan with the Coordinator and BReg may give one Coordinator `breg` connection
+a machine identity on the run-local token endpoint:
+
+```yaml
+bindings:
+  coordinatorBregClient:
+    connection: registry
+    identity: coordinator-service
+```
+
+The identity's BReg grant is the only source of the connection's profile and scopes, and the
+Coordinator's token carries that whole grant.
+Use a dedicated machine person: BReg attributes every Coordinator call to it, so `check`
+refuses an identity that another binding, a preview actor or a journey step uses, and a plan
+with `externalJwksUri`, whose products would not trust the run-local endpoint's tokens.
+`start` replaces the connection's `baseUrl` with the run's BReg origin and its whole
+`authorization` with the run-local client, so no authored scope, resource or task authority
+remains. BReg's own access profile and Action rules decide every call.
+`check` refuses, at `/bindings/coordinatorBregClient/connection`, a connection that is not a
+`breg` connection, delegates to task authority, or names a profile other than the identity's
+BReg grant profile, and `start` checks the runtime document it renders again. Like every
+`rstack dev` binding, it exists only in development: `rstack dev check` and `start` refuse any
+other declared posture before reading the plan.
+
+{/* Evidence: crates/registry-rstack-dev/src/bindings.rs coordinatorBregClient,
+    the_coordinator_breg_client_takes_profile_and_scopes_from_the_grant_only,
+    the_coordinator_obtains_a_breg_token_for_its_bound_identity,
+    crates/registry-rstack-dev/src/lib.rs require_development;
+    crates/registry-rstack/tests/dev_run.rs start_and_check_refuse_explicit_production_and_invalid_postures;
+    crates/registry-rstack-dev/src/products.rs checked_coordinator_breg_client,
+    a_coordinator_breg_client_refuses_each_mismatch_at_its_connection,
+    start_rechecks_the_bound_breg_connection_it_renders. */}
 
 ### Explicit browser roles with separate human source credentials
 

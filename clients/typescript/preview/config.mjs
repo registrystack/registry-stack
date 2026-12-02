@@ -59,9 +59,14 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
     || run.preview.productId !== artifact.product.id || run.preview.profile !== artifact.product.profile) {
     throw new Error('The preview product or audience differs from the checked plan.')
   }
-  const { authorizationFile, functionHost } = run.preview
-  if (typeof authorizationFile !== 'string' || !isAbsolute(authorizationFile)) {
-    throw new Error('The preview needs an owner-only run authorization file.')
+  const { authorizationFile, functionHost, actors } = run.preview
+  if (artifact.preview?.actors === undefined) {
+    if (actors !== undefined) throw new Error('A single-actor preview takes no actors.')
+    if (typeof authorizationFile !== 'string' || !isAbsolute(authorizationFile)) {
+      throw new Error('The preview needs an owner-only run authorization file.')
+    }
+  } else {
+    checkActors(artifact, run, actors)
   }
   const functionPort = functionHost?.port
   if (!Number.isInteger(functionPort) || functionPort < 1 || functionPort > 65535 || functionPort === port
@@ -70,6 +75,50 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
     throw new Error('The preview needs the reserved function host port and owner-only host key file.')
   }
   return { schema, runId: run.runId, origin, port, breg: run.breg, preview: run.preview }
+}
+
+// Each actor has its own loopback origin, and for each product it may reach
+// the product's origin and audience as checked, the access profile the
+// gateway pins (none for the Coordinator), and its own credential file.
+function checkActors(artifact, run, actors) {
+  const names = Object.keys(artifact.preview.actors)
+  const products = new Map((artifact.routeProducts ?? []).map(product => [product.id, product]))
+  products.set(artifact.product.id, { id: artifact.product.id, kind: 'breg', audience: artifact.product.audience })
+  if (run.preview.authorizationFile !== undefined) {
+    throw new Error('An actors preview takes no single authorization file.')
+  }
+  if (!Array.isArray(actors) || actors.map(actor => actor?.name).join() !== names.join()) {
+    throw new Error('The preview actors differ from the checked plan.')
+  }
+  const ports = new Set([run.preview.functionHost?.port, URL.parse(run.breg.baseUrl)?.port])
+  actors.forEach((actor, index) => {
+    if (index === 0 && (actor.origin !== run.origin || actor.port !== run.port)) {
+      throw new Error('The first preview actor must serve the run origin.')
+    }
+    if (loopbackOrigin(actor.origin) !== `http://127.0.0.1:${actor.port}` || !Number.isInteger(actor.port)
+      || ports.has(actor.port) || ports.has(String(actor.port))) {
+      throw new Error('Each preview actor needs its own reserved loopback address.')
+    }
+    ports.add(actor.port)
+    const routes = artifact.preview.actors[actor.name]
+    const entries = typeof actor.products === 'object' && actor.products !== null ? Object.entries(actor.products) : []
+    const kinds = entries.map(([id]) => products.get(id)?.kind)
+    if (Object.keys(routes).some(kind => !kinds.includes(kind))) {
+      throw new Error('A preview actor reaches a product it has no credential for.')
+    }
+    for (const [id, product] of entries) {
+      const checked = Object.hasOwn(Object.fromEntries(products), id) ? products.get(id) : undefined
+      if (!checked) throw new Error('A preview actor has a credential for a product the plan does not route.')
+      if (loopbackOrigin(product.baseUrl) === actor.origin) {
+        throw new Error("A preview actor reaches a product on the actor's own origin.")
+      }
+      if (product.audience !== checked.audience
+        || (checked.kind === 'coordinator' ? product.profile !== null : typeof product.profile !== 'string')
+        || typeof product.authorizationFile !== 'string' || !isAbsolute(product.authorizationFile)) {
+        throw new Error('A preview actor product differs from the checked plan.')
+      }
+    }
+  })
 }
 
 async function checkCredentialPath(path, runFile) {
@@ -82,7 +131,13 @@ async function checkCredentialPath(path, runFile) {
 
 export async function configure({ artifact, deployment, runFile }) {
   const config = await prepareRuntimeConfig({ artifact, deployment, run: await readJson(runFile) })
-  await checkCredentialPath(config.preview.authorizationFile, runFile)
+  if (config.preview.actors === undefined) {
+    await checkCredentialPath(config.preview.authorizationFile, runFile)
+  } else {
+    for (const actor of config.preview.actors) {
+      for (const product of Object.values(actor.products)) await checkCredentialPath(product.authorizationFile, runFile)
+    }
+  }
   await checkCredentialPath(config.preview.functionHost.keyFile, runFile)
   return config
 }

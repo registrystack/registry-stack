@@ -23,17 +23,26 @@ pub(super) const HEALTH: &str = "/_rstack/ready";
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(super) struct Preview {
-    /// Synthetic development identity whose checked BReg grant is used on the server.
-    pub actor: LocalId,
+    /// Synthetic development identity whose checked BReg grant is used on the server. Use with `breg`, or use `actors` instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<LocalId>,
     /// Initial page on the loopback preview origin.
     pub page: String,
-    /// BReg paths exposed to the page, grouped by method.
-    pub breg: Routes,
+    /// BReg paths exposed to the page of the single `actor`, grouped by method.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breg: Option<Routes>,
     /// Declared functions to expose on the loopback preview origin.
     pub functions: UniqueList<LocalId>,
+    /// One to eight synthetic identities, each served on its own loopback gateway origin over the same page, with the product paths it may reach. Use instead of `actor` and `breg`. Every actor needs a BReg grant, and a grant for each other product it reaches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "super::plan::keyed_schema::<LocalId, ActorRoutes>")
+    )]
+    pub actors: Option<BTreeMap<LocalId, ActorRoutes>>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(super) struct Routes {
@@ -41,6 +50,46 @@ pub(super) struct Routes {
     get: UniqueList<String>,
     #[serde(default)]
     post: UniqueList<String>,
+}
+
+impl Routes {
+    fn is_empty(&self) -> bool {
+        self.get.is_empty() && self.post.is_empty()
+    }
+}
+
+/// The product paths one preview actor may reach, grouped by product and
+/// method.
+#[derive(Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(super) struct ActorRoutes {
+    #[serde(default, skip_serializing_if = "Routes::is_empty")]
+    breg: Routes,
+    #[serde(default, skip_serializing_if = "Routes::is_empty")]
+    casework: Routes,
+    #[serde(default, skip_serializing_if = "Routes::is_empty")]
+    coordinator: Routes,
+}
+
+impl ActorRoutes {
+    fn by_product(&self) -> [(Product, &Routes); 3] {
+        [
+            (Product::Breg, &self.breg),
+            (Product::Casework, &self.casework),
+            (Product::Coordinator, &self.coordinator),
+        ]
+    }
+}
+
+/// A product the page reaches only through the gateway, without a
+/// generated client.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RouteProduct {
+    pub id: LocalId,
+    pub kind: String,
+    pub audience: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -52,6 +101,8 @@ pub(super) struct BuildPlan {
     functions: BTreeMap<LocalId, PathBuf>,
     pub product: PreviewProduct,
     pub declaration_digest: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_products: Vec<RouteProduct>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -64,6 +115,15 @@ pub(super) struct PreviewProduct {
 }
 
 impl Preview {
+    /// The synthetic identities the preview serves.
+    pub(super) fn actor_names(&self) -> Vec<&str> {
+        self.actor
+            .iter()
+            .chain(self.actors.iter().flat_map(BTreeMap::keys))
+            .map(LocalId::as_str)
+            .collect()
+    }
+
     pub(super) fn build_plan(&self, root: &Path, native: &plan::Plan) -> Result<BuildPlan> {
         let refusal = || {
             plan::refuse(
@@ -72,10 +132,32 @@ impl Preview {
             "Declare the one BReg project under products in service.yaml, set its audience in dev.yaml, and remove any explicit application or external issuer from this preview.",
         )
         };
+        let multi = self.actors.is_some();
+        if (self.actor.is_some() || self.breg.is_some()) == multi
+            || self.actor.is_some() != self.breg.is_some()
+        {
+            return plan::refuse(
+                "/preview",
+                "A browser preview names either one actor with BReg routes or an actors map.",
+                "Use actor and breg for one identity, or actors for several.",
+            )
+            .map_err(Into::into);
+        }
+        // Casework and the Coordinator are reachable only through actors.
+        let route_kinds =
+            |product: Product| multi && matches!(product, Product::Casework | Product::Coordinator);
         if native.application.is_some()
             || native.issuer != "run"
-            || native.products.len() != 1
-            || native.products[0].product != Product::Breg
+            || native
+                .products
+                .iter()
+                .filter(|entry| entry.product == Product::Breg)
+                .count()
+                != 1
+            || native
+                .products
+                .iter()
+                .any(|entry| entry.product != Product::Breg && !route_kinds(entry.product))
         {
             return refusal().map_err(Into::into);
         }
@@ -109,10 +191,27 @@ impl Preview {
         let Some(ui) = service.ui else {
             return refusal().map_err(Into::into);
         };
+        let kind = |product: &service::Product| match product.product {
+            "breg" => Some(Product::Breg),
+            "casework" => Some(Product::Casework),
+            "coordinator" => Some(Product::Coordinator),
+            _ => None,
+        };
         if service.file != service_file
             || service.functions.is_empty()
-            || service.products.len() != 1
-            || service.products[0].product != "breg"
+            || service
+                .products
+                .iter()
+                .filter(|product| product.product == "breg")
+                .count()
+                != 1
+            || service.products.iter().any(|product| {
+                kind(product).is_none_or(|product| {
+                    product != Product::Breg
+                        && (!route_kinds(product)
+                            || !native.products.iter().any(|entry| entry.product == product))
+                })
+            })
         {
             return refusal().map_err(Into::into);
         }
@@ -146,11 +245,24 @@ impl Preview {
             )
             .map_err(Into::into);
         }
-        let Some(grant) = native
-            .people
-            .get(self.actor.as_str())
-            .and_then(|actor| actor.grants.get(&Product::Breg))
-        else {
+        let profile = match (&self.actor, &self.actors) {
+            (Some(actor), None) => native
+                .people
+                .get(actor.as_str())
+                .and_then(|actor| actor.grants.get(&Product::Breg))
+                .map(|grant| grant.profile.clone()),
+            (None, Some(actors)) => {
+                check_actors(native, actors)?;
+                actors
+                    .keys()
+                    .next()
+                    .and_then(|actor| native.people.get(actor.as_str()))
+                    .and_then(|actor| actor.grants.get(&Product::Breg))
+                    .map(|grant| grant.profile.clone())
+            }
+            _ => None,
+        };
+        let Some(profile) = profile else {
             return plan::refuse(
                 "/preview/actor",
                 "The preview actor needs a BReg grant.",
@@ -166,18 +278,8 @@ impl Preview {
             )
             .map_err(Into::into);
         }
-        for (method, routes) in [("get", &self.breg.get), ("post", &self.breg.post)] {
-            if routes.len() > 64
-                || routes
-                    .iter()
-                    .any(|route| !route.starts_with("/v1/") || !valid_path(route, true))
-            {
-                return plan::refuse(
-                    &format!("/preview/breg/{method}"),
-                    "Preview routes need bounded literal BReg paths.",
-                    "Use /v1/ paths with distinct Record ID and revision segments ({recordId}, {record_id}, {revision}), without query strings.",
-                ).map_err(Into::into);
-            }
+        if let Some(routes) = &self.breg {
+            check_routes(routes, "/preview/breg")?;
         }
         let selected = &self.functions;
         if selected.is_empty()
@@ -193,10 +295,36 @@ impl Preview {
             )
             .map_err(Into::into);
         }
+        let mut route_products: Vec<RouteProduct> = service
+            .products
+            .iter()
+            .filter_map(|product| {
+                let kind = kind(product).filter(|kind| *kind != Product::Breg)?;
+                Some(RouteProduct {
+                    id: product.id.clone(),
+                    kind: kind.name().to_owned(),
+                    audience: native.product(kind).audience.clone(),
+                })
+            })
+            .collect();
+        route_products.sort_by(|a, b| a.kind.cmp(&b.kind));
+        // Each actor holds one credential per product kind, so a second
+        // project of a routed kind would have no credential to reach it.
+        if route_products
+            .windows(2)
+            .any(|pair| pair[0].kind == pair[1].kind)
+        {
+            return plan::refuse(
+                "/preview/actors",
+                "An actors preview reaches one project of each routed product.",
+                "Keep one Casework project and one Coordinator project in service.yaml.",
+            )
+            .map_err(Into::into);
+        }
         let product = service
             .products
             .into_iter()
-            .next()
+            .find(|product| product.product == "breg")
             .context("missing preview product")?;
         ensure!(
             product.project
@@ -219,14 +347,84 @@ impl Preview {
                 member: product.member.context("missing preview client member")?,
                 project: product.project,
                 audience: native.product(Product::Breg).audience.clone(),
-                profile: grant.profile.clone(),
+                profile,
             },
             declaration_digest: Sha256::digest(&declaration)
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
                 .collect(),
+            route_products,
         })
     }
+}
+
+/// Bounded literal /v1/ paths with at most one product ID placeholder.
+fn check_routes(routes: &Routes, field: &str) -> plan::SemanticResult<()> {
+    for (method, routes) in [("get", &routes.get), ("post", &routes.post)] {
+        if routes.len() > 64
+            || routes
+                .iter()
+                .any(|route| !route.starts_with("/v1/") || !valid_path(route, true))
+        {
+            return plan::refuse(
+                &format!("{field}/{method}"),
+                "Preview routes need bounded literal product paths.",
+                "Use /v1/ paths with at most one {recordId}, {record_id}, {taskId} or {runId} segment and at most one {revision} segment, without query strings.",
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Each actor is a declared synthetic identity with a BReg grant, and a grant
+/// for every other product it reaches through bounded literal paths.
+fn check_actors(
+    native: &plan::Plan,
+    actors: &BTreeMap<LocalId, ActorRoutes>,
+) -> plan::SemanticResult<()> {
+    if actors.is_empty() || actors.len() > 8 {
+        return plan::refuse(
+            "/preview/actors",
+            "A preview has one to eight actors.",
+            "Declare between one and eight actors.",
+        );
+    }
+    for (name, routes) in actors {
+        let field = format!("/preview/actors/{}", name.as_str());
+        let Some(person) = native.people.get(name.as_str()) else {
+            return plan::refuse(
+                &field,
+                "The preview actor is not a declared synthetic identity.",
+                "Name a person declared in people.",
+            );
+        };
+        if !person.grants.contains_key(&Product::Breg) {
+            return plan::refuse(
+                &field,
+                "Each preview actor needs a BReg grant.",
+                "Give the person a BReg role.",
+            );
+        }
+        for (product, routes) in routes.by_product() {
+            let field = format!("{field}/{}", product.name());
+            if !routes.is_empty() && !person.grants.contains_key(&product) {
+                return plan::refuse(
+                    &field,
+                    "The preview actor has no grant for this product.",
+                    "Give the person a role for this product, or remove its paths.",
+                );
+            }
+            check_routes(routes, &field)?;
+        }
+    }
+    Ok(())
+}
+
+/// The authorization files a preview run writes: one for the single actor's
+/// BReg grant, or one per actor and product it reaches.
+pub(super) struct PreviewAuthorization {
+    pub single: Option<PathBuf>,
+    pub actors: BTreeMap<String, BTreeMap<Product, PathBuf>>,
 }
 
 fn valid_page(path: &str) -> bool {
@@ -247,17 +445,18 @@ pub(super) fn valid_path(path: &str, parameter: bool) -> bool {
     let Some(rest) = path.strip_prefix('/') else {
         return false;
     };
-    let mut record_id = false;
+    let placeholder =
+        |part: &str| matches!(part, "{recordId}" | "{record_id}" | "{taskId}" | "{runId}");
+    let mut identifier = false;
     let mut revision = false;
     path.len() <= 256
         && rest.split('/').all(|part| {
             if parameter {
-                match part {
-                    "{recordId}" | "{record_id}" => {
-                        return !std::mem::replace(&mut record_id, true)
-                    }
-                    "{revision}" => return !std::mem::replace(&mut revision, true),
-                    _ => {}
+                if placeholder(part) {
+                    return !std::mem::replace(&mut identifier, true);
+                }
+                if part == "{revision}" {
+                    return !std::mem::replace(&mut revision, true);
                 }
             }
             part.len() <= 128
@@ -276,21 +475,45 @@ pub(super) fn authorization(
     input: &RunInput,
     signer: &Issuer,
     run_expires: u64,
-) -> Result<PathBuf> {
+) -> Result<PreviewAuthorization> {
     let preview = input.plan.preview.as_ref().context("missing preview")?;
-    let person = input
-        .plan
-        .people
-        .get(preview.actor.as_str())
-        .context("missing preview actor")?;
     let expires = issuer::token_expiry(run_expires, clock()?);
-    let bearer = signer.token(input, person, Product::Breg, expires)?;
-    let path = root.join(AUTHORIZATION_FILE);
-    write_private(
-        &path,
-        Zeroizing::new(format!("Authorization: Bearer {}\n", &*bearer)).as_bytes(),
-    )?;
-    Ok(path)
+    let write = |path: PathBuf, person, product| -> Result<PathBuf> {
+        let bearer = signer.token(input, person, product, expires)?;
+        write_private(
+            &path,
+            Zeroizing::new(format!("Authorization: Bearer {}\n", &*bearer)).as_bytes(),
+        )?;
+        Ok(path)
+    };
+    let mut written = PreviewAuthorization {
+        single: None,
+        actors: BTreeMap::new(),
+    };
+    if let Some(actor) = &preview.actor {
+        let person = input
+            .plan
+            .people
+            .get(actor.as_str())
+            .context("missing preview actor")?;
+        written.single = Some(write(root.join(AUTHORIZATION_FILE), person, Product::Breg)?);
+    }
+    for (name, routes) in preview.actors.iter().flatten() {
+        let person = input
+            .plan
+            .people
+            .get(name.as_str())
+            .context("missing preview actor")?;
+        let mut files = BTreeMap::new();
+        for (product, routes) in routes.by_product() {
+            if product == Product::Breg || !routes.is_empty() {
+                let file = format!("{AUTHORIZATION_FILE}-{}-{}", name.as_str(), product.name());
+                files.insert(product, write(root.join(file), person, product)?);
+            }
+        }
+        written.actors.insert(name.as_str().to_owned(), files);
+    }
+    Ok(written)
 }
 
 pub(super) fn helper(root: &Path) -> Result<PathBuf> {
@@ -463,5 +686,398 @@ mod snapshot_tests {
             fs::read_to_string(captured.join(relative)).unwrap(),
             "checked revision"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    const SERVICE: &str = "\
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+products:
+  breg:
+    projects:
+      permits: {path: project}
+  casework: {path: casework}
+  coordinator:
+    projects:
+      permit-flow: {path: coordinator}
+ui: {project: web, output: dist}
+functions: [assess-permit]
+";
+
+    /// A service with BReg, Casework and the Coordinator, a UI and one
+    /// function, with stub native manifests.
+    fn project(root: &Path) {
+        for (directory, file) in [
+            ("project", "registry.yaml"),
+            ("casework", "casework.yaml"),
+            ("coordinator", "workflow.yaml"),
+            ("web/src", "page.ts"),
+            ("functions/assess-permit", "index.ts"),
+        ] {
+            fs::create_dir_all(root.join(directory)).unwrap();
+            fs::write(root.join(directory).join(file), "{}\n").unwrap();
+        }
+        fs::create_dir_all(root.join("web/public")).unwrap();
+        fs::write(root.join("service.yaml"), SERVICE).unwrap();
+    }
+
+    fn grant(profile: &str) -> Value {
+        json!({"profile": profile, "scopes": ["read"]})
+    }
+
+    /// An applicant and an officer, each on its own origin.
+    fn native(preview: Value) -> plan::Plan {
+        serde_json::from_value(json!({
+            "issuer": "run",
+            "products": [
+                {"product": "breg", "project": "project", "audience": "urn:permits"},
+                {"product": "casework", "project": "casework", "audience": "urn:review"},
+                {"product": "coordinator", "project": "coordinator", "audience": "urn:flow"}
+            ],
+            "people": {
+                "applicant": {"subject": "applicant", "client": "applicant-client", "grants": {
+                    "breg": grant("permit-applicant"), "casework": grant("permit-requester"),
+                    "coordinator": grant("permit-starter")
+                }},
+                "officer": {"subject": "officer", "client": "officer-client", "grants": {
+                    "breg": grant("permit-reader"), "casework": grant("permit-officer")
+                }}
+            },
+            "journeyFile": "dev-journeys.yaml",
+            "preview": preview
+        }))
+        .unwrap()
+    }
+
+    fn actors() -> Value {
+        json!({
+            "page": "/",
+            "functions": ["assess-permit"],
+            "actors": {
+                "applicant": {
+                    "breg": {"post": ["/v1/actions/submit-application"]},
+                    "casework": {"post": ["/v1/review-tasks/{taskId}/decisions"]},
+                    "coordinator": {"get": ["/v1/workflows/permit-flow", "/v1/runs/{runId}"], "post": ["/v1/runs"]}
+                },
+                "officer": {
+                    "breg": {"get": ["/v1/records/permits/{recordId}"]},
+                    "casework": {"get": ["/v1/review-tasks"], "post": ["/v1/review-tasks/{taskId}/claim", "/v1/review-tasks/{taskId}/decisions"]}
+                }
+            }
+        })
+    }
+
+    fn build(preview: Value) -> Result<BuildPlan> {
+        build_with(preview, |_| {})
+    }
+
+    fn build_with(preview: Value, edit: impl FnOnce(&Path)) -> Result<BuildPlan> {
+        let root = tempfile::tempdir().unwrap();
+        project(root.path());
+        edit(root.path());
+        let plan = native(preview);
+        plan.preview
+            .as_ref()
+            .unwrap()
+            .build_plan(root.path(), &plan)
+    }
+
+    fn pointer(preview: Value) -> String {
+        refusal(build(preview))
+    }
+
+    fn refusal(built: Result<BuildPlan>) -> String {
+        let Err(error) = built else {
+            panic!("the preview plan was accepted");
+        };
+        error
+            .downcast_ref::<plan::SemanticRefusal>()
+            .unwrap_or_else(|| panic!("not a semantic refusal: {error:#}"))
+            .to_string()
+    }
+
+    #[test]
+    fn an_actors_preview_reaches_casework_and_the_coordinator_as_route_products() {
+        let build = build(actors()).unwrap();
+        assert_eq!(build.product.id.as_str(), "permits");
+        // Each actor carries its own BReg grant, and the build takes the
+        // first actor's as the generated client's profile.
+        assert_eq!(build.product.profile, "permit-applicant");
+        assert_eq!(
+            serde_json::to_value(&build.route_products).unwrap(),
+            json!([
+                {"id": "casework", "kind": "casework", "audience": "urn:review"},
+                {"id": "permit-flow", "kind": "coordinator", "audience": "urn:flow"}
+            ])
+        );
+    }
+
+    #[test]
+    fn an_actors_preview_refuses_each_mismatch_at_its_pointer() {
+        let mut both = actors();
+        both["actor"] = json!("applicant");
+        assert!(pointer(both).starts_with("dev.yaml /preview: "));
+
+        let mut stranger = actors();
+        stranger["actors"]["stranger"] = json!({"breg": {"get": ["/v1/records/permits"]}});
+        assert!(pointer(stranger).starts_with("dev.yaml /preview/actors/stranger: "));
+
+        // The officer has no Coordinator grant, so it cannot reach the Coordinator.
+        let mut ungranted = actors();
+        ungranted["actors"]["officer"]["coordinator"] = json!({"get": ["/v1/runs/{runId}"]});
+        assert!(pointer(ungranted).starts_with("dev.yaml /preview/actors/officer/coordinator: "));
+
+        let mut route = actors();
+        route["actors"]["officer"]["casework"]["get"] = json!(["/v1/review-tasks/../admin"]);
+        assert!(pointer(route).starts_with("dev.yaml /preview/actors/officer/casework/get: "));
+
+        let mut two = actors();
+        two["actors"]["officer"]["casework"]["get"] = json!(["/v1/review-tasks/{taskId}/{runId}"]);
+        assert!(pointer(two).starts_with("dev.yaml /preview/actors/officer/casework/get: "));
+    }
+
+    #[test]
+    fn an_actors_preview_refuses_an_empty_or_oversized_map_and_a_later_actor_without_breg() {
+        let mut empty = actors();
+        empty["actors"] = json!({});
+        assert_eq!(
+            pointer(empty),
+            "dev.yaml /preview/actors: A preview has one to eight actors. Next: Declare between one and eight actors."
+        );
+
+        // Two declared actors and seven more make nine.
+        let mut nine = actors();
+        for index in 0..7 {
+            nine["actors"][format!("extra{index}")] = json!({});
+        }
+        assert_eq!(
+            pointer(nine),
+            "dev.yaml /preview/actors: A preview has one to eight actors. Next: Declare between one and eight actors."
+        );
+
+        // The officer is not first in name order, and has only a Casework grant.
+        let mut plan = native(actors());
+        plan.people
+            .get_mut("officer")
+            .unwrap()
+            .grants
+            .remove(&Product::Breg);
+        let root = tempfile::tempdir().unwrap();
+        project(root.path());
+        assert_eq!(
+            refusal(plan.preview.as_ref().unwrap().build_plan(root.path(), &plan)),
+            "dev.yaml /preview/actors/officer: Each preview actor needs a BReg grant. Next: Give the person a BReg role."
+        );
+    }
+
+    #[test]
+    fn an_actors_preview_refuses_a_product_it_cannot_route() {
+        let messaging = build_with(actors(), |root| {
+            fs::create_dir_all(root.join("messaging")).unwrap();
+            fs::write(root.join("messaging/messaging.yaml"), "{}\n").unwrap();
+            fs::write(
+                root.join("service.yaml"),
+                SERVICE.replace("ui: {", "  messaging: {path: messaging}\nui: {"),
+            )
+            .unwrap();
+        });
+        assert!(refusal(messaging).starts_with("dev.yaml /preview: "));
+    }
+
+    #[test]
+    fn an_actors_preview_refuses_two_projects_of_one_routed_product() {
+        let two = build_with(actors(), |root| {
+            fs::create_dir_all(root.join("second")).unwrap();
+            fs::write(root.join("second/workflow.yaml"), "{}\n").unwrap();
+            fs::write(
+                root.join("service.yaml"),
+                SERVICE.replace(
+                    "      permit-flow: {path: coordinator}\n",
+                    "      permit-flow: {path: coordinator}\n      second-flow: {path: second}\n",
+                ),
+            )
+            .unwrap();
+        });
+        assert_eq!(
+            refusal(two),
+            "dev.yaml /preview/actors: An actors preview reaches one project of each routed product. Next: Keep one Casework project and one Coordinator project in service.yaml."
+        );
+    }
+
+    fn run_input() -> RunInput {
+        let mut plan = serde_json::to_value(native(actors())).unwrap();
+        plan["issuer"] = json!("http://127.0.0.1:45678");
+        serde_json::from_value(json!({
+            "run_id": "0123456789abcdef0123456789abcdef",
+            "project": "/project",
+            "ttl_seconds": 1800,
+            "plan": plan,
+            "schema_people": [],
+            "breg_authority": {"principal": "sub", "purpose": false,
+                "requires_postgis": false, "encrypts_fields": false, "named_clients": []},
+            "casework_principals": {"permit-requester": "sub", "permit-officer": "sub"},
+            "binaries": {}
+        }))
+        .unwrap()
+    }
+
+    fn claims(file: &Path) -> Value {
+        use base64::Engine as _;
+        let line = fs::read_to_string(file).unwrap();
+        let token = line
+            .strip_prefix("Authorization: Bearer ")
+            .unwrap()
+            .trim_end();
+        let payload = token.split('.').nth(1).unwrap();
+        serde_json::from_slice(
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(payload)
+                .unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn authorization_writes_one_owner_only_file_per_actor_and_reached_product() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let signer = Issuer::create(root.path()).unwrap();
+        let mut input = run_input();
+        // The officer reaches BReg only through its always-present grant.
+        input
+            .plan
+            .preview
+            .as_mut()
+            .unwrap()
+            .actors
+            .as_mut()
+            .unwrap()
+            .get_mut(&LocalId::new("officer").unwrap())
+            .unwrap()
+            .breg = Routes::default();
+        let written = authorization(root.path(), &input, &signer, clock().unwrap() + 1800).unwrap();
+        assert!(written.single.is_none());
+        let expected = [
+            ("applicant", Product::Breg, "urn:permits", "applicant"),
+            ("applicant", Product::Casework, "urn:review", "applicant"),
+            ("applicant", Product::Coordinator, "urn:flow", "applicant"),
+            ("officer", Product::Breg, "urn:permits", "officer"),
+            ("officer", Product::Casework, "urn:review", "officer"),
+        ];
+        let listed: Vec<(&str, Product)> = written
+            .actors
+            .iter()
+            .flat_map(|(name, files)| files.keys().map(move |product| (name.as_str(), *product)))
+            .collect();
+        assert_eq!(
+            listed,
+            expected
+                .iter()
+                .map(|(name, product, ..)| (*name, *product))
+                .collect::<Vec<_>>()
+        );
+        for (name, product, audience, subject) in expected {
+            let file = &written.actors[name][&product];
+            assert_eq!(
+                file,
+                &root
+                    .path()
+                    .join(format!("{AUTHORIZATION_FILE}-{name}-{}", product.name()))
+            );
+            assert_eq!(
+                fs::metadata(file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            let claims = claims(file);
+            assert_eq!(claims["aud"], audience, "{name} {product:?}");
+            assert_eq!(claims["sub"], subject, "{name} {product:?}");
+        }
+    }
+
+    #[test]
+    fn each_actor_run_input_carries_its_own_origin_products_and_profiles() {
+        let build = build(actors()).unwrap();
+        let plan = native(actors());
+        let file = |name: &str| PathBuf::from(format!("/run/{name}"));
+        let authorization = PreviewAuthorization {
+            single: None,
+            actors: BTreeMap::from([
+                (
+                    "applicant".to_owned(),
+                    BTreeMap::from([
+                        (Product::Breg, file("a-breg")),
+                        (Product::Coordinator, file("a-flow")),
+                    ]),
+                ),
+                (
+                    "officer".to_owned(),
+                    BTreeMap::from([
+                        (Product::Breg, file("o-breg")),
+                        (Product::Casework, file("o-casework")),
+                    ]),
+                ),
+            ]),
+        };
+        let urls = BTreeMap::from([
+            (Product::Breg, "http://127.0.0.1:34567".to_owned()),
+            (Product::Casework, "http://127.0.0.1:34568".to_owned()),
+            (Product::Coordinator, "http://127.0.0.1:34569".to_owned()),
+        ]);
+        let super::super::products::PreviewActorInputs {
+            actors,
+            origins,
+            held,
+        } = super::super::products::preview_actor_inputs(
+            &plan,
+            &build,
+            &authorization,
+            &urls,
+            ("http://127.0.0.1:23456", 23456),
+        )
+        .unwrap();
+        assert_eq!(held.len(), 1);
+        let officer = format!("http://{}", held[0].local_addr().unwrap());
+        assert_eq!(
+            origins,
+            [
+                ("applicant".to_owned(), "http://127.0.0.1:23456".to_owned()),
+                ("officer".to_owned(), officer.clone()),
+            ]
+        );
+        assert_eq!(
+            Value::from(actors),
+            json!([
+                {"name": "applicant", "origin": "http://127.0.0.1:23456", "port": 23456, "products": {
+                    "permits": {"baseUrl": "http://127.0.0.1:34567", "audience": "urn:permits",
+                        "profile": "permit-applicant", "authorizationFile": "/run/a-breg"},
+                    "permit-flow": {"baseUrl": "http://127.0.0.1:34569", "audience": "urn:flow",
+                        "profile": null, "authorizationFile": "/run/a-flow"},
+                }},
+                {"name": "officer", "origin": officer, "port": held[0].local_addr().unwrap().port(), "products": {
+                    "permits": {"baseUrl": "http://127.0.0.1:34567", "audience": "urn:permits",
+                        "profile": "permit-reader", "authorizationFile": "/run/o-breg"},
+                    "casework": {"baseUrl": "http://127.0.0.1:34568", "audience": "urn:review",
+                        "profile": "permit-officer", "authorizationFile": "/run/o-casework"},
+                }},
+            ])
+        );
+    }
+
+    #[test]
+    fn a_single_actor_preview_keeps_one_breg_product() {
+        let mut single = json!({
+            "actor": "applicant", "page": "/", "functions": ["assess-permit"],
+            "breg": {"get": ["/v1/records/permits"]}
+        });
+        // Casework and the Coordinator are reachable only through actors.
+        assert!(pointer(single.clone()).starts_with("dev.yaml /preview: "));
+        single["breg"] = json!({});
+        single.as_object_mut().unwrap().remove("actor");
+        assert!(pointer(single).starts_with("dev.yaml /preview"));
     }
 }

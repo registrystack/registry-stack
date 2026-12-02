@@ -1357,9 +1357,12 @@ fn preview_plan(
 
 impl<Person> Plan<Person> {
     pub(super) fn paired_run_binding(&self) -> bool {
+        let has = |product| self.products.iter().any(|p| p.product == product);
         self.bindings.binds_run_issuer()
-            && self.products.iter().any(|p| p.product == Product::Breg)
-            && self.products.iter().any(|p| p.product == Product::Casework)
+            && has(Product::Casework)
+            && (has(Product::Breg)
+                || (self.bindings.coordinator_review_producer.is_some()
+                    && has(Product::Coordinator)))
     }
 
     pub(super) fn runs_evidence(&self) -> bool {
@@ -1465,7 +1468,7 @@ impl<Person> Plan<Person> {
                 || self.runs_evidence())
                 && ((self.application.is_none() && !self.bindings.binds_run_issuer()) || self.issuer == "run"),
             "/issuer",
-            "The run issuer requires a preview, an application, an explicitly bound BReg and Casework pair, or Evidence. Applications and run issuer bindings require issuer run.",
+            "The run issuer requires a preview, an application, an explicitly bound BReg or Coordinator review producer paired with Casework, or Evidence. Applications and run issuer bindings require issuer run.",
             "Use issuer `run` with a preview, an application, the exact paired runIssuerBinding, or Evidence. Other plans use a configured issuer.",
         )?;
         require(
@@ -1850,6 +1853,17 @@ impl Journey {
                 &format!("{field}/as"),
                 "The step must name a test person with a grant for its product.",
                 "Set as to a test person that has a grant for this step's product.",
+            )?;
+            require(
+                plan.bindings
+                    .coordinator_breg_client
+                    .as_ref()
+                    .is_none_or(|binding| {
+                        step.person.as_deref() != Some(binding.identity.as_str())
+                    }),
+                &format!("{field}/as"),
+                "A journey step cannot act as the Coordinator's dedicated BReg identity.",
+                "Set as to another test person.",
             )?;
             require(
                 valid_path(&step.path) && (step.path != ADAPTER_CONTRACT_PATH || step.product == Product::Adapter),
@@ -2389,6 +2403,22 @@ mod tests {
         .unwrap();
         write_journeys(root.path(), json!({"id": "smoke", "steps": [step]}));
         (root, plan)
+    }
+
+    #[test]
+    fn a_journey_cannot_act_as_the_coordinator_breg_identity() {
+        let (root, mut plan) = plan(json!({"id": "read", "product": "breg",
+            "as": "operator", "method": "GET", "path": "/v1/records", "expect": {"status": 200}}));
+        plan.bindings = serde_json::from_value(json!({"coordinatorBregClient": {
+            "connection": "registry", "identity": "operator"
+        }}))
+        .unwrap();
+        let error = journey_file(root.path(), &plan)
+            .validate(&plan)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("/steps/0/as"), "{error}");
+        assert!(error.contains("Coordinator"), "{error}");
     }
 
     #[test]
