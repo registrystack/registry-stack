@@ -61,7 +61,7 @@ test('a retired word on a BReg page outside the baseline fails', async () => {
       const result = await runGate(root);
       assert.equal(result.code, 1, result.output);
       assert.match(result.output, /configure\/breg-access\.mdx:2: Each entity has fields\./u);
-      assert.match(result.output, /retired vocabulary found outside the pending-rewrite baseline/u);
+      assert.match(result.output, /retired vocabulary found/u);
     },
   );
 });
@@ -174,6 +174,26 @@ test('retired Evidence and Casework spellings fail on any page', async () => {
       assert.ok(result.output.includes(`${page}:1:`), result.output);
     });
   }
+});
+
+test('a pending BReg rewrite cannot hide retired Evidence or Casework terminology', async () => {
+  const projectData = 'src/data/projects.yaml';
+  await withFixture(
+    {
+      pages: {
+        [bregPage]: 'Each entity has fields.\nCasework owns the review round.\n',
+        [projectData]: 'role: Evidence answers one bounded question.\n',
+      },
+      baseline: [bregPage, projectData],
+    },
+    async (root) => {
+      const result = await runGate(root);
+      assert.equal(result.code, 1, result.output);
+      assert.ok(result.output.includes(`${bregPage}:2:`), result.output);
+      assert.ok(result.output.includes(`${projectData}:1:`), result.output);
+      assert.match(result.output, /breg-access\.mdx: 1 line\(s\) with retired vocabulary/u);
+    },
+  );
 });
 
 test('an approved specification page keeps the words it was approved with', async () => {

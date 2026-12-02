@@ -361,12 +361,16 @@ fn schemas() -> Value {
                 "type": {"type": "string", "format": "uri"},
                 "title": {"type": "string"},
                 "status": {"type": "integer"},
-                "detail": {"type": "string"}
+                "detail": {"type": "string"},
+                "failedCheck": {"type": "string", "description": "The check that refused the request, included only in development."}
             }
         },
         "OAuthError": {
             "type": "object", "additionalProperties": false, "required": ["error"],
-            "properties": {"error": {"enum": ["invalid_request", "temporarily_unavailable"]}}
+            "properties": {
+                "error": {"enum": ["invalid_request", "temporarily_unavailable"]},
+                "failedCheck": {"type": "string", "description": "The check that refused the request, included only in development."}
+            }
         },
         "CreateSessionRequest": {
             "type": "object", "additionalProperties": false, "required": ["policy"],

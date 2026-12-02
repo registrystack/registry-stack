@@ -312,6 +312,43 @@ class CatalogGeneratorTest(unittest.TestCase):
         with self.assertRaisesRegex(generate.CatalogError, "URI and code disagree"):
             self.build()
 
+    def test_problem_code_grammar_even_when_the_uri_matches(self) -> None:
+        document = json.loads(self.fixture_problem_catalog.read_text())
+        for code in (
+            "example.bad_spelling",
+            "Example.failed",
+            "example..failed",
+            "example.bad--spelling",
+            "example.failed-",
+            "example.bad/spelling",
+            "invalid-request",
+        ):
+            with self.subTest(code=code):
+                suffix = code.replace(".", "/")
+                document["entries"][0].update(
+                    uri=f"{generate.BASE_URL}/problems/registry-fixture/{suffix}",
+                    code=code,
+                )
+                self.fixture_problem_catalog.write_text(json.dumps(document))
+                with self.assertRaisesRegex(generate.CatalogError, "invalid problem code"):
+                    self.build()
+
+    def test_oid4vp_single_segment_codes_still_require_kebab_case(self) -> None:
+        prefix = f"{generate.BASE_URL}/problems/registry-evidence-oid4vp/"
+        config = json.loads(self.config.read_text())
+        config["problemSources"][0]["uriPrefix"] = prefix
+        self.config.write_text(json.dumps(config))
+        document = json.loads(self.fixture_problem_catalog.read_text())
+        entry = document["entries"][0]
+        entry.update(uri=prefix + "invalid-request", code="invalid-request")
+        self.fixture_problem_catalog.write_text(json.dumps(document))
+        self.assertIn(entry["uri"], {item["uri"] for item in self.build()["entries"]})
+
+        entry.update(uri=prefix + "invalid_request", code="invalid_request")
+        self.fixture_problem_catalog.write_text(json.dumps(document))
+        with self.assertRaisesRegex(generate.CatalogError, "invalid problem code"):
+            self.build()
+
     def test_discovery_qualified_codes_keep_the_published_problem_uris(self) -> None:
         prefix = f"{generate.BASE_URL}/problems/registry-discovery/"
         spellings = {

@@ -655,7 +655,8 @@ pub fn openapi_documents() -> Result<BTreeMap<&'static str, String>, serde_json:
                 "status": {"type": "integer"},
                 "detail": {"type": "string"},
                 "code": {"type": "string", "enum": codes},
-                "traceId": {"type": "string"}
+                "traceId": {"type": "string"},
+                "failedCheck": {"type": "string", "description": "The check that refused the request, included only in development."}
             }
         }),
     );

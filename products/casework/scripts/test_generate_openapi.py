@@ -43,6 +43,21 @@ class PublishedReleaseContractTests(unittest.TestCase):
         )
 
 
+class ProblemSchemaTests(unittest.TestCase):
+    def test_development_failed_check_is_optional_and_ambiguity_is_untagged(self):
+        schemas = GEN.problem_schemas(contract()["entries"] + [{
+            "code": "access-profile.ambiguous",
+            "uri": "https://id.registrystack.org/problems/registry-casework/access-profile/ambiguous",
+            "title": "Access profile is ambiguous",
+            "description": "More than one access profile applies.",
+            "httpStatuses": [400],
+        }])
+        envelope = schemas["Problem"]
+        self.assertEqual("string", envelope["properties"]["failedCheck"]["type"])
+        self.assertNotIn("failedCheck", envelope["required"])
+        self.assertNotIn("failedCheck", schemas["ProblemAccessProfileAmbiguous"]["properties"])
+
+
 class GeneratedContractTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

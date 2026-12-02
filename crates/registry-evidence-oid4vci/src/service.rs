@@ -2280,6 +2280,11 @@ mod tests {
     async fn the_development_body_names_the_failed_check_and_production_does_not() {
         use registry_platform_config::{DeclaredPosture, Posture, PostureReport, PostureSource};
         let directory = canonical_tempdir();
+        let openapi = crate::contracts::openapi_document();
+        let schema = jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&openapi["components"]["schemas"]["Problem"])
+            .expect("problem schema compiles");
         for (posture, expected) in [
             (Posture::Production, None),
             (Posture::Development, Some("credential-missing")),
@@ -2295,7 +2300,11 @@ mod tests {
                 .json(&offer_body(false))
                 .await;
             assert_eq!(response.status_code(), StatusCode::UNAUTHORIZED);
-            assert_eq!(response.json::<Value>()["failedCheck"].as_str(), expected);
+            let mut problem = response.json::<Value>();
+            assert_eq!(problem["failedCheck"].as_str(), expected);
+            assert!(schema.is_valid(&problem), "{problem}");
+            problem["failedCheck"] = json!(false);
+            assert!(!schema.is_valid(&problem), "{problem}");
         }
     }
 
