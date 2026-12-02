@@ -2359,10 +2359,15 @@ fn shared_config(
         "runtimeUrlRef": secret_ref(&format!("{name}-runtime-url")),
         "migrationUrlRef": secret_ref(&format!("{name}-migration-url"))
     });
-    if database_transport == DatabaseTransport::LoopbackPlaintext {
-        database["transport"] = json!("loopback-plaintext");
-    } else if root.join("postgres-ca").is_file() {
-        database["caBundleRef"] = json!(secret_ref("postgres-ca"));
+    match database_transport {
+        DatabaseTransport::LoopbackPlaintext => database["transport"] = json!("loopback-plaintext"),
+        DatabaseTransport::PrivateNetworkPlaintext => {
+            database["transport"] = json!("private-network-plaintext");
+        }
+        DatabaseTransport::VerifiedTls if root.join("postgres-ca").is_file() => {
+            database["caBundleRef"] = json!(secret_ref("postgres-ca"));
+        }
+        DatabaseTransport::VerifiedTls => {}
     }
     let audit = json!({
         "hashKeyRef": secret_ref(&format!("{name}-audit-key")),

@@ -68,10 +68,9 @@ first ships the Registry Document Store binaries, ``documents`` and
 script builds, stages, or publishes them yet, so the product stays held until
 it is releasable.
 
-``SESSION_FIRST_RELEASE`` is the single place that decides which release
-first ships the ``registry-session`` binary and any image or security evidence
-of its own. No release script builds, stages, or publishes it yet, so the
-service stays held until it is releasable.
+``SESSION_FIRST_RELEASE`` decides which numbered release first includes the
+``registry-session`` binary in the native platform builds. The service stays
+held while the release gate is unset.
 
 ``PYTHON_311_ABI_FIRST_RELEASE`` is the single place that decides which
 release first builds the Python client wheels against the Python 3.11 stable
@@ -137,6 +136,7 @@ ADDITIONAL_PLATFORM_BUILDS = (
     ("registry-manifest-cli", "registry-manifest"),
     ("registry-coordinator", "coordinator"),
     ("registry-coordinator", "coordinatorctl"),
+    ("registry-session", "registry-session"),
     ("registry-adapter", "adapter"),
     ("registry-adapterctl", "adapterctl"),
 )
@@ -164,6 +164,7 @@ def additional_platform_builds(version: tuple[int, int, int]):
         "registry-discoveryctl": discoveryctl_in_release(version),
         "registry-render": render_in_release(version),
         "registry-coordinator": coordinator_binaries_in_release(version),
+        "registry-session": session_in_release(version),
         "registry-adapter": adapter_in_release(version),
         "registry-adapterctl": adapter_in_release(version),
     }

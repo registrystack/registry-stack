@@ -123,9 +123,14 @@ class ReleaseRosterTest(TestCase):
                 ("registry-session", "registry-session"),
                 release_roster.additional_platform_builds(version),
             )
-        with mock.patch.object(release_roster, "SESSION_FIRST_RELEASE", (0, 49, 0)):
-            self.assertFalse(release_roster.session_in_release((0, 48, 99)))
-            self.assertTrue(release_roster.session_in_release((0, 49, 0)))
+
+    def test_session_first_release_adds_its_native_binary_to_the_roster(self) -> None:
+        binary = ("registry-session", "registry-session")
+        with mock.patch.object(release_roster, "SESSION_FIRST_RELEASE", (0, 51, 0)):
+            self.assertFalse(release_roster.session_in_release((0, 50, 0)))
+            self.assertNotIn(binary, release_roster.additional_platform_builds((0, 50, 0)))
+            self.assertTrue(release_roster.session_in_release((0, 51, 0)))
+            self.assertIn(binary, release_roster.additional_platform_builds((0, 51, 0)))
 
     def test_coordinator_binary_release_does_not_release_its_image(self):
         self.assertFalse(release_roster.coordinator_binaries_in_release((0, 43, 99)))
