@@ -1481,11 +1481,15 @@ async fn action_conditions_and_invocation_refuse_aliases_wrong_records_and_bound
         .await,
     )
     .await;
-    assert_eq!(boundary_escape.status, StatusCode::PRECONDITION_FAILED);
-    assert_eq!(boundary_escape.body["code"], "precondition.failed");
+    // The new person's jurisdiction comes from the caller's own input, so a
+    // row outside the caller's boundary is refused from the request alone,
+    // before any target read, with the 403 a direct create answers. It used
+    // to be the generic 412; the answer still names no value.
+    assert_eq!(boundary_escape.status, StatusCode::FORBIDDEN);
+    assert_eq!(boundary_escape.body["code"], "write.outside-boundary");
     assert_eq!(
         boundary_escape.body["detail"],
-        "The mutation precondition failed."
+        "The write falls outside what the selected access profile may write: its row boundary or a disclosure condition."
     );
     assert_eq!(
         boundary_escape
@@ -4149,4 +4153,241 @@ async fn a_current_revision_action_does_not_tell_a_hidden_record_from_a_missing_
         (None, 1),
         "the hidden record is untouched"
     );
+}
+
+/// The action project plus two Actions that create a person beside a guarded
+/// household target: `file-person-open` guards on `status-note` being unset,
+/// which holds for a seeded household, and `file-person-uncoded` guards on
+/// `household-code` being unset, which fails for one. `contact-registrar`
+/// reads no household field, so either guard is unreadable to it;
+/// `contact-reader` invokes the same Actions and reads both guarded fields.
+fn guarded_create_registry() -> registry_breg::CompiledRegistry {
+    let mut source: Value = serde_json::from_slice(ACTION_PROJECT).expect("action project is JSON");
+    let inputs = json!([
+        {"id": "household", "apiName": "householdId", "type": "reference",
+         "target": "household", "required": true, "classification": "restricted"},
+        {"id": "person-code", "apiName": "personCode", "type": "string",
+         "maximumLength": 64, "required": true, "classification": "restricted"},
+        {"id": "legal-name", "apiName": "legalName", "type": "string",
+         "maximumLength": 160, "required": true, "classification": "restricted"},
+        {"id": "jurisdiction", "apiName": "jurisdiction", "type": "string",
+         "maximumLength": 64, "required": true, "classification": "restricted"}
+    ]);
+    let plan = json!({"type": "fixed", "effects": [
+        {"id": "person", "target": {"recordType": "person"}, "operation": "create",
+         "set": {"person-code": {"fromInput": "person-code"},
+                 "legal-name": {"fromInput": "legal-name"},
+                 "jurisdiction": {"fromInput": "jurisdiction"}}}
+    ]});
+    for (action, field, reason) in [
+        ("file-person-open", "status-note", "household-closed"),
+        ("file-person-uncoded", "household-code", "household-coded"),
+    ] {
+        source["actions"][action] = json!({
+            "inputs": inputs.clone(),
+            "execution": {"mode": "immediate"},
+            "commitGuards": {"targets": [
+                {"input": "household", "field": field, "isNull": true, "reason": reason}
+            ]},
+            "plan": plan.clone()
+        });
+    }
+    let boundary = json!([{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]);
+    let grants = ["file-person-open", "file-person-uncoded"].map(|action| {
+        json!({
+            "action": action, "operations": ["invoke"],
+            "targets": [
+                {"recordType": "household", "rowBoundaries": boundary.clone()},
+                {"recordType": "person", "rowBoundaries": boundary.clone()}
+            ],
+            "results": ["person"]
+        })
+    });
+    source["accessProfiles"]["contact-registrar"]["permissions"]["actions"]
+        .as_array_mut()
+        .expect("the registrar grants Actions")
+        .extend(grants.clone());
+    source["accessProfiles"]["contact-reader"] = json!({
+        "principalClaim": "registry_principal",
+        "requiredScopes": ["registry:contact:read-register"],
+        "requiredPurposes": ["contact-registration"],
+        "permissions": {
+            "records": [{
+                "recordType": "household", "operations": ["get"],
+                "readableFields": ["household-code", "status-note", "jurisdiction"],
+                "rowBoundaries": boundary.clone()
+            }],
+            "actions": grants
+        }
+    });
+    let project = parse_project_json(&serde_json::to_vec(&source).expect("project serializes"))
+        .expect("guarded create project parses");
+    compile_project(&project, &[], CompileProfile::Authoring)
+        .expect("guarded create project compiles")
+}
+
+/// Invoke one of the guarded create Actions for `household`, with the
+/// condition the caller obtained for the visible household when the Action
+/// asks for one.
+#[allow(clippy::too_many_arguments)]
+async fn invoke_guarded_create(
+    app: &axum::Router,
+    claims: VerifiedRequestClaims,
+    action: &str,
+    key: &str,
+    household: &str,
+    jurisdiction: &str,
+    condition: &Value,
+) -> ResponseParts {
+    let mut body = json!({"input": {
+        "householdId": household,
+        "personCode": format!("P-{key}"),
+        "legalName": "Guarded Person",
+        "jurisdiction": jurisdiction
+    }});
+    if let Some(preconditions) = condition.get("preconditions") {
+        body["preconditions"] = preconditions.clone();
+    }
+    response_parts(
+        send(
+            app,
+            Method::POST,
+            &format!("/v1/actions/{action}"),
+            Some(claims),
+            &[("content-type", "application/json"), ("idempotency-key", key)],
+            serde_json::to_vec(&body).expect("invoke body serializes"),
+        )
+        .await,
+    )
+    .await
+}
+
+/// A create whose new row is outside the caller's target row boundary is
+/// refused with `403 write.outside-boundary` from the request alone, before
+/// any target is read or any guard evaluated. The answer is the same whether
+/// the guard passes, fails on a field the caller reads, or fails on a field
+/// it cannot read, and whether the named target is visible, hidden or
+/// missing, so the refusal discloses nothing about records outside the
+/// boundary. The same create inside the boundary is unchanged: it applies, or
+/// answers the guard refusal it answered before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_action_create_outside_the_boundary_is_refused_before_targets_and_guards() {
+    let (database, registry, identity) = install_action_registry(guarded_create_registry()).await;
+    for (id, code, jurisdiction) in [
+        (HOUSEHOLD_ID, "H-001", "zone-a"),
+        (OTHER_HOUSEHOLD_ID, "H-002", "zone-b"),
+    ] {
+        seed_household(&database, &registry, &identity, id, code, jurisdiction).await;
+    }
+    let app = action_router(&database, registry.clone(), identity);
+    let registrar = action_claims();
+    let reader = action_claims_for("registry:contact:read-register", "zone-a");
+    let mut conditions = BTreeMap::new();
+    for (profile, claims) in [("registrar", &registrar), ("reader", &reader)] {
+        for action in ["file-person-open", "file-person-uncoded"] {
+            let condition = response_parts(
+                send(
+                    &app,
+                    Method::POST,
+                    &format!("/v1/actions/{action}/target-conditions"),
+                    Some(claims.clone()),
+                    &[("content-type", "application/json")],
+                    serde_json::to_vec(&json!({"input": {"householdId": HOUSEHOLD_ID}}))
+                        .expect("condition body serializes"),
+                )
+                .await,
+            )
+            .await;
+            assert_eq!(condition.status, StatusCode::OK, "{profile} {action}");
+            conditions.insert((profile, action), condition.body);
+        }
+    }
+    let before = action_counts(&database, &registry).await;
+    let people_before = entity_count(&database, &registry, "person").await;
+    let missing_household = Uuid::new_v4().to_string();
+
+    let mut refusals = Vec::new();
+    for (profile, claims, action, household, key) in [
+        ("registrar", &registrar, "file-person-open", HOUSEHOLD_ID, "out-open"),
+        ("registrar", &registrar, "file-person-uncoded", HOUSEHOLD_ID, "out-hidden-guard"),
+        ("reader", &reader, "file-person-uncoded", HOUSEHOLD_ID, "out-read-guard"),
+        ("registrar", &registrar, "file-person-open", OTHER_HOUSEHOLD_ID, "out-hidden-target"),
+        ("registrar", &registrar, "file-person-open", missing_household.as_str(), "out-missing"),
+    ] {
+        let refused = invoke_guarded_create(
+            &app,
+            claims.clone(),
+            action,
+            key,
+            household,
+            "zone-b",
+            &conditions[&(profile, action)],
+        )
+        .await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{key}: {}", refused.body);
+        assert_eq!(refused.body["code"], "write.outside-boundary", "{key}");
+        for concealed in ["zone-b", "P-out", "Guarded Person"] {
+            assert!(
+                !refused.body.to_string().contains(concealed),
+                "{key} disclosed {concealed}: {}",
+                refused.body
+            );
+        }
+        refusals.push((key, without_trace(refused.body)));
+    }
+    for (key, body) in &refusals {
+        assert_eq!(body, &refusals[0].1, "{key} answers differently");
+    }
+    assert_eq!(
+        entity_count(&database, &registry, "person").await,
+        people_before
+    );
+    assert_eq!(
+        action_counts(&database, &registry).await.without_audit(),
+        before.without_audit()
+    );
+
+    // Inside the boundary nothing changes: a guard the caller cannot read
+    // fails with the generic 412, one it reads names the guard, and a passing
+    // guard applies the create.
+    let unreadable_guard = invoke_guarded_create(
+        &app,
+        registrar.clone(),
+        "file-person-uncoded",
+        "in-hidden-guard",
+        HOUSEHOLD_ID,
+        "zone-a",
+        &conditions[&("registrar", "file-person-uncoded")],
+    )
+    .await;
+    assert_eq!(unreadable_guard.status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(unreadable_guard.body["code"], "precondition.failed");
+    let readable_guard = invoke_guarded_create(
+        &app,
+        reader.clone(),
+        "file-person-uncoded",
+        "in-read-guard",
+        HOUSEHOLD_ID,
+        "zone-a",
+        &conditions[&("reader", "file-person-uncoded")],
+    )
+    .await;
+    assert_eq!(readable_guard.status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(readable_guard.body["code"], "action.guard-failed");
+    let applied = invoke_guarded_create(
+        &app,
+        registrar,
+        "file-person-open",
+        "in-open",
+        HOUSEHOLD_ID,
+        "zone-a",
+        &conditions[&("registrar", "file-person-open")],
+    )
+    .await;
+    assert_eq!(applied.status, StatusCode::OK, "{}", applied.body);
+    assert_eq!(
+        entity_count(&database, &registry, "person").await,
+        people_before + 1
+    );
+    database.cleanup().await;
 }
