@@ -575,7 +575,10 @@ pub async fn run_only(
     let listener = tokio::net::TcpListener::bind(runtime.listener.bind.0)
         .await
         .map_err(|_| refused("payment listener could not bind"))?;
-    tracing::info!("payment listener ready");
+    let local = listener
+        .local_addr()
+        .map_err(|_| refused("payment listener address is unavailable"))?;
+    tracing::info!(address = %local, "payment listener ready");
     axum::serve(listener, router)
         .with_graceful_shutdown(async move {
             shutdown.await;
