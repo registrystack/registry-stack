@@ -86,3 +86,24 @@ test('Discovery accepts the fallback and compatible new problem types', async ()
   await assert.rejects(client.call('getV1Services'), (error: unknown) =>
     error instanceof RegistryError && error.kind === 'unexpected' && error.problem === undefined)
 })
+
+test('Discovery classifies a problem by type, status and code, never by its prose', async () => {
+  const prefix = 'https://id.registrystack.org/problems/registry-discovery/'
+  const traceId = 'a'.repeat(32)
+  const problem: Record<string, unknown> = { type: prefix + 'invalid-request', title: 'Reworded title', status: 400,
+    detail: 'Reworded guidance from a compatible server.', code: 'request.invalid', traceId }
+  const client = new Client(new Transport({
+    baseUrl: 'https://directory.example',
+    fetch: async () => Response.json(problem, { status: problem.status as number, headers: {
+      'content-type': 'application/problem+json', traceparent: '00-' + traceId + '-' + 'b'.repeat(16) + '-01',
+    } }),
+  }))
+  await assert.rejects(client.call('getV1Services'), (error: unknown) =>
+    error instanceof RegistryError && error.kind === 'refused' && error.code === 'request.invalid')
+  problem.type = prefix + 'future-limit'
+  problem.code = 'request.future-limit'
+  problem.title = 'x'.repeat(400)
+  await assert.rejects(client.call('getV1Services'), (error: unknown) =>
+    error instanceof RegistryError && error.kind === 'refused' && error.code === 'request.future-limit'
+      && error.problem?.type === prefix + 'future-limit')
+})
