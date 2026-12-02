@@ -3982,9 +3982,7 @@ mod tests {
                 &resumed.output_state,
                 &resumed.resume_state,
                 |request| async move {
-                    assert!(request
-                        .path_and_query()
-                        .contains("$skiptoken=SERVER-CURSOR"));
+                    assert!(request.path_and_query().contains("cursor=SERVER-CURSOR"));
                     Ok::<_, ()>(export_response("BB", None))
                 },
             ))
@@ -4177,9 +4175,7 @@ mod tests {
                 &recovered.output_state,
                 &recovered.resume_state,
                 |request| async move {
-                    assert!(request
-                        .path_and_query()
-                        .contains("$skiptoken=SERVER-CURSOR"));
+                    assert!(request.path_and_query().contains("cursor=SERVER-CURSOR"));
                     Ok::<_, ()>(export_response("BB", None))
                 },
             ))
