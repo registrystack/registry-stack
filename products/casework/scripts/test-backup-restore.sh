@@ -204,7 +204,7 @@ from pathlib import Path
 import sys
 path = Path(sys.argv[1])
 text = path.read_text()
-for before, after in (("issuer: http://127.0.0.1:8093", f"issuer: {sys.argv[2]}"),
+for before, after in (("issuer: https://identity.casework.example.test", f"issuer: {sys.argv[2]}"),
                       ("subject: b75315b2-5854-70f3-8867-511dd771a6da", "subject: requester")):
     assert text.count(before) == 1, before
     text = text.replace(before, after)

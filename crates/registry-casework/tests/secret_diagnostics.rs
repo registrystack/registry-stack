@@ -110,7 +110,7 @@ mod unix {
     }
 
     #[test]
-    fn a_group_readable_trusted_root_reference_is_refused_without_the_reference() {
+    fn a_group_readable_trusted_root_is_read_as_a_public_document() {
         let root = tempfile::tempdir().expect("temporary secret root");
         write_secret(root.path(), "casework-database-url", DATABASE_URL, 0o600);
         write_secret(
@@ -124,16 +124,18 @@ mod unix {
         config.ca_bundle_ref = Some("secret:file/database-root.pem".to_owned());
 
         let error = PostgresStore::connect_runtime(&config, &secrets, None)
-            .expect_err("a group-readable certificate file is refused");
+            .expect_err("the truncated certificate holds no trusted root");
 
+        // A CA bundle is public: the mode rule does not apply, and the
+        // refusal comes from the certificate content instead.
         let message = error.to_string();
         assert!(
             !message.contains("secret:file/database-root.pem"),
             "the failure repeats the certificate reference: {message}"
         );
         assert!(
-            message.contains("0400 or 0600"),
-            "the failure does not name the mode rule: {message}"
+            !message.contains("0400 or 0600"),
+            "a public CA bundle was held to the secret mode rule: {message}"
         );
     }
 }
