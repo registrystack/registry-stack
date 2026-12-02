@@ -75,6 +75,17 @@ class ComposeReference(unittest.TestCase):
         self.assertFalse(any("/config/resources" in mount["target"] for mount in boot))
         self.assertFalse(any("/breg/admin" in mount["source"] for mount in self.services["breg"]["volumes"]))
 
+    def test_only_issuer_setup_writes_signing_material(self):
+        def issuer_volumes(name):
+            return {mount["source"]: mount.get("read_only", False)
+                    for mount in self.services[name]["volumes"] if mount["type"] == "volume"}
+        self.assertEqual(issuer_volumes("thunderid"), {"issuer-certs": True, "issuer-secrets": True})
+        self.assertEqual(issuer_volumes("thunderid-setup"), {"issuer-certs": False, "issuer-secrets": False})
+
+    def test_every_service_refuses_new_privileges(self):
+        for name, service in self.services.items():
+            self.assertIn("no-new-privileges:true", service.get("security_opt", []), name)
+
     def test_breg_waits_for_the_issuer_from_its_own_namespace(self):
         readiness = self.services["issuer-ready"]
         self.assertEqual(readiness["network_mode"], self.services["breg"]["network_mode"])

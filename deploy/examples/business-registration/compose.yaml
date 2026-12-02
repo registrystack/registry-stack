@@ -175,8 +175,9 @@ services:
       - ${REFERENCE_CONFIG}/thunderid/resources:/opt/thunderid/config/resources:ro
       - ${REFERENCE_CONFIG}/thunderid/secrets:/run/identity-secrets:ro
       - &issuer-trust ${REFERENCE_CONFIG}/trust:/run/trust:ro
-      - &issuer-certs issuer-certs:/opt/thunderid/config/certs
-      - &issuer-secrets issuer-secrets:/opt/thunderid/config/secrets
+      # Only the one-shot setup writes the issuer's signing and encryption material.
+      - issuer-certs:/opt/thunderid/config/certs:ro
+      - issuer-secrets:/opt/thunderid/config/secrets:ro
 
   thunderid-setup:
     <<: *thunderid
@@ -188,11 +189,12 @@ services:
       - ${REFERENCE_CONFIG}/thunderid/bootstrap.yaml:/opt/thunderid/deployment.yaml:ro
       - ${REFERENCE_CONFIG}/thunderid/bootstrap-secrets:/run/identity-secrets:ro
       - *issuer-trust
-      - *issuer-certs
-      - *issuer-secrets
+      - issuer-certs:/opt/thunderid/config/certs
+      - issuer-secrets:/opt/thunderid/config/secrets
 
   postgres:
     image: postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+    security_opt: [no-new-privileges:true]
     environment:
       POSTGRES_PASSWORD_FILE: /run/postgres/bootstrap-password
     command:
