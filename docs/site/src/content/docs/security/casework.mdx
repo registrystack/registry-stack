@@ -70,6 +70,12 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
       delegated_institutional_reads_carry_neither_asks_nor_markers;
       crates/registry-casework-breg/tests/context_provider.rs,
       preflight_omits_answers_and_only_display_opts_in_under_the_same_human_bearer. */}
+- Form asks: Casework confirms the form ID through the reviewer's current
+  source authorization before it stores an ask. It stores the form name
+  in the want. The reviewer's task context reads cited form values live.
+  {/* Evidence: crates/registry-casework/src/review/asks.rs, ask_applicant;
+      crates/registry-casework/tests/support/ask_form_http.rs,
+      an_unknown_source_form_is_refused_without_recording_an_ask. */}
 - Private reason versus public reason: every decision names an outcome declared by the pinned
   policy and offered at the current stage.
   The reviewer's private reason stays in the accountability record.

@@ -572,6 +572,24 @@ Each addition occupies a place for the submission's lifetime because this releas
     crates/registry-breg/tests/support/proposal_additions_authority.rs;
     products/breg/contracts/security-invariant-matrix.yaml BREG-SEC-225, BREG-SEC-226, BREG-SEC-227, BREG-SEC-228. */}
 
+### Additional forms during Proposal review
+
+A form write uses the Proposal's current Add authority and the selected
+grant's `writableForms`. BReg validates a bounded entry against its
+declared form contract under the Proposal lock. Values leave the store
+through Get with `readableForms` or through the admitted human review
+context. A cited entry belongs to the ask's exact submission and can
+satisfy one answer. A changed form contract withholds prior values.
+
+Erasing a submission clears its form input and actor pseudonyms, citation
+references, and held Proposal responses that could replay the entries.
+Audit and lifecycle events carry identifiers and transition information.
+
+{/* Evidence: crates/registry-breg/src/mutation/proposal/forms.rs;
+    crates/registry-breg/src/mutation/proposal/asks.rs;
+    crates/registry-breg/tests/support/proposal_review_asks.rs,
+    a_form_want_discloses_only_the_cited_entry_in_live_review_context. */}
+
 ### One-call writes
 
 An immediate Action that patches an existing Record normally asks the caller for a condition:

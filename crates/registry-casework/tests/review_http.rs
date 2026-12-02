@@ -130,7 +130,11 @@ impl ReviewContextProvider for ReviewSource {
             identity.subject.version = "2".into();
         }
         Ok(HumanDisplayObservation {
-            additional_forms: Default::default(),
+            additional_forms: if request.identity.subject.id == "form-ask" {
+                BTreeMap::from([("household-details".into(), "Household details".into())])
+            } else {
+                BTreeMap::new()
+            },
             answers: self
                 .delegated_barrier
                 .as_ref()
