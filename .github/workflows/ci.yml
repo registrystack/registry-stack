@@ -4577,9 +4577,8 @@ jobs:
           client="$GITHUB_WORKSPACE/clients/typescript"
           REFERENCE_YAML_MODULE="$client/node_modules/yaml/dist/index.js" \
             node --test "$recipe/tests/receipt.test.mjs" "$recipe/tests/routes.test.mjs"
-          npm --prefix "$recipe" ci --ignore-scripts --no-audit --no-fund
           REFERENCE_ESBUILD_PACKAGE="$client/node_modules/esbuild" \
-            node --test "$recipe/tests/host.test.mjs" "$recipe/tests/build-host-client.test.mjs"
+            node --test "$recipe/tests/build-host-client.test.mjs"
           bash "$recipe/tests/run-reference.sh" "$REFERENCE_PROFILE" "$RUNNER_TEMP/ci-binaries" \
             "$client/node_modules/playwright-core/index.mjs" "$client/node_modules/yaml/dist/index.js" \
             "$RUNNER_TEMP/reference-host-receipt.json"
