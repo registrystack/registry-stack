@@ -4192,6 +4192,27 @@ on:
                 )
                 self.assertLessEqual(packages, set(selected))
 
+    def test_service_preview_route_parity_selects_both_gateway_sources(self) -> None:
+        for path in (
+            "clients/typescript/preview/tests/route-parity.mjs",
+            "clients/typescript/preview/tests/route-parity-fixtures.mjs",
+            "crates/registry-session/src/gateway/verify.rs",
+            "deploy/examples/business-registration/edge.yaml",
+            "deploy/examples/business-registration/session.yaml",
+            "products/platform/examples/service-previews/permit-review/dev.yaml",
+        ):
+            with self.subTest(path=path):
+                outputs = classify(self.workspace, (path,))
+                self.assertTrue(outputs["service_previews"])
+                self.assertTrue(outputs["typescript_clients"])
+        steps = self.workflow_jobs["typescript-clients"]["steps"]
+        parity = next(step for step in steps if step.get("name") == "Check service preview browser route parity")
+        self.assertIn("needs.changes.outputs.service_previews", parity["if"])
+        self.assertIn("route-parity.mjs", parity["run"])
+        build = next(step for step in steps if step.get("name") == "Build the preview launcher and product tools")
+        self.assertIn("-p registry-session", build["run"])
+        self.assertLess(steps.index(build), steps.index(parity))
+
     def test_service_preview_inputs_select_installed_browser_proof(self) -> None:
         for path in (
             "crates/registry-rstack-service/src/lib.rs",

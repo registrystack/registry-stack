@@ -226,6 +226,7 @@ SERVICE_PREVIEW_PRODUCT_PACKAGES = frozenset({
     "registry-casework",
     "registry-caseworkctl",
     "registry-coordinator",
+    "registry-session",
 })
 # The shared dependency gate owns the list of development runner hosts; it
 # is read as data, and test_ci_changes.py holds it equal to the gate's own.
@@ -414,6 +415,8 @@ SERVICE_PREVIEW_INPUTS = (
     "clients/typescript/preview/**",
     "products/platform/examples/service-previews/**",
     "products/platform/scripts/test-service-previews.mjs",
+    "deploy/examples/business-registration/edge.yaml",
+    "deploy/examples/business-registration/session.yaml",
 )
 
 # The TypeScript clients generate from these OpenAPI documents, verify the

@@ -4357,6 +4357,11 @@ jobs:
           cargo build --locked --bins --features registry-breg/runtime
           -p registry-rstack -p registry-breg -p registry-bregctl
           -p registry-casework -p registry-caseworkctl -p registry-coordinator
+          -p registry-session
+
+      - name: Check service preview browser route parity
+        if: needs.changes.outputs.service_previews == 'true'
+        run: node --test clients/typescript/preview/tests/route-parity.mjs
 
       - name: Install Chromium for previews
         if: needs.changes.outputs.service_previews == 'true'
