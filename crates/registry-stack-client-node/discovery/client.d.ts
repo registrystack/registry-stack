@@ -128,6 +128,10 @@ export class DiscoveryClientError extends Error {
   readonly kind: DiscoveryClientErrorKind;
   readonly status?: number;
   readonly problem?: string;
+  /** The Discovery problem type of a problem newer than this client. */
+  readonly problemType?: string;
+  /** The code a problem newer than this client supplied, when it supplied one. */
+  readonly code?: string;
   readonly transportKind?: string;
 }
 
