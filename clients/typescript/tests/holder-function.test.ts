@@ -157,6 +157,7 @@ function setup(prepare: (input: { reviewedExpiresOn: string }) => unknown = prep
   }
 
   const handle = createHolderActionHandler({
+    kind: 'target',
     path: route,
     preparationTimeoutMs,
     parseSubmission: parse,

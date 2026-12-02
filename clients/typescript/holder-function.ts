@@ -19,14 +19,43 @@ interface HolderCommand<Input extends object> {
   signal: AbortSignal
 }
 
-/** Host-owned parsing and invocation for one generated BReg Action and its fixed access profile. */
-interface HolderActionBinding<Preparation extends object, Input extends object> {
+/** Host-owned parsing and invocation for one generated BReg Action on one existing Record and its fixed access profile. */
+interface HolderTargetBinding<Preparation extends object, Input extends object> {
+  kind: 'target'
   path: string
   preparationTimeoutMs: number
   parseSubmission: (body: unknown) => HolderSubmission<Preparation> | undefined
   parsePreparation: (body: unknown) => Input | undefined
   invoke: (credential: string, command: HolderCommand<Input>) => Promise<{ recordId: string }>
 }
+
+interface HolderCreateSubmission<Preparation extends object> {
+  preparation: Preparation
+}
+
+interface HolderCreateCommand<Input extends object> {
+  idempotencyKey: string
+  input: Input
+  signal: AbortSignal
+}
+
+/**
+ * Host-owned parsing and invocation for one generated BReg Action that creates one new Record.
+ * The submission names no target and no condition; the new Record's owner comes only from the
+ * verified caller, so neither the page nor the function can supply one.
+ */
+interface HolderCreateBinding<Preparation extends object, Input extends object> {
+  kind: 'create'
+  path: string
+  preparationTimeoutMs: number
+  parseSubmission: (body: unknown) => HolderCreateSubmission<Preparation> | undefined
+  parsePreparation: (body: unknown) => Input | undefined
+  /** Returns the created Record and its revision from the generated receipt. */
+  invoke: (credential: string, command: HolderCreateCommand<Input>) => Promise<{ recordId: string; revision: number }>
+}
+
+type HolderActionBinding<Preparation extends object, Input extends object> =
+  HolderTargetBinding<Preparation, Input> | HolderCreateBinding<Preparation, Input>
 
 function reply(body: object, status: number): Response {
   return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } })
@@ -107,11 +136,24 @@ async function prepareInTime(run: () => unknown, signal: AbortSignal, timeoutMs:
   }
 }
 
+/** A product's own refusal, or an unresolved answer for a spent key; undefined for anything else. */
+function productRefusal(error: unknown): Response | undefined {
+  if (error instanceof RegistryError && error.kind === 'refused' && !error.outcomeUnknown &&
+    error.status !== undefined && error.status >= 400 && error.status < 500) {
+    if (error.status === 409 && error.code === 'idempotency.key-reused' ||
+      error.status === 410 && error.code === 'idempotency.expired') return unresolvedOutcome(error.status)
+    return reply({ message: 'BReg refused the request.' }, error.status)
+  }
+  return undefined
+}
+
 /** Use on the trusted invoker's gateway-only listener. Preparation must reproduce the same input on retry. */
 export function createHolderActionHandler<Preparation extends object, Input extends object>(
-  { path, preparationTimeoutMs, parseSubmission, parsePreparation, invoke }: HolderActionBinding<Preparation, Input>,
+  binding: HolderActionBinding<Preparation, Input>,
   prepare: (input: Preparation) => unknown | Promise<unknown>,
 ): (request: Request) => Promise<Response> {
+  const { kind, path, preparationTimeoutMs, parsePreparation } = binding
+  if (kind !== 'target' && kind !== 'create') throw new TypeError('Expected a target or create holder binding.')
   if (!/^\/api\/functions\/[a-z][a-z0-9_-]{0,63}$/u.test(path)) throw new TypeError('Expected a declared function path.')
   if (!Number.isSafeInteger(preparationTimeoutMs) || preparationTimeoutMs < 1 || preparationTimeoutMs > 2_147_483_647) {
     throw new TypeError('Expected a bounded preparation deadline.')
@@ -130,11 +172,46 @@ export function createHolderActionHandler<Preparation extends object, Input exte
     if (!idempotencyKey || !uuid.test(idempotencyKey.toLowerCase()) || mediaType !== 'application/json') {
       return reply({ message: 'Send a JSON request with its attempt key.' }, 400)
     }
+    let body: unknown
+    try {
+      body = await readSubmission(request)
+    } catch {
+      return reply({ message: 'Send a valid JSON request.' }, 400)
+    }
+    if (body === bodyTooLarge) return reply({ message: 'The request is too large.' }, 413)
+
+    if (binding.kind === 'create') {
+      let created: HolderCreateSubmission<Preparation> | undefined
+      try {
+        if (body !== undefined) created = binding.parseSubmission(body)
+      } catch {
+        return reply({ message: 'Send a valid JSON request.' }, 400)
+      }
+      if (!created) return reply({ message: 'Send the declared request.' }, 400)
+      let input: Input | undefined
+      try {
+        input = parsePreparation(await prepareInTime(() => prepare(created.preparation), request.signal, preparationTimeoutMs))
+      } catch {
+        return reply({ message: 'The function could not prepare the request.' }, 502)
+      }
+      if (!input || request.signal.aborted) return reply({ message: 'The function could not prepare the request.' }, 502)
+      try {
+        const result = await binding.invoke(credential, { idempotencyKey, input, signal: request.signal })
+        // Only one new Record answers: a create's first revision. A same-key replay returns
+        // the same receipt, so the page keeps one attempt and one Record.
+        if (typeof result.recordId === 'string' && uuid.test(result.recordId) && result.revision === 1) {
+          return reply({ recordId: result.recordId }, 200)
+        }
+      } catch (error) {
+        const refusal = productRefusal(error)
+        if (refusal) return refusal
+      }
+      return unresolvedOutcome()
+    }
+
     let submission: HolderSubmission<Preparation> | undefined
     try {
-      const body = await readSubmission(request)
-      if (body === bodyTooLarge) return reply({ message: 'The request is too large.' }, 413)
-      if (body !== undefined) submission = parseSubmission(body)
+      if (body !== undefined) submission = binding.parseSubmission(body)
     } catch {
       return reply({ message: 'Send a valid JSON request.' }, 400)
     }
@@ -153,15 +230,11 @@ export function createHolderActionHandler<Preparation extends object, Input exte
     if (!input || request.signal.aborted) return reply({ message: 'The function could not prepare the request.' }, 502)
 
     try {
-      const result = await invoke(credential, { recordId, ifMatch, idempotencyKey, input, signal: request.signal })
+      const result = await binding.invoke(credential, { recordId, ifMatch, idempotencyKey, input, signal: request.signal })
       if (result.recordId === recordId) return reply({ recordId }, 200)
     } catch (error) {
-      if (error instanceof RegistryError && error.kind === 'refused' && !error.outcomeUnknown &&
-        error.status !== undefined && error.status >= 400 && error.status < 500) {
-        if (error.status === 409 && error.code === 'idempotency.key-reused' ||
-          error.status === 410 && error.code === 'idempotency.expired') return unresolvedOutcome(error.status)
-        return reply({ message: 'BReg refused the request.' }, error.status)
-      }
+      const refusal = productRefusal(error)
+      if (refusal) return refusal
     }
     return unresolvedOutcome()
   }
