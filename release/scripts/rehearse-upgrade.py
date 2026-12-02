@@ -23,7 +23,7 @@ retired the tagged Evidence Source form for Adapter packs; a 0.44.0 Evidence
 project moves forward only by hand migration. Release 0.46.0 renamed a
 Messaging access profile's `role` to `actsAs`, so a 0.45.0 Messaging project is
 re-authored as the Messaging CHANGELOG documents. The current predecessor is
-v0.49.0. Messaging checks the corrected dispatch job shape after the upgrade.
+v0.50.0. Messaging checks the corrected dispatch job shape after the upgrade.
 
 While no release on the forward state path is published, there is no
 predecessor to download: the rehearsal then runs every leg with this source's
@@ -111,8 +111,9 @@ FIPS_LIBRARY = re.compile(r"^libaws_lc_fips_[A-Za-z0-9_]+\.dylib$")
 # retained both products' state without a migration. The move to 0.49.0
 # retains old Evidence authority and audit for inspection with the matching
 # release and creates fresh authority and audit. Messaging keeps its version
-# 100 baseline and migrates forward through version 101.
-FORWARD_PATH_FLOOR = (0, 49, 0)
+# 100 baseline and migrates forward through version 101. Release 0.50.0
+# retained Evidence and Messaging state without a migration.
+FORWARD_PATH_FLOOR = (0, 50, 0)
 EVIDENCE_FRESH_AUTHORITY_PREDECESSOR = (0, 48, 0)
 
 STACK_VERSION = re.compile(r"\Astack:\n(?:  .*\n)*?  version: (\S+)\n")

@@ -1,4 +1,4 @@
-// Generated for Stack version 0.50.0, client version 0.50.0.
+// Generated for Stack version 0.51.0, client version 0.51.0.
 // Source SHA-256 691504b8b68dceae66076c762c43ecc7f87b292e3db32efe58e7a234e3b079a9
 // Unconstrained JSON /components/schemas/ReviewHistoryEntry/properties/detail
 // Unconstrained JSON /components/schemas/ReviewPolicy/properties/displaySchema
@@ -1305,7 +1305,7 @@ for (const [id, definition] of Object.entries(definitions)) {
 export class Client {
   readonly #transport: Transport
   constructor(transport: Transport) {
-    assertClientVersion("0.50.0")
+    assertClientVersion("0.51.0")
     this.#transport = transport
   }
   async call<K extends keyof Operations>(operation: K, ...args: Operations[K]["required"] extends true ? [Operations[K]["input"]] : [Operations[K]["input"]?]): Promise<Answer<Operations[K]["output"]>> {

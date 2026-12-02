@@ -997,7 +997,7 @@ gh workflow run release-upgrade-rehearsal.yml \
 ```
 
 `FORWARD_PATH_FLOOR` in `release/scripts/rehearse-upgrade.py` names the
-earliest predecessor covered by this rehearsal, `v0.49.0`. The script refuses
+earliest predecessor covered by this rehearsal, `v0.50.0`. The script refuses
 to start from any earlier release.
 `v0.43.0` continued the forward state path from `v0.42.0`; `v0.44.0` retained
 Evidence and Messaging state while starting the product baselines described
@@ -1011,8 +1011,9 @@ applies the rebuilt package over the previous activation, as the Messaging
 changelog describes. `v0.48.0` retained both products' state without a
 migration. In the move to `v0.49.0`, Messaging continued its state. Evidence
 kept `v0.48.0` authority and audit readable with the matching release and
-started fresh authority and audit for the migrated authoring. Bring older
-state through each intervening release first.
+started fresh authority and audit for the migrated authoring. `v0.50.0`
+retained both products' state without a migration. Bring older state through
+each intervening release first.
 The retained path started at `v0.42.0` because no product reads `v0.41.0` state:
 BReg and Casework start on a fresh database, Evidence starts at its normalized
 `v0.42.0` baseline, and Messaging and Scheduling each install a fresh schema
