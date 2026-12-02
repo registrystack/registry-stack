@@ -645,7 +645,8 @@ The URL must be a `postgres://` or `postgresql://` URL with one TCP host, a user
 Percent-encode special characters in the password.
 The URL accepts these query parameters and refuses all others:
 
-- `sslmode` accepts `require`, `verify-ca`, and `verify-full`. Each verifies the certificate and host name, as does the default TLS mode.
+- Use `sslmode=verify-full` or `sslmode=require` for verified TLS. Both check the server
+  certificate chain and hostname. The URL parser refuses `sslmode=verify-ca`. The default TLS mode performs the same checks.
   `sslmode=disable` on its own selects loopback plaintext.
 - `transport=private-network-plaintext` explicitly selects plaintext on a private development network.
   Use this selector alone or with `sslmode=disable`. A TLS `sslmode` conflicts with it.

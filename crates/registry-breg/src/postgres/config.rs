@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{error::Error as _, fmt, str::FromStr, sync::OnceLock, time::Duration};
+use std::{error::Error as _, fmt, sync::OnceLock, time::Duration};
 
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod, Runtime};
 use tokio_postgres::NoTls;
@@ -131,7 +131,7 @@ impl fmt::Debug for ConnectionConfig {
 
 impl ConnectionConfig {
     pub fn require_tls(url: &str, pool_bounds: PoolBounds) -> Result<Self> {
-        Self::require_tls_config(parse_connection(url)?, pool_bounds)
+        Self::require_tls_config(parse_connection(url, true)?, pool_bounds)
     }
 
     pub fn require_tls_config(mut postgres: Config, pool_bounds: PoolBounds) -> Result<Self> {
@@ -162,7 +162,7 @@ impl ConnectionConfig {
         ca_der: &[u8],
         pool_bounds: PoolBounds,
     ) -> Result<Self> {
-        let mut postgres = parse_connection(url)?;
+        let mut postgres = parse_connection(url, true)?;
         postgres.ssl_mode(SslMode::Require);
         name_session(&mut postgres);
         if postgres.get_user().is_none() || postgres.get_dbname().is_none() {
@@ -214,7 +214,7 @@ impl ConnectionConfig {
     /// Production configuration loaders must not expose this constructor.
     #[cfg(feature = "postgres-test")]
     pub fn test_only_plaintext(url: &str, pool_bounds: PoolBounds) -> Result<Self> {
-        let mut postgres = parse_connection(url)?;
+        let mut postgres = parse_connection(url, false)?;
         postgres.ssl_mode(SslMode::Disable);
         Self::from_test_config(postgres, pool_bounds)
     }
@@ -352,13 +352,14 @@ impl ConnectionConfig {
     }
 }
 
-fn parse_connection(url: &str) -> Result<Config> {
+fn parse_connection(url: &str, verified_tls: bool) -> Result<Config> {
     if url.trim().is_empty() {
         return Err(PostgresKernelError::Configuration(
             "database URL must not be empty",
         ));
     }
-    Config::from_str(url).map_err(|_| PostgresKernelError::Configuration("database URL is invalid"))
+    registry_platform_postgres::parse_database_url(url, verified_tls)
+        .map_err(PostgresKernelError::DatabaseTransport)
 }
 
 pub(crate) fn ensure_crypto_provider() -> Result<()> {
@@ -734,7 +735,7 @@ mod tests {
 
         let url = "postgresql://registry_runtime@registry.example/registry";
         let config = ConnectionConfig::require_tls_config_with_roots_pem(
-            parse_connection(url).unwrap(),
+            parse_connection(url, false).unwrap(),
             bundle.as_bytes(),
             valid_bounds(),
         )

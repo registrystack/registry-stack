@@ -10,7 +10,6 @@ use registry_platform_config::{
     DatabaseTransport, DatabaseTransportError, DevelopmentWitness, SecretResolver,
 };
 use serde_json::{json, Value};
-use std::str::FromStr;
 use std::time::Duration;
 use thiserror::Error;
 use tokio_postgres::Config as PgConfig;
@@ -971,7 +970,7 @@ fn driver_config(
     witness: Option<&DevelopmentWitness>,
     resolve: &registry_platform_config::HostResolver,
 ) -> Result<(PgConfig, DatabaseTransport), StoreError> {
-    let mut postgres = PgConfig::from_str(url).map_err(|_| StoreError::Configuration)?;
+    let mut postgres = registry_platform_postgres::parse_runtime_url(url, config, witness)?;
     if postgres.get_user().is_none() || postgres.get_dbname().is_none() {
         return Err(StoreError::Configuration);
     }
@@ -997,6 +996,29 @@ mod driver_config_tests {
     use registry_platform_config::Gated;
 
     use super::*;
+
+    #[test]
+    fn verify_full_reaches_the_verified_tls_pool() {
+        let config = registry_platform_config::DatabaseConfig {
+            runtime_url_ref: "secret:env/DB_RUNTIME".to_owned(),
+            migration_url_ref: "secret:env/DB_MIGRATION".to_owned(),
+            ca_bundle_ref: None,
+            test_only_plaintext: false,
+            transport: None,
+        };
+        let (postgres, tls) = driver_config(
+            &config,
+            "postgresql://app@db.example/registry?sslmode=verify-full",
+            None,
+            &|_| panic!("TLS retains the name for certificate verification"),
+        )
+        .unwrap();
+        assert_eq!(tls, DatabaseTransport::VerifiedTls);
+        assert_eq!(
+            postgres.get_ssl_mode(),
+            tokio_postgres::config::SslMode::Require
+        );
+    }
 
     #[test]
     fn a_loopback_name_reaches_the_pool_as_numeric_loopback_addresses() {

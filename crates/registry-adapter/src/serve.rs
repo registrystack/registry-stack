@@ -6,7 +6,6 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -395,7 +394,8 @@ fn driver_config(
     resolve: &registry_platform_config::HostResolver,
 ) -> Result<(PgConfig, bool), ServeError> {
     let invalid = |what: &str| ServeError::Configuration(format!("database: {what}"));
-    let postgres = PgConfig::from_str(url).map_err(|_| invalid("the connection url is invalid"))?;
+    let postgres = registry_platform_postgres::parse_runtime_url(url, config, development)
+        .map_err(database_transport_error)?;
     if postgres.get_user().is_none() || postgres.get_dbname().is_none() {
         return Err(invalid("the connection url names no user or database"));
     }
@@ -2354,6 +2354,23 @@ audit: {retentionDays: 90}
                 .to_string()
                 .contains("platform.database.transport-host-mismatch"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn verify_full_reaches_the_verified_tls_pool() {
+        let config = static_key_runtime().database;
+        let (postgres, tls) = driver_config(
+            &config,
+            "postgresql://app@db.example/registry?sslmode=verify-full",
+            None,
+            &|_| panic!("TLS retains the name for certificate verification"),
+        )
+        .unwrap();
+        assert!(tls);
+        assert_eq!(
+            postgres.get_ssl_mode(),
+            tokio_postgres::config::SslMode::Require
         );
     }
 

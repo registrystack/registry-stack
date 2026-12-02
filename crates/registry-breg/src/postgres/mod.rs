@@ -397,6 +397,8 @@ pub(crate) mod stored_bytes_probe {
 /// A value-free PostgreSQL kernel error suitable for an operational boundary.
 #[derive(Debug, Error)]
 pub enum PostgresKernelError {
+    #[error("[{}] {}. {}", .0.code(), .0, .0.suggested_action())]
+    DatabaseTransport(registry_platform_config::DatabaseTransportError),
     #[error("invalid PostgreSQL configuration: {0}")]
     Configuration(&'static str),
     /// Only authored identifiers are retained; the expression and database error are discarded.

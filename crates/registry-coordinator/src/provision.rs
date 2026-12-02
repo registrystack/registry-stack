@@ -89,8 +89,12 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
     )
     .map_err(|diagnostic| vec![*diagnostic])?;
     if let Some(deployment) = &runtime.deployment {
-        require_runtime_role(&runtime_url, &deployment.runtime_role)
-            .map_err(|diagnostic| vec![*diagnostic])?;
+        require_runtime_role(
+            &runtime_url,
+            &deployment.runtime_role,
+            provision_transport(database),
+        )
+        .map_err(|diagnostic| vec![*diagnostic])?;
     }
     let ca_pem = match &database.ca_bundle_ref {
         Some(reference) => Some(
@@ -136,12 +140,24 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
 /// would provision a role neither of them uses. A URL with no user, or one
 /// that does not parse, gets its own message. The diagnostic names the
 /// configured role, never the URL.
-fn require_runtime_role(runtime_url: &str, expected: &str) -> Result<(), Box<Diagnostic>> {
-    let user = runtime_url
-        .trim()
-        .parse::<tokio_postgres::Config>()
-        .ok()
-        .and_then(|config| config.get_user().map(str::to_owned));
+fn require_runtime_role(
+    runtime_url: &str,
+    expected: &str,
+    transport: registry_platform_config::DatabaseTransport,
+) -> Result<(), Box<Diagnostic>> {
+    let config = registry_platform_postgres::parse_database_url(
+        runtime_url.trim(),
+        transport == registry_platform_config::DatabaseTransport::VerifiedTls,
+    )
+    .map_err(|error| {
+        Box::new(Diagnostic::error(
+            error.code(),
+            "/database/runtimeUrlRef",
+            error.to_string(),
+            error.suggested_action(),
+        ))
+    })?;
+    let user = config.get_user().map(str::to_owned);
     match user.as_deref() {
         Some(user) if user == expected => Ok(()),
         Some(_) => Err(Box::new(Diagnostic::error(

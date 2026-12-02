@@ -58,8 +58,25 @@ async fn custom_ca_requires_a_trusted_tls_server() {
         Duration::from_secs(5),
     )
     .expect("TLS test pool bounds are valid");
-    let trusted = ConnectionConfig::require_tls_with_custom_ca(&database_url, &trusted_ca, bounds)
-        .expect("trusted CA DER and database URL must parse");
+    let verify_full = |input: &str| {
+        let mut url = url::Url::parse(input).expect("TLS test database URL must parse");
+        let retained: Vec<_> = url
+            .query_pairs()
+            .filter(|(key, _)| key != "sslmode")
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect();
+        url.query_pairs_mut()
+            .clear()
+            .extend_pairs(retained)
+            .append_pair("sslmode", "verify-full");
+        url.to_string()
+    };
+    let trusted = ConnectionConfig::require_tls_with_custom_ca(
+        &verify_full(&database_url),
+        &trusted_ca,
+        bounds,
+    )
+    .expect("trusted CA DER and database URL must parse");
     assert_eq!(
         format!("{trusted:?}"),
         format!("ConnectionConfig {{ tls_policy: RequireCustomCa, pool_bounds: {bounds:?}, .. }}"),
@@ -113,9 +130,12 @@ async fn custom_ca_requires_a_trusted_tls_server() {
     .expect("hostname-mismatch URL must reach the PostgreSQL listener");
     drop(mismatch_tcp);
 
-    let hostname_mismatch =
-        ConnectionConfig::require_tls_with_custom_ca(&hostname_mismatch_url, &trusted_ca, bounds)
-            .expect("trusted CA and hostname-mismatch URL must parse");
+    let hostname_mismatch = ConnectionConfig::require_tls_with_custom_ca(
+        &verify_full(&hostname_mismatch_url),
+        &trusted_ca,
+        bounds,
+    )
+    .expect("trusted CA and hostname-mismatch URL must parse");
     let hostname_mismatch_pool = hostname_mismatch
         .build_pool()
         .expect("hostname-mismatch pool must build");
@@ -127,8 +147,12 @@ async fn custom_ca_requires_a_trusted_tls_server() {
         "a trusted chain with a hostname absent from the certificate SAN is a TLS refusal"
     );
 
-    let untrusted = ConnectionConfig::require_tls_with_custom_ca(&database_url, &wrong_ca, bounds)
-        .expect("the wrong-root fixture must still be valid DER");
+    let untrusted = ConnectionConfig::require_tls_with_custom_ca(
+        &verify_full(&database_url),
+        &wrong_ca,
+        bounds,
+    )
+    .expect("the wrong-root fixture must still be valid DER");
     let untrusted_pool = untrusted.build_pool().expect("wrong-root pool must build");
     assert_eq!(
         untrusted_pool.startup_connection_cause_for_test().await,
