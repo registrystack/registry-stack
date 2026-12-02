@@ -435,8 +435,8 @@ over a different source. BReg refuses it with `breg.access.membership-source-wri
 remove authority stay admitted: a fixed `active: false`, a tombstone, or a field the check does
 not read. Put membership writes in a separate administrator profile, or in bounded Actions.
 
-A grant bounded on a membership source's own rows, by claims or by a membership entry on a
-field other than its key, cannot set the key or principal. On an existing row it can only
+Some grants are bounded on a membership source's own rows: by claims, or by a membership
+entry on a field other than its key. Such a grant cannot set the key or principal. On an existing row it can only
 deactivate. This covers Create, Batch, Import, Patch, and Action, Proposal and function plans.
 BReg refuses it with `breg.access.membership-source-key-write`. Set the key through an Action
 whose reference target grant you scope, or use an unrestricted grant. An unrestricted grant
