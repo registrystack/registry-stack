@@ -29,7 +29,7 @@
           "operation": "download",
           "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44/attachments/supporting-document?submissionVersion=1",
           "availability": {
-            "observedRevision": 3,
+            "observedRevision": 5,
             "available": true
           }
         }
@@ -116,5 +116,12 @@
       }
     }
   },
-  "blockedReason": "package-changed"
+  "blockedReason": "package-changed",
+  "effectDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "applicationStatus": {
+    "mode": "manual",
+    "state": "blocked",
+    "reason": "package-changed",
+    "recovery": "rebase"
+  }
 }

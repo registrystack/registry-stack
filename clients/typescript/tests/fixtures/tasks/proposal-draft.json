@@ -67,7 +67,9 @@
       "ifMatch": "\"etag-3\"",
       "availability": {
         "observedRevision": 3,
-        "available": true
+        "available": false,
+        "reason": "attachment-required",
+        "recovery": "correct-input"
       }
     },
     "revise": {

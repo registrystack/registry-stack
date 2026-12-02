@@ -441,7 +441,22 @@ fn data_lifecycle_uses_exact_compiled_api_names() {
             PROFILE,
             retired_patch,
         ),
-        Err(DataError::InvalidItem)
+        Err(DataError::RetiredRecordIdentifier)
+    );
+
+    let mixed_patch = b"{\"operation\":\"patch\",\"recordId\":\"018f06d6-0248-7c7f-8a7e-df9dfbd83d2c\",\"recordIdentifier\":\"retired-value-canary\",\"ifMatch\":\"\\\"breg-revision\\\"\",\"patch\":[{\"op\":\"replace\",\"path\":\"/data/publicCode\",\"value\":\"BB\"}]}\n";
+    let failure = DataImportPlan::from_jsonl(
+        &registry,
+        ENTITY,
+        DataImportOperation::Patch,
+        PROFILE,
+        mixed_patch,
+    )
+    .expect_err("a retired key is refused even when the current key is supplied");
+    assert_eq!(failure, DataError::RetiredRecordIdentifier);
+    assert_eq!(
+        failure.to_string(),
+        "replace recordIdentifier with recordId in the patch item"
     );
 
     let export = DataExportPlan::from_compiled(&registry, ENTITY, PROFILE, ["publicCode"])
