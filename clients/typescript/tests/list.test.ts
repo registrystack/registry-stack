@@ -136,8 +136,11 @@ test('a generated BReg client uses declared limit and cursor keys', async t => {
     return Response.json({ items: [], pageInfo: { nextCursor: null } })
   }
   const client = make(Client, { baseUrl, token: () => 'fixture', fetch })
-  await client.list('licence', { accessProfile: 'licence-officer', where: { status: 'active' }, top: 3 })
-  await client.list('licence', { accessProfile: 'licence-officer', after: 'opaque+/=' })
+  await Reflect.apply(client.list, client, ['licence', { accessProfile: 'licence-officer', where: { status: 'active' }, limit: 3 }])
+  await Reflect.apply(client.list, client, ['licence', { accessProfile: 'licence-officer', cursor: 'opaque+/=' }])
+  await assert.rejects(Reflect.apply(client.list, client, ['licence', {
+    accessProfile: 'licence-officer', cursor: 'opaque+/=', limit: 3,
+  }]), /Use cursor without first-page query options/u)
   // The generated call signature follows the synthetic OpenAPI's query names.
   const options = { query: { accessProfile: 'licence-officer', limit: 3, $filter: "status eq 'active'" } } as const
   await client.records_licence_listPage(options)

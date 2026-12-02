@@ -1,5 +1,5 @@
 // Generated for Stack version 0.50.0, client version 0.50.0.
-// Source SHA-256 d75c4179f20a0db17beff06e65f74b00d6e5950ae789d8861d0e767929bffca8
+// Source SHA-256 136a1fc3c2c5a9424e04f7a1376de9ea8f0eff87c9aa37b85e896961c924e13f
 import { assertClientVersion, type Transport, type Answer, type CallOptions, type JsonValue, type Operation, type Page, type RequestValues, type ResponseVariant, type WireBytes, type WireText } from "../core.ts"
 import { validator } from "../schema.ts"
 
@@ -9,7 +9,8 @@ export type Schema_DidDocument = ({ "@context": (Array<(string)>); "assertionMet
 export type Schema_Empty = (Record<string, never>)
 export type Schema_HealthResponse = ({ "status": "ok" })
 export type Schema_Jwks = ({ "keys": (Array<({ "alg": "EdDSA"; "crv": "Ed25519"; "kid": (string); "kty": "OKP"; "use": "sig"; "x": (string) })>) })
-export type Schema_OAuthError = ({ "error": ("invalid_request" | "temporarily_unavailable"); "failedCheck"?: (string) })
+export type Schema_OAuthError = ({ "error": ("invalid_request" | "temporarily_unavailable") })
+export type Schema_OAuthRateLimit = ({ "error": "temporarily_unavailable"; "failedCheck"?: "rate-limit" })
 export type Schema_Principal = ({ "issuer": (string); "subject": (string) })
 export type Schema_Problem = ({ "detail"?: (string); "failedCheck"?: (string); "status": (number); "title": (string); "type": (string) })
 export type Schema_ReadRequest = ({ "principal": Schema_Principal; "reference": (string) })
@@ -37,7 +38,8 @@ const rules: Record<string, unknown> = Object.fromEntries([
   ["/components/schemas/Empty", JSON.parse("{\"additionalProperties\":false,\"type\":\"object\"}")],
   ["/components/schemas/HealthResponse", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"status\":{\"const\":\"ok\"}},\"required\":[\"status\"],\"type\":\"object\"}")],
   ["/components/schemas/Jwks", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"keys\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"alg\":{\"const\":\"EdDSA\"},\"crv\":{\"const\":\"Ed25519\"},\"kid\":{\"type\":\"string\"},\"kty\":{\"const\":\"OKP\"},\"use\":{\"const\":\"sig\"},\"x\":{\"type\":\"string\"}},\"required\":[\"kty\",\"crv\",\"x\",\"kid\",\"use\",\"alg\"],\"type\":\"object\"},\"minItems\":1,\"type\":\"array\"}},\"required\":[\"keys\"],\"type\":\"object\"}")],
-  ["/components/schemas/OAuthError", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"error\":{\"enum\":[\"invalid_request\",\"temporarily_unavailable\"]},\"failedCheck\":{\"type\":\"string\"}},\"required\":[\"error\"],\"type\":\"object\"}")],
+  ["/components/schemas/OAuthError", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"error\":{\"enum\":[\"invalid_request\",\"temporarily_unavailable\"]}},\"required\":[\"error\"],\"type\":\"object\"}")],
+  ["/components/schemas/OAuthRateLimit", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"error\":{\"const\":\"temporarily_unavailable\"},\"failedCheck\":{\"const\":\"rate-limit\"}},\"required\":[\"error\"],\"type\":\"object\"}")],
   ["/components/schemas/Principal", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"issuer\":{\"type\":\"string\"},\"subject\":{\"type\":\"string\"}},\"required\":[\"issuer\",\"subject\"],\"type\":\"object\"}")],
   ["/components/schemas/Problem", JSON.parse("{\"properties\":{\"detail\":{\"type\":\"string\"},\"failedCheck\":{\"type\":\"string\"},\"status\":{\"type\":\"integer\"},\"title\":{\"type\":\"string\"},\"type\":{\"type\":\"string\"}},\"required\":[\"type\",\"title\",\"status\"],\"type\":\"object\"}")],
   ["/components/schemas/ReadRequest", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"principal\":{\"$ref\":\"/components/schemas/Principal\"},\"reference\":{\"type\":\"string\"}},\"required\":[\"reference\",\"principal\"],\"type\":\"object\"}")],
@@ -76,7 +78,7 @@ const rules: Record<string, unknown> = Object.fromEntries([
   ["/paths/~1v1~1responses~1{request_id}/post/responses/400/content/application~1json/schema", JSON.parse("{\"$ref\":\"/components/schemas/OAuthError\"}")],
   ["/paths/~1v1~1responses~1{request_id}/post/responses/408/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Problem\"}")],
   ["/paths/~1v1~1responses~1{request_id}/post/responses/413/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Problem\"}")],
-  ["/paths/~1v1~1responses~1{request_id}/post/responses/429/content/application~1json/schema", JSON.parse("{\"$ref\":\"/components/schemas/OAuthError\"}")],
+  ["/paths/~1v1~1responses~1{request_id}/post/responses/429/content/application~1json/schema", JSON.parse("{\"$ref\":\"/components/schemas/OAuthRateLimit\"}")],
   ["/paths/~1v1~1responses~1{request_id}/post/responses/503/content/application~1json/schema", JSON.parse("{\"$ref\":\"/components/schemas/OAuthError\"}")],
   ["/paths/~1v1~1sessions/post/responses/201/content/application~1json/schema", JSON.parse("{\"$ref\":\"/components/schemas/CreateSessionResponse\"}")],
   ["/paths/~1v1~1sessions/post/responses/400/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/Problem\"}")],
@@ -114,7 +116,7 @@ for (const [id, definition] of Object.entries(definitions)) {
   for (const [status, variants] of Object.entries(definition.responses)) {
     responses[Number(status)] = variants.map(variant => ({ ...variant, validate: variant.rule === undefined ? undefined : validator(rules, rules[variant.rule]) }))
   }
-  routes[id] = { ...definition, product: "evidence-oid4vp", responses, problemValidators: Object.fromEntries(Object.entries(definition.problems ?? {}).map(([status, rule]) => [status, validator(rules, rules[rule])])), oauthErrorValidators: Object.fromEntries(Object.entries(definition.oauthErrors ?? {}).map(([status, rule]) => [status, validator(rules, rules[rule])])) }
+  routes[id] = { ...definition, product: "evidence-oid4vp", responses, problemValidators: Object.fromEntries(Object.entries(definition.problems ?? {}).map(([status, rule]) => [status, validator(rules, rules[rule])])), oauthErrorValidators: Object.fromEntries(Object.entries(definition.oauthErrors ?? {}).map(([status, rule]) => [status, validator(rules, rules[rule], true)])) }
 }
 
 export class Client {

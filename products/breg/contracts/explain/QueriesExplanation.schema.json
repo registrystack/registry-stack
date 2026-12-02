@@ -108,9 +108,9 @@
               "select": { "const": "$select" },
               "filter": { "const": "$filter" },
               "orderBy": { "const": "$orderby" },
-              "pageSize": { "const": "$top" },
+              "pageSize": { "const": "limit" },
               "count": { "const": "$count" },
-              "cursor": { "const": "$skiptoken" },
+              "cursor": { "const": "cursor" },
               "accessProfile": { "const": "accessProfile", "x-registry-member-names": true },
               "asOf": { "const": "asOf", "x-registry-member-names": true },
               "bbox": { "const": "bbox" }

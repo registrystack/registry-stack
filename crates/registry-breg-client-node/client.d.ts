@@ -224,7 +224,7 @@ export interface RecordOptions extends RecordProjectionOptions {
 }
 
 export interface ListOptions extends RecordProjectionOptions {
-  top?: SafeInteger | null
+  limit?: SafeInteger | null
   filter?: string | null
   orderby?: string | null
   count?: boolean | null
@@ -232,7 +232,7 @@ export interface ListOptions extends RecordProjectionOptions {
 }
 
 export interface CollectionOptions extends RecordProjectionOptions {
-  top?: SafeInteger | null
+  limit?: SafeInteger | null
   filter?: string | null
   orderby?: string | null
   count?: boolean | null
@@ -248,7 +248,7 @@ export interface GeoJsonOptions {
   accessProfile?: string | null
 }
 export interface GeoJsonListOptions extends GeoJsonOptions {
-  top?: SafeInteger | null
+  limit?: SafeInteger | null
   filter?: string | null
   orderby?: string | null
   count?: boolean | null
@@ -257,7 +257,7 @@ export interface GeoJsonListOptions extends GeoJsonOptions {
 
 export interface ListContinuation {
   route: string
-  skiptoken: string
+  cursor: string
   format: RecordFormat
   accessProfile?: string | null
   registryIdentifier: string
@@ -276,7 +276,7 @@ export interface RelationshipListContinuation extends ListContinuation {
 }
 export interface GeoJsonListContinuation {
   route: string
-  skiptoken: string
+  cursor: string
   accessProfile?: string
 }
 

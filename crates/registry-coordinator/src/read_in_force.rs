@@ -137,7 +137,7 @@ pub(crate) async fn read_in_force(
     // is an overlap, and a third is never needed to know that.
     let Ok(request) = BRegAsOfListRequest::new(as_of)
         .and_then(|request| request.options(options.clone()).filter(filter))
-        .and_then(|request| request.top(2))
+        .and_then(|request| request.limit(2))
     else {
         return refused("invalid-command");
     };

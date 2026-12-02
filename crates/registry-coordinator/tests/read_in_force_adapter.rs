@@ -236,7 +236,7 @@ async fn the_request_is_one_as_of_read_with_an_equality_filter_and_top_two() {
             "$filter",
             "district eq 'O''Brien''s' and grade eq 7 and hours eq 7.5 and lead eq true",
         ))
-        .and(query_param("$top", "2"))
+        .and(query_param("limit", "2"))
         .and(query_param("accessProfile", "follow-up-reader"))
         .and(header_exists("authorization"))
         .respond_with(collection(vec![row(ASSIGNMENT, "1")]))

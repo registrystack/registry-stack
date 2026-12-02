@@ -49,6 +49,7 @@ use registry_evidence_verifier::{
 };
 use registry_platform_audit::AuditWriter;
 use registry_platform_authcommon::FailedCheck;
+use registry_platform_config::{DeclaredPosture, Posture, PostureReport, PostureSource};
 use registry_platform_crypto::{hmac_sha256_base64url_no_pad, sign, PrivateJwk};
 use registry_platform_sdjwt::SdJwtIssuer;
 use serde_json::{json, Value};
@@ -177,6 +178,7 @@ struct SigningIssuer {
     signing_key: String,
     requests: Mutex<Vec<HolderBoundRequestSpec>>,
     issued: Mutex<Vec<String>>,
+    refuse_issuance: bool,
 }
 
 impl SigningIssuer {
@@ -199,6 +201,7 @@ impl SigningIssuer {
             signing_key: signing_key.to_string(),
             requests: Mutex::new(Vec::new()),
             issued: Mutex::new(Vec::new()),
+            refuse_issuance: false,
         }
     }
 
@@ -222,6 +225,10 @@ impl CredentialIssuer for SigningIssuer {
     }
 
     async fn issue(&self, spec: HolderBoundRequestSpec) -> Result<Vec<String>, IssuanceError> {
+        if self.refuse_issuance {
+            self.requests.lock().expect("requests lock").push(spec);
+            return Err(IssuanceError::Refused);
+        }
         let signer = SdJwtIssuer::from_jwk(
             PrivateJwk::parse(&self.signing_key).expect("the issuer private JWK parses"),
         )
@@ -312,9 +319,17 @@ struct Harness {
 }
 
 fn harness(draft13: bool) -> Harness {
+    harness_with_issuer(draft13, Posture::Development, SigningIssuer::new())
+}
+
+fn harness_with_issuer(draft13: bool, posture: Posture, issuer: SigningIssuer) -> Harness {
     let block = draft13.then_some("draft13Profile: {}");
-    let config = load_config(&config_text(block)).expect("the deployment loads");
-    let issuer = Arc::new(SigningIssuer::new());
+    let mut config = load_config(&config_text(block)).expect("the deployment loads");
+    config.posture = PostureReport::new(DeclaredPosture {
+        posture,
+        source: PostureSource::Flag,
+    });
+    let issuer = Arc::new(issuer);
     let clock = TestClock::default();
     let reading = clock.clone();
     let service = DeliveryService::with_halves(
@@ -323,10 +338,7 @@ fn harness(draft13: bool) -> Harness {
         Arc::clone(&issuer) as Arc<dyn CredentialIssuer>,
         Arc::new(
             DeliveryAudit::with_writer(
-                AuditWriter::from_line_sink(
-                    Box::new(std::io::sink()),
-                    registry_platform_config::Posture::Development,
-                ),
+                AuditWriter::from_line_sink(Box::new(std::io::sink()), posture),
                 b"0123456789abcdef0123456789abcdef".to_vec(),
             )
             .expect("the test audit profile is valid"),
@@ -840,6 +852,44 @@ async fn the_draft13_token_endpoint_refuses_other_grants_and_spent_codes() {
 }
 
 // Credential endpoint.
+
+#[tokio::test]
+async fn issuance_refusal_matches_the_draft13_credential_response_in_both_postures() {
+    let openapi = registry_evidence_oid4vci::contracts::openapi_document();
+    let mut response_schema = openapi["paths"][draft13::CREDENTIAL_PATH]["post"]["responses"]
+        ["400"]["content"]["application/json"]["schema"]
+        .clone();
+    response_schema["components"] = openapi["components"].clone();
+    let schema = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&response_schema)
+        .expect("Draft 13 credential refusal schema");
+    for posture in [Posture::Production, Posture::Development] {
+        let harness = harness_with_issuer(
+            true,
+            posture,
+            SigningIssuer {
+                refuse_issuance: true,
+                ..SigningIssuer::new()
+            },
+        );
+        let (token, nonce) = draft13_grant(&harness.server).await;
+        let jwt = proof(&holder_key(), DRAFT13_ISSUER, &nonce, &harness);
+        let response = post_credential(&harness.server, &token, &credential_body(&jwt)).await;
+        assert_eq!(response.status_code(), StatusCode::BAD_REQUEST);
+        assert_eq!(harness.issuer.call_count(), 1);
+        let body = response.json::<Value>();
+        let mut expected = json!({
+            "error": "credential_request_denied",
+            "error_description": "this credential request cannot be completed"
+        });
+        if posture == Posture::Development {
+            expected["failedCheck"] = json!("source-authority");
+        }
+        assert_eq!(body, expected);
+        assert!(schema.is_valid(&body), "{body}");
+    }
+}
 
 #[tokio::test]
 async fn a_singular_proof_is_accepted_and_the_credential_is_delivered_unaltered() {

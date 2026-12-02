@@ -279,11 +279,11 @@ fn profile_parameter() -> Value {
 }
 
 fn size_parameter() -> Value {
-    json!({"name":"$top","in":"query","schema":{"type":"integer","minimum":1,"maximum":100}})
+    json!({"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100}})
 }
 
 fn cursor_parameter() -> Value {
-    json!({"name":"$skiptoken","in":"query","description":"Use alone with the same access profile","schema":{"type":"string"}})
+    json!({"name":"cursor","in":"query","description":"Use alone with the same access profile","schema":{"type":"string"}})
 }
 
 fn count_schema() -> Value {

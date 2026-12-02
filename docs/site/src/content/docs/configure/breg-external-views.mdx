@@ -169,7 +169,7 @@ List the licences whose holder's family name is Lee, sorted by family name, with
 
 ```sh test-skip="needs a live registry and source"
 bregctl api \
-  '/v1/external-views/licence-holder-indexed/holder/records?accessProfile=officer&$filter=family-name%20eq%20%27Lee%27&$orderby=family-name&$count=true&$top=20' \
+  '/v1/external-views/licence-holder-indexed/holder/records?accessProfile=officer&$filter=family-name%20eq%20%27Lee%27&$orderby=family-name&$count=true&limit=20' \
   --url "$BREG_URL" \
   --token-file "$OFFICER_TOKEN_FILE"
 ```
@@ -194,9 +194,9 @@ bregctl api \
 }
 ```
 
-`$filter` accepts one `eq` comparison on a filterable field, against a literal or `null`. `$top`
-accepts 1 to 100 and defaults to 50. When more licences match than `$top`, the response carries
-`nextCursor`. For the next page, send that value as `$skiptoken` with the same `accessProfile` and
+`$filter` accepts one `eq` comparison on a filterable field, against a literal or `null`. `limit`
+accepts 1 to 100 and defaults to 50. When more licences match than `limit`, the response carries
+`nextCursor`. For the next page, send that value as `cursor` with the same `accessProfile` and
 no other query option. A cursor is bound to its caller, query,
 and projection, and a purge or a fresh projection epoch invalidates it.
 

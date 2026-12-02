@@ -268,7 +268,7 @@ fn query_metadata(surface: &AuthorizedSurface<'_>, query: &CompiledQueryOperatio
         "maximumPageSize": query.max_page_size,
         "maximumFilterClauses": MAX_FILTER_CLAUSES,
         "maximumInValues": MAX_IN_VALUES,
-        "pagination": {"parameter": "$skiptoken", "responsePath": "pageInfo.nextCursor", "exclusive": true},
+        "pagination": {"parameter": "cursor", "responsePath": "pageInfo.nextCursor", "exclusive": true},
         "temporal": temporal_metadata(query),
     });
     if !query.required_filters.is_empty() {
@@ -355,7 +355,7 @@ fn request(surface: &AuthorizedSurface<'_>, query: Option<&CompiledQueryOperatio
         parameters.push("$select");
     }
     if let Some(query) = query {
-        parameters.extend(["$top", "$skiptoken"]);
+        parameters.extend(["limit", "cursor"]);
         if !query.filter_fields.is_empty() {
             parameters.push("$filter");
         }

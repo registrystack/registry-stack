@@ -139,12 +139,6 @@ exceptions:
   resolution: Permanent.
 - rule: CFG-NAME-2
   format: breg/queries-explanation
-  location: products/breg/contracts/explain/QueriesExplanation.schema.json#/properties/operations/items/properties/wire/properties/cursor/const/$skiptoken
-  class: protocol-constant
-  reason: $skiptoken is written as OData system query options defines it
-  resolution: Permanent.
-- rule: CFG-NAME-2
-  format: breg/queries-explanation
   location: products/breg/contracts/explain/QueriesExplanation.schema.json#/properties/operations/items/properties/wire/properties/filter/const/$filter
   class: protocol-constant
   reason: $filter is written as OData system query options defines it
@@ -154,12 +148,6 @@ exceptions:
   location: products/breg/contracts/explain/QueriesExplanation.schema.json#/properties/operations/items/properties/wire/properties/orderBy/const/$orderby
   class: protocol-constant
   reason: $orderby is written as OData system query options defines it
-  resolution: Permanent.
-- rule: CFG-NAME-2
-  format: breg/queries-explanation
-  location: products/breg/contracts/explain/QueriesExplanation.schema.json#/properties/operations/items/properties/wire/properties/pageSize/const/$top
-  class: protocol-constant
-  reason: $top is written as OData system query options defines it
   resolution: Permanent.
 - rule: CFG-NAME-2
   format: breg/queries-explanation

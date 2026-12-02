@@ -7625,10 +7625,10 @@ fn compiled_query_inventory_is_profile_scoped_bounded_and_temporal() {
             "$filter",
             "$orderby",
             "$select",
-            "$skiptoken",
-            "$top",
             "Accept",
             "accessProfile",
+            "cursor",
+            "limit",
             "traceparent",
         ]
     );
@@ -7642,11 +7642,11 @@ fn compiled_query_inventory_is_profile_scoped_bounded_and_temporal() {
             "$filter",
             "$orderby",
             "$select",
-            "$skiptoken",
-            "$top",
             "Accept",
             "accessProfile",
             "asOf",
+            "cursor",
+            "limit",
             "traceparent",
         ]
     );
@@ -7661,8 +7661,8 @@ fn compiled_query_inventory_is_profile_scoped_bounded_and_temporal() {
     assert_eq!(as_of["schema"], json!({"type": "string", "format": "date"}));
     let page_size = as_of_parameters
         .iter()
-        .find(|parameter| parameter["name"] == "$top")
-        .expect("$top parameter is rendered");
+        .find(|parameter| parameter["name"] == "limit")
+        .expect("limit parameter is rendered");
     assert_eq!(
         page_size["schema"],
         json!({"type": "integer", "minimum": 1, "maximum": 100})
@@ -7677,7 +7677,7 @@ fn compiled_query_inventory_is_profile_scoped_bounded_and_temporal() {
             .as_array()
             .unwrap()
             .iter()
-            .find(|parameter| parameter["name"] == "$skiptoken")
+            .find(|parameter| parameter["name"] == "cursor")
             .expect("continuation query parameter is rendered");
         assert_eq!(
             cursor_parameter["schema"]["maxLength"],
@@ -7931,10 +7931,10 @@ fn snapshot_operation_is_authenticated_stored_field_history_contract() {
             "$filter",
             "$orderby",
             "$select",
-            "$skiptoken",
-            "$top",
             "Accept",
             "accessProfile",
+            "cursor",
+            "limit",
             "snapshot",
             "traceparent",
             "validAt",

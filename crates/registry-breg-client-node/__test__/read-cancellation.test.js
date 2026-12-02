@@ -30,7 +30,7 @@ async function serve(t) {
   const server = http.createServer((request, response) => {
     const collection = !request.url.split('?')[0].endsWith(id);
     const body = JSON.stringify(collection
-      ? { items: [record], pageInfo: { nextCursor: request.url.includes('$skiptoken=') ? null : 'next' }, meta }
+      ? { items: [record], pageInfo: { nextCursor: request.url.includes('cursor=') ? null : 'next' }, meta }
       : { data: record, meta });
     const entry = { url: request.url, headers: request.headers, closed: false, finish: () => response.end(body) };
     requests.push(entry);
@@ -99,7 +99,7 @@ for (const suffix of ['', 'Json']) {
     await until(() => fixture.requests[1].closed, 'continuation request closed');
     cancelled(await observe(fixture.client[`continueList${suffix}`](first.continuation, { signal: controller.signal })));
     await delay(30); assert.equal(fixture.requests.length, 2);
-    assert(fixture.requests[1].url.includes('$skiptoken=next'));
+    assert(fixture.requests[1].url.includes('cursor=next'));
     assert(fixture.requests[1].url.includes('accessProfile=reader'));
     fixture.mode('finish'); await fixture.client[`continueList${suffix}`](first.continuation);
     assert.equal(fixture.requests.length, 3);

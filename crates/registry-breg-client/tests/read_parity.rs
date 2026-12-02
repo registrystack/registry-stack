@@ -51,7 +51,7 @@ async fn handler(State(state): State<StateData>, request: Request<Body>) -> Resp
                 "type":"FeatureCollection",
                 "features":[feature(Value::Null)],
                 "numberReturned":1,
-                "registry":{"pageInfo":{"nextCursor": if uri.contains("$skiptoken") { Value::Null } else { json!("geo-next") }}}
+                "registry":{"pageInfo":{"nextCursor": if uri.contains("cursor") { Value::Null } else { json!("geo-next") }}}
             })
         } else {
             feature(Value::Null)
@@ -74,7 +74,7 @@ async fn handler(State(state): State<StateData>, request: Request<Body>) -> Resp
     let mut document = if collection {
         json!({
             "items":[record()],
-            "pageInfo":{"nextCursor": if uri.contains("$skiptoken") { Value::Null } else { json!("next") }},
+            "pageInfo":{"nextCursor": if uri.contains("cursor") { Value::Null } else { json!("next") }},
             "meta":meta()
         })
     } else {
@@ -220,7 +220,7 @@ async fn geojson_uses_the_configured_response_body_bound() {
     let first = client
         .list_geojson_records(
             "large-geojson",
-            &BRegGeoJsonListRequest::default().top(1).unwrap(),
+            &BRegGeoJsonListRequest::default().limit(1).unwrap(),
         )
         .await
         .expect("configured bound applies to a GeoJSON collection");
@@ -295,7 +295,7 @@ async fn read_routes_retain_operation_representation_and_snapshot_identity() {
     let geo = BRegGeoJsonListRequest::default()
         .options(BRegGeoJsonOptions::default().access_profile("map").unwrap())
         .bbox(bbox)
-        .top(1)
+        .limit(1)
         .unwrap();
     let first = client
         .list_geojson_records("companies", &geo)
@@ -313,7 +313,7 @@ async fn read_routes_retain_operation_representation_and_snapshot_identity() {
         .list_records_as_of("companies", &as_of)
         .await
         .unwrap();
-    let relationship = BRegRelationshipListRequest::default().top(1).unwrap();
+    let relationship = BRegRelationshipListRequest::default().limit(1).unwrap();
     client
         .list_relationship_records("companies", RECORD_ID, "related", &relationship)
         .await
@@ -321,7 +321,7 @@ async fn read_routes_retain_operation_representation_and_snapshot_identity() {
     let snapshot = client
         .list_snapshot_records(
             "companies",
-            &BRegSnapshotListRequest::default().top(1).unwrap(),
+            &BRegSnapshotListRequest::default().limit(1).unwrap(),
         )
         .await
         .unwrap();
@@ -340,17 +340,18 @@ async fn read_routes_retain_operation_representation_and_snapshot_identity() {
         .unwrap();
 
     let captured = captured.lock().unwrap();
-    assert!(captured.iter().any(|value| value == "application/geo+json /prefix/v1/records/companies?accessProfile=map&$top=1&bbox=100.1%2C13.1%2C100.2%2C13.2"));
-    assert!(captured.iter().any(|value| value == "application/geo+json /prefix/v1/records/companies?accessProfile=map&$skiptoken=geo-next"));
+    assert!(captured.iter().any(|value| value == "application/geo+json /prefix/v1/records/companies?accessProfile=map&limit=1&bbox=100.1%2C13.1%2C100.2%2C13.2"));
+    assert!(captured.iter().any(|value| value
+        == "application/geo+json /prefix/v1/records/companies?accessProfile=map&cursor=geo-next"));
     assert!(captured
         .iter()
         .any(|value| value.contains("/companies:as-of?asOf=2026-09-10T00%3A00%3A00Z")));
     assert!(captured
         .iter()
-        .any(|value| value.contains(&format!("/companies/{RECORD_ID}/related?$top=1"))));
+        .any(|value| value.contains(&format!("/companies/{RECORD_ID}/related?limit=1"))));
     assert!(captured
         .iter()
-        .any(|value| value.contains("/companies:snapshot?$skiptoken=next")));
+        .any(|value| value.contains("/companies:snapshot?cursor=next")));
     assert!(captured
         .iter()
         .any(|value| value.ends_with(&format!("/companies/{RECORD_ID}"))));

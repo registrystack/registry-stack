@@ -306,7 +306,7 @@ def person_covered(origin, headers, query, count):
 def holdings_covered(origin, headers):
     for parent in (1, 2):
         status, document = request(origin, HOLDINGS_VIEW + "/records/" + root_id(parent, business=True), headers,
-                                   query={"accessProfile": "officer", "$count": "true", "$top": "1"})
+                                   query={"accessProfile": "officer", "$count": "true", "limit": "1"})
         if not (status == 200 and isinstance(document, dict) and document.get("count") == RELATED_ROWS):
             return False
     return True
@@ -471,7 +471,7 @@ SELECT jsonb_build_object('version',current_setting('server_version'),
         descending = ordered_oracle(descending=True, limit=2 * READ_PAGE_SIZE, corpus=corpus)
 
         initial = {"$filter": "family-name eq 'Cohort'", "$orderby": "family-name",
-                   "$count": "true", "$top": str(READ_PAGE_SIZE)}
+                   "$count": "true", "limit": str(READ_PAGE_SIZE)}
         print("Waiting for the in-process refresh worker to fill both indexed views", flush=True)
         started = time.monotonic()
         wait_ready(lambda: person_covered(origin, officer, initial, len(exact)),
@@ -500,29 +500,29 @@ SELECT jsonb_build_object('version',current_setting('server_version'),
                                    exact[:READ_PAGE_SIZE], corpus)
             expect(document.get("count") == len(exact), "native surname count differed from the oracle")
         for offset in range(READ_PAGE_SIZE, len(exact), READ_PAGE_SIZE):
-            document = person_page(observe(origin, PERSON_VIEW + "/records", {"$skiptoken": document["nextCursor"]},
+            document = person_page(observe(origin, PERSON_VIEW + "/records", {"cursor": document["nextCursor"]},
                                            officer, timing, "exact-continuation"),
                                    exact[offset:offset + READ_PAGE_SIZE], corpus)
         expect("nextCursor" not in document, "native surname results have additional rows")
         for direction, expected in (("asc", ascending), ("desc", descending)):
-            query = {"$orderby": f"family-name {direction}", "$top": str(READ_PAGE_SIZE), "$count": "true"}
+            query = {"$orderby": f"family-name {direction}", "limit": str(READ_PAGE_SIZE), "$count": "true"}
             document = person_page(observe(origin, PERSON_VIEW + "/records", query, officer, timing, "ordered-first"),
                                    expected[:READ_PAGE_SIZE], corpus)
             expect(document.get("count") == corpus.roots, "the native root count included denied roots")
-            person_page(observe(origin, PERSON_VIEW + "/records", {"$skiptoken": document["nextCursor"]},
+            person_page(observe(origin, PERSON_VIEW + "/records", {"cursor": document["nextCursor"]},
                                 officer, timing, "ordered-continuation"), expected[READ_PAGE_SIZE:], corpus)
         document = person_page(observe(origin, PERSON_VIEW + "/records", {
             "$filter": "family-name eq null", "$orderby": "family-name desc",
-            "$top": str(READ_PAGE_SIZE), "$count": "true",
+            "limit": str(READ_PAGE_SIZE), "$count": "true",
         }, officer, timing, "missing-sort-first"), absent[:READ_PAGE_SIZE], corpus)
         expect(document.get("count") == len(absent), "authorized missing-value count differed from the oracle")
-        person_page(observe(origin, PERSON_VIEW + "/records", {"$skiptoken": document["nextCursor"]},
+        person_page(observe(origin, PERSON_VIEW + "/records", {"cursor": document["nextCursor"]},
                             officer, timing, "missing-sort-continuation"), absent[READ_PAGE_SIZE:2 * READ_PAGE_SIZE], corpus)
 
         for parent in (1, 2):
             path = HOLDINGS_VIEW + "/records/" + root_id(parent, business=True)
             all_counts = holding_oracle(parent)
-            related_query = {"$orderby": "share-count asc", "$count": "true", "$top": str(READ_PAGE_SIZE)}
+            related_query = {"$orderby": "share-count asc", "$count": "true", "limit": str(READ_PAGE_SIZE)}
             row_ids = []
             for offset in range(0, len(all_counts), READ_PAGE_SIZE):
                 response = observe(origin, path, related_query, officer, timing, "related-snapshot")
@@ -531,16 +531,16 @@ SELECT jsonb_build_object('version',current_setting('server_version'),
                 if offset == 0:
                     expect(document.get("count") == len(all_counts), "complete related count differed from the oracle")
                 if offset + READ_PAGE_SIZE < len(all_counts):
-                    related_query = {"$skiptoken": document["nextCursor"]}
+                    related_query = {"cursor": document["nextCursor"]}
             expect("nextCursor" not in document and len(set(row_ids)) == len(all_counts),
                    "complete related pages repeated or omitted stable row identities")
             expected = list(reversed(holding_oracle(parent, "common")))
             document = holding_page(observe(origin, path, {"$filter": "share-class eq 'common'",
                                                            "$orderby": "share-count desc", "$count": "true",
-                                                           "$top": str(READ_PAGE_SIZE)}, officer, timing, "related-first"),
+                                                           "limit": str(READ_PAGE_SIZE)}, officer, timing, "related-first"),
                                     expected[:READ_PAGE_SIZE])
             expect(document.get("count") == len(expected), "related count differed from the parent oracle")
-            holding_page(observe(origin, path, {"$skiptoken": document["nextCursor"]}, officer, timing,
+            holding_page(observe(origin, path, {"cursor": document["nextCursor"]}, officer, timing,
                                  "related-continuation"), expected[READ_PAGE_SIZE:])
         for parent in (3, 4):
             expect(observe(origin, HOLDINGS_VIEW + "/records/" + root_id(parent, business=True), {},

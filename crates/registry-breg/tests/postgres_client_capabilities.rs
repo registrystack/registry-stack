@@ -220,7 +220,7 @@ async fn sdk_atomic_corrections_snapshots_revisions_tombstone_and_recovery_use_r
             &BRegSnapshotListRequest::default()
                 .orderby("validFrom")
                 .unwrap()
-                .top(1)
+                .limit(1)
                 .unwrap(),
         )
         .await

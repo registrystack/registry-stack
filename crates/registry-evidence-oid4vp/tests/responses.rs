@@ -1216,6 +1216,65 @@ async fn responses_are_rate_limited_per_request_and_globally() {
         .assert_status(StatusCode::TOO_MANY_REQUESTS);
 }
 
+fn wallet_response_schema(status: &str) -> jsonschema::JSONSchema {
+    use registry_evidence_oid4vp::{contracts::openapi_document, service::RESPONSE_PATH};
+    let document = openapi_document();
+    let responses = &document["paths"][RESPONSE_PATH]["post"]["responses"];
+    let reference = responses[status]["content"]["application/json"]["schema"]["$ref"]
+        .as_str()
+        .unwrap();
+    jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(
+            document
+                .pointer(reference.strip_prefix('#').unwrap())
+                .unwrap(),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn wallet_errors_validate_against_their_status_specific_response_contract() {
+    use registry_platform_config::Posture;
+    let refused = wallet_response_schema("400");
+    let limited = wallet_response_schema("429");
+    let unavailable = wallet_response_schema("503");
+    let incorrectly_tagged =
+        json!({"error": "temporarily_unavailable", "failedCheck": "rate-limit"});
+    assert!(!unavailable.is_valid(&incorrectly_tagged));
+    assert!(!refused.is_valid(&json!({"error": "invalid_request", "failedCheck": "rate-limit"})));
+    assert!(
+        !limited.is_valid(&json!({"error": "temporarily_unavailable", "failedCheck": "purpose"}))
+    );
+
+    for posture in [Posture::Production, Posture::Development] {
+        let harness = Harness::new(&Options {
+            wallet_response_burst: 1,
+            ..Options::default()
+        })
+        .await;
+        let (server, _) = harness.server_with_posture(posture).await;
+        let reference = "C".repeat(43);
+        let first = post_response(&server, &reference, "x").await;
+        first.assert_status(StatusCode::BAD_REQUEST);
+        let first = first.json::<Value>();
+        assert_eq!(first, json!({"error": "invalid_request"}));
+        assert!(refused.is_valid(&first));
+        let second = post_response(&server, &reference, "x").await;
+        second.assert_status(StatusCode::TOO_MANY_REQUESTS);
+        let second = second.json::<Value>();
+        assert!(limited.is_valid(&second), "{second}");
+        assert_eq!(
+            second,
+            if posture == Posture::Production {
+                json!({"error": "temporarily_unavailable"})
+            } else {
+                incorrectly_tagged.clone()
+            }
+        );
+    }
+}
+
 #[tokio::test]
 async fn reads_are_rate_limited_per_evidence_client() {
     let harness = Harness::new(&Options {
@@ -1238,8 +1297,19 @@ async fn reads_are_rate_limited_per_evidence_client() {
 
 #[tokio::test]
 async fn an_audit_failure_refuses_the_response_and_leaves_the_session_pending() {
+    use registry_platform_config::Posture;
+    let schema = wallet_response_schema("503");
+    for posture in [Posture::Production, Posture::Development] {
+        assert_wallet_audit_failure(posture, &schema).await;
+    }
+}
+
+async fn assert_wallet_audit_failure(
+    posture: registry_platform_config::Posture,
+    schema: &jsonschema::JSONSchema,
+) {
     let harness = Harness::new(&Options::default()).await;
-    let (server, service) = harness.server().await;
+    let (server, service) = harness.server_with_posture(posture).await;
     let exchange = start(&harness, &server, &service, "national-id", "user-1").await;
     let jwe = seal_to_session(&exchange, &national_id_payload(&exchange));
 
@@ -1249,10 +1319,9 @@ async fn an_audit_failure_refuses_the_response_and_leaves_the_session_pending() 
     std::fs::write(&harness.audit_path, b"").unwrap();
     let refused = post_response(&server, &exchange.request_id, &jwe).await;
     refused.assert_status(StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(
-        refused.json::<Value>(),
-        json!({"error": "temporarily_unavailable"})
-    );
+    let body = refused.json::<Value>();
+    assert_eq!(body, json!({"error": "temporarily_unavailable"}));
+    assert!(schema.is_valid(&body), "{body}");
     assert!(refused.maybe_header("retry-after").is_some());
     // The reservation was released: the session holds nothing for this
     // response and reads as pending.

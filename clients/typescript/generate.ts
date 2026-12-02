@@ -747,7 +747,10 @@ export function generate(source: string, settings: Settings = {}): string {
             if (spec.schema !== undefined) {
               audit(spec.schema, schemaAt)
               if (media === 'application/problem+json' && !discoveryProblems) validationRoots.add(schemaAt)
-              if (media === 'application/json' && spec.schema.$ref === '#/components/schemas/OAuthError') {
+              if (media === 'application/json' && (
+                spec.schema.$ref === '#/components/schemas/OAuthError'
+                || spec.schema.$ref === '#/components/schemas/OAuthRateLimit'
+              )) {
                 validationRoots.add(schemaAt)
                 definition.oauthErrors ??= {}
                 definition.oauthErrors[status] = schemaAt
@@ -823,7 +826,8 @@ export function generate(source: string, settings: Settings = {}): string {
           : 'options: Operations[' + quote(id) + ']["input"] = {}, cursor?: string'
         // A BReg cursor carries the query, so a continuation sends only the access profile,
         // where the route takes one, and the cursor.
-        const cursorOnly = cursorName === '$skiptoken' || (breg && operation['x-registry-queryKind'] === 'list')
+        const cursorOnly = cursorName === '$skiptoken'
+          || (breg && (path.startsWith('/v1/records/') || path.startsWith('/v1/external-views/')))
         const query = !cursorOnly ? '{ ...options.query, cursor }'
           : '{ ' + (parameterMap.has('query:accessProfile') ? 'accessProfile: options.query?.accessProfile, ' : '') +
             quote(cursorName) + ': cursor }'
@@ -843,6 +847,8 @@ export function generate(source: string, settings: Settings = {}): string {
         if (!profileParameter && listProfiles.length > 1) fail(pointer, 'several query profiles need an accessProfile parameter')
         const requiresAccessProfile = profileParameter?.required === true
         const row = 'ListRows[' + quote(recordType) + ']'
+        const sizeOption = limitAndCursor ? 'limit' : 'top'
+        const cursorOption = limitAndCursor ? 'cursor' : 'after'
         const value = (property: string) => 'FieldValue<' + row + ', ' + quote(property) + '>'
         const alternatives = listProfiles.map(entry => {
           const filters = entry.filterable.map(filter => quote(filter.property) + '?: Filter<' + value(filter.property) + ', ' +
@@ -860,10 +866,10 @@ export function generate(source: string, settings: Settings = {}): string {
             'orderBy?: ' + (order.length ? order.join(' | ') : 'never'),
             'select?: ' + (entry.selectable.length ? 'ReadonlyArray<' + entry.selectable.map(name => quote(name)).join(' | ') + '>' : 'never'),
             'count?: ' + (entry.allowCount ? 'boolean' : 'never'),
-            'top?: number',
+            sizeOption + '?: number',
           ]
-          const first = fields.join('; ') + '; after?: never'
-          const next = fields[0] + '; after: string; where?: never; orderBy?: never; select?: never; count?: never; top?: never'
+          const first = fields.join('; ') + '; ' + cursorOption + '?: never'
+          const next = fields[0] + '; ' + cursorOption + ': string; where?: never; orderBy?: never; select?: never; count?: never; ' + sizeOption + '?: never'
           return '(CallOptions & { ' + first + ' }) | (CallOptions & { ' + next + ' })'
         })
         listTypes.push('  ' + quote(recordType) + ': ' + alternatives.join(' | '))
@@ -1023,6 +1029,7 @@ export function generate(source: string, settings: Settings = {}): string {
   }
   const compiledRules = [...validationRoots].sort().map(pointer => [pointer, compileRule(pointer)] as const)
   const sourceHash = createHash('sha256').update(source).digest('hex')
+  const canonicalListOptions = Object.values(listRules).some(rule => rule.paginationParameters)
   return [
     generatedVersionComment,
     '// Source SHA-256 ' + sourceHash,
@@ -1108,7 +1115,7 @@ export function generate(source: string, settings: Settings = {}): string {
       (discoveryProblems
         ? 'problemValidators: { default: discoveryProblem }'
         : 'problemValidators: Object.fromEntries(Object.entries(definition.problems ?? {}).map(([status, rule]) => [status, validator(rules, rules[rule])]))') +
-      (schemas.OAuthError ? ', oauthErrorValidators: Object.fromEntries(Object.entries(definition.oauthErrors ?? {}).map(([status, rule]) => [status, validator(rules, rules[rule])]))' : '') + ' }',
+      (schemas.OAuthError ? ', oauthErrorValidators: Object.fromEntries(Object.entries(definition.oauthErrors ?? {}).map(([status, rule]) => [status, validator(rules, rules[rule], true)]))' : '') + ' }',
     '}',
     '',
     'export class Client {',
@@ -1129,15 +1136,29 @@ export function generate(source: string, settings: Settings = {}): string {
     ...pageMethods,
     ...(listTypes.length ? [
       '  list<K extends keyof ListOptions>(recordType: K, ...args: {} extends ListOptions[K] ? [options?: ListOptions[K]] : [options: ListOptions[K]]): Promise<ListPage<RecordRow<ListRows[K]["domainData"]>>>',
-      '  async list(recordType: string, options: ListRequest & { after?: string } = {}): Promise<ListPage<RecordRow<unknown>>> {',
+      '  async list(recordType: string, options: ListRequest & { after?: string' +
+        (canonicalListOptions ? '; cursor?: string' : '') +
+        ' } = {}): Promise<ListPage<RecordRow<unknown>>> {',
       '    const rules = Object.hasOwn(listRules, recordType) ? listRules[recordType] : undefined',
       '    if (!rules) throw new TypeError("Unknown record type for list")',
-      '    const { accessProfile, where, orderBy, select, count, top, after, ...call } = options',
-      '    if (after !== undefined && [where, orderBy, select, count, top].some(value => value !== undefined)) {',
-      '      throw new TypeError("Use after without where, orderBy, select, count or top.")',
-      '    }',
-      '    if (after !== undefined && (typeof after !== "string" || !after)) throw new TypeError("Use a nonempty cursor for after.")',
-      '    const query = listQuery(rules, options, after, this.#transport.profile)',
+      ...(canonicalListOptions ? [
+        '    const { accessProfile, where, orderBy, select, count, top, limit, after, cursor, ...call } = options',
+        '    const continuationName = rules.paginationParameters ? "cursor" : "after"',
+        '    const continuation = rules.paginationParameters ? cursor : after',
+        '    if ((rules.paginationParameters ? after : cursor) !== undefined) throw new TypeError("Use " + continuationName + " for continuation.")',
+        '    if (continuation !== undefined && [where, orderBy, select, count, top, limit].some(value => value !== undefined)) {',
+        '      throw new TypeError("Use " + continuationName + " without first-page query options.")',
+        '    }',
+        '    if (continuation !== undefined && (typeof continuation !== "string" || !continuation)) throw new TypeError("Use a nonempty " + continuationName + ".")',
+        '    const query = listQuery(rules, options, continuation, this.#transport.profile)',
+      ] : [
+        '    const { accessProfile, where, orderBy, select, count, top, after, ...call } = options',
+        '    if (after !== undefined && [where, orderBy, select, count, top].some(value => value !== undefined)) {',
+        '      throw new TypeError("Use after without where, orderBy, select, count or top.")',
+        '    }',
+        '    if (after !== undefined && (typeof after !== "string" || !after)) throw new TypeError("Use a nonempty cursor for after.")',
+        '    const query = listQuery(rules, options, after, this.#transport.profile)',
+      ]),
       '    const { data } = await this.#call<{ items: RecordEnvelope[]; pageInfo: { nextCursor?: string | null }; count?: number }>(rules.operation, { ...call, query })',
       '    const page = listPage(data)',
       '    return { ...page, items: page.items.map(recordRow) }',

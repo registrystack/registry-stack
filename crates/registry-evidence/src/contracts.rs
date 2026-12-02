@@ -881,12 +881,18 @@ fn problem_schema() -> Value {
         PROBLEM_VARIANTS
             .into_iter()
             .map(|(code, status, title, detail)| {
+                let failed_check = match (code, status) {
+                    ("service.unavailable", 503) => json!({"const": "key-source-unavailable"}),
+                    (_, 401 | 403 | 429) => json!({"type": "string"}),
+                    _ => json!(false),
+                };
                 json!({"properties": {
                     "type": {"const": format!("{PROBLEM_TYPE_BASE}{}", code.replace('.', "/"))},
                     "title": {"const": title},
                     "status": {"const": status},
                     "detail": {"const": detail},
-                    "code": {"const": code}
+                    "code": {"const": code},
+                    "failedCheck": failed_check
                 }})
             })
             .collect(),
@@ -1807,6 +1813,38 @@ fn authentication_challenge_header() -> Value {
 }
 
 #[cfg(test)]
+pub(crate) fn assert_served_problem(
+    path: &str,
+    method: &str,
+    body: &Value,
+    code: crate::problem::ProblemCode,
+    failed_check: Option<&str>,
+) {
+    let documents = documents().expect("published contracts generate");
+    let document: Value = serde_json::from_str(&documents[OPENAPI_FILE]).expect("OpenAPI parses");
+    let status = code.status().as_u16().to_string();
+    let mut schema = document["paths"][path][method]["responses"][&status]["content"]
+        ["application/problem+json"]["schema"]
+        .clone();
+    schema["components"] = document["components"].clone();
+    let validator = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&schema)
+        .expect("published response schema compiles");
+    let trace = body["traceId"].as_str().expect("public trace ID");
+    let trace = registry_platform_httpsec::TraceId::parse(trace).expect("trace ID parses");
+    let mut expected = serde_json::to_value(code.body(trace)).expect("problem serializes");
+    if let Some(check) = failed_check {
+        expected["failedCheck"] = json!(check);
+    }
+    assert_eq!(*body, expected);
+    assert!(
+        validator.is_valid(body),
+        "response does not match {path} {method} {status}: {body}"
+    );
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2645,6 +2683,29 @@ mod tests {
         assert!(compiled.is_valid(&problem));
         problem["failedCheck"] = json!(false);
         assert!(!compiled.is_valid(&problem));
+        for (code, status, title, detail) in PROBLEM_VARIANTS {
+            let mut problem = json!({
+                "type": format!("{PROBLEM_TYPE_BASE}{}", code.replace('.', "/")),
+                "title": title,
+                "status": status,
+                "detail": detail,
+                "code": code,
+                "traceId": "0123456789abcdef0123456789abcdef"
+            });
+            assert!(compiled.is_valid(&problem), "production {code}");
+            problem["failedCheck"] = json!("key-source-unavailable");
+            assert_eq!(
+                compiled.is_valid(&problem),
+                matches!(status, 401 | 403 | 429) || code == "service.unavailable",
+                "development {code}"
+            );
+            problem["failedCheck"] = json!("access-profile");
+            assert_eq!(
+                compiled.is_valid(&problem),
+                matches!(status, 401 | 403 | 429),
+                "{code}"
+            );
+        }
     }
 
     #[test]

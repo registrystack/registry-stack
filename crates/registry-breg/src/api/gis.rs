@@ -828,13 +828,13 @@ fn query_options(
         authorized.collection.profile_id.clone(),
     ));
     if let Some(cursor) = query.cursor {
-        pairs.push(("$skiptoken".to_owned(), cursor));
+        pairs.push(("cursor".to_owned(), cursor));
     } else {
         let page_size = query
             .limit
             .map(|limit| limit.min(u32::from(authorized.collection.max_page_size)))
             .unwrap_or(u32::from(authorized.collection.max_page_size));
-        pairs.push(("$top".to_owned(), page_size.to_string()));
+        pairs.push(("limit".to_owned(), page_size.to_string()));
         if let Some(bbox) = query.bbox {
             pairs.push(("bbox".to_owned(), bbox));
         }
@@ -947,6 +947,9 @@ mod tests {
         assert_eq!(query.limit, Some(1000));
         assert_eq!(query.cursor, None);
 
+        for raw in ["%24top=2", "%24skiptoken=opaque", "limit=2&limit=2"] {
+            assert_eq!(parse_items_query(Some(raw)), Err(QueryParseError::Invalid));
+        }
         assert_eq!(
             parse_items_query(Some("cursor=opaque&bbox=100,13,101,14")),
             Err(QueryParseError::Invalid)
@@ -1070,6 +1073,11 @@ mod tests {
             ["parameters"]
             .as_array()
             .expect("GIS item query parameters");
+        let names: Vec<_> = parameters
+            .iter()
+            .map(|parameter| parameter["name"].as_str().expect("query parameter name"))
+            .collect();
+        assert_eq!(names, ["bbox", "limit", "cursor", "f"]);
         let cursor = parameters
             .iter()
             .find(|parameter| parameter["name"] == "cursor")
