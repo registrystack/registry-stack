@@ -213,6 +213,11 @@ mod tests {
             !schema.is_valid(&document)
         };
         assert!(refused(&|document| document["version"] = Value::from(1)));
+        // The Evidence key rule refuses the Compose mount policy, so the
+        // published contract does not offer it.
+        assert!(refused(&|document| {
+            document["secretProviders"]["file"]["mountPolicy"] = Value::from("compose-native")
+        }));
         assert!(refused(&|document| document["sessions"] = Value::Null));
         assert!(refused(
             &|document| document["policies"] = serde_json::json!([])

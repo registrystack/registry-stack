@@ -579,4 +579,14 @@ fn a_saved_connection_file_refuses_the_compose_mount_policy() {
     );
     let error = check(&stated).expect_err("a saved connection file has no mountPolicy");
     assert_eq!(error.exit_code(), 1);
+    let report = registry_cli_api::inspect_connections_file(&file).unwrap();
+    assert!(
+        report
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.code == "config.unknown-key"
+                && diagnostic.path == "/connections/0/secretProviders/file/mountPolicy"),
+        "{}",
+        report.render_human()
+    );
 }
