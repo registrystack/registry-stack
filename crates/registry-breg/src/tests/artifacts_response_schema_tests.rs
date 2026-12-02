@@ -1367,3 +1367,58 @@ fn compiled_required_filter_registry(required: bool) -> CompiledRegistry {
         parse_project_json(&serde_json::to_vec(&source).unwrap()).expect("fixture parses");
     compile_project(&project, &[], CompileProfile::Authoring).expect("fixture compiles")
 }
+
+/// An immediate Action that creates into a row-bounded target grant answers
+/// `403 write.outside-boundary` for a row outside the boundary, so its
+/// invoke route documents that refusal; an unrestricted grant does not.
+#[test]
+fn an_action_create_into_a_bounded_target_documents_the_boundary_refusal() {
+    let compile = |row_boundaries: Value| {
+        let source = json!({"datasets": {"test-dataset": {}},
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
+            "kind": "BRegProject",
+            "project": {"id": "bounded-create", "version": "1", "defaultLanguage": "en",
+                "canonicalBaseIri": "https://bounded-create.example.test"},
+            "recordTypes": {"person": {"primaryDataset": "test-dataset", "route": "people",
+                "mutationMode": "mutable", "classification": "internal",
+                "fields": [
+                    {"id": "name", "type": "string", "maximumLength": 64, "required": true,
+                     "classification": "internal"},
+                    {"id": "jurisdiction", "type": "string", "maximumLength": 16,
+                     "required": true, "classification": "internal"}]}},
+            "actions": {"register-person": {
+                "execution": {"mode": "immediate"},
+                "inputs": [
+                    {"id": "name", "type": "string", "maximumLength": 64, "required": true,
+                     "classification": "internal"},
+                    {"id": "jurisdiction", "type": "string", "maximumLength": 16,
+                     "required": true, "classification": "internal"}],
+                "plan": {"type": "fixed", "effects": [
+                    {"id": "person", "target": {"recordType": "person"}, "operation": "create",
+                     "set": {"name": {"fromInput": "name"},
+                             "jurisdiction": {"fromInput": "jurisdiction"}}}]}}},
+            "accessProfiles": {"registrar": {"default": true,
+                "principalClaim": "registry_principal",
+                "requiredScopes": ["registry.register"],
+                "permissions": {"actions": [{"action": "register-person",
+                    "operations": ["invoke"],
+                    "targets": [{"recordType": "person", "rowBoundaries": row_boundaries}],
+                    "results": ["person"]}]}}}});
+        let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+        compile_project(&project, &[], CompileProfile::Authoring).unwrap()
+    };
+    for (row_boundaries, documented) in [
+        (
+            json!([{"field": "jurisdiction", "claim": "jurisdiction", "operator": "equals"}]),
+            true,
+        ),
+        (json!("unrestricted"), false),
+    ] {
+        let registry = compile(row_boundaries);
+        let action = &registry.actions().actions[0];
+        assert_eq!(
+            super::action_may_refuse_write(action, registry.entities(), "registrar"),
+            documented
+        );
+    }
+}
