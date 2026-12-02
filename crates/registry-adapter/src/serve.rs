@@ -334,8 +334,11 @@ pub(crate) fn check_database(config: &DatabaseConfig) -> Result<(), ServeError> 
 }
 
 fn database_transport_error(error: registry_platform_config::DatabaseTransportError) -> ServeError {
+    let field = error
+        .url_member()
+        .map_or("database", |_| error.database_field());
     ServeError::Configuration(format!(
-        "database: {}: {error}; next: {}",
+        "{field}: {}: {error}; next: {}",
         error.code(),
         error.suggested_action()
     ))
@@ -349,10 +352,16 @@ pub(crate) fn pool(
 ) -> Result<Pool, ServeError> {
     let invalid = |what: &str| ServeError::Configuration(format!("database: {what}"));
     check_database(config)?;
-    let reference = if migration {
-        &config.migration_url_ref
+    let (reference, member) = if migration {
+        (
+            &config.migration_url_ref,
+            registry_platform_config::DatabaseMember::MigrationUrl,
+        )
     } else {
-        &config.runtime_url_ref
+        (
+            &config.runtime_url_ref,
+            registry_platform_config::DatabaseMember::RuntimeUrl,
+        )
     };
     let protected = resolver
         .resolve(reference)
@@ -363,6 +372,7 @@ pub(crate) fn pool(
         config,
         url,
         development,
+        member,
         &registry_platform_config::resolve_database_host,
     )?;
     let manager_config = ManagerConfig {
@@ -391,11 +401,12 @@ fn driver_config(
     config: &DatabaseConfig,
     url: &str,
     development: Option<&registry_platform_config::DevelopmentWitness>,
+    member: registry_platform_config::DatabaseMember,
     resolve: &registry_platform_config::HostResolver,
 ) -> Result<(PgConfig, bool), ServeError> {
     let invalid = |what: &str| ServeError::Configuration(format!("database: {what}"));
     let postgres = registry_platform_postgres::parse_runtime_url(url, config, development)
-        .map_err(database_transport_error)?;
+        .map_err(|error| database_transport_error(error.at_url(member)))?;
     if postgres.get_user().is_none() || postgres.get_dbname().is_none() {
         return Err(invalid("the connection url names no user or database"));
     }
@@ -2364,6 +2375,7 @@ audit: {retentionDays: 90}
             &config,
             "postgresql://app@db.example/registry?sslmode=verify-full",
             None,
+            registry_platform_config::DatabaseMember::RuntimeUrl,
             &|_| panic!("TLS retains the name for certificate verification"),
         )
         .unwrap();
@@ -2396,6 +2408,7 @@ audit: {retentionDays: 90}
             &runtime.database,
             "postgresql://app@localhost:5433/adapter",
             None,
+            registry_platform_config::DatabaseMember::RuntimeUrl,
             &fixed,
         )
         .unwrap();

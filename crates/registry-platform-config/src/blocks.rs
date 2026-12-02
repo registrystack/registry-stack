@@ -578,17 +578,87 @@ pub enum DatabaseHost {
     Unix,
 }
 
+/// TLS policy for PostgreSQL connection-string diagnostics.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DatabaseSslModePolicy {
+    /// Only settings compatible with plaintext are accepted.
+    Plaintext,
+    /// The caller accepts the driver modes without interpreting verify-full.
+    DriverModes,
+    /// A verified TLS connector accepts verify-full in URL form.
+    VerifiedUrl,
+    /// A verified TLS connector received a keyword connection string.
+    VerifiedKeywords,
+}
+
+/// Value-free PostgreSQL connection string refusals.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DatabaseUrlError {
+    /// The connection string could not be parsed.
+    Invalid,
+    /// The spelling is unsupported by this connection-string form or policy.
+    UnsupportedSslMode(DatabaseSslModePolicy),
+    /// A verify-full URL has another sslmode parameter.
+    DuplicateSslMode,
+    /// The URL requests TLS and the selected transport uses plaintext.
+    SslModeTransportMismatch,
+}
+
+impl DatabaseUrlError {
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Invalid => "platform.database.invalid-url",
+            Self::UnsupportedSslMode(_) => "platform.database.unsupported-sslmode",
+            Self::DuplicateSslMode => "platform.database.duplicate-sslmode",
+            Self::SslModeTransportMismatch => "platform.database.sslmode-transport-mismatch",
+        }
+    }
+
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::Invalid => "the PostgreSQL connection URL is invalid",
+            Self::UnsupportedSslMode(DatabaseSslModePolicy::VerifiedUrl) => {
+                "unsupported PostgreSQL sslmode; accepted values are disable, prefer, require, and verify-full"
+            }
+            Self::UnsupportedSslMode(DatabaseSslModePolicy::Plaintext) => {
+                "unsupported PostgreSQL sslmode; accepted values for plaintext are disable and prefer"
+            }
+            Self::UnsupportedSslMode(_) => {
+                "unsupported PostgreSQL sslmode; accepted values are disable, prefer, and require"
+            }
+            Self::DuplicateSslMode => "the PostgreSQL URL must specify sslmode only once",
+            Self::SslModeTransportMismatch => "the PostgreSQL sslmode disagrees with the plaintext transport",
+        }
+    }
+
+    #[must_use]
+    pub const fn suggested_action(self) -> &'static str {
+        match self {
+            Self::Invalid => "Supply a valid PostgreSQL connection URL.",
+            Self::UnsupportedSslMode(DatabaseSslModePolicy::VerifiedUrl) => {
+                "Set sslmode to verify-full or require. Verified TLS checks the server certificate and hostname."
+            }
+            Self::UnsupportedSslMode(DatabaseSslModePolicy::VerifiedKeywords) => {
+                "Write the connection as a postgresql:// URL to use verify-full."
+            }
+            Self::UnsupportedSslMode(_) => "Use a supported sslmode or omit it.",
+            Self::DuplicateSslMode => "Keep only one sslmode query parameter.",
+            Self::SslModeTransportMismatch => {
+                "Set the transport to verified-tls, or remove sslmode from the connection URL to use the configured plaintext transport."
+            }
+        }
+    }
+}
+
 /// Why a database transport was refused. No variant repeats a configured
 /// value, except that `BracketedHost` names the IP address literal it
 /// refuses: never a name, a port or a credential.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DatabaseTransportError {
-    /// The connection string could not be parsed.
-    InvalidUrl,
-    /// The URL uses a value the selected TLS policy cannot honour.
-    UnsupportedSslMode { verify_full: bool },
-    /// Two sslmode options would leave the requested verification ambiguous.
-    DuplicateSslMode,
+    /// The runtime or migration connection string was refused.
+    Url(DatabaseUrlError, Option<DatabaseMember>),
     /// A host is not one the plaintext transport permits.
     HostMismatch(DatabaseTransport),
     /// The transport is development-only and the caller holds no witness.
@@ -605,13 +675,48 @@ pub enum DatabaseTransportError {
 }
 
 impl DatabaseTransportError {
+    /// Attach the configuration member to a URL refusal.
+    #[must_use]
+    pub fn at_url(self, member: DatabaseMember) -> Self {
+        match self {
+            Self::Url(error, _) => Self::Url(error, Some(member)),
+            other => other,
+        }
+    }
+
+    #[must_use]
+    pub const fn url_member(self) -> Option<DatabaseMember> {
+        match self {
+            Self::Url(_, member) => member,
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn database_pointer(self) -> &'static str {
+        match self.url_member() {
+            Some(DatabaseMember::RuntimeUrl) => "/database/runtimeUrlRef",
+            Some(DatabaseMember::MigrationUrl) => "/database/migrationUrlRef",
+            Some(DatabaseMember::CaBundle) => "/database/caBundleRef",
+            None => "/database/transport",
+        }
+    }
+
+    #[must_use]
+    pub fn database_field(self) -> &'static str {
+        match self.url_member() {
+            Some(DatabaseMember::RuntimeUrl) => "database.runtimeUrlRef",
+            Some(DatabaseMember::MigrationUrl) => "database.migrationUrlRef",
+            Some(DatabaseMember::CaBundle) => "database.caBundleRef",
+            None => "database.transport",
+        }
+    }
+
     /// The stable code of the refusal (CFG-DIAG-3).
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
-            Self::InvalidUrl => "platform.database.invalid-url",
-            Self::UnsupportedSslMode { .. } => "platform.database.unsupported-sslmode",
-            Self::DuplicateSslMode => "platform.database.duplicate-sslmode",
+            Self::Url(error, _) => error.code(),
             Self::HostMismatch(_) => "platform.database.transport-host-mismatch",
             Self::DevelopmentOnly(refused) => refused.setting.code,
             Self::Conflict => "platform.database.transport-conflict",
@@ -624,14 +729,7 @@ impl DatabaseTransportError {
     #[must_use]
     pub const fn suggested_action(&self) -> &'static str {
         match self {
-            Self::InvalidUrl => "Supply a valid PostgreSQL connection URL.",
-            Self::UnsupportedSslMode { verify_full: true } => {
-                "Set sslmode to verify-full or require. The verified TLS transport checks the server certificate and hostname."
-            }
-            Self::UnsupportedSslMode { verify_full: false } => {
-                "Set sslmode to disable, prefer, or require, or omit it. Use a URL with verified-tls to request verify-full."
-            }
-            Self::DuplicateSslMode => "Keep only one sslmode query parameter.",
+            Self::Url(error, _) => error.suggested_action(),
             Self::HostMismatch(DatabaseTransport::PrivateNetworkPlaintext) => {
                 "Name a Unix socket, a loopback address, a private-network address or a name that resolves only to such addresses, or write database.transport: verified-tls."
             }
@@ -653,14 +751,7 @@ impl DatabaseTransportError {
     #[must_use]
     pub const fn message(&self) -> &'static str {
         match self {
-            Self::InvalidUrl => "the PostgreSQL connection URL is invalid",
-            Self::UnsupportedSslMode { verify_full: true } => {
-                "unsupported PostgreSQL sslmode; accepted values are disable, prefer, require, and verify-full"
-            }
-            Self::UnsupportedSslMode { verify_full: false } => {
-                "unsupported PostgreSQL sslmode; accepted values are disable, prefer, and require"
-            }
-            Self::DuplicateSslMode => "the PostgreSQL URL must specify sslmode only once",
+            Self::Url(error, _) => error.message(),
             Self::HostMismatch(_) => {
                 "a database host is not one the configured plaintext transport permits"
             }
@@ -673,6 +764,12 @@ impl DatabaseTransportError {
                 "the database host is an IP address written in brackets in a keyword connection string"
             }
         }
+    }
+}
+
+impl From<DatabaseUrlError> for DatabaseTransportError {
+    fn from(error: DatabaseUrlError) -> Self {
+        Self::Url(error, None)
     }
 }
 

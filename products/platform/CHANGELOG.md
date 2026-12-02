@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- BREAKING: Runtime and migration PostgreSQL URLs with `sslmode=require` or
+  `sslmode=verify-full` are refused under a plaintext transport. Set
+  `database.transport` to `verified-tls` to use TLS, or remove `sslmode` from
+  the URL to keep the configured plaintext transport.
+
+- BREAKING: Provisioning and `rstack dev` refuse `sslmode=verify-ca` in administrator URLs.
+  Use `sslmode=verify-full` to verify the server certificate chain and hostname.
+
 - PostgreSQL URLs accept `sslmode=verify-full` for transports that verify the server certificate chain and hostname. Unsupported modes, including `verify-ca`, receive a value-free diagnostic naming `sslmode` and the accepted values.
 
 - `rstack dev check` refuses incompatible owner reports and mismatched identity facts.

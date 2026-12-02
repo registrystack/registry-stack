@@ -4830,7 +4830,7 @@ impl RuntimeConfigError {
             Self::DatabaseTransport(DatabaseTransportError::TestOnlyPlaintext) => {
                 "database.testOnlyPlaintext"
             }
-            Self::DatabaseTransport(_) => "database.transport",
+            Self::DatabaseTransport(error) => error.database_field(),
             Self::DevelopmentOnly(_) => "authentication.oidc.issuers",
             Self::InvalidAuditDestination(error) => audit_field(error),
             Self::InvalidContextProviders => "contextProviders",
