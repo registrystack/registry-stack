@@ -804,18 +804,7 @@ impl<'a> ProductRunner<'a> {
                 "profile": build.product.profile,
                 "declarationDigest": build.declaration_digest,
             });
-            if self
-                .input
-                .plan
-                .preview
-                .as_ref()
-                .context("missing preview routes")?
-                .function_names()
-                .next()
-                .is_some()
-            {
-                run_preview["functionHost"] = self.function_host_input()?;
-            }
+            self.add_preview_function_host(&mut run_preview)?;
             if let Some(file) = &authorization.single {
                 run_preview["authorizationFile"] = json!(file);
             } else {
@@ -2052,7 +2041,23 @@ impl<'a> ProductRunner<'a> {
         Ok(())
     }
 
-    /// The preview run input's function host member.
+    /// Include the host reservation when the preview serves any selected function.
+    fn add_preview_function_host(&self, run_preview: &mut Value) -> Result<()> {
+        if self
+            .input
+            .plan
+            .preview
+            .as_ref()
+            .context("missing preview routes")?
+            .function_names()
+            .next()
+            .is_some()
+        {
+            run_preview["functionHost"] = self.function_host_input()?;
+        }
+        Ok(())
+    }
+
     fn function_host_input(&self) -> Result<Value> {
         let host = self
             .function_host
@@ -6496,6 +6501,12 @@ mod tests {
         let mut runner = ProductRunner::new(Arc::new(input), root.path(), &terminate).unwrap();
         runner.reserve_function_host().unwrap();
         let host = runner.function_host.as_ref().unwrap();
+        let mut run_preview = json!({});
+        runner.add_preview_function_host(&mut run_preview).unwrap();
+        assert_eq!(
+            run_preview["functionHost"],
+            json!({"port": host.port, "keyFile": root.path().join(FUNCTION_HOST_KEY)})
+        );
         let config = coordinator_config(&runner, root.path(), &package).unwrap();
         let drafts = &config["connections"]["drafts"];
         assert_eq!(
@@ -6518,6 +6529,9 @@ mod tests {
         )
         .unwrap();
         runner.reserve_function_host().unwrap();
+        let mut run_preview = json!({});
+        runner.add_preview_function_host(&mut run_preview).unwrap();
+        assert!(run_preview.get("functionHost").is_none());
         assert!(runner.function_host.is_none());
         assert!(!root.path().join(FUNCTION_HOST_KEY).exists());
         let error = coordinator_config(&runner, root.path(), &package)
