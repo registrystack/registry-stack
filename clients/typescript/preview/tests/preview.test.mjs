@@ -309,10 +309,17 @@ test('an actors policy compiles per-product routes and is exclusive with the sin
     { page: '/', functions: [], actors: { Applicant: {} } },
     { page: '/', functions: [], actors: { applicant: { messaging: {} } } },
     { page: '/', functions: [], actors: { applicant: { coordinator: { get: ['/v1/runs/{runId}/{taskId}'] } } } },
+    { page: '/', functions: [], actors: { officer: { casework: { get: ['/v1/review-tasks/{record_id}/{taskId}'] } } } },
+    { page: '/', functions: [], actors: { officer: { casework: { get: ['/v1/review-tasks/{taskId}/{revision}/{revision}'] } } } },
   ]) {
     assert.throws(() => previewPolicy(invalid), JSON.stringify(invalid))
   }
   assert.equal(compileRoutes({ get: ['/v1/review-tasks/{taskId}'] })('GET', '/v1/review-tasks/' + run), true)
+  // {revision} matches one bounded revision number on any product's route.
+  const revisions = compileRoutes({ get: ['/v1/runs/{runId}/revisions/{revision}'] })
+  assert.equal(revisions('GET', '/v1/runs/' + run + '/revisions/7'), true)
+  assert.equal(revisions('GET', '/v1/runs/' + run + '/revisions/0'), false)
+  assert.equal(revisions('GET', '/v1/runs/' + run + '/revisions/9223372036854775808'), false)
 })
 
 test('a gateway relays each product with its own credential, profile and routes', async (t) => {
@@ -574,8 +581,10 @@ test('an actors preview names no Proposal author and refuses a register with Pro
     ['--author-profile', 'permits=permit-applicant'])
   const actors = generatorArguments({ product, preview: { functions: ['assess-permit'], actors: { applicant: {} } } }, '/staged')
   assert.equal(actors.includes('--author-profile'), false)
-  assert.match(generationError('The register permits has Proposals, so the service description needs authorProfiles.', true).message,
-    /actors preview cannot start Proposals/u)
+  const proposals = generationError('The register permits has Proposals, so the service description needs authorProfiles.', true).message
+  // The generator's own diagnostic comes first, then the preview's hint.
+  assert.ok(proposals.startsWith('The register permits has Proposals'), proposals)
+  assert.match(proposals, /\nAn actors preview cannot start Proposals/u)
   assert.match(generationError('The authorProfile "x" cannot start Proposals in permits.', false).message,
     /Select a preview actor whose BReg profile can start Proposals/u)
   assert.equal(generationError('generator diagnostic', true).message, 'generator diagnostic')

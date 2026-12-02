@@ -10,12 +10,12 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use registry_platform_canonical_json::{canonicalize_json, parse_json_strict};
 use registry_platform_config::{SecretReference, SecretResolver};
 use registry_platform_httputil::{
-    client::BearerToken, read_bounded, FetchUrlError, FetchUrlPolicy, ServiceBaseUrl,
+    client::BearerToken, read_bounded, FetchUrlError, ServiceBaseUrl,
 };
 use registry_platform_yaml::{BoundedU64, ExternalId, LocalId};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
-use url::{Host, Url};
+use url::Url;
 
 use crate::{protocol::CallOutcome, CoordinatorError, Result};
 
@@ -91,15 +91,7 @@ impl DecisionConfig {
     }
 
     pub fn findings(&self, prefix: &str) -> Vec<CoordinatorError> {
-        let loopback = match self.base_url.host() {
-            Some(Host::Ipv4(ip)) => {
-                registry_platform_httputil::loopback::loopback_address(ip.into())
-            }
-            Some(Host::Ipv6(ip)) => {
-                registry_platform_httputil::loopback::loopback_address(ip.into())
-            }
-            _ => false,
-        };
+        let loopback = crate::outbound::numeric_loopback(&self.base_url);
         let mut errors = Vec::new();
         let mut refuse = |field: &str, repair: &str| {
             let field = if prefix.is_empty() {
@@ -117,8 +109,7 @@ impl DecisionConfig {
             );
         };
         if ServiceBaseUrl::new(self.base_url.clone()).is_err()
-            || !matches!(self.base_url.scheme(), "https" | "http")
-            || (self.base_url.scheme() == "http" && !loopback)
+            || crate::outbound::select_endpoint(&self.base_url).is_none()
         {
             refuse("baseUrl", "Use HTTPS or explicit numeric loopback HTTP, without credentials, query, fragment or empty interior path segments.");
         }
@@ -314,19 +305,9 @@ impl DecisionConnection {
         &self,
         timeout: Duration,
     ) -> std::result::Result<reqwest::RequestBuilder, CallOutcome> {
-        let policy = if self.endpoint.scheme() == "http" {
-            FetchUrlPolicy::https_or_loopback()
-        } else {
-            FetchUrlPolicy {
-                allowed_schemes: vec!["https".into()],
-                allow_localhost: true,
-                allow_http_private_network: false,
-                allow_http_non_loopback: false,
-                deny_private_ranges: false,
-                deny_cloud_metadata: true,
-            }
-        };
-        let validated = policy
+        let selected = crate::outbound::select_endpoint(&self.endpoint)
+            .ok_or_else(|| refused("decision-invalid-command"))?;
+        let validated = crate::outbound::fetch_policy(&selected)
             .validate_dns_pinned_for_immediate_fetch_with_timeout(&self.endpoint, timeout)
             .await
             .map_err(|error| match error {
