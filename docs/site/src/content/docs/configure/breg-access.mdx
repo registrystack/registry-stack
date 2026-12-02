@@ -114,6 +114,17 @@ response discloses and `writableFields` what a create or patch may set; `filtera
 `sortableFields`, and `allowCount` each enable one query feature. Field lists use the field `id`,
 not its `apiName`. A write never reveals a field the profile cannot read.
 
+For stored fields, you can write `readableFields: {upToClassification: internal}`.
+BReg includes fields whose classification is at or below your ceiling.
+On a read path, the ceiling applies to stored fields of the target Record type.
+Name derived fields and external view fields in explicit lists.
+For a permission with `requireConsent`, list the direct and read-path fields explicitly.
+Review the resulting grants when you [apply a successor package](../../operate/breg-changes/#compare-the-candidate-with-the-active-package).
+
+{/* Evidence: crates/registry-breg/src/contract/readable_fields.rs, ReadableFieldsCeiling;
+    crates/registry-breg/src/compiler.rs, resolve_readable_fields();
+    crates/registry-breg/tests/postgres_client_relationships.rs, sdk_relationship_continuation_keeps_source_path_authority_and_target_projection. */}
+
 A [row boundary](../../reference/glossary/#row-boundary) compares a Record field with a token claim.
 `equals` compares with one scalar claim value. `in` requires a claim whose value is a JSON array;
 in a development plan, write the array as a YAML sequence under `claims.breg`.
