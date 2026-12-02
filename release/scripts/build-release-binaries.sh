@@ -170,7 +170,9 @@ if [[ "${coordinator_image_in_release}" == true ]]; then
   include_coordinator_image=1
 fi
 include_session=0
-if [[ -z "${nightly_tag}" && "$(python3 "${script_dir}/release_roster.py" session-in-release "${version}")" == true ]]; then
+session_in_release="$(python3 "${script_dir}/release_roster.py" \
+  session-in-release "${version}")"
+if [[ -z "${nightly_tag}" && "${session_in_release}" == true ]]; then
   include_session=1
 fi
 # Adapter binaries have an independent boundary from image publication.
