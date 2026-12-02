@@ -608,6 +608,23 @@ impl Child {
         direct_child_exited(&self.guard)
     }
 
+    /// Block until the guard has exited, without reaping it, so `exited`
+    /// still observes the exit.
+    #[cfg(test)]
+    pub(super) fn guard_exit_waiter(&self) -> impl FnOnce() + Send + 'static {
+        let guard = direct_child_pid(&self.guard).unwrap();
+        move || loop {
+            match waitid(
+                WaitId::Pid(guard),
+                WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+            ) {
+                Ok(_) => return,
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(error) => panic!("cannot wait for the process guard: {error}"),
+            }
+        }
+    }
+
     pub(super) fn stop(&mut self) -> Result<ExitStatus> {
         drop(self.controller.take());
         let status = self.guard.wait()?;
