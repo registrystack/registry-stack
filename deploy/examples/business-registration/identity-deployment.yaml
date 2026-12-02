@@ -12,27 +12,19 @@ sessionApps:
     postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]
     products: [breg]
     tokenAttributes: [registry_actor_kind, registry_office]
-    grants:
-      - product: breg
-        accessProfiles: [business-registrar]
+    roles: [registrar]
 users:
   - id: reference-registrar
     username: reference-registrar
     email: reference-registrar@example.invalid
     passwordRef: secret:env/REGISTRAR_PASSWORD
     claims:
-      registry_actor_kind: human
       registry_office: central
-    grants:
-      - product: breg
-        accessProfiles: [business-registrar]
+    roles: [registrar]
   - id: reference-registrar-two
     username: reference-registrar-two
     email: reference-registrar-two@example.invalid
     passwordRef: secret:env/SECOND_REGISTRAR_PASSWORD
     claims:
-      registry_actor_kind: human
       registry_office: central
-    grants:
-      - product: breg
-        accessProfiles: [business-registrar]
+    roles: [registrar]

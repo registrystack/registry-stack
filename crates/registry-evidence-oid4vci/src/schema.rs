@@ -156,13 +156,20 @@ mod tests {
                 "clientAssertionAudience": "https://mint.example.org"
             },
             "offers": {
-                "issuer": "https://mint.example.org",
-                "jwksUri": "https://mint.example.org/.well-known/jwks.json",
-                "audiences": ["https://wallet.example.org"],
-                "algorithms": ["EdDSA"],
-                "allowedClients": ["adopter-front-end"],
-                "requiredScopes": ["oid4vci:offer"],
-                "maximumTokenLifetimeSeconds": 900
+                "issuers": {
+                    "primary": {
+                        "issuer": "https://mint.example.org",
+                        "jwksSource": {
+                            "type": "uri",
+                            "uri": "https://mint.example.org/.well-known/jwks.json"
+                        },
+                        "audience": "https://wallet.example.org",
+                        "algorithms": ["EdDSA"],
+                        "allowedClients": ["adopter-front-end"],
+                        "maximumTokenLifetimeSeconds": 900
+                    }
+                },
+                "requiredScopes": ["oid4vci:offer"]
             },
             "store": {
                 "maximumOffers": 4096,
@@ -218,7 +225,7 @@ mod tests {
             document["tokenClient"]["privateKeyRef"] = Value::from("/run/secrets/client.jwk")
         }));
         assert!(refused(&|document| {
-            document["offers"]["allowedClients"] = serde_json::json!([])
+            document["offers"]["issuers"]["primary"]["allowedClients"] = serde_json::json!([])
         }));
         assert!(refused(&|document| {
             document["offers"]["requiredScopes"] = Value::from("anything")
@@ -230,13 +237,13 @@ mod tests {
                 .remove("requiredScopes");
         }));
         assert!(refused(&|document| {
-            document["offers"]["audiences"] = serde_json::json!(["a", "a"])
+            document["offers"]["issuers"] = serde_json::json!({})
         }));
         assert!(refused(&|document| {
             document["store"]["maximumOffers"] = Value::from(255)
         }));
         assert!(!refused(&|document| {
-            document["offers"]["allowedClients"] = Value::from("unrestricted")
+            document["offers"]["issuers"]["primary"]["allowedClients"] = Value::from("unrestricted")
         }));
     }
 

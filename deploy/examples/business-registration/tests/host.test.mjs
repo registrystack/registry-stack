@@ -46,6 +46,10 @@ test('loads the checked bundle and serves only the declared function and page as
   assert.equal((await page.text()), 'index.html')
   assert.equal(page.headers.get('content-type'), 'text/html; charset=utf-8')
   assert.equal(page.headers.get('x-content-type-options'), 'nosniff')
+  assert.equal(
+    page.headers.get('content-security-policy'),
+    "default-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+  )
   assert.equal((await fetch(host.pagesOrigin + '/app.js', { method: 'HEAD' })).status, 200)
   assert.equal((await fetch(host.pagesOrigin + '/app.js', { method: 'POST' })).status, 405)
   for (const path of ['/manifest.json', '/functions/register-business.mjs', '/project/web/dist/index.html']) {
