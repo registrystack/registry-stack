@@ -15,7 +15,7 @@ class DiscoveryClientError extends Error {
     super(envelope.message);
     this.name = 'DiscoveryClientError';
     this.kind = envelope.kind;
-    for (const field of ['status', 'problem', 'transportKind']) {
+    for (const field of ['status', 'problem', 'problemType', 'code', 'transportKind']) {
       if (envelope[field] !== undefined && envelope[field] !== null) this[field] = envelope[field];
     }
   }

@@ -244,7 +244,7 @@ test('a Discovery problem names its kind in kebab-case', async () => {
   }
 });
 
-test('an unrecognized problem uses only HTTP status semantics', async () => {
+test('an unrecognized problem keeps its type and code and drops service text', async () => {
   const server = http.createServer((_request, response) => {
     response.statusCode = 409;
     response.setHeader('content-type', 'application/problem+json');
@@ -264,8 +264,10 @@ test('an unrecognized problem uses only HTTP status semantics', async () => {
       && error.kind === 'problem'
       && error.status === 409
       && error.problem === undefined
-      && !error.message.includes('future-conflict')
-      && !error.message.includes('Future conflict'),
+      && error.problemType === 'https://id.registrystack.org/problems/registry-discovery/future-conflict'
+      && error.code === 'future-conflict'
+      && !error.message.includes('Future conflict')
+      && !JSON.stringify(error).includes('futureRecovery'),
   );
   await new Promise((resolve) => server.close(resolve));
 });

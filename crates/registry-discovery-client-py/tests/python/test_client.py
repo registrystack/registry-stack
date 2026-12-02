@@ -328,7 +328,7 @@ class DiscoveryClientTests(unittest.TestCase):
 
         self.assertEqual(json.loads(json.dumps(selection))["recordId"], "record-a")
 
-    def test_an_unrecognized_problem_uses_only_http_status_semantics(self) -> None:
+    def test_an_unrecognized_problem_keeps_its_type_and_code(self) -> None:
         server = http.server.ThreadingHTTPServer(
             ("127.0.0.1", 0),
             UnknownProblemHandler,
@@ -344,8 +344,14 @@ class DiscoveryClientTests(unittest.TestCase):
             self.assertEqual(caught.exception.kind, "problem")
             self.assertEqual(caught.exception.status, 409)
             self.assertIsNone(caught.exception.problem)
-            self.assertNotIn("future-conflict", str(caught.exception))
+            self.assertEqual(
+                caught.exception.problem_type,
+                "https://id.registrystack.org/problems/registry-discovery/"
+                "future-conflict",
+            )
+            self.assertEqual(caught.exception.code, "future-conflict")
             self.assertNotIn("Future conflict", str(caught.exception))
+            self.assertNotIn("futureRecovery", str(caught.exception))
         finally:
             server.shutdown()
             server.server_close()

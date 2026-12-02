@@ -389,7 +389,6 @@ fn strict_decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, DiscoveryClient
 struct ProblemBody {
     #[serde(rename = "type")]
     type_uri: String,
-    title: String,
     status: u16,
     #[serde(flatten)]
     additional: serde_json::Map<String, serde_json::Value>,
@@ -403,34 +402,45 @@ fn problem_from_response(
     if body.status != status.as_u16() {
         return Err(DiscoveryClientError::Protocol);
     }
-    let (problem, expected_code) = match (body.type_uri.as_str(), body.title.as_str()) {
-        (
-            "https://id.registrystack.org/problems/registry-discovery/invalid-request",
-            "Invalid request",
-        ) if status == StatusCode::BAD_REQUEST => {
+    // Classification reads the type, status and code only; `title` and
+    // `detail` are prose a compatible server may reword.
+    let (problem, expected_code) = match body.type_uri.as_str() {
+        "https://id.registrystack.org/problems/registry-discovery/invalid-request"
+            if status == StatusCode::BAD_REQUEST =>
+        {
             (DiscoveryProblem::InvalidRequest, "request.invalid")
         }
-        ("https://id.registrystack.org/problems/registry-discovery/not-found", "Not found")
+        "https://id.registrystack.org/problems/registry-discovery/not-found"
             if status == StatusCode::NOT_FOUND =>
         {
             (DiscoveryProblem::NotFound, "request.not-found")
         }
-        (
-            "https://id.registrystack.org/problems/registry-discovery/result-bound-exceeded",
-            "Result bound exceeded",
-        ) if status == StatusCode::UNPROCESSABLE_ENTITY => (
-            DiscoveryProblem::ResultBoundExceeded,
-            "request.result-bound-exceeded",
-        ),
-        ("https://id.registrystack.org/problems/registry-discovery/unavailable", "Unavailable")
+        "https://id.registrystack.org/problems/registry-discovery/result-bound-exceeded"
+            if status == StatusCode::UNPROCESSABLE_ENTITY =>
+        {
+            (
+                DiscoveryProblem::ResultBoundExceeded,
+                "request.result-bound-exceeded",
+            )
+        }
+        "https://id.registrystack.org/problems/registry-discovery/unavailable"
             if status == StatusCode::SERVICE_UNAVAILABLE =>
         {
             (DiscoveryProblem::Unavailable, "service.unavailable")
         }
         _ if known_problem_type(&body.type_uri) => return Err(DiscoveryClientError::Protocol),
         _ if valid_unrecognized_problem(&body, status) => {
+            let code = match body.additional.get("code") {
+                None => None,
+                Some(serde_json::Value::String(code)) if valid_supplied_code(code) => {
+                    Some(code.clone())
+                }
+                Some(_) => return Err(DiscoveryClientError::Protocol),
+            };
             return Ok(DiscoveryClientError::UnrecognizedProblem {
                 status: status.as_u16(),
+                problem_type: body.type_uri,
+                code,
             });
         }
         _ => return Err(DiscoveryClientError::Protocol),
@@ -473,11 +483,14 @@ fn valid_unrecognized_problem(body: &ProblemBody, status: StatusCode) -> bool {
     };
     (status.is_client_error() || status.is_server_error())
         && valid_problem_code(code)
-        && !body.title.is_empty()
-        && body.title.chars().count() <= 128
-        && !body.title.chars().any(char::is_control)
         && body.type_uri.chars().count() <= 256
         && url::Url::parse(&body.type_uri).is_ok_and(|uri| uri.as_str() == body.type_uri)
+}
+
+/// A supplied code is dot-separated lowercase kebab segments, the shape of
+/// both the current `family.reason` codes and the older type-suffix codes.
+fn valid_supplied_code(code: &str) -> bool {
+    code.len() <= 128 && code.split('.').all(valid_problem_code)
 }
 
 fn valid_problem_code(code: &str) -> bool {
@@ -1149,11 +1162,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn problem_title_must_match_the_closed_problem_contract() {
+    async fn problem_title_and_detail_never_change_the_known_problem() {
         let (client, _) = client(Mode::WrongProblemTitle, 1024 * 1024).await;
         assert_eq!(
             client.search_services(ServiceFilters::default()).await,
-            Err(DiscoveryClientError::Protocol)
+            Err(DiscoveryClientError::Problem {
+                status: 400,
+                problem: DiscoveryProblem::InvalidRequest,
+            })
+        );
+        let mut reworded = legacy_problem();
+        reworded["title"] = json!("Reworded title");
+        reworded["detail"] = json!("Reworded guidance from a compatible server.");
+        reworded["code"] = json!("request.invalid");
+        assert_eq!(
+            exchange_problem(reworded, &[]).await,
+            DiscoveryClientError::Problem {
+                status: 400,
+                problem: DiscoveryProblem::InvalidRequest,
+            }
         );
     }
 
@@ -1190,7 +1217,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unrecognized_problem_types_fall_back_to_http_status_without_service_values() {
+    async fn an_unrecognized_problem_keeps_its_type_and_code_and_drops_service_text() {
         let (client, _) = client(Mode::UnknownProblem, 1024 * 1024).await;
         let error = client
             .search_services(ServiceFilters::default())
@@ -1198,12 +1225,44 @@ mod tests {
             .expect_err("an unrecognized problem remains an HTTP error");
         assert_eq!(
             error,
-            DiscoveryClientError::UnrecognizedProblem { status: 409 }
+            DiscoveryClientError::UnrecognizedProblem {
+                status: 409,
+                problem_type:
+                    "https://id.registrystack.org/problems/registry-discovery/future-conflict"
+                        .into(),
+                code: Some("future-conflict".into()),
+            }
         );
         let rendered = format!("{error:?} {error}");
-        assert!(!rendered.contains("future-conflict"));
         assert!(!rendered.contains("Future conflict"));
         assert!(!rendered.contains("futureRecovery"));
+    }
+
+    #[tokio::test]
+    async fn an_unrecognized_problem_decodes_whatever_its_title_and_without_a_code() {
+        let body = json!({
+            "type": "https://id.registrystack.org/problems/registry-discovery/future-limit",
+            "title": "x".repeat(400),
+            "status": 400,
+            "detail": "Guidance from a newer server.",
+        });
+        assert_eq!(
+            exchange_problem(body.clone(), &[]).await,
+            DiscoveryClientError::UnrecognizedProblem {
+                status: 400,
+                problem_type:
+                    "https://id.registrystack.org/problems/registry-discovery/future-limit".into(),
+                code: None,
+            }
+        );
+        for code in [json!("Not A Code"), json!(7), json!("")] {
+            let mut refused = body.clone();
+            refused["code"] = code;
+            assert_eq!(
+                exchange_problem(refused, &[]).await,
+                DiscoveryClientError::Protocol
+            );
+        }
     }
 
     #[tokio::test]
