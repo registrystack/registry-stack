@@ -30,4 +30,6 @@ expect_status 401 "${function_call[@]}"
 expect_status 403 "${http[@]}" -X POST -H 'Registry-Client: page' -H "Origin: $issuer" \
   "$app/api/functions/register-business"
 expect_status 404 "${http[@]}" "$app/check/businesses"
-printf 'HTTPS issuer, private routes, signed-in page redirect and session refusals passed.\n'
+expect_status 404 "${http[@]}" -X POST -H 'Registry-Client: page' -H "Origin: $app" \
+  "$app/api/functions/undeclared-function"
+printf 'HTTPS issuer, private routes, signed-in page redirect, session refusals and undeclared function refusal passed.\n'

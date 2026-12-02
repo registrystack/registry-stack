@@ -32,12 +32,12 @@ modules:
       prefixRewrite: /
   - id: functions
     product: breg
-    prefix: /api/functions/
+    prefix: /api/functions/register-business
     audience: person
     signIns: [registrar]
     upstream:
       cluster: functions
-      prefixRewrite: /functions/
+      prefixRewrite: /functions/register-business
 pages:
   - prefix: /apply/
     signIn: registrar
