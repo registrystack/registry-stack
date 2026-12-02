@@ -2262,8 +2262,9 @@ jobs:
             exit 1
           fi
           # Each journey provisions its product's database and roles on the
-          # TLS-only service, applies as the owner role and serves as the
-          # runtime role. The Adapter applies inside `adapter serve`.
+          # TLS-only service. A serving product then applies as the owner role
+          # and serves as the runtime role. The Adapter applies inside
+          # `adapter serve`. The Evidence stores only provision.
           export PROVISION_TEST_DATABASE_URL="postgresql://breg:breg_test@localhost:${DATABASE_PORT}/postgres?sslmode=verify-full"
           export PROVISION_TEST_DATABASE_CA="${BREG_TEST_TLS_CA_PEM_PATH}"
           cargo test --locked -p registry-adapterctl --features postgres-test --test provision_postgres \
