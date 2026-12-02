@@ -276,7 +276,7 @@ async function checkCasework() {
   await checkAssets(page)
   const record = await register(page, registrars[0].username)
   const businessRead = await assertOwnRecord(page, record)
-  assert.equal((await sessionIdentity(page)).claims?.sub, reviewerSubject)
+  const businessSubject = (await sessionIdentity(page)).claims?.sub
 
   const taskListPath = 'review-tasks?queue=decisions&accessProfile=staff'
   const list = await caseworkJson(page, taskListPath)
@@ -294,7 +294,7 @@ async function checkCasework() {
   assert.equal(read.status, 200)
   assert.equal(read.body.taskId, task.taskId)
   assert.equal(read.body.requestId, requestId)
-  assert.equal((await sessionIdentity(page)).claims?.sub, reviewerSubject)
+  const caseworkSubject = (await sessionIdentity(page)).claims?.sub
   const lastCookie = (await reviewer.context.cookies(origin)).find(cookie => cookie.name === cookieName)
   assert.ok(lastCookie?.value === firstCookie.value)
   assert.equal(reviewer.authorizations.size, 2)
@@ -310,7 +310,7 @@ async function checkCasework() {
   return {
     reviewerSignIns: reviewer.starts.length,
     authorizedAudiences: audiences.flat(),
-    sameReviewerSubject: true,
+    sameReviewerSubject: businessSubject === reviewerSubject && caseworkSubject === reviewerSubject,
     businessRead,
     caseworkRead: read.status,
     reviewerAdminRefusal: { status: adminRefusal.status, code: adminRefusal.body.code },
