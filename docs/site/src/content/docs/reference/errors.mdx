@@ -208,7 +208,8 @@ When a `provision` tool cannot read a database member's secret or public documen
 one of these `platform.provision.*` codes at the member's pointer: `/database/runtimeUrlRef`,
 `/database/migrationUrlRef` or `/database/caBundleRef`, or under `/store` for
 `adapterctl job-provision`. A refusal to set up the secret providers carries the same code at
-`/secretProviders`. Every provision tool uses the same code for the same refusal. The message names
+`/secretProviders`, except in `bregctl`, which reports it as a refused runtime file. Every provision
+tool uses the same code for the same member refusal. The message names
 the member and the reason, never a reference or a value, and `suggestedAction` names the fix once.
 
 | Code | Meaning |
@@ -221,11 +222,10 @@ the member and the reason, never a reference or a value, and `suggestedAction` n
 | `platform.provision.public-document-unsafe` | The CA bundle's file fails a public-document check; the message names its `platform.secret-file.*` code. |
 | `platform.provision.public-document-private-key` | The CA bundle holds a PEM private key block. |
 | `platform.provision.secret-unreadable` | The secret could not be read. |
-| `platform.provision.secret-value-invalid` | The secret is empty, too large, holds a NUL byte, or is a URL that is not UTF-8 text. |
+| `platform.provision.secret-value-invalid` | The secret or CA bundle is empty, larger than 64 KiB, or holds a NUL byte, or a URL secret is not UTF-8 text. |
 | `platform.provision.ca-bundle-no-certificate` | The CA bundle holds no PEM certificate. |
-| `platform.provision.ca-bundle-invalid-pem` | A certificate block in the CA bundle is not valid PEM. |
+| `platform.provision.ca-bundle-invalid-pem` | A PEM block in the CA bundle is not valid. |
 | `platform.provision.ca-bundle-unusable-certificate` | A certificate in the CA bundle cannot be used as a trusted root. |
-| `platform.provision.ca-bundle-too-large` | The CA bundle is larger than 1 MiB. |
 
 A `provision` tool reads the CA bundle's certificates as the runtime does, in print mode as well as
 apply mode. Text outside the certificate blocks is ignored in any encoding, a leading byte-order

@@ -333,6 +333,29 @@ fn a_url_user_that_differs_from_the_runtime_role_is_refused() {
 }
 
 #[test]
+fn a_ca_bundle_without_a_certificate_is_refused_in_print_mode() {
+    let directory = scratch();
+    let runtime = write_runtime(directory.path());
+    let bundle = directory.path().join("secrets/database-ca.pem");
+    std::fs::write(&bundle, "a bundle that holds no certificate\n").unwrap();
+    std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let text = std::fs::read_to_string(&runtime).unwrap();
+    let with_ca = text.replace(
+        "  pool:\n",
+        "  caBundleRef: secret:file/database-ca.pem\n  pool:\n",
+    );
+    assert_ne!(text, with_ca, "the runtime file gains the CA reference");
+    std::fs::write(&runtime, with_ca).unwrap();
+    assert_eq!(
+        loader_refusal(&runtime),
+        (
+            "platform.provision.ca-bundle-no-certificate".to_owned(),
+            "/database/caBundleRef".to_owned()
+        )
+    );
+}
+
+#[test]
 fn a_missing_ca_bundle_is_refused() {
     let directory = scratch();
     let runtime = write_runtime(directory.path());

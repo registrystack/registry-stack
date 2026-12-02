@@ -18,7 +18,8 @@ use registry_platform_provision::cli::{
     provision_transport, run_provision, OutputFormat, ProvisionArgs, ProvisionInput,
 };
 use registry_platform_provision::{
-    read_ca_bundle, secret_refusal, secret_refusal_code, ProductDatabase, SchemaLayout,
+    read_ca_bundle, secret_refusal, secret_refusal_code, url_not_text_refusal, ProductDatabase,
+    SchemaLayout,
 };
 use registry_platform_yaml::Diagnostic;
 use zeroize::Zeroizing;
@@ -179,7 +180,7 @@ fn secret_text(
         .read(resolver, reference)
         .map_err(|error| refused(&error))?;
     let text = std::str::from_utf8(secret.expose_secret())
-        .map_err(|_| refused(&SecretError::InvalidValue))?;
+        .map_err(|_| vec![url_not_text_refusal("database", member)])?;
     Ok(Zeroizing::new(text.to_owned()))
 }
 
