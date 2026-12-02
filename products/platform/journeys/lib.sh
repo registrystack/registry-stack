@@ -2209,35 +2209,40 @@ journey__touch_file() {
 	}
 }
 
-# journey_write_file PATH [--concepts A,B] < CONTENT: a file the reader
-# creates by hand. Counts the file, its lines and its characters.
+# journey_write_file PATH [--append] [--concepts A,B] < CONTENT: text the
+# reader writes by hand. Count only the supplied text, even when appending.
 journey_write_file() {
-	local path=${1:-} counts
+	local path=${1:-} counts mode=">:raw"
 	[[ $# -eq 0 ]] || shift
 	journey__require_cell
 	journey__require_running
 	journey__require_resolved
 	journey__work_path "$path"
+	if [[ "${1:-}" == --append ]]; then
+		[[ -f "$path" ]] || journey__script_error "cannot append to $path: it does not exist"
+		mode=">>:raw"
+		shift
+	fi
 	if [[ "${1:-}" == --concepts ]]; then
-		[[ $# -ge 2 ]] || journey__script_error "--concepts needs a list"
+		[[ $# -eq 2 ]] || journey__script_error "--concepts needs a list"
 		journey__declare_concepts "$2"
 	elif [[ $# -gt 0 ]]; then
 		journey__script_error "journey_write_file: unknown option $1"
 	fi
 	counts="$(perl -e '
 		local $/; my $text = <STDIN>; $text = "" unless defined $text;
-		open my $out, ">:raw", $ARGV[0] or die "cannot write $ARGV[0]: $!\n";
+		open my $out, $ARGV[1], $ARGV[0] or die "cannot write $ARGV[0]: $!\n";
 		print {$out} $text; close $out or die "cannot write $ARGV[0]: $!\n";
 		my $lines = () = $text =~ /\n/g; $lines++ if length($text) && $text !~ /\n\z/;
-		printf "%d %d\n", $lines, length $text;' "$path")" || journey_harness_failure "cannot write $path"
+		printf "%d %d\n", $lines, length $text;' "$path" "$mode")" || journey_harness_failure "cannot write $path"
 	journey__touch_file "$path"
 	_jc_lines=$((_jc_lines + ${counts% *}))
 	_jc_chars=$((_jc_chars + ${counts#* }))
 }
 
 # journey_edit_file PATH SEARCH REPLACE [--concepts A,B]: an edit the reader
-# makes by hand. SEARCH must occur exactly once. Counts the file, the lines of
-# REPLACE and its characters.
+# makes by hand. SEARCH must occur exactly once. Count new or changed lines
+# and their characters. Reused lines, including starter comments, cost no typing.
 journey_edit_file() {
 	local path=${1:-} search=${2:-} replace=${3:-} counts
 	[[ $# -ge 3 ]] || journey__script_error "journey_edit_file needs PATH SEARCH REPLACE"
@@ -2263,10 +2268,27 @@ journey_edit_file() {
 		substr($text, index($text, $search), length $search) = $replace;
 		open my $out, ">:raw", $path or die "cannot write $path: $!\n";
 		print {$out} $text; close $out or die "cannot write $path: $!\n";
-		my $lines = () = $replace =~ /\n/g; $lines++ if length($replace) && $replace !~ /\n\z/;
-		printf "%d %d\n", $lines, length $replace;' "$path" "$search" "$replace")" ||
+		my %existing;
+		for my $line ($search =~ /[^\n]*\n|[^\n]+$/g) {
+			chomp $line;
+			$existing{$line}++;
+		}
+		my ($lines, $characters) = (0, 0);
+		for my $line ($replace =~ /[^\n]*\n|[^\n]+$/g) {
+			my $content = $line;
+			chomp $content;
+			if ($existing{$content}) {
+				$existing{$content}--;
+				next;
+			}
+			$lines++;
+			$characters += length $line;
+		}
+		printf "%d %d\n", $lines, $characters;' "$path" "$search" "$replace")" ||
 		journey__script_error "cannot edit $path"
-	journey__touch_file "$path"
+	if [[ "$search" != "$replace" ]]; then
+		journey__touch_file "$path"
+	fi
 	_jc_lines=$((_jc_lines + ${counts% *}))
 	_jc_chars=$((_jc_chars + ${counts#* }))
 }

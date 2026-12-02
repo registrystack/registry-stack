@@ -3,7 +3,7 @@
 # One first hour is one product, one path (own-provider or rstack-dev) and one
 # reader. The rule is fixed before the first measured run. A number changes only
 # by a reviewed edit to this file that says why, never to make a measured run
-# pass.
+# pass. Issue #2902 applies the same T1 and T2 time budget to both paths.
 
 schema: registry.first-hour-pass-rule/v1
 
@@ -55,7 +55,7 @@ counters:
     ownProvider: 2
   - id: 3
     name: lines-written-to-t1
-    how: Lines the reader types into those files.
+    how: "New or changed lines the reader types into those files. Reused lines such as starter comments are excluded."
     unit: lines
     rstackDev: 0
     ownProvider: 25
@@ -82,13 +82,13 @@ counters:
     how: The reader-time model below, applied to the steps to T1.
     unit: minutes
     rstackDev: 10
-    ownProvider: 30
+    ownProvider: 10
   - id: 8
     name: reader-time-to-t2-modelled
     how: The reader-time model below, applied to the steps to T2.
     unit: minutes
     rstackDev: 30
-    ownProvider: 60
+    ownProvider: 30
   - id: 9
     name: machine-time-to-t1
     how: "Measured wall time of the commands, without image pulls and builds. Directional only on a shared machine."
