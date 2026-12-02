@@ -41,8 +41,8 @@ interface HolderCreateCommand<Input extends object> {
 
 /**
  * Host-owned parsing and invocation for one generated BReg Action that creates one new Record.
- * The submission names no target and no condition; the new Record's owner comes only from the
- * verified caller, so neither the page nor the function can supply one.
+ * The submission names no target and no condition, and neither the page nor the function can
+ * name the new Record's owner: the Action's own plan and row boundaries decide it.
  */
 interface HolderCreateBinding<Preparation extends object, Input extends object> {
   kind: 'create'
@@ -197,8 +197,9 @@ export function createHolderActionHandler<Preparation extends object, Input exte
       if (!input || request.signal.aborted) return reply({ message: 'The function could not prepare the request.' }, 502)
       try {
         const result = await binding.invoke(credential, { idempotencyKey, input, signal: request.signal })
-        // Only one new Record answers: a create's first revision. A same-key replay returns
-        // the same receipt, so the page keeps one attempt and one Record.
+        // A Record at its first revision answers. Revision 1 shows the Record has not changed
+        // since it was created, not that this attempt created it: BReg's idempotency per subject
+        // and key gives the single effect, and a same-key replay returns the same receipt.
         if (typeof result.recordId === 'string' && uuid.test(result.recordId) && result.revision === 1) {
           return reply({ recordId: result.recordId }, 200)
         }

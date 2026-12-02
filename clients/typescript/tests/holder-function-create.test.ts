@@ -4,8 +4,10 @@ import { Transport, type CallOptions, type Operation } from '../core.ts'
 import { createHolderActionHandler } from '../holder-function.ts'
 
 // A create-shaped holder binding: the Action makes one new Record, so the
-// submission names no target and no condition. The owner of the new Record
-// comes only from the verified caller, never from the page or the function.
+// submission names no target and no condition. Neither the page nor the
+// function can name the new Record's owner. As in the real register-business
+// plan, BReg plans the owning office itself and refuses a create outside the
+// caller's office through the Action target's row boundary.
 const route = '/api/functions/register-business'
 const idempotencyKey = '6c0e4c3d-1d0b-4c55-9d43-4ad2a3b3a1f7'
 const registrarAuthorization = 'Bearer synthetic-registrar'
@@ -20,7 +22,10 @@ const identities = new Map([
   ['Bearer synthetic-registrar-renewed', registrar],
   ['Bearer synthetic-reader', { ...registrar, profile: 'business-status' }],
   ['Bearer synthetic-other-audience', { ...registrar, audience: 'other' }],
+  ['Bearer synthetic-north-registrar', { ...registrar, subject: 'registrar-north', office: 'north' }],
 ])
+// The office register-business plans for every new business Record.
+const plannedOffice = 'central'
 
 const registration: Operation = {
   method: 'POST', path: '/v1/actions/register-business', product: 'breg',
@@ -112,11 +117,12 @@ function setup(prepare: (input: RegistrationInput) => unknown = prepareRegistrat
       if (earlier.command !== command) return refuse(409, 'idempotency.key-reused')
       return receipt(earlier.recordId)
     }
+    // The plan fixes the office; the row boundary refuses a caller from another office.
+    if (identity.office !== plannedOffice) return refuse(403, 'action.target-not-authorized')
     const recordId = `00000000-0000-4000-8000-${String(++next).padStart(12, '0')}`
     committed.set(receiptKey, { command, recordId })
-    // BReg derives the owner from the verified credential, never from input.
     records.set(recordId, {
-      owner: identity.office,
+      owner: plannedOffice,
       input: { legalName: String(body.input.legalName), registrationNumber: String(body.input.registrationNumber) },
     })
     if (loseFirstReceipt && calls.length === 1) {
@@ -163,7 +169,7 @@ test('a create binding prepares the projected value and invokes the Action with 
   assert.deepEqual([...records], [[recordId, { owner: 'central', input: prepared }]])
 })
 
-test('a create binding owner comes only from the verified caller', async () => {
+test('neither the page nor the function can name the owner of a created Record', async () => {
   // A page that names an owner is refused before preparation.
   const named = setup()
   const refused = await named.handle(request({ body: { ...submission, registeringOffice: 'north' } }))
@@ -231,7 +237,11 @@ test('a create binding keeps a spent key unresolved', async () => {
 })
 
 test('a create binding product refusal stays a refusal', async () => {
-  for (const [authorization, status] of [['Bearer synthetic-reader', 403], ['Bearer synthetic-other-audience', 401]] as const) {
+  for (const [authorization, status] of [
+    ['Bearer synthetic-reader', 403], ['Bearer synthetic-other-audience', 401],
+    // A registrar outside the planned office: the Action target's row boundary refuses it.
+    ['Bearer synthetic-north-registrar', 403],
+  ] as const) {
     const { handle, records } = setup()
     const answer = await handle(request({ authorization }))
     assert.equal(answer.status, status)
