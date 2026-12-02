@@ -41,7 +41,8 @@ async function preview(t, { embedProject = true } = {}) {
       process.exit(6)
     }
     if (value('--register') !== 'businesses=' + join(${JSON.stringify(root)}, 'project')) process.exit(3)
-    if (value('--author-profile') !== 'businesses=business-registrar') process.exit(4)
+    // The project starts no Proposals, so the real generator refuses an author profile.
+    if (args.includes('--author-profile')) process.exit(4)
     if (process.env.RSTACK_BREGCTL_BIN !== ${JSON.stringify(join(root, 'bregctl'))}) process.exit(5)
     const project = ${embedProject} ? readFileSync(join(${JSON.stringify(root)}, 'project/registry.yaml'), 'utf8') : 'any'
     writeFileSync(value('--output'), 'export const createRegistryServerClient = () => ' + JSON.stringify(project) + '\\n')
