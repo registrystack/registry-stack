@@ -543,9 +543,18 @@ For a local server on a loopback host (`127.0.0.1`, `::1`, or `localhost` resolv
 Generated product runtime configurations then use `database.transport: loopback-plaintext`.
 
 If the runner and PostgreSQL share a private development network, such as a Docker Compose network, you can select `?transport=private-network-plaintext` explicitly.
+The connection is unencrypted and the PostgreSQL server is unauthenticated.
+Use this transport for disposable, synthetic data on an operator-isolated development network.
+Use verified TLS for shared, hosted or routed CI networks.
 The runner checks that every resolved address is eligible for private network plaintext and connects to one of those addresses directly.
 Generated product runtime configurations use `database.transport: private-network-plaintext` and the same address.
 Leave `RSTACK_DEV_DATABASE_CA` unset for either plaintext transport.
+On recovery, PostgreSQL reports its own cluster identifier. The check catches a wrong-cluster setup during recovery.
+
+With Compose, give PostgreSQL a health check and wait for it to pass before running `rstack dev start`.
+For example, run `docker compose up -d --wait postgres` when the service is named `postgres`.
+Keep PostgreSQL reachable until `rstack dev stop` finishes dropping the run's databases and roles.
+Then bring down the Compose project.
 
 The administrator role named in the URL needs `LOGIN CREATEROLE CREATEDB`.
 Superuser is not needed for a non-spatial run.
@@ -560,10 +569,11 @@ The URL must be a `postgres://` or `postgresql://` URL with one TCP host, a user
 Percent-encode special characters in the password.
 The URL accepts these query parameters and refuses all others:
 
-- `sslmode`: `require`, `verify-ca`, or `verify-full` for verified TLS (the default when omitted, verifying the certificate and host name whichever you choose), or `disable` for plaintext on a loopback host only.
-  Setting `RSTACK_DEV_DATABASE_CA` with `sslmode=disable` is refused.
-- `transport=private-network-plaintext` explicitly selects a private development network.
-  Leave `sslmode` unset for this transport and pass the same URL for recovery.
+- `sslmode` accepts `require`, `verify-ca`, and `verify-full`. Each verifies the certificate and host name, as does the default TLS mode.
+  `sslmode=disable` on its own selects loopback plaintext.
+- `transport=private-network-plaintext` explicitly selects plaintext on a private development network.
+  Use this selector alone or with `sslmode=disable`. A TLS `sslmode` conflicts with it.
+  Leave `RSTACK_DEV_DATABASE_CA` unset for plaintext and pass the same URL for recovery.
 - `connect_timeout` and `application_name`.
 - `sslrootcert` is refused.
   Set `RSTACK_DEV_DATABASE_CA` instead.
@@ -766,6 +776,17 @@ A journey can call the Messaging API as a test person and poll for the delivery 
     crates/registry-rstack-dev/src/sinks.rs;
     crates/registry-rstack-dev/src/docker.rs org.registrystack.rstack.dev-run;
     products/messaging/examples/starter/dev.yaml. */}
+
+### Document Store and Scheduling hook captures
+
+When a Document Store or Scheduling project declares URL observers, the run binds their destinations
+to a loopback receiver. The receiver verifies the webhook signature with a separate key for each
+destination. Read the captured synthetic events at `hookSinks.<product>.receivedUrl` in the start
+report. Trigger the observer through the product's authorised operation, then match the event type
+and identifier in the capture.
+
+{/* Evidence: crates/registry-rstack-dev/src/products.rs, bind_signed_hooks, signed_hook_reports;
+    crates/registry-rstack-dev/src/sinks.rs, start_signed_hooks, receive_signed_hook. */}
 
 ### Authored journey file
 

@@ -156,6 +156,21 @@ input_outcome() {
 		elif .[0].outcome == "pass" or (.[0].outcome == "unreached" and .[0].toT1 != null) then "finished"
 		else .[0].outcome end' "$FROM/summary.json") ||
 		journey_harness_failure "cannot read the cell of $1 in $FROM/summary.json"
+	if [[ "$value" == finished && "$1" == breg ]]; then
+		# A passing BReg summary alone cannot authorize reuse of the fixture.
+		if [[ ! -e "$FROM/own-provider.json" ]]; then
+			value=legacy-unmarked
+		else
+			value=$(jq -er '
+				if type != "object" then "invalid-fixture-marker"
+				elif has("fixtureOnlyProducts") | not then "legacy-unmarked"
+				elif .fixtureOnlyProducts == ["breg"] then "fixture-only"
+				else "invalid-fixture-marker" end' "$FROM/own-provider.json" 2>/dev/null) || value=invalid-fixture-marker
+		fi
+	elif [[ "$value" == finished && -f "$FROM/own-provider.json" ]] && jq -e --arg product "$1" '
+		.fixtureOnlyProducts | type == "array" and index($product) != null' "$FROM/own-provider.json" >/dev/null; then
+		value=fixture-only
+	fi
 	printf -v "$2" '%s' "$value"
 }
 
@@ -493,7 +508,23 @@ walk_product() {
 	# input
 	input_outcome "$product" outcome
 	if [[ "$outcome" != finished ]]; then
-		printf 'promote: the %s journey did not finish for %s (cell outcome %s); nothing to promote\n' "$INPUT_JOURNEY" "$product" "$outcome" >&2
+		case "$outcome" in
+		fixture-only | legacy-unmarked | invalid-fixture-marker)
+			# An explicitly kept fixture still needs cleanup when no cell can use it.
+			if [[ -f "$FROM/kept" ]]; then
+				take_over_input
+			fi
+			if [[ "$outcome" == fixture-only ]]; then
+				printf 'promote: %s %s input refused (fixture-only). This fixture is scoped to own-provider verification\n' "$INPUT_JOURNEY" "$product" >&2
+			else
+				printf 'promote: %s %s input refused (%s). Use the current own-provider runner to record the BReg fixture marker\n' \
+					"$INPUT_JOURNEY" "$product" "$outcome" >&2
+			fi
+			;;
+		*)
+			printf 'promote: the %s journey did not finish for %s (cell outcome %s); nothing to promote\n' "$INPUT_JOURNEY" "$product" "$outcome" >&2
+			;;
+		esac
 		journey_fail input journey.promote.no-input
 		journey_cell_end
 		return 0

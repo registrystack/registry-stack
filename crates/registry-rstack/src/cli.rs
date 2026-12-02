@@ -260,12 +260,25 @@ struct ClientGenerate {
 
 #[derive(Subcommand)]
 enum DevCommand {
-    /// Validate a development plan without starting services.
-    #[command(after_help = "Example:\n  rstack dev check ./my-registry-project")]
+    /// Validate a development plan or the structure of a saved owner report without starting services.
+    #[command(
+        after_help = "Examples:\n  rstack dev check ./my-registry-project\n  rstack dev check --owner-report ./report.json --owner-report-format casework-report"
+    )]
     Check {
         /// Project directory containing dev.yaml and, when it declares audiences, service.yaml.
-        #[arg(value_name = "PROJECT")]
-        project: PathBuf,
+        #[arg(value_name = "PROJECT", required_unless_present = "owner_report")]
+        project: Option<PathBuf>,
+        /// Saved JSON report to check structurally.
+        #[arg(
+            long,
+            value_name = "FILE",
+            conflicts_with = "project",
+            requires = "owner_report_format"
+        )]
+        owner_report: Option<PathBuf>,
+        /// Exact saved document format.
+        #[arg(long, requires = "owner_report", conflicts_with = "project", value_parser = ["casework-report"])]
+        owner_report_format: Option<String>,
         /// Refuse an unaccepted warning.
         /// Development posture listings do not count.
         #[arg(long)]
@@ -2079,7 +2092,11 @@ fn dev_help(format: ReportFormat) -> Result<(), CliFailure> {
 fn admit_dev(action: &DevCommand, format: ReportFormat) -> Result<(), CliFailure> {
     if !matches!(
         action,
-        DevCommand::Check { .. } | DevCommand::Start { .. } | DevCommand::Issuer { .. }
+        DevCommand::Check {
+            owner_report: None,
+            ..
+        } | DevCommand::Start { .. }
+            | DevCommand::Issuer { .. }
     ) {
         return Ok(());
     }
@@ -2146,17 +2163,36 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
     let (name, mut options, target, database_url, needs) = match action {
         DevCommand::Check {
             project,
+            owner_report,
+            owner_report_format,
             deny_warnings,
-        } => (
-            "check",
-            deny_warnings
+        } => {
+            let mut options = deny_warnings
                 .then(|| OsString::from("--deny-warnings"))
                 .into_iter()
-                .collect::<Vec<_>>(),
-            project.as_os_str(),
-            None,
-            DevNeeds::check(project),
-        ),
+                .collect::<Vec<_>>();
+            if let (Some(file), Some(format)) = (owner_report, owner_report_format) {
+                options.push(option("owner-report-format", format.as_ref()));
+                (
+                    "check",
+                    options,
+                    file.as_os_str(),
+                    None,
+                    DevNeeds::any_host(),
+                )
+            } else {
+                let project = project
+                    .as_ref()
+                    .expect("clap requires a project or owner report");
+                (
+                    "check",
+                    options,
+                    project.as_os_str(),
+                    None,
+                    DevNeeds::check(project),
+                )
+            }
+        }
         DevCommand::Start {
             project,
             application_root,
@@ -2553,6 +2589,47 @@ fn set_selected_generation_environment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dev_check_owner_report_requires_an_explicit_exclusive_format() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(
+                ["rstack", "dev", "check"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        assert!(parse(&["./project", "--deny-warnings"]).is_ok());
+        assert!(parse(&[
+            "--owner-report",
+            "./report.json",
+            "--owner-report-format",
+            "casework-report",
+            "--deny-warnings",
+        ])
+        .is_ok());
+        for args in [
+            &[][..],
+            &["--owner-report", "./report.json"],
+            &["--owner-report-format", "casework-report"],
+            &["./project", "--owner-report-format", "casework-report"],
+            &[
+                "--owner-report",
+                "./report.json",
+                "--owner-report-format",
+                "guess",
+            ],
+            &[
+                "./project",
+                "--owner-report",
+                "./report.json",
+                "--owner-report-format",
+                "casework-report",
+            ],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+    }
 
     #[test]
     fn selected_generation_projects_optional_service_binaries() {

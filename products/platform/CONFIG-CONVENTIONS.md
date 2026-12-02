@@ -42,7 +42,12 @@ In scope:
   CFG-SCHEMA-6. A product output that a maintained tool reads is a registered
   contract: it is a read-back format, registered with its schema and a `reader` entry
   naming that tool's reading function, whatever command prints it. Explain output a
-  maintained tool reads belongs here, not under `reader: none`.
+  maintained tool reads belongs in the read-back category. A saved writer
+  report may register `passiveReport: true` when a maintained offline check
+  validates it on read-back and its integers only observe completed work.
+  Register the `rstack dev check --owner-report` command and a saved writer
+  example with bounded integers. The corpus runs its baseline and both sides
+  of the integer boundary sweep with `--deny-warnings`. These cells must pass.
   A **build artifact** is a read-back format that its own product's build
   writes and reads again and that no one edits (the compiled package model in
   BReg's `package.json`). It is registered with `audience: generated` and
@@ -580,12 +585,15 @@ value outside them with `config.out-of-range`, naming the bounds. An implicit
 a maximum below the unsigned format's own ceiling, as the bounded types emit
 it, does.
 
-An output format registered with `reader: none` may state its writer's native
-integer range. The schema must declare both bounds explicitly from the actual
-serialized type, rather than rely on `format` alone. An observed count or
-sequence does not configure resource use, so it needs no invented operational
-cap. This distinction changes no input limit, output closedness, or other
-schema requirement.
+An output format registered with `reader: none` or a generated JSON report
+registered with `passiveReport: true` may state its writer's native integer
+range. Declare `minimum` and `maximum` explicitly from the serialized type.
+A passive report's registered reader validates those bounds against the owner
+schema. Use the marker only for a saved writer report with an offline file
+check and no security or restricting members. Its integers record completed
+work. The marker leaves the payload contract, reader limits and all other
+checks in force. Files that configure work or convey authority follow the
+ordinary reader rules.
 *Enforced by:* the convention lint (every `integer` property declares
 `minimum` and `maximum`); the conformance corpus boundary sweep (each integer
 in each format's example whose registered schema states both bounds, set one

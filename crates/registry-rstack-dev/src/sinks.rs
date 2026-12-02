@@ -20,14 +20,18 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use registry_platform_crypto::mac::{constant_time_eq, hmac_sha256};
+use registry_platform_crypto::{
+    delivery_signature::DeliveryKeys,
+    mac::{constant_time_eq, hmac_sha256},
+};
+use registry_platform_hooks::receiver::{verify_hook_delivery, DeliveryFreshness, HookDelivery};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     net::{Ipv4Addr, TcpListener},
     sync::{mpsc, Arc, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use zeroize::Zeroizing;
 
@@ -117,6 +121,18 @@ impl GatewayServer {
         Self::start_router(router, "rstack-dev-hook-sink")
     }
 
+    pub(super) fn start_signed_hooks(keys: BTreeMap<String, DeliveryKeys>) -> Result<Self> {
+        let router = Router::new()
+            .route("/events/{destination}", post(receive_signed_hook))
+            .route("/received", get(list_signed_hooks))
+            .layer(DefaultBodyLimit::max(HOOK_BODY_LIMIT))
+            .with_state(Arc::new(SignedHooks {
+                keys,
+                deliveries: Mutex::new(VecDeque::new()),
+            }));
+        Self::start_router(router, "rstack-dev-signed-hook-sink")
+    }
+
     fn start_router(router: Router, name: &str) -> Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .context("cannot reserve a loopback port for the HTTP sink")?;
@@ -195,11 +211,63 @@ impl GatewayServer {
 
 type HookDeliveries = Arc<Mutex<VecDeque<Value>>>;
 
+struct SignedHooks {
+    keys: BTreeMap<String, DeliveryKeys>,
+    deliveries: Mutex<VecDeque<Value>>,
+}
+
+async fn receive_signed_hook(
+    State(sink): State<Arc<SignedHooks>>,
+    Path(destination): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> StatusCode {
+    let Some(keys) = sink.keys.get(&destination) else {
+        return StatusCode::NOT_FOUND;
+    };
+    if [
+        "authorization",
+        "registry-source-authorization",
+        "proxy-authorization",
+        "cookie",
+    ]
+    .iter()
+    .any(|name| headers.contains_key(*name))
+        || verify_hook_delivery(
+            HookDelivery {
+                headers: headers
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_bytes())),
+                body: &body,
+                keys,
+            },
+            DeliveryFreshness::default_at(SystemTime::now()),
+        )
+        .is_err()
+    {
+        return StatusCode::FORBIDDEN;
+    }
+    record_hook(&sink.deliveries, headers, body);
+    StatusCode::NO_CONTENT
+}
+
+async fn list_signed_hooks(State(sink): State<Arc<SignedHooks>>) -> Json<Value> {
+    Json(json!(*sink
+        .deliveries
+        .lock()
+        .expect("signed hook sink lock")))
+}
+
 async fn receive_hook(
     State(deliveries): State<HookDeliveries>,
     headers: HeaderMap,
     body: Bytes,
 ) -> StatusCode {
+    record_hook(&deliveries, headers, body);
+    StatusCode::NO_CONTENT
+}
+
+fn record_hook(deliveries: &Mutex<VecDeque<Value>>, headers: HeaderMap, body: Bytes) {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
 
     let headers: Vec<_> = headers
@@ -223,7 +291,6 @@ async fn receive_hook(
             |text| json!(text),
         ),
     }));
-    StatusCode::NO_CONTENT
 }
 
 async fn list_hooks(State(deliveries): State<HookDeliveries>) -> Json<Value> {
@@ -522,6 +589,54 @@ mod tests {
             .as_array()
             .unwrap()
             .contains(&json!({"name": "x-delivery-number", "value": "1000"})));
+    }
+
+    #[test]
+    fn signed_hook_capture_checks_destination_signature_and_headers() {
+        use registry_platform_crypto::delivery_signature::{sign, DeliveryKey, DeliveryKeys};
+        use std::{collections::BTreeMap, time::SystemTime};
+
+        const ID: &str = "00000000-0000-4000-8000-000000000001";
+        const BODY: &str = r#"{"causation":{"hop":0,"root":"00000000-0000-4000-8000-000000000001"},"data":{},"dataschema":"urn:example:schema","id":"00000000-0000-4000-8000-000000000001","source":"urn:example:source","subject":{"recordReference":"example/case/42","recordRevision":3},"time":"2026-08-30T00:00:00Z","type":"case-created"}"#;
+        let keys = |byte| DeliveryKeys::new(DeliveryKey::new(&[byte; 32]).unwrap(), None).unwrap();
+        let sink = GatewayServer::start_signed_hooks(BTreeMap::from([
+            ("expected".to_owned(), keys(31)),
+            ("other".to_owned(), keys(32)),
+        ]))
+        .unwrap();
+        let timestamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let signature = sign(&keys(31), ID, timestamp, BODY.as_bytes()).unwrap();
+
+        for (destination, credential, expected) in [
+            ("other", false, 403),
+            ("expected", true, 403),
+            ("missing", false, 404),
+            ("expected", false, 204),
+        ] {
+            let (status, _) = call(|client| {
+                let request = client
+                    .post(format!("{}/events/{destination}", sink.origin))
+                    .header("content-type", "application/json")
+                    .header("webhook-id", ID)
+                    .header("webhook-timestamp", timestamp.to_string())
+                    .header("webhook-signature", &signature)
+                    .body(BODY);
+                if credential {
+                    request.bearer_auth("synthetic-canary")
+                } else {
+                    request
+                }
+            });
+            assert_eq!(status, expected, "{destination}");
+        }
+        let (status, received) = call(|client| client.get(format!("{}/received", sink.origin)));
+        assert_eq!(status, 200);
+        assert_eq!(received.as_array().unwrap().len(), 1);
+        assert_eq!(received[0]["body"], BODY);
+        assert!(!received.to_string().contains("synthetic-canary"));
     }
 
     #[test]

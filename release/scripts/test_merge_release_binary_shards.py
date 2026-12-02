@@ -75,6 +75,18 @@ def digest(data: bytes) -> str:
 
 
 class MergeReleaseBinaryShardsTest(unittest.TestCase):
+    def test_session_is_a_numbered_core_binary_and_has_no_image(self) -> None:
+        version = "0.51.0"
+        nightly_tag = f"v{version}-nightly.20261201.{SOURCE_SHA}"
+        with mock.patch.object(MODULE.release_roster, "SESSION_FIRST_RELEASE", (0, 51, 0)):
+            past, _ = MODULE.rosters("0.50.0")
+            numbered, images = MODULE.rosters(version)
+            nightly, _ = MODULE.rosters(version, nightly_tag)
+        self.assertNotIn("registry-session-v0.50.0-linux-amd64", past["core"])
+        self.assertIn("registry-session-v0.51.0-linux-amd64", numbered["core"])
+        self.assertNotIn(f"registry-session-{nightly_tag}-linux-amd64", nightly["core"])
+        self.assertNotIn("registry-session", dict(images))
+
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)

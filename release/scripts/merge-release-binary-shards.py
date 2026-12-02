@@ -141,6 +141,8 @@ def rosters(
                 f"coordinatorctl-{tag}-linux-amd64",
             ]
         )
+    if nightly_tag is None and release_roster.session_in_release(parsed):
+        common.append(f"registry-session-{tag}-linux-amd64")
     if release_roster.adapter_in_release(parsed):
         common.extend(
             [

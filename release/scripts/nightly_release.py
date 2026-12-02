@@ -641,7 +641,7 @@ def assemble(
     expected_roster = current_roster(base, record["tag"])
     if record.get("schema_version") != SCHEMA_V2 or record.get("roster") != expected_roster:
         raise NightlyError("build plan source roster mismatch")
-    release_assets = release_candidate._release_payload_inventory(base)
+    release_assets = release_candidate._release_payload_inventory(base, nightly=True)
     for name, kind in release_assets.items():
         if kind == "notice":
             notice = ROOT / name
