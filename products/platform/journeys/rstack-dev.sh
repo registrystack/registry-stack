@@ -50,6 +50,8 @@ for name in breg casework evidence messaging scheduling documents coordinator ad
 	export "RSTACK_${upper}CTL_BIN=$JOURNEY_BIN_DIR/${name}ctl"
 done
 export RSTACK_RENDER_BIN=$JOURNEY_BIN_DIR/registry-render
+# Evidence's authoring CLI invokes the runtime when checking the selected target.
+export EVIDENCE_BIN=$JOURNEY_BIN_DIR/evidence
 
 # Runs this script started and has not yet stopped, one id per line.
 LIVE_RUNS=''
@@ -479,6 +481,7 @@ unexpected_answer() {
 walk_product() {
 	# shellcheck disable=SC2034 # token and token2 are set by name through issue_token
 	local product=$1 work project tier plan_capable status=0 url message_id='' token='' token2='' workflow_revision='' uses_postgres
+	local first_read=0
 	journey_product_field "$product" tier tier
 	journey_product_field "$product" rstackDevPlan plan_capable
 	journey_product_field "$product" usesPostgres uses_postgres
@@ -596,17 +599,25 @@ walk_product() {
 		unexpected_answer call
 	fi
 	journey_pass call
-	journey_reached t1
+	if [[ "$CALL_METHOD" == GET && -n "$PERSON" ]]; then
+		journey_reached t1
+		first_read=1
+	fi
 
 	# hook: BReg's keep write also triggers its local sink.
 	if [[ "$product" == breg ]]; then
 		local sink
 		write_keep "$product" "$work" "$project" "$url" "$run"
 		sink=$(jq -er '.bregHookSink.receivedUrl' "$START_FILE")
-		journey_poll 30 -- hook_received "$sink" "A retained contact"
+		journey_poll 30 -- hook_received "$sink" "$KEEP_EXPECT" ||
+			journey_harness_failure "the BReg hook sink did not receive the retained contact's creation event"
 		journey_http hook GET "$sink" || unexpected_answer hook
+		breg_hook_matches "$KEEP_EXPECT" "$JOURNEY_STEP_STDOUT" ||
+			journey_harness_failure "the BReg hook receipt does not contain the retained contact's creation event"
+		journey_pass hook
+	else
+		journey_unexercised hook
 	fi
-	journey_pass hook
 
 	if [[ "$uses_postgres" == true ]]; then
 		if [[ "$product" != breg ]]; then
@@ -661,10 +672,17 @@ walk_product() {
 		fi
 		jq -e --arg expected "$KEEP_EXPECT" '[.. | strings] | index($expected) != null' "$JOURNEY_STEP_STDOUT" >/dev/null ||
 			journey_harness_failure "the retained $product response did not contain the written record"
-		journey_reached t2
+		if [[ "$method" == GET && $first_read -eq 0 ]]; then
+			journey_reached t1
+		fi
 		if [[ -n "$audit" ]]; then
 			journey_step keep -- audit_was_appended "$work/audit-before-restart.jsonl" "$audit"
 		fi
+		# These paths have written and read back a record across a restart.
+		# BReg also delivered its observer hook before the restart.
+		case "$product" in
+		breg | coordinator | messaging) journey_reached t2 ;;
+		esac
 	else
 		printf '%s\n' "$product has no PostgreSQL state to retain."
 	fi
@@ -737,8 +755,18 @@ assert all(json.loads(line)["eventId"] for line in after[len(before):].splitline
 PYAUDIT
 }
 
+# breg_hook_matches RECORD_ID [FILE]: find the exact creation event in the
+# sink's capture. Without FILE, read the current poll response from stdin.
+breg_hook_matches() {
+	local record_id=$1
+	shift
+	jq -e --arg record "$record_id" 'any(.[] | .body | fromjson?;
+		.type == "contact-created" and .data.recordId == $record and
+		.data.values.name == "A retained contact")' "$@" >/dev/null
+}
+
 hook_received() {
-	curl --silent --fail --max-time 3 "$1" | jq -e --arg name "$2" 'any(.[] | .body | fromjson? | .. | strings; . == $name)' >/dev/null
+	curl --silent --fail --max-time 3 "$1" | breg_hook_matches "$2"
 }
 
 # attach_database PROJECT: start PROJECT against a PostgreSQL server the reader

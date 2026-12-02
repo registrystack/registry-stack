@@ -133,6 +133,26 @@ refusal holds in development. Production refuses all of them.
     deploy/helm/registry-stack/templates/evidence-deployment.yaml, stage-evidence-inputs;
     deploy/helm/registry-stack/README.md, Images and workload security. */}
 
+## Public configuration files
+
+Protect who can replace public trust material. Replacing an issuer's static JWKS or a CA bundle
+changes which keys or certificates your deployment trusts.
+
+- If an input such as `jwksSource.documentRef` or `database.caBundleRef` references
+  `secret:file/<name>`, stage it with the same owner, mode and link rules as the other files under
+  `secretProviders.file.root`.
+- If a runtime checks its configuration path with the shared trusted path rule, give it an absolute,
+  normalised path without symbolic links. In production, root or the runtime user must own the file
+  and its ancestors. Clear group and other write access. The rule permits a root-owned sticky
+  ancestor.
+- In a container deployment, check the owner and mode as seen by the runtime user. Run the
+  product's production configuration check, then confirm readiness. To verify a CA or key set,
+  also exercise an operation that connects to the configured peer or verifies its token.
+
+{/* Evidence: crates/registry-platform-config/src/blocks.rs, JwksSource, DatabaseConfig;
+    crates/registry-platform-config/src/loader.rs, require_trusted_runtime_path;
+    crates/registry-platform-config/src/secrets.rs, SecretResolver, open_secret_file. */}
+
 ## Check BReg and Casework authority
 
 1. Use separate migration and runtime database roles with TLS. Run the product's doctor against
