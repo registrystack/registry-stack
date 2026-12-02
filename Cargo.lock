@@ -8399,8 +8399,10 @@ dependencies = [
  "rcgen",
  "registry-cli-report",
  "registry-platform-buildinfo",
+ "registry-platform-canonical-json",
  "registry-platform-config",
  "registry-platform-crypto",
+ "registry-platform-hooks",
  "registry-platform-httputil",
  "registry-platform-postgres",
  "registry-platform-provision",
@@ -8558,6 +8560,7 @@ version = "0.51.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "chrono-tz",
  "clap",
  "registry-cli-api",
  "registry-cli-report",

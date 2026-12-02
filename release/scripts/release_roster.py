@@ -69,8 +69,8 @@ script builds, stages, or publishes them yet, so the product stays held until
 it is releasable.
 
 ``SESSION_FIRST_RELEASE`` decides which numbered release first includes the
-``registry-session`` binary in the native platform builds. The service stays
-held while the release gate is unset.
+``registry-session`` binary in the native platform builds. Its image and
+the frozen nightly inventories are independent of this gate.
 
 ``PYTHON_311_ABI_FIRST_RELEASE`` is the single place that decides which
 release first builds the Python client wheels against the Python 3.11 stable
@@ -153,7 +153,7 @@ ADDITIONAL_INSTALLERS = {
 }
 
 
-def additional_platform_builds(version: tuple[int, int, int]):
+def additional_platform_builds(version: tuple[int, int, int], *, nightly: bool = False):
     """Return the additional native binaries without changing historical releases."""
     if tuple(version) < ALL_PLATFORMS_FIRST_RELEASE:
         return ()
@@ -164,7 +164,7 @@ def additional_platform_builds(version: tuple[int, int, int]):
         "registry-discoveryctl": discoveryctl_in_release(version),
         "registry-render": render_in_release(version),
         "registry-coordinator": coordinator_binaries_in_release(version),
-        "registry-session": session_in_release(version),
+        "registry-session": not nightly and session_in_release(version),
         "registry-adapter": adapter_in_release(version),
         "registry-adapterctl": adapter_in_release(version),
     }
@@ -373,6 +373,10 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     platforms = commands.add_parser("additional-platform-builds")
     platforms.add_argument("version", type=version_argument)
+    platforms.add_argument("--nightly", action="store_true")
+    session = commands.add_parser("session-in-release")
+    session.add_argument("version", type=version_argument)
+    session.set_defaults(in_release=session_in_release)
     coordinator_binaries = commands.add_parser("coordinator-binaries-in-release")
     coordinator_binaries.add_argument("version", type=version_argument)
     coordinator_binaries.set_defaults(in_release=coordinator_binaries_in_release)
@@ -482,7 +486,7 @@ def main(argv: list[str] | None = None) -> int:
     relay.set_defaults(in_release=relay_in_release)
     args = parser.parse_args(argv)
     if args.command == "additional-platform-builds":
-        for crate, binary in additional_platform_builds(args.version):
+        for crate, binary in additional_platform_builds(args.version, nightly=args.nightly):
             print(crate, binary)
         return 0
     print("true" if args.in_release(args.version) else "false")

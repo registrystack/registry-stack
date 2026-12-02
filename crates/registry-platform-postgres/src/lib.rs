@@ -55,12 +55,25 @@ pub fn loopback_postgres_connection(
     connection_for_transport(postgres, DatabaseTransport::LoopbackPlaintext, resolve)
 }
 
-/// Pin a parsed PostgreSQL configuration after the caller has admitted an
-/// explicit transport. The caller still sets the matching driver TLS mode.
-pub fn connection_for_transport(
+/// Pin a PostgreSQL administrator configuration for an explicitly selected
+/// private development attachment. Only the development runner uses this
+/// entry point. Product runtimes use [`postgres_connection`] with a loaded
+/// database block and its posture witness.
+pub fn private_development_postgres_connection(
+    postgres: Config,
+    resolve: &dyn Fn(&str) -> std::io::Result<Vec<IpAddr>>,
+) -> Result<Config, DatabaseTransportError> {
+    connection_for_transport(
+        postgres,
+        DatabaseTransport::PrivateNetworkPlaintext,
+        resolve,
+    )
+}
+
+fn connection_for_transport(
     postgres: Config,
     transport: DatabaseTransport,
-    resolve: &HostResolver,
+    resolve: &dyn Fn(&str) -> std::io::Result<Vec<IpAddr>>,
 ) -> Result<Config, DatabaseTransportError> {
     let permitted = check_database_hosts(transport, &database_hosts(&postgres), resolve)?;
     pinned(&permitted, postgres)

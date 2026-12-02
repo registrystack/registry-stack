@@ -165,6 +165,10 @@ include_coordinator_image=0
 if [[ "$(python3 "${script_dir}/release_roster.py" coordinator-in-release "${version}")" == true ]]; then
   include_coordinator_image=1
 fi
+include_session=0
+if [[ -z "${nightly_tag}" && "$(python3 "${script_dir}/release_roster.py" session-in-release "${version}")" == true ]]; then
+  include_session=1
+fi
 # Adapter binaries have an independent boundary from image publication.
 include_adapter=0
 adapter_in_release="$(python3 "${script_dir}/release_roster.py" \
@@ -356,6 +360,13 @@ build_payload() {
         cp target/release/coordinator dist/image-bin/coordinator
         cp target/release/coordinatorctl dist/image-bin/coordinatorctl
       fi
+    fi
+
+    if [[ "${include_session}" -eq 1 ]]; then
+      cargo build --release --locked -p registry-session --bin registry-session
+      cp target/release/registry-session "dist/bin/registry-session-${RELEASE_TAG}-linux-amd64"
+      check_version "dist/bin/registry-session-${RELEASE_TAG}-linux-amd64" \
+        "registry-session ${RELEASE_TAG#v}"
     fi
 
     # One invocation per binary keeps each product's feature boundary.
@@ -728,6 +739,9 @@ if [[ "${group}" == all || "${group}" == core ]]; then
     if [[ "${include_coordinator_image}" -eq 1 ]]; then
       image_bin_binaries+=(coordinator coordinatorctl)
     fi
+  fi
+  if [[ "${include_session}" -eq 1 ]]; then
+    bin_assets+=("registry-session-${tag}-linux-amd64")
   fi
   if [[ "${include_adapter}" -eq 1 ]]; then
     bin_assets+=(

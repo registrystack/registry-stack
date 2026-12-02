@@ -352,6 +352,45 @@ class JourneyFiles(unittest.TestCase):
 
 
 class KeycloakRecipe(unittest.TestCase):
+    def test_breg_refusal_requires_the_control_trace(self):
+        script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        function = re.search(r"^breg_claims_refused_at_trace\(\) \{\n.*?^\}\n", script, re.S | re.M)
+        self.assertIsNotNone(function)
+        trace = "01a2329737512fef4af31980675d47a2"
+        other = "01a23294626136512634d9f00f1cf6ee"
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "server.log"
+            for second_check, accepted in (("token-time", False), ("token-claims", True)):
+                records = [{"fields": {"trace_id": id_, "decision": "refused", "failed_check": check}}
+                           for id_, check in ((other, "token-claims"), (trace, second_check))]
+                log.write_text("non-JSON output\n" + "\n".join(map(json.dumps, records)) + "\n", encoding="utf-8")
+                result = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", function.group(0) + '\nbreg_claims_refused_at_trace "$@"',
+                     "breg-control-trace", trace, str(log)], capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual(result.returncode == 0, accepted, result.stderr)
+
+    def test_breg_mappers_are_static_and_only_set_authored_claims(self):
+        script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        match = re.search(r"^breg_keycloak_mappers\(\) \{\n.*?^\}\n", script, re.S | re.M)
+        self.assertIsNotNone(match)
+        for principal, zone in (("synthetic-directory-editor", "zone-a"),
+                                ("synthetic-foreign-editor", "zone-b")):
+            result = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", match.group(0) + '\nbreg_keycloak_mappers "$1" "$2"',
+                 "breg-keycloak-mappers", principal, zone], capture_output=True, text=True, timeout=5,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            mappings = json.loads(result.stdout)
+            self.assertEqual({m["config"]["claim.name"]: m["config"]["claim.value"] for m in mappings},
+                             {"registry_principal": principal, "registry_purpose": "directory-administration",
+                              "jurisdiction": zone})
+            self.assertEqual(len(mappings), 3)
+            for mapper in mappings:
+                self.assertEqual(mapper["protocolMapper"], "oidc-hardcoded-claim-mapper")
+                self.assertEqual(mapper["config"]["access.token.claim"], "true")
+                self.assertEqual(mapper["config"]["jsonType.label"], "String")
+
     def test_documents_realm_provisions_custodian_and_wrong_kind_service_clients(self):
         realm = json.loads((TABLES / "keycloak" / "realm.json").read_text(encoding="utf-8"))
         clients = {client["clientId"]: client for client in realm["clients"]}
@@ -497,6 +536,35 @@ class RequestContract(unittest.TestCase):
 
 
 class ProductionOutcome(unittest.TestCase):
+    def test_scoped_fixture_input_cannot_be_promoted(self):
+        script = (TABLES / "promote.sh").read_text(encoding="utf-8")
+        function = re.search(r"^input_outcome\(\) \{\n.*?^\}\n", script, re.S | re.M)
+        self.assertIsNotNone(function)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "summary.json").write_text(json.dumps({"cells": [
+                {"product": product, "outcome": "pass"} for product in ("breg", "adapter")
+            ]}), encoding="utf-8")
+            provider = path / "own-provider.json"
+            cases = (
+                (None, "legacy-unmarked"),
+                ({}, "legacy-unmarked"),
+                ({"fixtureOnlyProducts": ["breg"]}, "fixture-only"),
+                ({"fixtureOnlyProducts": []}, "invalid-fixture-marker"),
+                ({"fixtureOnlyProducts": "breg"}, "invalid-fixture-marker"),
+                ({"fixtureOnlyProducts": ["breg", 1]}, "invalid-fixture-marker"),
+                ({"fixtureOnlyProducts": None}, "invalid-fixture-marker"),
+            )
+            for metadata, expected_breg in cases:
+                if metadata is not None:
+                    provider.write_text(json.dumps(metadata), encoding="utf-8")
+                result = subprocess.check_output(
+                    ["bash", "-euo", "pipefail", "-c", function.group(0) + '\nFROM=$1\n'
+                     'input_outcome breg breg; input_outcome adapter adapter; printf "%s\\n" "$breg" "$adapter"',
+                     "promote-input", str(path)], text=True, timeout=5,
+                )
+                self.assertEqual(result.splitlines(), [expected_breg, "finished"])
+
     def test_zero_diagnostics_requires_a_successful_check_and_an_explicit_case(self):
         script = (TABLES / "promote.sh").read_text(encoding="utf-8")
         function = re.search(r"^production_outcome\(\) \{\n.*?^\}\n", script, re.S | re.M)
@@ -870,7 +938,11 @@ class LocalHookWalk(unittest.TestCase):
     def walk(self, product, delivered):
         script = (TABLES / "rstack-dev.sh").read_text(encoding="utf-8")
         functions = []
-        for name in ("walk_product", "recipe", "hook_received", "breg_hook_matches"):
+        for name in (
+            "walk_product", "recipe", "hook_received", "breg_hook_matches",
+            "managed_hook_url", "check_managed_hook", "signed_hook_received", "signed_hook_matches",
+            "documents_ready_hook", "documents_ready_matches",
+        ):
             match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.M | re.S)
             self.assertIsNotNone(match, name)
             functions.append(match.group(0))
@@ -885,14 +957,19 @@ printf '{"authentication":{"oidc":{"issuers":{"fixture":{}}}},"audit":{"path":"%
 : >"$scratch/audit.schedulingctl.jsonl"
 init_command() { INIT_COMMAND=(true); }
 add_contact_hook() { :; }
+add_documents_hooks() { :; }
 start_run() {
     local result=passed
     [[ "$1" != keep ]] || result=skipped
     RUN=$1-run
     START_FILE=$scratch/$1.json
-    jq -n --arg product "$CELL" --arg runtime "$scratch/runtime.json" --arg result "$result" '
+    jq -n --arg product "$CELL" --arg runtime "$scratch/runtime.json" --arg result "$result" \
+        --arg delivered "$delivered" '
         {runtimeConfigs: {($product): $runtime}, scenarios: [{id: "starter", result: $result}],
-         bregHookSink: {receivedUrl: "http://127.0.0.1:49191/received"}}' >"$START_FILE"
+         bregHookSink: {receivedUrl: "http://127.0.0.1:49191/received"}} +
+        if $delivered == "no-sink" then {} else
+            {hookSinks: {documents: {receivedUrl: "http://127.0.0.1:49191/received"}}}
+        end' >"$START_FILE"
     LIVE_RUNS+="$RUN"$'\n'
 }
 run_url() { printf '%s\n' 'http://127.0.0.1:49192'; }
@@ -905,6 +982,19 @@ write_keep() {
 }
 sink_response() {
     local record
+    if [[ "$CELL" == documents ]]; then
+        jq -nc --arg digest "$(<"$scratch/digest")" --arg mode "$delivered" '
+            {id: "evt-1", source: "urn:registrystack:documents:civil-registry-documents",
+             type: "document-version-ready", data: {documentId: "retained-id",
+              versionId: (if $mode == "other-version" then "other" else "version-id" end),
+              versionDigest: $digest, policyId: "institutional-custody", policyVersion: "1"}} as $event |
+            [{body: ($event | tojson), headers: [
+                {name: "webhook-id", value: "evt-1"},
+                {name: "webhook-timestamp", value: "1"},
+                {name: "webhook-signature", value: "v1,fixture"}
+            ] + (if $mode == "forwarded-auth" then [{name: "authorization", value: "fixture"}] else [] end)}]'
+        return
+    fi
     case "$delivered" in
     yes | missing-on-read) record=retained-id ;;
     wrong-record) record=other-id ;;
@@ -923,8 +1013,46 @@ journey_poll() {
     shift 2
     "$@"
 }
+document_view() {
+    jq -nc --arg digest "$(<"$scratch/digest")" --arg version "$1" \
+        '{id:"retained-id", version:{id:$version, status:"ready", expectedDigest:$digest}}'
+}
+documents_http() {
+    local request=${@: -2:1} url=${!#}
+    case "$request $url" in
+    'POST http://127.0.0.1:49192/v1/documents')
+        local expected actual
+        expected=$(jq -er '.expectedDigest' "$work/document-reserve.json")
+        actual=$(perl -MDigest::SHA -e 'print "sha256:", Digest::SHA->new(256)->addfile($ARGV[0], "b")->hexdigest' "$work/retained.pdf")
+        [[ "$expected" == "$actual" ]]
+        printf '%s' "$expected" >"$scratch/digest"
+        document=retained-id version=version-id upload=/v1/uploads/abcd/content
+        printf '%s\n' 'reserve document' >>"$trace"
+        ;;
+    'PUT http://127.0.0.1:49192/v1/uploads/abcd/content')
+        printf '%s\n' 'upload document' >>"$trace"
+        ;;
+    'GET http://127.0.0.1:49192/v1/documents/retained-id')
+        printf '%s\n' 'read ready document' >>"$trace"
+        if [[ "$1" == keep && "$delivered" == changed-after-restart ]]; then
+            document_view other-version >"$JOURNEY_STEP_STDOUT"
+        else
+            document_view version-id >"$JOURNEY_STEP_STDOUT"
+        fi
+        ;;
+    *) return 1 ;;
+    esac
+}
 journey_http() {
     JOURNEY_STEP_STDOUT=$scratch/response.json
+    if [[ "$CELL" == documents ]]; then
+        case "${!#}" in
+        http://127.0.0.1:49192/v1/documents* | http://127.0.0.1:49192/v1/uploads/*)
+            documents_http "$@"
+            return
+            ;;
+        esac
+    fi
     case "$1" in
     call) printf '%s\n' '{}' >"$JOURNEY_STEP_STDOUT" ;;
     hook)
@@ -1005,6 +1133,28 @@ journey_finish
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertIn("the final step of scheduling cannot be marked unexercised", result.stderr)
         self.assertEqual(outcomes, [])
+
+    def test_documents_keeps_the_same_ready_version_after_one_upload(self):
+        result, outcomes, trace = self.walk("documents", "yes")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(outcomes[-4:], [("hook", "pass"), ("keep", "pass"), ("attach", "pass"), ("stop", "pass")])
+        self.assertEqual(trace, ["reserve document", "upload document", "poll sink", "read sink",
+                                 "read ready document", "read ready document"])
+
+    def test_documents_refuses_unmatched_capture_or_readback(self):
+        for delivered, diagnostic in (
+            ("no-sink", "did not report its hook sink"),
+            ("other-version", "did not receive the expected event"),
+            ("forwarded-auth", "did not receive the expected event"),
+            ("changed-after-restart", "no longer identifies the ready version"),
+        ):
+            with self.subTest(delivered=delivered):
+                result, outcomes, trace = self.walk("documents", delivered)
+                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertNotIn(("keep", "pass"), outcomes)
+                if delivered == "no-sink":
+                    self.assertEqual(trace, [])
 
 
 class HookReceiverAndAdapterSource(unittest.TestCase):
@@ -1188,6 +1338,32 @@ class TokenAudienceAndWrongAgentChecks(unittest.TestCase):
                     text=True,
                 )
                 self.assertEqual(result.returncode == 0, should_pass, f"{label}: {result.stderr}")
+
+    def test_breg_keycloak_checks_exact_scope_and_distinguishes_the_unmapped_control(self):
+        fn = self._extract_functions("breg_keycloak_token_matches")
+        claims = {"iss": "https://keycloak.example.test", "aud": "urn:example:api",
+                  "azp": "directory-client", "sub": "keycloak-service-account",
+                  "scope": "registry:directory:write"}
+        mapped = dict(claims, registry_principal="synthetic-directory-editor",
+                      registry_purpose="directory-administration", jurisdiction="zone-a")
+        for label, payload, control, accepted in (
+            ("exact", mapped, False, True),
+            ("extra scope", {**mapped, "scope": "registry:directory:write profile"}, False, False),
+            ("wrong zone", {**mapped, "jurisdiction": "zone-b"}, False, False),
+            ("wrong client", {**mapped, "azp": "foreign-directory-client"}, False, False),
+            ("unmapped control", claims, True, True),
+            ("mapped control", mapped, True, False),
+        ):
+            with self.subTest(case=label):
+                result = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", fn + '\n' +
+                     'TOKEN=$1 KC_ISSUER=https://keycloak.example.test SCOPE=registry:directory:write AUDIENCE=urn:example:api\n'
+                     'breg_keycloak_token_matches TOKEN directory-client keycloak-service-account "$2" "$3"',
+                     "bash", self._encode_payload_for_parser_test(payload),
+                     "" if control else "synthetic-directory-editor", "" if control else "zone-a"],
+                    capture_output=True, text=True, timeout=5,
+                )
+                self.assertEqual(result.returncode == 0, accepted, result.stderr)
 
     def test_assert_wrong_agent_grant_refused_distinguishes_setup_and_credential_errors(self):
         fn = self._extract_functions("assert_wrong_agent_grant_refused")

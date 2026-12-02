@@ -281,10 +281,9 @@ if path.suffix != ".dylib":
         self.fake_codesign.chmod(0o755)
 
     def roster_shim(
-        self, stem: str, first_release: tuple[int, int, int]
+        self, stem: str, first_releases: dict[str, tuple[int, int, int]]
     ) -> Path:
-        """Return a directory whose python3 answers the roster as if it named
-        ``first_release``, and runs every other command unchanged."""
+        """Run the real roster with fixture gates and pass through other commands."""
         shim_dir = self.root / f"{stem}-roster-shim"
         shim_dir.mkdir()
         shim = shim_dir / "python3"
@@ -298,12 +297,12 @@ args = sys.argv[1:]
 if (
     len(args) >= 2
     and args[0].endswith("/release_roster.py")
-    and args[1] == "breg-services-in-release"
 ):
     spec = importlib.util.spec_from_file_location("release_roster", args[0])
     roster = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(roster)
-    roster.BREG_SERVICES_FIRST_RELEASE = {first_release!r}
+    for constant, first_release in {first_releases!r}.items():
+        setattr(roster, constant, first_release)
     sys.exit(roster.main(args[1:]))
 os.execv({sys.executable!r}, [{sys.executable!r}, *args])
 """,
@@ -326,6 +325,7 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *args])
         missing_fips_binary: str | None = None,
         nightly_tag: str | None = None,
         breg_services_first_release: tuple[int, int, int] | None = None,
+        session_first_release: tuple[int, int, int] | None = None,
         exclude_discovery: bool = False,
     ) -> tuple[subprocess.CompletedProcess[str], Path, list[list[str]]]:
         stem = name or group
@@ -348,8 +348,14 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *args])
             environment["FAKE_CARGO_FAIL_CALL"] = str(fail_call)
         if binary_version is not None:
             environment["FAKE_BINARY_VERSION"] = binary_version
-        if breg_services_first_release is not None:
-            shim_dir = self.roster_shim(stem, breg_services_first_release)
+        first_releases = {
+            name: value for name, value in (
+                ("BREG_SERVICES_FIRST_RELEASE", breg_services_first_release),
+                ("SESSION_FIRST_RELEASE", session_first_release),
+            ) if value is not None
+        }
+        if first_releases:
+            shim_dir = self.roster_shim(stem, first_releases)
             environment["PATH"] = f"{shim_dir}{os.pathsep}{environment['PATH']}"
         parsed = tuple(int(part) for part in version.split("."))
         if fips_shared or parsed >= (0, 33, 0):
@@ -371,6 +377,7 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *args])
                 "registry-render",
                 "coordinator",
                 "coordinatorctl",
+                "registry-session",
                 "adapter",
                 "adapterctl",
             ]
@@ -524,6 +531,32 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *args])
                 / f"platform/registry-language-server-{nightly_tag}-macos-arm64.tar.gz"
             ).is_file()
         )
+
+    def test_session_numbered_archive_is_built_and_nightly_archive_is_omitted(self):
+        version = "0.51.0"
+        first_release = (0, 51, 0)
+        numbered_tag = f"v{version}"
+        nightly_tag = f"{numbered_tag}-nightly.20261201.{SOURCE_SHA}"
+        asset = f"registry-session-{numbered_tag}-macos-arm64.tar.gz"
+        with mock.patch.object(MODULE.release_roster, "SESSION_FIRST_RELEASE", first_release):
+            result, output, _ = self.build(
+                "core", name="session-numbered", version=version, session_first_release=first_release,
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn(asset, MODULE.rosters(version)["core"])
+            with tarfile.open(output / "platform" / asset, "r:gz") as package:
+                self.assertEqual(
+                    [asset.removesuffix(".tar.gz"), "libaws_lc_fips_0_14_2_crypto.dylib", "THIRD_PARTY_NOTICES"],
+                    package.getnames(),
+                )
+            result, output, calls = self.build(
+                "core", name="session-nightly", version=version, nightly_tag=nightly_tag,
+                session_first_release=first_release,
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertFalse(any("registry-session" in call for call in calls))
+            paths = [path.name for path in (output / "platform").iterdir()]
+            self.assertCountEqual(paths, MODULE.rosters(version, nightly_tag)["core"])
 
     def test_v0_44_core_bundles_and_launches_every_additional_native_binary(self):
         result, output, calls = self.build("core", version="0.44.0")

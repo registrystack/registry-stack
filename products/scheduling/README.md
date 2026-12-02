@@ -73,8 +73,10 @@ serves the runtime on loopback. See `products/scheduling/demo/README.md`.
 
 - `contracts/`: the security invariant matrix, its test traceability, and recorded decisions.
 - `examples/`: `standalone-exact-time`, `standalone-arrival-window`, and `resource-reservations`
-  are what `schedulingctl init --template <name>` writes, and `formats/` holds a sample
-  `schedulingctl` report. The `resource-reservations` example also keeps a README.
+  are snapshots of `schedulingctl init --template <name>` as of 2026-10-01. Their five fixtures
+  replay against their declared clocks. Run `init` for live supply dated from the day you create
+  a project. `formats/` holds a sample `schedulingctl` report, and `resource-reservations` also
+  keeps a README.
 - `generated/`: the OpenAPI description and the JSON Schemas derived from the Rust types. Do not
   edit them by hand.
 - `demo/`: the acceptance demo.
@@ -99,9 +101,9 @@ cargo build --locked -p registry-schedulingctl
 products/scheduling/scripts/check-checkpoint.sh
 ```
 
-`examples/standalone-exact-time/` is exactly what
-`schedulingctl init --template standalone-exact-time` writes, and the checkpoint fails if the two
-drift apart.
+The checkpoint checks and replays all three committed examples and freshly initialized projects.
+The CLI unit test verifies that initialization on the reference date reproduces the example files
+byte for byte.
 
 For PostgreSQL execution, the destructive test suites require a separate disposable database and
 the `postgres-test` feature:

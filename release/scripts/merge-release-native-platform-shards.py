@@ -82,7 +82,7 @@ def rosters(
         core.insert(0, f"relayctl-{tag}-{ASSET}")
     if parsed >= MINT_RETIREMENT_VERSION:
         core.remove(f"mint-{tag}-{ASSET}")
-    additional = release_roster.additional_platform_builds(parsed)
+    additional = release_roster.additional_platform_builds(parsed, nightly=nightly_tag is not None)
     additional_core = [
         f"{binary}-{tag}-{ASSET}"
         for _, binary in additional
