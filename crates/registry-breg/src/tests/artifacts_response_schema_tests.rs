@@ -1489,11 +1489,43 @@ fn an_action_create_into_a_bounded_target_documents_the_boundary_refusal() {
 
 #[test]
 fn scripted_create_documents_the_boundary_refusal_when_its_row_can_be_request_only() {
-    for (required_reference, reference_input, documented) in [
-        (true, false, false),
-        (false, false, true),
-        (true, true, true),
+    for (case, required_reference, reference_input, scalar_write, documented) in [
+        (
+            "required reference from another effect",
+            true,
+            false,
+            true,
+            false,
+        ),
+        (
+            "optional reference may be omitted",
+            false,
+            false,
+            true,
+            true,
+        ),
+        ("required reference from input", true, true, true, true),
+        (
+            "only optional reference from another effect",
+            false,
+            false,
+            false,
+            false,
+        ),
+        (
+            "only optional reference from input",
+            false,
+            true,
+            false,
+            true,
+        ),
     ] {
+        let person_fields = if scalar_write {
+            json!(["group", "jurisdiction"])
+        } else {
+            json!(["group"])
+        };
+        let boundary_field = if scalar_write { "jurisdiction" } else { "id" };
         let mut source = json!({"datasets": {"test-dataset": {}},
             "apiVersion": "id.registrystack.org/formats/breg/project/v1alpha1",
             "kind": "BRegProject",
@@ -1509,7 +1541,7 @@ fn scripted_create_documents_the_boundary_refusal_when_its_row_can_be_request_on
                         {"id": "group", "type": "reference", "target": "group",
                          "required": required_reference, "classification": "internal"},
                         {"id": "jurisdiction", "type": "string", "maximumLength": 16,
-                         "required": true, "classification": "internal"}]}},
+                         "required": scalar_write, "classification": "internal"}]}},
             "actionPlans": {"register-plan": {"runtime": "rhai", "source": "plans/register.rhai",
                 "entrypoint": "plan", "abi": "registry.action-plan/v1", "capabilities": []}},
             "actions": {"register-person": {"execution": {"mode": "immediate"},
@@ -1520,16 +1552,20 @@ fn scripted_create_documents_the_boundary_refusal_when_its_row_can_be_request_on
                         {"id": "group", "target": {"recordType": "group"},
                          "operation": "create", "fields": ["name"]},
                         {"id": "person", "target": {"recordType": "person"},
-                         "operation": "create", "fields": ["group", "jurisdiction"]}]}}},
+                         "operation": "create", "fields": person_fields}]}}},
             "accessProfiles": {"registrar": {"default": true,
                 "principalClaim": "registry_principal", "requiredScopes": ["registry.register"],
                 "permissions": {"actions": [{"action": "register-person", "operations": ["invoke"],
                     "targets": [
                         {"recordType": "group", "rowBoundaries": "unrestricted"},
                         {"recordType": "person", "rowBoundaries": [
-                            {"field": "jurisdiction", "claim": "jurisdiction", "operator": "equals"}]}],
+                            {"field": boundary_field, "claim": "boundary", "operator": "equals"}]}],
                     "results": ["person"]}]}}}});
-        let group = if reference_input {
+        let mut person_values = Vec::new();
+        if scalar_write {
+            person_values.push("jurisdiction: ctx.inputs.jurisdiction");
+        }
+        if reference_input {
             source["actions"]["register-person"]["inputs"]
                 .as_array_mut()
                 .unwrap()
@@ -1539,17 +1575,16 @@ fn scripted_create_documents_the_boundary_refusal_when_its_row_can_be_request_on
                 );
             source["actions"]["register-person"]["plan"]["inputs"] =
                 json!(["jurisdiction", "group"]);
-            r#", group: #{fromInput: "group"}"#
-        } else if required_reference {
-            r#", group: #{fromEffect: "group"}"#
-        } else {
-            ""
-        };
+            person_values.push(r#"group: #{fromInput: "group"}"#);
+        } else if required_reference || !scalar_write {
+            person_values.push(r#"group: #{fromEffect: "group"}"#);
+        }
+        let person_values = person_values.join(", ");
         let script = format!(
             r#"fn plan(ctx) {{
                 #{{effects: [
                     #{{id: "group", set: #{{name: "Example"}}}},
-                    #{{id: "person", set: #{{jurisdiction: ctx.inputs.jurisdiction{group}}}}}
+                    #{{id: "person", set: #{{{person_values}}}}}
                 ]}}
             }}"#
         );
@@ -1565,14 +1600,18 @@ fn scripted_create_documents_the_boundary_refusal_when_its_row_can_be_request_on
             CompileProfile::Authoring,
         )
         .unwrap();
-        let artifact = registry.artifacts().get("generated/openapi.json").unwrap();
-        let openapi: Value = serde_json::from_slice(&artifact.bytes).unwrap();
+        let openapi = generated_openapi(&registry);
         let invoke = &openapi["paths"]["/v1/actions/register-person"]["post"];
-        assert!(!invoke.is_null());
+        assert_eq!(
+            invoke["responses"]["412"]["content"]["application/problem+json"]["examples"]
+                ["precondition.failed"]["value"]["status"],
+            412,
+            "{case}"
+        );
         assert_eq!(
             declares_write_boundary_refusal(invoke),
             documented,
-            "required reference: {required_reference}, compatible input: {reference_input}"
+            "{case}"
         );
     }
 }
