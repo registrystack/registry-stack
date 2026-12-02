@@ -4319,7 +4319,10 @@ on:
             ["set", "-euo", "pipefail"],
             ["recipe=$GITHUB_WORKSPACE/deploy/examples/business-registration"],
             ["client=$GITHUB_WORKSPACE/clients/typescript"],
-            ["node", "--test", "$recipe/tests/receipt.test.mjs"],
+            [
+                "REFERENCE_YAML_MODULE=$client/node_modules/yaml/dist/index.js",
+                "node", "--test", "$recipe/tests/receipt.test.mjs", "$recipe/tests/routes.test.mjs",
+            ],
             [
                 "bash", "$recipe/tests/run-reference.sh", "$REFERENCE_PROFILE",
                 "$RUNNER_TEMP/ci-binaries",
