@@ -4903,20 +4903,39 @@ on:
                     command,
                 )
         self.assertIn('grep -Eq "${journey}" "${log}"', command)
+        # The case holds exactly one arm per provision-only journey and the
+        # shared default, so no arm can override a serving journey's check.
+        case = re.search(r'case "\$\{package\}" in (.*?) esac', command)
+        self.assertIsNotNone(case)
+        arms = re.findall(r"(?:^|;;)\s*([^\s;)]+)\) journey=", case.group(1))
+        provision_only = {
+            package
+            for package, (_, tests) in journeys.items()
+            if not any(serve.fullmatch(test) for test in tests)
+        }
+        self.assertEqual(sorted(provision_only | {"*"}), sorted(arms))
 
-    def test_no_workflow_reads_a_roster_answer_inside_a_conditional(self) -> None:
-        # Inside [[ ]], set -e does not stop a failed command substitution, so
-        # a roster error would read as "not in release". Assign the answer to
-        # a variable first, so the failure stops the step.
-        inline = re.compile(
-            r'\[\[[^\]]*?"\$\(python3 release/scripts/release_roster\.py', re.S
+    def test_every_workflow_roster_call_is_a_plain_assignment(self) -> None:
+        # Inside [[ ]], [ ] or test, set -e does not stop a failed command
+        # substitution, so a roster error would read as "not in release".
+        # Every roster call assigns its answer to a variable first, so the
+        # failure stops the step.
+        assignment = re.compile(
+            r'^\s*[A-Za-z_][A-Za-z0-9_]*="\$\((?:python3 )?\S*release_roster\.py [^()]*\)"\s*$'
         )
+        checked = 0
         for workflow in sorted(Path(".github/workflows").glob("*.yml")):
             jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
             for job_name, job in jobs.items():
                 for step in job.get("steps", []):
-                    with self.subTest(workflow=workflow.name, job=job_name, step=step.get("name")):
-                        self.assertIsNone(inline.search(step.get("run", "")))
+                    logical = re.sub(r"\\\n\s*", " ", step.get("run", ""))
+                    for line in logical.splitlines():
+                        if not re.search(r"(?<![\w])release_roster\.py\b", line):
+                            continue
+                        checked += 1
+                        with self.subTest(workflow=workflow.name, job=job_name, line=line.strip()):
+                            self.assertRegex(line, assignment)
+        self.assertGreater(checked, 0)
 
     def test_other_postgres_steps_leave_the_provisioning_journeys_to_the_tls_lane(
         self,
