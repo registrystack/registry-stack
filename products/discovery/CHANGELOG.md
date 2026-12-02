@@ -4,6 +4,8 @@
 
 - BREAKING: The Rust client's `DiscoveryClientError::UnrecognizedProblem` keeps the problem `type` and the optional `code`, and the Node (`problemType`, `code`) and Python (`problem_type`, `code`) errors carry them. Migration: Match the Rust variant with `{ status, .. }`.
 - The Rust, Node, Python, and TypeScript Discovery clients classify a problem by its status, `type`, and `code`, and no longer refuse a known problem whose `title` was reworded.
+- A known Discovery problem type that carries a newer code is reported as an unrecognized problem with its `type` and `code` instead of a protocol failure, in the Rust, Node, Python, and TypeScript clients. A code that names a different known problem is still a protocol failure.
+- The Node and Python Discovery errors set `code` for a known problem too, from `DiscoveryProblem::code()` in Rust.
 
 ## 0.49.0 - 2026-12-01
 

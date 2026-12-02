@@ -235,6 +235,11 @@ PROBLEMS = {
     "invalid-request": (400, "Invalid request"),
     "result-bound-exceeded": (422, "Result bound exceeded"),
 }
+CODES = {
+    "not-found": "request.not-found",
+    "invalid-request": "request.invalid",
+    "result-bound-exceeded": "request.result-bound-exceeded",
+}
 
 
 class DiscoveryClientTests(unittest.TestCase):
@@ -254,6 +259,8 @@ class DiscoveryClientTests(unittest.TestCase):
                 self.assertEqual(caught.exception.kind, "problem")
                 self.assertEqual(caught.exception.status, status)
                 self.assertEqual(caught.exception.problem, name)
+                self.assertEqual(caught.exception.code, CODES[name])
+                self.assertIsNone(caught.exception.problem_type)
             finally:
                 server.shutdown()
                 server.server_close()

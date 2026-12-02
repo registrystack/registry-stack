@@ -76,6 +76,7 @@ fn error(source: DiscoveryClientError) -> Error {
             "kind": "problem",
             "status": status,
             "problem": problem_name(problem),
+            "code": problem.code(),
             "message": "Discovery refused the request"
         }),
         DiscoveryClientError::UnrecognizedProblem {
