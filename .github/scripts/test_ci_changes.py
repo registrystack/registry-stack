@@ -6349,19 +6349,32 @@ class SharedBinariesTest(unittest.TestCase):
         )
 
     def test_every_consumer_job_runs_after_the_builder(self) -> None:
-        for job_id, job in self.jobs.items():
-            condition = str(job.get("if", ""))
-            if not any(f"needs.changes.outputs.{consumer} " in condition for consumer in CI_BINARY_CONSUMERS):
-                continue
+        def downloads(job: dict) -> list[dict]:
+            return [
+                step for step in job.get("steps", [])
+                if str(step.get("uses", "")).startswith("actions/download-artifact@")
+                and step.get("with", {}).get("name") == "ci-binaries"
+            ]
+
+        selected = {
+            job_id: set(re.findall(r"needs\.changes\.outputs\.([a-z_]+)\b", str(job.get("if", ""))))
+            & set(CI_BINARY_CONSUMERS)
+            for job_id, job in self.jobs.items()
+        }
+        selected = {job_id: outputs for job_id, outputs in selected.items() if outputs}
+        # Every listed consumer selects a job, and the jobs that download the
+        # binaries are exactly the jobs a listed consumer selects.
+        for consumer in CI_BINARY_CONSUMERS:
+            with self.subTest(consumer=consumer):
+                self.assertTrue(any(consumer in outputs for outputs in selected.values()))
+        downloading = {job_id for job_id, job in self.jobs.items() if downloads(job)}
+        self.assertEqual(set(selected), downloading)
+        for job_id in selected:
             with self.subTest(job=job_id):
+                job = self.jobs[job_id]
                 needs = job["needs"] if isinstance(job["needs"], list) else [job["needs"]]
                 self.assertIn("ci-binaries", needs)
-                downloads = [
-                    step for step in job["steps"]
-                    if str(step.get("uses", "")).startswith("actions/download-artifact@")
-                    and step.get("with", {}).get("name") == "ci-binaries"
-                ]
-                self.assertEqual(1, len(downloads))
+                self.assertEqual(1, len(downloads(job)))
 
     def test_ci_result_requires_a_selected_builder(self) -> None:
         final = self.jobs["ci-result"]
