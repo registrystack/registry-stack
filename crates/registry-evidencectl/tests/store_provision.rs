@@ -152,6 +152,33 @@ fn a_shared_url_reference_is_refused_without_resolving_it() {
 }
 
 #[test]
+fn an_unset_url_secret_is_refused_at_its_member() {
+    let directory = tempfile::tempdir().expect("private test directory");
+    let output = evidencectl()
+        .args([
+            "--format",
+            "json",
+            "provision",
+            "--print-sql",
+            "--runtime-config",
+        ])
+        .arg(config(directory.path(), "status"))
+        .env(
+            "EVIDENCE_TEST_STORE_MIGRATION",
+            "postgresql://migration:synthetic-canary@db.example.test/store",
+        )
+        .output()
+        .expect("plan provisioning");
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("report");
+    assert_eq!(
+        report["diagnostics"][0]["code"],
+        "platform.provision.secret-unavailable"
+    );
+    assert_eq!(report["diagnostics"][0]["path"], "/database/runtimeUrlRef");
+}
+
+#[test]
 fn provisioning_plans_split_roles_and_leaves_migration_separate() {
     let directory = tempfile::tempdir().expect("private test directory");
     for store in ["status", "oid4vci"] {

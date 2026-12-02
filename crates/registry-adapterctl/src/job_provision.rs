@@ -4,9 +4,10 @@ use std::path::Path;
 
 use registry_adapter::engine::job_sources::{job_runtime_diagnostic, JobRuntimeConfig};
 use registry_adapter_core::ADAPTER_JOB_RUNTIME_KIND;
-use registry_platform_config::{describe_secret_reason, DatabaseMember, DeclaredPosture};
+use registry_platform_config::{DatabaseMember, DeclaredPosture, SecretError};
 use registry_platform_provision::{
-    provision_transport, ProductDatabase, ProvisionInput, SchemaLayout,
+    provision_transport, secret_refusal, secret_refusal_code, ProductDatabase, ProvisionInput,
+    SchemaLayout,
 };
 use registry_platform_yaml::{Diagnostic, SecretReference, Source};
 use zeroize::Zeroizing;
@@ -35,8 +36,8 @@ pub(crate) fn load(
             .join(path)
     };
     let path_as_given = path.display().to_string();
-    let refuse = |path: &str, message: String, action: &str| {
-        let mut diagnostic = diagnostic(path, message, action);
+    let in_file = |mut diagnostic: Diagnostic| {
+        diagnostic.artifact = Some(ADAPTER_JOB_RUNTIME_KIND.to_owned());
         diagnostic.source = Some(Source {
             file: path_as_given.to_owned(),
             line: None,
@@ -44,6 +45,8 @@ pub(crate) fn load(
         });
         vec![diagnostic]
     };
+    let refuse =
+        |path: &str, message: String, action: &str| in_file(diagnostic(path, message, action));
     let runtime = JobRuntimeConfig::load_trusted(&absolute, declared).map_err(|error| {
         error
             .diagnostics()
@@ -73,33 +76,26 @@ pub(crate) fn load(
         )
     })?;
     let resolver = runtime.secret_resolver().map_err(|error| {
-        refuse(
+        in_file(Diagnostic::error(
+            secret_refusal_code(&error),
             "/secretProviders",
             error.to_string(),
             error.suggested_action(),
-        )
+        ))
     })?;
+    let secret_refused = |member: DatabaseMember, error: &SecretError| {
+        in_file(secret_refusal("store", member, error))
+    };
     let resolve = |member: DatabaseMember, reference: &SecretReference| {
-        let read = member.read(&resolver, reference.as_str());
-        read.map_err(|error| {
-            refuse(
-                &format!("/store/{member}"),
-                describe_secret_reason(&format!("store.{member}"), &error),
-                error.suggested_action(),
-            )
-        })
+        member
+            .read(&resolver, reference.as_str())
+            .map_err(|error| secret_refused(member, &error))
     };
     let url = |member: DatabaseMember, reference: &SecretReference| {
         let secret = resolve(member, reference)?;
         std::str::from_utf8(secret.expose_secret())
             .map(|text| Zeroizing::new(text.trim().to_owned()))
-            .map_err(|_| {
-                refuse(
-                    &format!("/store/{member}"),
-                    format!("store.{member} is not UTF-8 text"),
-                    "Put a PostgreSQL URL in the secret.",
-                )
-            })
+            .map_err(|_| secret_refused(member, &SecretError::InvalidValue))
     };
     Ok(ProvisionInput {
         product: ProductDatabase {

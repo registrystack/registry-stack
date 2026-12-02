@@ -289,10 +289,11 @@ fn refusal(runtime: &str) -> (Option<i32>, serde_json::Value, String) {
 
 fn assert_refused_at(
     (code, diagnostic, output): (Option<i32>, serde_json::Value, String),
+    expected: &str,
     path: &str,
 ) {
     assert_eq!(code, Some(1), "{output}");
-    assert_eq!(diagnostic["code"], "config.refused", "{output}");
+    assert_eq!(diagnostic["code"], expected, "{output}");
     assert_eq!(diagnostic["path"], path, "{output}");
     for secret in [MIGRATION_PASSWORD, RUNTIME_PASSWORD] {
         assert!(!output.contains(secret), "the refusal holds no password");
@@ -304,7 +305,11 @@ fn a_missing_runtime_url_secret_is_refused_without_a_password() {
     let directory = scratch();
     let runtime = write_runtime(directory.path());
     std::fs::remove_file(directory.path().join("secrets/runtime-database-url")).unwrap();
-    assert_refused_at(refusal(&runtime), "/database/runtimeUrlRef");
+    assert_refused_at(
+        refusal(&runtime),
+        "platform.provision.secret-unavailable",
+        "/database/runtimeUrlRef",
+    );
 }
 
 #[test]
@@ -312,7 +317,11 @@ fn a_missing_migration_url_secret_is_refused_without_a_password() {
     let directory = scratch();
     let runtime = write_runtime(directory.path());
     std::fs::remove_file(directory.path().join("secrets/migration-database-url")).unwrap();
-    assert_refused_at(refusal(&runtime), "/database/migrationUrlRef");
+    assert_refused_at(
+        refusal(&runtime),
+        "platform.provision.secret-unavailable",
+        "/database/migrationUrlRef",
+    );
 }
 
 #[test]
@@ -323,7 +332,11 @@ fn a_runtime_url_secret_that_is_not_text_is_refused_without_a_password() {
     let mut bytes = RUNTIME_PASSWORD.as_bytes().to_vec();
     bytes.extend([0xff, 0xfe]);
     std::fs::write(&path, bytes).unwrap();
-    assert_refused_at(refusal(&runtime), "/database/runtimeUrlRef");
+    assert_refused_at(
+        refusal(&runtime),
+        "platform.provision.secret-value-invalid",
+        "/database/runtimeUrlRef",
+    );
 }
 
 #[test]
@@ -337,5 +350,9 @@ fn a_missing_ca_bundle_secret_is_refused_without_a_password() {
     );
     assert_ne!(document, with_ca, "the runtime file names the CA bundle");
     std::fs::write(&runtime, with_ca).unwrap();
-    assert_refused_at(refusal(&runtime), "/database/caBundleRef");
+    assert_refused_at(
+        refusal(&runtime),
+        "platform.provision.secret-unavailable",
+        "/database/caBundleRef",
+    );
 }

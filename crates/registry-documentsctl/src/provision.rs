@@ -8,9 +8,10 @@ use std::path::Path;
 
 use registry_documents::config::{startup_report_with_posture, RuntimeConfig};
 use registry_documents_core::DOCUMENTS_RUNTIME_KIND;
-use registry_platform_config::{describe_secret_reason, DatabaseMember, PostureReport};
+use registry_platform_config::{DatabaseMember, PostureReport, SecretError};
 use registry_platform_provision::{
-    provision_transport, ProductDatabase, ProvisionInput, SchemaLayout,
+    provision_transport, secret_refusal, secret_refusal_code, ProductDatabase, ProvisionInput,
+    SchemaLayout,
 };
 use registry_platform_yaml::Diagnostic;
 use zeroize::Zeroizing;
@@ -31,6 +32,13 @@ fn refused(code: &str, path: &str, message: String, action: &str) -> Box<Diagnos
     let mut diagnostic = Diagnostic::error(code, path, message, action);
     diagnostic.artifact = Some(DOCUMENTS_RUNTIME_KIND.to_owned());
     Box::new(diagnostic)
+}
+
+/// The shared refusal of a database member's secret or public document.
+fn secret_refused(member: DatabaseMember, error: &SecretError) -> Vec<Diagnostic> {
+    let mut diagnostic = secret_refusal("database", member, error);
+    diagnostic.artifact = Some(DOCUMENTS_RUNTIME_KIND.to_owned());
+    vec![diagnostic]
 }
 
 /// Reads the runtime file exactly as `apply` does and resolves the two
@@ -62,37 +70,27 @@ pub(crate) fn load(
             ),
         }
     })?;
-    let secrets = config.secret_resolver().map_err(|error| {
-        refuse(
-            "config.refused",
-            "/secretProviders",
-            error.to_string(),
-            "Correct secretProviders in the runtime file, then run provision again.",
-        )
-    })?;
-    let resolve = |member: DatabaseMember, reference: &str| {
-        let read = member.read(&secrets, reference);
-        read.map_err(|error| {
+    let secrets = config
+        .secret_providers
+        .resolver(config.development.as_ref())
+        .map_err(|error| {
             refuse(
-                "config.refused",
-                &format!("/database/{member}"),
-                describe_secret_reason(&format!("database.{member}"), &error),
+                secret_refusal_code(&error),
+                "/secretProviders",
+                error.to_string(),
                 error.suggested_action(),
             )
-        })
+        })?;
+    let resolve = |member: DatabaseMember, reference: &str| {
+        member
+            .read(&secrets, reference)
+            .map_err(|error| secret_refused(member, &error))
     };
     let url = |member: DatabaseMember, reference: &str| {
         let secret = resolve(member, reference)?;
         std::str::from_utf8(secret.expose_secret())
             .map(|text| Zeroizing::new(text.trim().to_owned()))
-            .map_err(|_| {
-                refuse(
-                    "config.refused",
-                    &format!("/database/{member}"),
-                    format!("database.{member} is not UTF-8 text"),
-                    "Put a PostgreSQL URL in the secret, then run provision again.",
-                )
-            })
+            .map_err(|_| secret_refused(member, &SecretError::InvalidValue))
     };
     let migration_url = url(
         DatabaseMember::MigrationUrl,

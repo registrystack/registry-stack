@@ -11,11 +11,15 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use registry_platform_config::{DeclaredPosture, PostureReport, SecretResolver};
+use registry_platform_config::{
+    DatabaseMember, DeclaredPosture, PostureReport, SecretError, SecretResolver,
+};
 use registry_platform_provision::cli::{
     provision_transport, run_provision, OutputFormat, ProvisionArgs, ProvisionInput,
 };
-use registry_platform_provision::{ProductDatabase, SchemaLayout};
+use registry_platform_provision::{
+    secret_refusal, secret_refusal_code, ProductDatabase, SchemaLayout,
+};
 use registry_platform_yaml::Diagnostic;
 use zeroize::Zeroizing;
 
@@ -68,26 +72,25 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
     let resolver = runtime
         .secret_providers
         .resolver(runtime.development.as_ref())
-        .map_err(|_| {
-            vec![*refusal(
+        .map_err(|error| {
+            vec![Diagnostic::error(
+                secret_refusal_code(&error),
                 "/secretProviders",
-                "the secret providers could not be set up",
-                "Correct the secretProviders block of the runtime file.",
+                error.to_string(),
+                error.suggested_action(),
             )]
         })?;
     let database = &runtime.database;
     let migration_url = secret_text(
         &resolver,
+        DatabaseMember::MigrationUrl,
         &database.migration_url_ref,
-        "/database/migrationUrlRef",
-    )
-    .map_err(|diagnostic| vec![*diagnostic])?;
+    )?;
     let runtime_url = secret_text(
         &resolver,
+        DatabaseMember::RuntimeUrl,
         &database.runtime_url_ref,
-        "/database/runtimeUrlRef",
-    )
-    .map_err(|diagnostic| vec![*diagnostic])?;
+    )?;
     if let Some(deployment) = &runtime.deployment {
         require_runtime_role(
             &runtime_url,
@@ -98,17 +101,10 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
     }
     let ca_pem = match &database.ca_bundle_ref {
         Some(reference) => Some(
-            registry_platform_config::DatabaseMember::CaBundle
+            DatabaseMember::CaBundle
                 .read(&resolver, reference)
                 .map_err(|error| {
-                    vec![*refusal(
-                        "/database/caBundleRef",
-                        &registry_platform_config::describe_secret_reason(
-                            "database.caBundleRef",
-                            &error,
-                        ),
-                        error.suggested_action(),
-                    )]
+                    vec![secret_refusal("database", DatabaseMember::CaBundle, &error)]
                 })?
                 .expose_secret()
                 .to_vec(),
@@ -180,26 +176,15 @@ fn require_runtime_role(
 
 fn secret_text(
     resolver: &SecretResolver,
+    member: DatabaseMember,
     reference: &str,
-    pointer: &str,
-) -> Result<Zeroizing<String>, Box<Diagnostic>> {
-    let secret = resolver.resolve(reference).map_err(|error| {
-        refusal(
-            pointer,
-            &registry_platform_config::describe_secret_reason(
-                &pointer.trim_start_matches('/').replace('/', "."),
-                &error,
-            ),
-            error.suggested_action(),
-        )
-    })?;
-    let text = std::str::from_utf8(secret.expose_secret()).map_err(|_| {
-        refusal(
-            pointer,
-            "the referenced secret is not UTF-8 text",
-            "Supply a UTF-8 PostgreSQL URL.",
-        )
-    })?;
+) -> Result<Zeroizing<String>, Vec<Diagnostic>> {
+    let refused = |error: &SecretError| vec![secret_refusal("database", member, error)];
+    let secret = member
+        .read(resolver, reference)
+        .map_err(|error| refused(&error))?;
+    let text = std::str::from_utf8(secret.expose_secret())
+        .map_err(|_| refused(&SecretError::InvalidValue))?;
     Ok(Zeroizing::new(text.to_owned()))
 }
 

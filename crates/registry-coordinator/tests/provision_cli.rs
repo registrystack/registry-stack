@@ -370,7 +370,7 @@ fn an_unreadable_runtime_url_secret_is_refused_without_a_password() {
     );
     assert_refused(
         &output,
-        "coordinator.runtime-config.refused",
+        "platform.provision.secret-unavailable",
         "/database/runtimeUrlRef",
     );
     assert_unavailable_reason_and_fix(&output);
@@ -388,7 +388,7 @@ fn an_unreadable_migration_url_secret_is_refused_without_a_password() {
     );
     assert_refused(
         &output,
-        "coordinator.runtime-config.refused",
+        "platform.provision.secret-unavailable",
         "/database/migrationUrlRef",
     );
     assert_unavailable_reason_and_fix(&output);
@@ -404,7 +404,7 @@ fn a_certificate_authority_file_that_is_not_text_is_refused() {
     let output = provision(&runtime, &["--print-sql"]);
     assert_refused(
         &output,
-        "coordinator.runtime-config.refused",
+        "platform.provision.public-document-not-text",
         "/database/caBundleRef",
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -419,7 +419,7 @@ fn a_missing_certificate_authority_file_is_refused() {
     let output = provision(&runtime, &["--print-sql"]);
     assert_refused(
         &output,
-        "coordinator.runtime-config.refused",
+        "platform.provision.secret-unavailable",
         "/database/caBundleRef",
     );
 }

@@ -4,12 +4,12 @@
 use std::{path::Path, process::ExitCode};
 
 use registry_platform_config::{
-    describe_secret_reason, DatabaseConfig, DatabaseMember, DatabaseTransport, DeclaredPosture,
-    RuntimeConfigLoader, RuntimeEnvelope, StrictSecretProvidersConfig, DEFAULT_STAND_IN,
+    DatabaseConfig, DatabaseMember, DatabaseTransport, DeclaredPosture, RuntimeConfigLoader,
+    RuntimeEnvelope, SecretError, StrictSecretProvidersConfig, DEFAULT_STAND_IN,
 };
 use registry_platform_provision::{
-    provision_transport, run_provision, ProductDatabase, ProvisionArgs, ProvisionInput,
-    SchemaLayout,
+    provision_transport, run_provision, secret_refusal, secret_refusal_code, ProductDatabase,
+    ProvisionArgs, ProvisionInput, SchemaLayout,
 };
 use registry_platform_yaml::{Diagnostic, Report, Source};
 use serde::{Deserialize, Deserializer};
@@ -247,35 +247,31 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
         .resolver(loaded.development.as_ref())
         .map_err(|error| {
             refuse(
-                "evidence.store-provision.secret-provider",
+                secret_refusal_code(&error),
                 "/secretProviders",
                 error.to_string(),
                 error.suggested_action(),
             )
         })?;
+    let secret_refused = |member: DatabaseMember, error: &SecretError| {
+        let diagnostic = secret_refusal("database", member, error);
+        refuse(
+            &diagnostic.code,
+            &diagnostic.path,
+            diagnostic.message,
+            &diagnostic.suggested_action,
+        )
+    };
     let resolve = |member: DatabaseMember, reference: &str| {
-        let read = member.read(&secrets, reference);
-        read.map_err(|error| {
-            refuse(
-                "evidence.store-provision.secret-unavailable",
-                &format!("/database/{member}"),
-                describe_secret_reason(&format!("database.{member}"), &error),
-                error.suggested_action(),
-            )
-        })
+        member
+            .read(&secrets, reference)
+            .map_err(|error| secret_refused(member, &error))
     };
     let url = |member: DatabaseMember, reference: &str| {
         let secret = resolve(member, reference)?;
         std::str::from_utf8(secret.expose_secret())
             .map(|text| Zeroizing::new(text.trim().to_owned()))
-            .map_err(|_| {
-                refuse(
-                    "evidence.store-provision.url-invalid",
-                    &format!("/database/{member}"),
-                    "the PostgreSQL URL secret is not UTF-8".to_owned(),
-                    "Write a PostgreSQL URL in the secret.",
-                )
-            })
+            .map_err(|_| secret_refused(member, &SecretError::InvalidValue))
     };
     let input = ProvisionInput {
         product: config.store.product(),
