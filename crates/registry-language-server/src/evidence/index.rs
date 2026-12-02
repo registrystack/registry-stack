@@ -316,7 +316,7 @@ pub(crate) fn build_index(
                     path: root.join(&asset.value),
                     range: DOCUMENT_START,
                     severity: DiagnosticSeverity::ERROR,
-                    code: Some(finding_code("derivation", &finding.code)),
+                    code: Some(finding_code("derivation", finding.code)),
                     message: bounded_message(&finding.message),
                 });
             }
