@@ -38,7 +38,7 @@ lookups:
         type: string
         minimumBytes: 1
         maximumBytes: 256
-functions:
+derivations:
   derive-credential-possession:
     interface: assertion-derive/v1
     source: functions/derive-credential-possession.rhai
@@ -99,7 +99,7 @@ assertionDefinitions:
         lookups:
         - wallet-session
     derive:
-      function: derive-credential-possession
+      derivation: derive-credential-possession
     outputs:
       credential-presented:
         concept: urn:example:concept:credential-presented:v1
@@ -136,7 +136,7 @@ assertionDefinitions:
         lookups:
         - wallet-session-with-name
     derive:
-      function: derive-name-match
+      derivation: derive-name-match
       selectorInputs:
       - role: subject
         alternatives:

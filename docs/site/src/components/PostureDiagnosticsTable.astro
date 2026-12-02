@@ -1,0 +1,24 @@
+---
+import { diagnostics } from '../data/posture-diagnostics.json';
+---
+
+<table>
+  <thead>
+    <tr>
+      <th scope="col">Code</th>
+      <th scope="col">Configuration key</th>
+      <th scope="col">Condition</th>
+      <th scope="col">Production remedy</th>
+    </tr>
+  </thead>
+  <tbody>
+    {diagnostics.map(({ code, key, condition, remedy }) => (
+      <tr>
+        <td><code>{code}</code></td>
+        <td><code>{key}</code></td>
+        <td>{condition}</td>
+        <td>{remedy}</td>
+      </tr>
+    ))}
+  </tbody>
+</table>

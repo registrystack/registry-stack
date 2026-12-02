@@ -197,7 +197,7 @@
       ]
     }
   },
-  "functions": {
+  "actionPlans": {
     "register-person-plan": {
       "runtime": "rhai",
       "source": "scripts/register-person.rhai",
@@ -242,8 +242,8 @@
         }
       ],
       "plan": {
-        "type": "function",
-        "function": "register-person-plan",
+        "type": "scripted",
+        "actionPlan": "register-person-plan",
         "inputs": [
           "identifier",
           "given-name",
@@ -339,8 +339,8 @@
         ]
       },
       "plan": {
-        "type": "function",
-        "function": "register-with-registration-plan",
+        "type": "scripted",
+        "actionPlan": "register-with-registration-plan",
         "inputs": [
           "identifier",
           "given-name",

@@ -15,7 +15,7 @@
     - role: subject
       selectors: [dhis2-tracked-entity-id-v1]
     acquisition: {source: dhis2-tracker}
-    derive: {function: derive-active-status}
+    derive: {derivation: derive-active-status}
     outputs:
       active:
         concept: urn:example:concept:dhis2-recipe-active-status:v1

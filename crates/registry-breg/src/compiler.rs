@@ -298,7 +298,7 @@ pub fn compile_project_with_assets(
                 }),
         )
     {
-        validate_id(&function.id, "functions[].id", &mut diagnostics);
+        validate_id(&function.id, "actionPlans[].id", &mut diagnostics);
         if !(1..=100000).contains(&function.limits.maximum_operations)
             || !(1..=1048576).contains(&function.limits.maximum_output_bytes)
             || functions
@@ -311,7 +311,7 @@ pub fn compile_project_with_assets(
                 )
                 .is_some()
         {
-            diagnostics.push(Diagnostic::error("breg.function.contract-invalid", "functions[]", "functions require unique IDs across the module closure and bounded positive execution/output limits"));
+            diagnostics.push(Diagnostic::error("breg.action-plan.contract-invalid", "actionPlans[]", "Action Plans require unique IDs across the module closure and bounded positive execution/output limits"));
         }
     }
     let (mut sources, mut origins, mut action_sources) =
@@ -1634,7 +1634,7 @@ fn validate_cross_file_local_id_collisions(
         .iter()
         .map(|function| SourcedLocalId {
             id: function.id.clone(),
-            path: format!("functions[id={}].id", function.id),
+            path: format!("actionPlans[id={}].id", function.id),
             source: None,
         })
         .collect::<Vec<_>>();
@@ -1684,7 +1684,10 @@ fn validate_cross_file_local_id_collisions(
         }));
         functions.extend(module.functions.iter().map(|function| SourcedLocalId {
             id: function.id.clone(),
-            path: format!("modules[id={}].functions[id={}].id", module.id, function.id),
+            path: format!(
+                "modules[id={}].actionPlans[id={}].id",
+                module.id, function.id
+            ),
             source: Some(source),
         }));
         for entity in &module.entities {
@@ -1714,7 +1717,7 @@ fn validate_cross_file_local_id_collisions(
         ("breg.module.id-collision", &module_ids),
         ("breg.record-type.id-collision", &records),
         ("breg.action.id-collision", &actions),
-        ("breg.function.id-collision", &functions),
+        ("breg.action-plan.id-collision", &functions),
         ("breg.hook.id-collision", &hooks),
     ] {
         add_cross_file_collisions(code, values, errors);
@@ -3422,7 +3425,25 @@ pub fn module_digest(module: &RegistryModule) -> String {
 }
 
 pub fn module_digest_with_assets(module: &RegistryModule, assets: &[ModuleAssetSource]) -> String {
-    let value = serde_json::to_value(module).expect("module serializes");
+    let mut value = serde_json::to_value(module).expect("module serializes");
+    // Both module digest domains use the sealed Action Plan vocabulary.
+    // Project and module authoring use the current names independently.
+    let members = value
+        .as_object_mut()
+        .expect("module serializes as a mapping");
+    let action_plans = members
+        .remove("actionPlans")
+        .expect("module has an Action Plan map");
+    members.insert("functions".to_owned(), action_plans);
+    if let Some(actions) = members.get_mut("actions").and_then(Value::as_object_mut) {
+        for action in actions.values_mut() {
+            let plan = action["plan"].as_object_mut().expect("Action has a plan");
+            if let Some(action_plan) = plan.remove("actionPlan") {
+                plan.insert("type".to_owned(), Value::String("function".to_owned()));
+                plan.insert("function".to_owned(), action_plan);
+            }
+        }
+    }
     let bytes = canonicalize_json(&value).expect("module canonicalizes");
     let mut module_assets = assets
         .iter()
@@ -6431,7 +6452,7 @@ fn stored_field_fillability_findings(
                     "recordTypes[id={}].fields[id={}]",
                     entity.id, field.logical.id
                 ),
-                "this optional stored field has no writable access grant, fixed Action set, function-plan write, or import that can supply a value; add the field to one of those writers, or remove the field",
+                "this optional stored field has no writable access grant, fixed Action set, scripted Action Plan write, or import that can supply a value; add the field to one of those writers, or remove the field",
             ));
         }
     }
@@ -10174,15 +10195,15 @@ fn validate_native_definitions(project: &RegistryProject, errors: &mut Vec<Diagn
     let mut functions = BTreeSet::new();
     validate_local_value_types(&project.value_types, "valueTypes", errors);
     for function in &project.functions {
-        validate_id(&function.id, "functions[].id", errors);
+        validate_id(&function.id, "actionPlans[].id", errors);
         if !functions.insert(&function.id)
             || !(1..=100000).contains(&function.limits.maximum_operations)
             || !(1..=1048576).contains(&function.limits.maximum_output_bytes)
         {
             errors.push(Diagnostic::error(
-                "breg.function.contract-invalid",
-                "functions[]",
-                "functions require unique IDs and bounded positive execution/output limits",
+                "breg.action-plan.contract-invalid",
+                "actionPlans[]",
+                "Action Plans require unique IDs and bounded positive execution/output limits",
             ));
         }
     }

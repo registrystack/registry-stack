@@ -16,7 +16,7 @@ Base Registry Engine (BReg) owns the draft, the frozen Plan, target authorisatio
 An external review authority owns review policy and decisions.
 
 The facility template declares generated CRUD for its directory, immediate registration of a facility and an assignment, and two Proposal Actions.
-The reviewed-change example uses a fixed Plan when a named function is unnecessary.
+The reviewed-change example uses a fixed Plan when the effects are known at authoring time.
 [Actions and Proposals](../breg-actions/) introduces both Action modes; this page is the Proposal reference for adopters and operators.
 
 {/* Evidence: crates/registry-breg/src/contract.rs ActionSource;
@@ -99,10 +99,10 @@ mutationPolicy:
 ```
 
 A direct Patch or immediate Action cannot bypass that rule.
-The Action's `plan` is either `type: fixed` with ordered effects or `type: function` naming a project-local function and its write ceiling.
+The Action's `plan` is either `type: fixed` with ordered effects or `type: scripted` naming a project-local `actionPlan` and its write ceiling.
 Effects use `fromInput`, `fromEffect`, literal `value`, and explicit clear operations.
-Function code computes effects within that ceiling; it cannot invent authority or a review result.
-The facility function uses `registry.action-plan/v1` and `ctx.inputs`.
+The script computes effects within that ceiling. BReg retains mutation and review enforcement.
+The facility Action Plan uses `registry.action-plan/v1` and `ctx.inputs`.
 
 A Proposal draft may omit an input declared `required: true` during Start, Edit, Revise, or Rebase.
 Every value that is present must still match its declared type, nullability, and the caller's `writableInputs` authority.

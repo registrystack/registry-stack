@@ -11,7 +11,7 @@ lookups:
         type: string
         minimumBytes: 4
         maximumBytes: 64
-functions:
+derivations:
   extract-record-active:
     interface: assertion-derive/v1
     source: functions/extract-record-active.rhai
@@ -53,7 +53,7 @@ assertionDefinitions:
     acquisition:
       source: record-status
     derive:
-      function: extract-record-active
+      derivation: extract-record-active
     outputs:
       active:
         concept: urn:example:concept:extract-record-active:active

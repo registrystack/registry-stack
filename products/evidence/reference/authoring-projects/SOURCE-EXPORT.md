@@ -128,7 +128,7 @@ existing definitions without requiring a target, local credentials, or a first
 definition. It includes each existing derivation's fact reads, so a next fact
 schema that no longer declares a fact a derivation reads fails structural
 validation with `evidence.project.derivation-fact-undeclared`
-([CONFIG.md](CONFIG.md#sources-acquisition-and-functions)). The report identifies its
+([CONFIG.md](CONFIG.md#sources-acquisition-and-derivations)). The report identifies its
 validation kind explicitly. Target
 validation runs the ordinary compiled-bundle and fixture checks. If the current
 project cannot yet compile with that target, as before an initial source

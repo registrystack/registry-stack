@@ -32,10 +32,10 @@ fn read_decoded(root: &Path) -> Result<(Decoded<EvidenceProject>, BTreeMap<Strin
             let finding = registry_evidence_authoring::Finding {
                 code: "asset-path",
                 field: registry_evidence_authoring::FieldPath::root()
-                    .key("functions")
+                    .key("derivations")
                     .map_key(id.to_string())
                     .key("source"),
-                message: "Function source must name a plain asset inside this project".to_owned(),
+                message: "Derivation source must name a plain asset inside this project".to_owned(),
             };
             decoded.document.report_with([finding_diagnostic(
                 &decoded.document,
@@ -43,13 +43,13 @@ fn read_decoded(root: &Path) -> Result<(Decoded<EvidenceProject>, BTreeMap<Strin
                 &finding,
             )])
         })?;
-        let bytes = authored::read_authored_file(&path, "reviewed Function asset")?;
+        let bytes = authored::read_authored_file(&path, "reviewed Derivation asset")?;
         if bytes.len() > registry_evidence_authoring::layout::MAX_DERIVATION_BYTES as usize {
-            bail!("Function exceeds the authored script size limit");
+            bail!("Derivation exceeds the authored script size limit");
         }
         scripts.insert(
             function.source.clone(),
-            String::from_utf8(bytes).context("Function asset must be UTF-8")?,
+            String::from_utf8(bytes).context("Derivation asset must be UTF-8")?,
         );
     }
     for source in decoded.value.sources.values() {
@@ -422,10 +422,10 @@ pub(crate) fn inspect(root: &Path, target: Option<&Path>, command: &str) -> Resu
     for function in &mut compiled.functions {
         let path = function["source"]
             .as_str()
-            .context("compiled Function source")?;
+            .context("compiled Derivation source")?;
         let script = authored::read_authored_file(
             &safe_asset(snapshot.root(), path)?,
-            "reviewed Function asset",
+            "reviewed Derivation asset",
         )?;
         function["digest"] = json!(registry_platform_config::sha256_uri(&script));
     }
@@ -479,7 +479,7 @@ pub(crate) fn inspect(root: &Path, target: Option<&Path>, command: &str) -> Resu
         report: crate::report::success(
             command,
             "complete",
-            json!({"project":root,"target":target.as_deref(),"proof":"authoring","diagnostics":diagnostics.to_json_value(),"projectPresentation":{"id":project.project.id,"version":project.project.version,"label":project.project.label,"description":project.project.description},"lookups":project.selector_profiles,"capabilityCeilings":{"maximumHolderBoundBatchSize":project.maximum_holder_bound_batch_size},"assertionDefinitions":definitions,"sources":project.sources.iter().map(|(id,source)| json!({"id":id,"label":source.label,"description":source.description,"pack":source.pack,"route":source.route,"connection":source.connection,"inputs":source.inputs,"acquisitionPosture":source.acquisition_posture,"projection":source.projection.as_ref().map(|projection| json!({"source":projection.source,"entrypoint":projection.entrypoint,"schema":projection.schema,"digest":compiled.model["sources"][id.as_str()]["projection"]["digest"]})),"facts":compiled.source_facts.get(id.as_str())})).collect::<Vec<_>>(),"functions":compiled.functions,"authority":authority,"offline":true,"networkAccess":false,"secretResolution":false,"fixtureExecution":false}),
+            json!({"project":root,"target":target.as_deref(),"proof":"authoring","diagnostics":diagnostics.to_json_value(),"projectPresentation":{"id":project.project.id,"version":project.project.version,"label":project.project.label,"description":project.project.description},"lookups":project.selector_profiles,"capabilityCeilings":{"maximumHolderBoundBatchSize":project.maximum_holder_bound_batch_size},"assertionDefinitions":definitions,"sources":project.sources.iter().map(|(id,source)| json!({"id":id,"label":source.label,"description":source.description,"pack":source.pack,"route":source.route,"connection":source.connection,"inputs":source.inputs,"acquisitionPosture":source.acquisition_posture,"projection":source.projection.as_ref().map(|projection| json!({"source":projection.source,"entrypoint":projection.entrypoint,"schema":projection.schema,"digest":compiled.model["sources"][id.as_str()]["projection"]["digest"]})),"facts":compiled.source_facts.get(id.as_str())})).collect::<Vec<_>>(),"derivations":compiled.functions,"authority":authority,"offline":true,"networkAccess":false,"secretResolution":false,"fixtureExecution":false}),
         ),
         diagnostics,
     })
@@ -983,9 +983,9 @@ fn filesystem_pack_closure_reaches_the_checked_compiler_without_conversion() {
     let project: EvidenceProject = serde_json::from_value(json!({
         "project":{"id":"pack-bridge","version":"1"},
         "lookups":{"record-by-id":{"maximumAggregateBytes":64,"fields":{"record-id":{"type":"string","minimumBytes":1,"maximumBytes":64}}}},
-        "functions":{"derive-record":{"interface":"assertion-derive/v1","source":"functions/derive.rhai"}},
+        "derivations":{"derive-record":{"interface":"assertion-derive/v1","source":"functions/derive.rhai"}},
         "sources":{"record":{"pack":{"id":"synthetic-register","version":"0.1.0"},"route":"evidence-record","connection":"register","inputs":{"recordId":{"selector":{"role":"subject","profile":"record-by-id","field":"record-id"}}},"acquisitionPosture":"record-transformed"}},
-        "assertionDefinitions":{"record-match":{"question":"Does the record match?","semantics":{"requirement":"urn:example:requirement:record","kind":"criterion","evidenceType":"urn:example:evidence:record","referenceFrameworks":["urn:example:framework:record"]},"purpose":"record-check","grantCeiling":{"authorities":["organizational"],"actorKinds":["service"],"valueOrigins":["request"],"audiences":["urn:example:audience:consumer"]},"subjects":[{"role":"subject","selectors":["record-by-id"]}],"acquisition":{"source":"record"},"derive":{"function":"derive-record"},"outputs":{"matched":{"concept":"urn:example:concept:matched","type":"boolean"}},"validitySeconds":300,"subjectBinding":"audience-scoped","representations":["signed-jws"]}}
+        "assertionDefinitions":{"record-match":{"question":"Does the record match?","semantics":{"requirement":"urn:example:requirement:record","kind":"criterion","evidenceType":"urn:example:evidence:record","referenceFrameworks":["urn:example:framework:record"]},"purpose":"record-check","grantCeiling":{"authorities":["organizational"],"actorKinds":["service"],"valueOrigins":["request"],"audiences":["urn:example:audience:consumer"]},"subjects":[{"role":"subject","selectors":["record-by-id"]}],"acquisition":{"source":"record"},"derive":{"derivation":"derive-record"},"outputs":{"matched":{"concept":"urn:example:concept:matched","type":"boolean"}},"validitySeconds":300,"subjectBinding":"audience-scoped","representations":["signed-jws"]}}
     }))
     .unwrap();
     let scripts = BTreeMap::from([(
@@ -1029,4 +1029,25 @@ fn inspection_reports_the_governed_source_projection() {
     let output = String::from_utf8(output).unwrap();
     assert!(output.contains("projections/person-facts.rhai"));
     assert!(output.contains("schemas/person-facts.json"));
+}
+
+#[cfg(test)]
+#[test]
+fn inspection_reports_the_canonical_derivation_names() {
+    let root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/evidence/examples/standalone");
+    let checked = inspect(&root, None, "explain").unwrap();
+    assert!(checked.report.get("functions").is_none());
+    let derivations = checked.report["derivations"].as_array().unwrap();
+    assert!(derivations.iter().any(|entry| {
+        entry["id"] == "derive-adult-status" && entry["interface"] == "assertion-derive/v1"
+    }));
+    let adult_status = checked.report["assertionDefinitions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "adult-status")
+        .unwrap();
+    assert_eq!(adult_status["derive"]["derivation"], "derive-adult-status");
+    assert!(adult_status["derive"].get("function").is_none());
 }

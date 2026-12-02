@@ -465,7 +465,7 @@ fn the_project_schema_closes_its_shape_and_requires_the_normalized_keys() {
         "kind",
         "project",
         "lookups",
-        "functions",
+        "derivations",
         "sources",
         "assertionDefinitions",
     ] {
@@ -486,6 +486,12 @@ fn the_project_schema_closes_its_shape_and_requires_the_normalized_keys() {
 fn the_project_schema_exposes_pack_bindings_and_derivation_contracts() {
     let documents = documents().expect("the authoring schemas generate");
     let document = &documents[PROJECT_SCHEMA_FILE];
+    let value: Value = serde_json::from_str(document).expect("the project schema is JSON");
+    assert!(value["properties"].get("functions").is_none());
+    let call = &value["$defs"]["DerivationCall"];
+    assert_eq!(call["required"], serde_json::json!(["derivation"]));
+    assert!(call["properties"].get("function").is_none());
+    assert!(value["$defs"]["Derivation"].is_object());
     for member in [
         "assertionDefinitions",
         "lookups",
@@ -1244,10 +1250,10 @@ fn project_check_refuses_separator_lookalikes_in_the_selector_profile_namespace(
 fn project_check_bounds_mixed_semantic_errors_and_duplicate_label_warnings_once() {
     let mut document = yaml_as_json(NORMALIZED_PROJECT);
     document["lookups"]["record-by-id"]["maximumAggregateBytes"] = serde_json::json!(32);
-    let template = document["functions"]["derive-adult-status"].clone();
-    let functions = document["functions"]
+    let template = document["derivations"]["derive-adult-status"].clone();
+    let functions = document["derivations"]
         .as_object_mut()
-        .expect("the canonical functions are a map");
+        .expect("the canonical derivations are a map");
     for index in 0..=MAXIMUM_DIAGNOSTICS_PER_FILE {
         let mut function = template.clone();
         function["label"] = serde_json::json!("Repeated function label");
@@ -1268,7 +1274,7 @@ fn project_check_bounds_mixed_semantic_errors_and_duplicate_label_warnings_once(
     assert!(report
         .diagnostics()
         .iter()
-        .any(|diagnostic| diagnostic.code == "evidence.project.duplicate-function-label"));
+        .any(|diagnostic| diagnostic.code == "evidence.project.duplicate-derivation-label"));
     let marker = report
         .diagnostics()
         .iter()
@@ -1311,8 +1317,8 @@ fn source_function_refs_are_closed_while_derivation_calls_expose_bindings() {
     .is_err());
 
     let document = NORMALIZED_PROJECT.replacen(
-        "derive:\n      function: derive-adult-status",
-        "derive:\n      function: derive-adult-status\n      parameters:\n        threshold: 18\n      selectorInputs: []",
+        "derive:\n      derivation: derive-adult-status",
+        "derive:\n      derivation: derive-adult-status\n      parameters:\n        threshold: 18\n      selectorInputs: []",
         1,
     );
     assert!(schema(PROJECT_SCHEMA_FILE).is_valid(&yaml_as_json(&document)));

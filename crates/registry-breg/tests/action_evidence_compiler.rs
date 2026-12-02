@@ -18,12 +18,12 @@ fn project() -> Value {
             {"id":"name","type":"string","maximumLength":160,"required":true,"classification":"restricted"},
             {"id":"friend","type":"reference","target":"person","classification":"restricted"}
         ]}},
-        "functions":{"register-plan": {"runtime":"rhai","source":"handlers/register.rhai","entrypoint":"plan","abi":"registry.action-plan/v1","capabilities":["evidence"]}},
+        "actionPlans":{"register-plan": {"runtime":"rhai","source":"handlers/register.rhai","entrypoint":"plan","abi":"registry.action-plan/v1","capabilities":["evidence"]}},
         "actions":{"register-person": {"execution":{"mode":"immediate"},"inputs":[
             {"id":"given-name","apiName":"givenName","type":"string","maximumLength":80,"required":true,"classification":"restricted"},
             {"id":"family-name","type":"string","maximumLength":80,"classification":"restricted"},
             {"id":"person","type":"reference","target":"person","required":true,"classification":"restricted"}
-        ],"plan":{"type":"function","function":"register-plan","inputs":["given-name","family-name","person"],"refusals":[{"code":"blank-name","label":"A name is required."}],"writes":[
+        ],"plan":{"type":"scripted","actionPlan":"register-plan","inputs":["given-name","family-name","person"],"refusals":[{"code":"blank-name","label":"A name is required."}],"writes":[
             {"id":"person","target":{"recordType":"person"},"operation":"create","fields":["name","friend"]},
             {"id":"friend","target":{"recordType":"person"},"operation":"create","fields":["name","friend"]},
             {"id":"existing","target":{"fromInput":"person"},"operation":"patch","fields":["name","friend"]}
@@ -151,7 +151,7 @@ fn proposal_apply_declares_commit_evidence_failure_but_submit_does_not() {
             "requires":[{"output":"status-holds","equals":true}],"maximumObservationAgeSeconds":60
         }]
     });
-    source["functions"]["register-plan"]["capabilities"] = json!([]);
+    source["actionPlans"]["register-plan"]["capabilities"] = json!([]);
     let permissions = &mut source["accessProfiles"]["registrar"]["permissions"];
     permissions["actions"][0]["operations"] = json!(["start"]);
     permissions["actions"][0]
@@ -219,7 +219,9 @@ fn refuses_origin_profile_output_ambiguity_and_budget_widening() {
                 let cap = source["actions"]["register-person"]["evidence"][0].clone();
                 source["actions"]["register-person"]["evidence"] = json!([cap, cap, cap]);
             }
-            "abi" => source["functions"]["register-plan"]["abi"] = json!("registry.action-plan/v2"),
+            "abi" => {
+                source["actionPlans"]["register-plan"]["abi"] = json!("registry.action-plan/v2")
+            }
             "schema" => contract["schema"] = json!("unknown"),
             "bounds" => {
                 contract["definitions"][0]["subjects"][0]["selector"]["fields"][0]["minimumBytes"] =
@@ -252,20 +254,20 @@ fn the_evidence_declaration_selects_the_capability_under_the_one_handler_abi() {
         .is_empty());
 
     let mut refused = configured();
-    refused["functions"]["register-plan"]["capabilities"] = json!([]);
+    refused["actionPlans"]["register-plan"]["capabilities"] = json!([]);
     let failure = compile(refused, Some(contracts()))
         .expect_err("the Function capability list is a ceiling on its Evidence Action");
     let diagnostic = failure
         .diagnostics()
         .iter()
-        .find(|diagnostic| diagnostic.code == "breg.action.function-contract-invalid")
+        .find(|diagnostic| diagnostic.code == "breg.action.plan-contract-invalid")
         .unwrap_or_else(|| {
             panic!(
                 "expected the Function ceiling refusal: {:?}",
                 failure.diagnostics()
             )
         });
-    assert_eq!(diagnostic.path, "actions[register-person].plan.function");
+    assert_eq!(diagnostic.path, "actions[register-person].plan.actionPlan");
 }
 
 #[test]
@@ -294,20 +296,20 @@ fn plan_capabilities_are_not_an_authored_grant() {
         assert!(diagnostic.suggested_action.contains("Action's Evidence"));
         assert!(diagnostic
             .suggested_action
-            .contains("Function's `capabilities`"));
+            .contains("Action Plan's `capabilities`"));
     }
 }
 
 #[test]
 fn function_capabilities_are_a_closed_value_free_vocabulary() {
     let mut source = project();
-    source["functions"]["register-plan"]["capabilities"] = json!(["private-capability-canary"]);
+    source["actionPlans"]["register-plan"]["capabilities"] = json!(["private-capability-canary"]);
     let report = read_project_yaml("registry.json", &serde_json::to_vec(&source).unwrap())
         .expect_err("a Function capability outside the closed vocabulary is refused");
     let diagnostic = report
         .diagnostics()
         .iter()
-        .find(|diagnostic| diagnostic.path == "/functions/register-plan/capabilities/0")
+        .find(|diagnostic| diagnostic.path == "/actionPlans/register-plan/capabilities/0")
         .unwrap_or_else(|| panic!("expected the Function capability refusal: {report:?}"));
     assert_eq!(diagnostic.code, "config.unknown-variant");
     assert!(diagnostic.message.contains("evidence"));
@@ -320,14 +322,14 @@ fn function_capabilities_are_a_closed_value_free_vocabulary() {
 fn the_retired_evidence_abi_is_refused_where_it_is_declared() {
     for (source, contract) in [(configured(), Some(contracts())), (project(), None)] {
         let mut source = source;
-        source["functions"]["register-plan"]["abi"] = json!("registry.action-plan/v2");
+        source["actionPlans"]["register-plan"]["abi"] = json!("registry.action-plan/v2");
         let failure = compile(source, contract).expect_err("one handler ABI is accepted");
         let diagnostic = failure
             .diagnostics()
             .iter()
             .find(|diagnostic| diagnostic.code == "breg.action.handler-abi-invalid")
             .unwrap_or_else(|| panic!("expected the ABI refusal: {:?}", failure.diagnostics()));
-        assert_eq!(diagnostic.path, "functions[id=register-plan].abi");
+        assert_eq!(diagnostic.path, "actionPlans[id=register-plan].abi");
         assert!(diagnostic.message.contains("registry.action-plan/v1"));
         assert!(!diagnostic.message.contains("v2"));
     }
@@ -478,7 +480,7 @@ fn evidence_calls_require_a_declared_capability_in_statements_expressions_and_ne
                     .remove("evidence");
             }
             assert_eq!(
-                source["functions"]["register-plan"]["abi"],
+                source["actionPlans"]["register-plan"]["abi"],
                 "registry.action-plan/v1"
             );
             let source = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
@@ -509,7 +511,7 @@ fn evidence_calls_require_a_declared_capability_in_statements_expressions_and_ne
                     .iter()
                     .find(|diagnostic| diagnostic.code == "breg.action.handler-helper-contract")
                     .unwrap_or_else(|| panic!("{body}: {:?}", failure.diagnostics()));
-                assert_eq!(diagnostic.path, "functions[id=register-plan].source");
+                assert_eq!(diagnostic.path, "actionPlans[id=register-plan].source");
                 assert!(!diagnostic.message.contains("v2"), "{body}");
             }
         }
@@ -540,14 +542,14 @@ fn published_authoring_schema_accepts_evidence_action_and_rejects_every_other_ab
         "the schema removes the redundant Action plan capability"
     );
     let mut with_unknown_capability = source.clone();
-    with_unknown_capability["functions"]["register-plan"]["capabilities"] =
+    with_unknown_capability["actionPlans"]["register-plan"]["capabilities"] =
         json!(["private-capability"]);
     assert!(
         !validator.is_valid(&with_unknown_capability),
         "the schema closes Function capabilities to evidence"
     );
     for other in ["registry.action-plan/v2", "registry.action-plan/v3"] {
-        source["functions"]["register-plan"]["abi"] = json!(other);
+        source["actionPlans"]["register-plan"]["abi"] = json!(other);
         assert!(!validator.is_valid(&source), "{other}");
     }
 }

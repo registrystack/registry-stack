@@ -1008,7 +1008,7 @@ credentials to another authority.
 ## Authoring and production-build workflow
 
 Treat the editable `EvidenceProject` as reviewed source code.
-It contains `evidence.yaml`, owned Adapter packs, derivation Functions, schemas,
+It contains `evidence.yaml`, owned Adapter packs, named Derivations, schemas,
 codelists, and sanitized fixtures.
 The OpenAPI form of `evidencectl init` retains a provider description for pack
 authoring, and `source suggest` emits an incomplete pack and Source binding for

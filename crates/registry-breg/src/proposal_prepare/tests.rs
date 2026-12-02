@@ -63,8 +63,8 @@ fn fixture_with(effects: Value, customize: impl FnOnce(&mut Value)) -> CompiledR
 fn function_source() -> Value {
     let mut value = source(json!([patch_effect()]));
     value["actions"]["change-target"]["inputs"][0]["required"] = json!(true);
-    value["functions"] = json!({"change-plan": {"runtime":"rhai","source":"plans/change.rhai","entrypoint":"plan","abi":"registry.action-plan/v1","capabilities":[]}});
-    value["actions"]["change-target"]["plan"] = json!({"type":"function","function":"change-plan","inputs":["one","value"],"writes":[{"id":"patch-first","target":{"fromInput":"one"},"operation":"patch","fields":["first"]}]});
+    value["actionPlans"] = json!({"change-plan": {"runtime":"rhai","source":"plans/change.rhai","entrypoint":"plan","abi":"registry.action-plan/v1","capabilities":[]}});
+    value["actions"]["change-target"]["plan"] = json!({"type":"scripted","actionPlan":"change-plan","inputs":["one","value"],"writes":[{"id":"patch-first","target":{"fromInput":"one"},"operation":"patch","fields":["first"]}]});
     value
 }
 const SCRIPT: &str =

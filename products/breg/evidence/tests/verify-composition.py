@@ -159,7 +159,7 @@ def author_public_check(project: Path, export: Path, binaries: dict[str, Path],
         environment=environment)
     authored = read(project / "evidence.yaml")
     fragment = read(PUBLIC_CHECK / "definitions.yaml.fragment")
-    authored["functions"].update(fragment["functions"])
+    authored["derivations"].update(fragment["derivations"])
     authored["assertionDefinitions"].update(fragment["assertionDefinitions"])
     write(project / "evidence.yaml", authored)
     for name in ["functions", "fixtures", "schemas"]:
@@ -387,7 +387,7 @@ def verify_live_public_check(workspace: Path, binaries: dict[str, Path]) -> dict
     project_path = project / "evidence.yaml"
     authored = read(project_path)
     authored["assertionDefinitions"].pop("extract-record-active")
-    authored["functions"].pop("extract-record-active")
+    authored["derivations"].pop("extract-record-active")
     authored["lookups"].pop("record-by-code-v1")
     authored["sources"].pop("record-status")
     write(project_path, authored)
@@ -569,7 +569,7 @@ def verify(workspace: Path, binaries: dict[str, Path]) -> dict:
         "source import must create no assertion meaning or caller grant"
     )
     assert not (project / "sources").exists(), "Sources belong to EvidenceProject"
-    assert not any(name.startswith("registry-status-") for name in imported["functions"]), (
+    assert not any(name.startswith("registry-status-") for name in imported["derivations"]), (
         "source preparation and extraction remain in the pinned pack closure"
     )
     assert (project / "adapter-packs/registry-status/pack.yaml").is_file()
@@ -577,7 +577,7 @@ def verify(workspace: Path, binaries: dict[str, Path]) -> dict:
 
     # Ordinary authoring follows import. This fragment is never passed as a project.
     fragment = read(INPUTS / "starter/definitions.yaml.fragment")
-    imported["functions"].update(fragment["functions"])
+    imported["derivations"].update(fragment["derivations"])
     imported["assertionDefinitions"].update(fragment["assertionDefinitions"])
     write(project / "evidence.yaml", imported)
     for directory in ["functions", "fixtures"]:

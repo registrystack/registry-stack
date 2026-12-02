@@ -350,8 +350,8 @@ async fn required_file_precedes_plan_evaluation() {
     let mut source = registry_source(false);
     source["actions"]["correct-name"]["execution"]["proposal"]["attachments"][0]["required"] =
         json!(true);
-    source["functions"] = json!({"failing-plan":{"runtime":"rhai","source":"plans/failing.rhai","entrypoint":"plan","abi":"registry.action-plan/v1"}});
-    source["actions"]["correct-name"]["plan"] = json!({"type":"function","function":"failing-plan","inputs":["target","value"],
+    source["actionPlans"] = json!({"failing-plan":{"runtime":"rhai","source":"plans/failing.rhai","entrypoint":"plan","abi":"registry.action-plan/v1"}});
+    source["actions"]["correct-name"]["plan"] = json!({"type":"scripted","actionPlan":"failing-plan","inputs":["target","value"],
         "writes":[{"id":"name","target":{"fromInput":"target"},"operation":"patch","fields":["name"]}]});
     let registry = compile_project_with_assets(
         &parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap(),

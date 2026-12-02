@@ -389,7 +389,7 @@
         }
       ],
       "plan": {
-        "function": {
+        "actionPlan": {
           "abi": "registry.action-plan/v1",
           "boundInputs": [
             "address-line",
@@ -456,7 +456,7 @@
             }
           ]
         },
-        "type": "function"
+        "type": "scripted"
       },
       "revision": "sha256:efb20d40704ae6c133b660f2fe3d556b4a00ee5478a5871cf1fd026e7d7b6b7a"
     },

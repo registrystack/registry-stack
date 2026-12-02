@@ -12,7 +12,7 @@ The `ingestion` profile accepts only the `adapter-field-ingestion` service
 client with the `registry:write` scope. It grants no ordinary Record CRUD.
 Each Plan fixes `owner` to that synthetic client identity, and target authority
 requires the resulting owner to equal the verified `sub` claim. The two Plans
-are deliberately duplicated because `registry.action-plan/v1` function inputs
+are deliberately duplicated because `registry.action-plan/v1` Action Plan inputs
 accept scalar values, not the geometry and structured values used here.
 
 ## Inputs

@@ -16,7 +16,7 @@ async fn every_completion_trigger_uses_the_same_interface_filtered_list() {
     session.open(&p.path(PROJECT), SOURCE, 1).await;
     let mut responses = Vec::new();
     for trigger in [1, 2, 3] {
-        responses.push(session.request("textDocument/completion",json!({"textDocument":{"uri":uri(&p.path(PROJECT))},"position":after(SOURCE,"derive: {function: "),"context":{"triggerKind":trigger,"triggerCharacter":"-"}})).await);
+        responses.push(session.request("textDocument/completion",json!({"textDocument":{"uri":uri(&p.path(PROJECT))},"position":after(SOURCE,"derive: {derivation: "),"context":{"triggerKind":trigger,"triggerCharacter":"-"}})).await);
     }
     assert_eq!(responses[0], responses[1]);
     assert_eq!(responses[1], responses[2]);

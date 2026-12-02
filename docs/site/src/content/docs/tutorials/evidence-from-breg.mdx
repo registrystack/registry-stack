@@ -113,22 +113,21 @@ rstack evidence source import ./registry-status-export --project ./evidence
 ```
 
 The import checks every artifact's checksum, then adds the `registry-status` Source, its selector
-profiles, and two Functions. It adds no assertion definition and no caller grant: the registry's
-profile does not become an Evidence permission.
+profiles, and its pinned Adapter pack. It grants no Evidence permission. The AssertionDefinitions and their Derivations come from the fragment in the next step.
 
 {/* Evidence: crates/registry-breg/src/evidence_source.rs;
     crates/registry-evidencectl/src/source_import/mod.rs, replace_project_sections. */}
 
 ## Add the assertion definitions
 
-Copy the fragment's Functions and fixtures, then merge its definitions with
+Copy the fragment's Derivation scripts and fixtures, then merge its definitions with
 [yq](https://github.com/mikefarah/yq) version 4:
 
 ```sh
 cp teaching-inputs/starter/functions/*.rhai evidence/functions/
 cp teaching-inputs/starter/fixtures/*.yaml evidence/fixtures/
 yq --inplace '
-  .functions += load("teaching-inputs/starter/definitions.yaml.fragment").functions
+  .derivations += load("teaching-inputs/starter/definitions.yaml.fragment").derivations
   | .assertionDefinitions += load("teaching-inputs/starter/definitions.yaml.fragment").assertionDefinitions
 ' evidence/evidence.yaml
 yq '.assertionDefinitions | keys' evidence/evidence.yaml

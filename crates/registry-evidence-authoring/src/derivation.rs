@@ -100,7 +100,7 @@ pub(crate) fn function_arity(
     (functions.next().is_none() && arities.contains(&arity)).then_some(arity)
 }
 
-/// Validate the reviewed named Function against its one interface. The parser
+/// Validate the reviewed named Derivation against its one interface. The parser
 /// cannot load imports, print, or execute the supplied program.
 #[must_use]
 pub fn validate_function(
@@ -110,8 +110,8 @@ pub fn validate_function(
     let Ok(ast) = parser().compile(source) else {
         return vec![Finding::new(
             FieldPath::root(),
-            "function-compile",
-            "Function does not compile as Rhai",
+            "derivation-compile",
+            "Derivation does not compile as Rhai",
         )];
     };
     let (entry, arities) = interface.entry_point();
@@ -122,8 +122,8 @@ pub fn validate_function(
     if entries.len() != 1 || !arities.contains(&entries[0].params.len()) {
         return vec![Finding::new(
             FieldPath::root(),
-            "function-signature",
-            "Function must expose exactly one entry point with its declared interface signature",
+            "derivation-signature",
+            "Derivation must expose exactly one entry point with its declared interface signature",
         )];
     }
     if ast.iter_functions().any(|function| {
@@ -139,14 +139,14 @@ pub fn validate_function(
     }) {
         return vec![Finding::new(
             FieldPath::root(),
-            "function-interface",
-            "Function cannot expose another interface entry point",
+            "derivation-interface",
+            "Derivation cannot expose another interface entry point",
         )];
     }
     Vec::new()
 }
 
-/// Check named assertion Function reads against its acquired private FactSet.
+/// Check named Derivation reads against its acquired private FactSet.
 #[must_use]
 pub fn validate_derive_fact_reads(source: &str, declared: &BTreeSet<String>) -> Vec<Finding> {
     validate_entry_fact_reads(source, "derive", declared)

@@ -22,7 +22,7 @@ fn action(script: &str) -> CompiledAction {
         "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1", "kind":"BRegProject",
         "project":{"id":"script-baseline","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://example.test"},
         "datasets":{"baseline": {}},
-        "functions":{"baseline": {"runtime":"rhai","source":"handlers/baseline.rhai","entrypoint":"handle","abi":"registry.action-plan/v1"}},
+        "actionPlans":{"baseline": {"runtime":"rhai","source":"handlers/baseline.rhai","entrypoint":"handle","abi":"registry.action-plan/v1"}},
         "recordTypes":{"record": {"primaryDataset":"baseline","route":"records","mutationMode":"mutable","fields":[
             {"id":"label","type":"string","maximumLength":160,"required":true,"classification":"restricted"},
             {"id":"count","type":"int64","classification":"restricted"},
@@ -33,7 +33,7 @@ fn action(script: &str) -> CompiledAction {
             {"id":"count","type":"int64","required":true,"classification":"restricted"},
             {"id":"amount","type":"decimal","precision":20,"scale":2,"required":true,"classification":"restricted"},
             {"id":"note","type":"string","maximumLength":80,"classification":"restricted"}
-        ],"plan":{"type":"function","function":"baseline","inputs":["label","count","amount","note"],
+        ],"plan":{"type":"scripted","actionPlan":"baseline","inputs":["label","count","amount","note"],
             "refusals":[{"code":"blank-label","label":"A label is required."}],
             "writes":[{"id":"record","target":{"recordType":"record"},"operation":"create","fields":["label","count","amount"]}]
         }}},

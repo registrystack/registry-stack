@@ -85,7 +85,7 @@ fn explain_connects_a_real_definition_to_its_source_operation_facts_and_output()
     assert!(stdout
         .contains("Inputs: coverageId <- selector coverage-record@coverage-by-id.coverage_id"));
     assert!(stdout.contains("Facts: beneficiary-reference (string), status (string)"));
-    assert!(stdout.contains("Derive: Function derive-coverage-status"));
+    assert!(stdout.contains("Derivation: derive-coverage-status"));
     assert!(stdout.contains("Outputs: coverage-record-reports-active"));
 }
 
