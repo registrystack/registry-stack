@@ -18,6 +18,7 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import subprocess
 import tempfile
 import time
@@ -649,6 +650,164 @@ class ProductionOutcome(unittest.TestCase):
                 self.assertEqual(result.strip(), expected)
 
 
+class AdapterPromotion(unittest.TestCase):
+    def run_promotion(self, mode, check_report="", check_exit=0, stubborn=False):
+        source = (TABLES / "promote.sh").read_text(encoding="utf-8")
+        start = source[source.index("# diagnostic_codes FILE"):
+                       source.index("# FIX_TABLE:")]
+        walk = re.search(r"^walk_product\(\) \{\n.*?^\}\n", source, re.M | re.S)
+        self.assertIsNotNone(walk)
+        driver = r"""
+source "$1/lib.sh"
+journey_init promote -- --product adapter --out "$FIXTURE/run"
+FROM=$FIXTURE/input
+recorded=$FROM/work/adapter
+mkdir -p "$recorded"
+printf 'fixture response\n' >"$recorded/call.response"
+printf 'fixture contract\n' >"$recorded/call.contract"
+printf 'aud\n' >"$recorded/call.claims"
+input_outcome() { printf -v "$2" finished; }
+locate_input() { PORT=12345; READY_PATH=/ready; }
+recipe() { SERVE_COMMAND=("$FIXTURE/adapter"); CHECK_COMMAND=(fixture_check); }
+call_recipe() { CALL_METHOD=POST; CALL_PATH=/v1/records/person; CALL_OPTIONS=(); }
+take_over_input() { :; }
+curl() { [[ "$MODE" == check && -f "$FIXTURE/pid" ]]; }
+fixture_check() { printf '%s' "$CHECK_REPORT"; return "$CHECK_EXIT"; }
+fetch_token() { printf -v "$2" fixture; }
+apply_fix() { [[ "$1" == adapter.config.invalid-fixture ]]; }
+journey_claim_names() { printf 'aud\n'; }
+journey_request_contract() { printf 'fixture contract\n'; }
+journey_start() { :; }
+journey_ready() { :; }
+journey_http() { JOURNEY_HTTP_STATUS=201; JOURNEY_STEP_STDOUT=$recorded/call.response; }
+journey_stop() { :; }
+if [[ "$MODE" == timeout ]]; then
+    eval "$(declare -f journey__watchdog | sed '1s/journey__watchdog/fixture_watchdog/')"
+    journey__watchdog() {
+        [[ "$2" != 90 ]] || set -- "$1" 2 "$3" "$4"
+        fixture_watchdog "$@"
+    }
+fi
+""" + start + "\nport_is_free() { :; }\n" + walk.group(0) + "\nwalk_product adapter\njourney_finish\n"
+        adapter = r"""#!/usr/bin/env python3
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+if os.environ["MODE"] == "refusal":
+    print("error[adapter.config.invalid-fixture] synthetic refusal", file=sys.stderr)
+    sys.exit(1)
+
+fixture = Path(os.environ["FIXTURE"])
+
+def terminate(_signal, _frame):
+    (fixture / "term").touch()
+    if os.environ["STUBBORN"] != "1":
+        sys.exit(143)
+
+signal.signal(signal.SIGTERM, terminate)
+(fixture / "pid.tmp").write_text(str(os.getpid()))
+(fixture / "pid.tmp").rename(fixture / "pid")
+time.sleep(8)
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory)
+            executable = fixture / "adapter"
+            executable.write_text(adapter, encoding="utf-8")
+            executable.chmod(0o700)
+            with subprocess.Popen(
+                ["bash", "-euo", "pipefail", "-c", driver, "promote-adapter", str(TABLES)],
+                env={**os.environ, "JOURNEY_TABLES_DIR": str(TABLES),
+                     "JOURNEY_KILL_GRACE": "1", "FIXTURE": directory, "MODE": mode,
+                     "CHECK_REPORT": check_report, "CHECK_EXIT": str(check_exit),
+                     "STUBBORN": str(int(stubborn))},
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+            ) as process:
+                try:
+                    pid_file = fixture / "pid"
+                    if mode == "cancel":
+                        deadline = time.monotonic() + 8
+                        while not pid_file.exists() and process.poll() is None and time.monotonic() < deadline:
+                            time.sleep(0.02)
+                        self.assertTrue(pid_file.exists(), "Adapter never reached startup")
+                        process.terminate()
+                    _, errors = process.communicate(timeout=14)
+                    run = fixture / "run"
+                    report = json.loads((run / "run.json").read_text(encoding="utf-8"))
+                    if mode in ("timeout", "cancel"):
+                        self.assertTrue(pid_file.exists(), errors)
+                        status = subprocess.run(
+                            ["ps", "-o", "stat=", "-p", pid_file.read_text()],
+                            capture_output=True, text=True,
+                        ).stdout.strip()
+                        self.assertEqual(
+                            ((fixture / "term").exists(), bool(status and not status.startswith("Z"))),
+                            (True, False), errors,
+                        )
+                        self.assertFalse((run / "adapter/production-start.state").exists())
+                        self.assertEqual(report["cleanup"]["failures"], [], errors)
+                    summary = run / "summary.json"
+                    return report, json.loads(summary.read_text()) if summary.exists() else None
+                finally:
+                    # The group contains only the fixture, including an escaped
+                    # fake Adapter when the runner under test is broken.
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        self.assertIsNotNone(process.poll())
+
+    def test_startup_watchdog_stops_the_server(self):
+        report, _ = self.run_promotion("timeout")
+        self.assertEqual(report["exitStatus"], 3)
+        self.assertIn("did not finish within 90 seconds", report["harnessFailure"])
+
+    def test_cancellation_reaps_the_server_even_if_term_is_ignored(self):
+        report, _ = self.run_promotion("cancel", stubborn=True)
+        self.assertEqual(report["exitStatus"], 143)
+
+    @staticmethod
+    def envelope(**fields):
+        return json.dumps({
+            "apiVersion": "id.registrystack.org/formats/adapter/ctl-report/v1alpha1",
+            "kind": "AdapterCtlReport", "command": "check", "status": "complete",
+            "ok": True, "diagnostics": [], **fields,
+        })
+
+    def test_unmatched_check_envelope_fails_before_refusal_count(self):
+        valid = self.envelope()
+        cases = {
+            "blank": "", "malformed": '{"ok":', "two objects": valid + "\n" + valid,
+            "wrong command": self.envelope(command="provision"),
+            "wrong outcome": self.envelope(ok=False),
+            "wrong diagnostics": self.envelope(diagnostics={}),
+            "malformed diagnostic": self.envelope(diagnostics=[{"code": "bad", "message": 1}]),
+        }
+        for label, output in cases.items():
+            with self.subTest(label=label):
+                report, summary = self.run_promotion("check", output)
+                self.assertEqual(report["exitStatus"], 3)
+                self.assertIn("Adapter production check report", report["harnessFailure"])
+                self.assertIsNone(summary)
+
+    def test_valid_check_counts_distinct_matched_refusals(self):
+        refusal = {"code": "adapter.config.invalid-fixture", "message": "synthetic refusal",
+                   "suggestedAction": "Correct the fixture."}
+        cases = (
+            ("check", self.envelope(), 0, 0),
+            ("refusal", self.envelope(ok=False, status="domain-refusal",
+                                      diagnostics=[refusal, refusal]), 1, 1),
+        )
+        for mode, output, exit_status, count in cases:
+            with self.subTest(mode=mode):
+                report, summary = self.run_promotion(mode, output, check_exit=exit_status)
+                self.assertEqual(report["exitStatus"], 0, report["harnessFailure"])
+                cell, = summary["cells"]
+                self.assertEqual(cell["productionRefusals"], count)
+                self.assertEqual(cell["total"]["refusalsMet"], count)
+
+
 class LoggedStage(unittest.TestCase):
     """`logged_stage` maps the last refusal line's `failed_check` label onto a stage word."""
 
@@ -956,6 +1115,86 @@ class ProviderSelectionAndPromoteGuard(unittest.TestCase):
 
 
 class CaseworkProducerFixture(unittest.TestCase):
+    def test_planted_scope_counts_only_the_correlated_actionable_diagnostic(self):
+        source = (TABLES / "rstack-dev.sh").read_text(encoding="utf-8")
+        probe = re.search(r"^record_casework_scope_probe\(\) \{\n.*?^\}\n", source, re.M | re.S)
+        self.assertIsNotNone(probe)
+        driver = r"""
+STATE_DIR=$1
+JOURNEY_STEP_STDOUT=$1/response.json
+issue_token() { :; }
+journey_http() { [[ "$*" == "call --expect-status 403 --bearer control GET http://localhost/read" ]]; }
+journey_harness_failure() { printf '%s\n' "$1" >&2; exit 3; }
+journey_poll() { shift 2; "$@"; }
+journey_count() { printf '%s\n' "${2:-1}"; }
+record_casework_scope_probe sample http://localhost /read "$1"
+"""
+        trace = "01a2333e0412314aaf6d6dbbe6fd98c0"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "response.json").write_text(json.dumps({
+                "code": "profile.not-authorized", "failedCheck": "scope", "traceId": trace,
+            }), encoding="utf-8")
+            logs = root / "sample/logs"
+            logs.mkdir(parents=True)
+            for label, overrides, count in (("matching", {}, "0\n1"), ("other trace", {"trace_id": "other"}, "0"),
+                                            ("missing remedy", {"required_scope": ""}, "0")):
+                with self.subTest(label=label):
+                    (logs / "casework-runtime.log").write_text(json.dumps({"fields": {
+                        "trace_id": trace, "failed_check": "scope", "scope_claim": "scope",
+                        "required_scope": "casework:staff", **overrides,
+                    }}), encoding="utf-8")
+                    result = subprocess.check_output(
+                        ["bash", "-eu", "-c", probe.group(0) + driver, "casework-scope-count", directory],
+                        text=True, timeout=5,
+                    )
+                    self.assertEqual(result.strip(), count)
+
+    def test_planted_scope_fixture_preserves_staff_authority_and_only_omits_required_scope(self):
+        source = (TABLES / "rstack-dev.sh").read_text(encoding="utf-8")
+        prepare = re.search(r"^prepare_casework_scope_probe\(\) \{\n.*?^\}\n", source, re.M | re.S)
+        self.assertIsNotNone(prepare)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "dev.yaml"
+            original = {"client": "staff", "subject": "staff", "grants": {"casework": {
+                "claims": {"registry_actor_kind": "human"}, "profile": "staff", "scopes": ["casework:staff"],
+            }}}
+            path.write_text(yaml.safe_dump({"people": {"staff": original, "supervisor": {"client": "supervisor"}},
+                                           "products": [{"product": "casework"}]}), encoding="utf-8")
+            subprocess.run(
+                ["bash", "-eu", "-c", prepare.group(0) + '\nprepare_casework_scope_probe "$1"',
+                 "casework-scope-probe", str(path)], check=True, timeout=5,
+            )
+            people = yaml.safe_load(path.read_text(encoding="utf-8"))["people"]
+            staff, control = people["staff"], people["staff-missing-scope"]
+            scopes = staff["grants"]["casework"].pop("scopes")
+            control_scopes = control["grants"]["casework"].pop("scopes")
+            self.assertEqual(staff, control)
+            self.assertEqual(set(scopes) - set(control_scopes), {"casework:staff"})
+            self.assertTrue(control_scopes and set(control_scopes) < set(scopes))
+            self.assertEqual(people["supervisor"], {"client": "supervisor"})
+
+    def test_managed_starter_only_rewrites_the_released_issuer(self):
+        source = (TABLES / "rstack-dev.sh").read_text(encoding="utf-8")
+        start = source[source.index("# start: one command"):source.index("start_run start")]
+        case = re.search(r"^\tcasework\)\n(.*?)^\t\t;;", start, re.M | re.S)
+        self.assertIsNotNone(case)
+        legacy = "http://127.0.0.1:8093"
+        aligned = "https://identity.casework.example.test"
+        for issuer in (legacy, aligned):
+            with self.subTest(issuer=issuer), tempfile.TemporaryDirectory() as directory:
+                project = Path(directory)
+                policy = project / "casework.yaml"
+                policy.write_text(f"    issuer: {issuer}\n    subject: fixture-subject\n", encoding="utf-8")
+                inode = policy.stat().st_ino
+                subprocess.run(
+                    ["bash", "-eu", "-c", 'project=$1\n' + case.group(1), "casework-starter", directory],
+                    check=True, timeout=5,
+                )
+                self.assertEqual(policy.read_text(), f"    issuer: {aligned}\n    subject: fixture-subject\n")
+                if issuer == aligned:
+                    self.assertEqual(policy.stat().st_ino, inode)
+
     def test_binds_either_standalone_starter_issuer(self):
         script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
         functions = []
@@ -1004,6 +1243,8 @@ source "$1/lib.sh"
 scratch=$2 product=$3 delivered=$4
 trace=$scratch/trace
 LIVE_RUNS=''
+RSTACK_ATTACHMENTS=loopback
+[[ "$delivered" != sibling-attachments ]] || RSTACK_ATTACHMENTS=compose
 printf '{"authentication":{"oidc":{"issuers":{"fixture":{}}}},"audit":{"path":"%s/audit.jsonl"}}\n' \
     "$scratch" >"$scratch/runtime.json"
 : >"$scratch/audit.jsonl"
@@ -1012,6 +1253,9 @@ write_starter() { mkdir -p "$1"; : >"$1/dev.yaml"; }
 init_command() { INIT_COMMAND=(write_starter "$2"); }
 add_contact_hook() { :; }
 add_documents_hooks() { :; }
+prepare_compose_attachments() { printf '%s\n' 'prepare Compose attachments' >>"$trace"; }
+verify_sibling_hook() { printf 'check sibling hook %s\n' "$1" >>"$trace"; }
+verify_compose_services_running() { printf '%s\n' 'Compose services outlive rstack' >>"$trace"; }
 start_evidence_source() { :; }
 stop_evidence_source() { :; }
 measure_reader_action() {
@@ -1121,16 +1365,16 @@ journey_http() {
         JOURNEY_STEP_STDOUT=$scratch/response.json
         if [[ "$CELL" == messaging ]]; then
             case "${@: -2:1} ${!#}" in
-            'POST http://127.0.0.1:49192/v1/messages')
-                message_id=message-1
-                printf '%s\n' 'submit message' >>"$trace"
-                ;;
-            'GET http://127.0.0.1:49192/v1/messages/message-1')
-                printf '%s\n' 'read submitted message' >>"$trace"
+            'POST http://127.0.0.1:49192/v1/messages/receipt')
+                [[ " $* " == *' Idempotency-Key: send-a-reminder-sms '* ]]
+                [[ " $* " == *' --concepts idempotency-key '* ]]
+                message_id=starter-message
+                printf '%s\n' 'read starter message receipt' >>"$trace"
+                jq -c . "$work/call-body.json" >>"$trace"
                 ;;
             *) return 1 ;;
             esac
-            printf '%s\n' '{"id":"message-1"}' >"$JOURNEY_STEP_STDOUT"
+            printf '%s\n' '{"id":"starter-message","links":{"self":"/v1/messages/starter-message"}}' >"$JOURNEY_STEP_STDOUT"
         else
             printf '%s\n' '{}' >"$JOURNEY_STEP_STDOUT"
         fi
@@ -1146,7 +1390,11 @@ journey_http() {
         ;;
     keep)
         printf '%s\n' 'read retained record' >>"$trace"
-        printf '%s\n' '{"recordId":"retained-id"}' >"$JOURNEY_STEP_STDOUT"
+        if [[ "$CELL" == messaging ]]; then
+            printf '%s\n' '{"id":"retained-id"}' >"$JOURNEY_STEP_STDOUT"
+        else
+            printf '%s\n' '{"recordId":"retained-id"}' >"$JOURNEY_STEP_STDOUT"
+        fi
         ;;
     *) return 1 ;;
     esac
@@ -1156,6 +1404,7 @@ state_is_empty() { :; }
 edit_for_restart() { :; }
 audit_was_appended() { :; }
 attach_database() { journey_pass attach; }
+attach_compose_database() { printf '%s\n' 'attach private Compose database' >>"$trace"; journey_pass attach; }
 run_containers() { printf '%s\n' 'fake-container'; }
 journey_check_absent() { :; }
 
@@ -1197,11 +1446,25 @@ journey_finish
         self.assertIn(("plan", "pass"), outcomes)
         self.assertIn(("issuer", "pass"), outcomes)
 
-    def test_messaging_reads_the_submitted_message_before_restart(self):
+    def test_breg_compose_attachments_requires_the_sibling_hook_and_private_database(self):
+        result, outcomes, trace = self.walk("breg", "sibling-attachments")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(("hook", "pass"), outcomes)
+        self.assertIn(("attach", "pass"), outcomes)
+        self.assertEqual(trace, ["prepare Compose attachments", "write breg", "check sibling hook retained-id",
+                                 "read retained record", "attach private Compose database",
+                                 "Compose services outlive rstack"])
+
+    def test_messaging_reads_the_starter_receipt_in_four_reader_commands(self):
         result, _, trace = self.walk("messaging", "first-hour")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(trace[:2], ["submit message", "read submitted message"])
-        self.assertEqual(trace[-1], "5")
+        self.assertEqual(trace[0], "read starter message receipt")
+        example = REPO / "products/messaging/examples/starter/dev-journeys.yaml"
+        starter = yaml.safe_load(example.read_text(encoding="utf-8"))
+        journey = next(journey for journey in starter["journeys"] if journey["id"] == "send-a-reminder-sms")
+        self.assertEqual(json.loads(trace[1]), journey["steps"][0]["body"])
+        self.assertEqual(trace[2], "write messaging")
+        self.assertEqual(trace[-1], "4")
 
     def test_evidence_first_read_uses_the_checked_start(self):
         result, outcomes, trace = self.walk("evidence", "first-hour")
@@ -1265,6 +1528,181 @@ journey_finish
                     self.assertEqual(trace, [])
 
 
+class DevelopmentAttachments(unittest.TestCase):
+    def test_compose_keeps_postgres_unpublished_and_receiver_loopback_only(self):
+        fixture = yaml.safe_load((TABLES / "projects/rstack-attachments.compose.yaml").read_text())
+        database = fixture["services"]["db"]
+        receiver = fixture["services"]["receiver"]
+        self.assertNotIn("ports", database)
+        self.assertNotIn("network_mode", database)
+        self.assertNotIn("network_mode", receiver)
+        self.assertEqual(receiver["ports"], ["127.0.0.1::8109"])
+        self.assertEqual(database["secrets"], ["db-password"])
+        self.assertEqual(receiver["secrets"], ["hook-key"])
+        for service in (database, receiver):
+            self.assertRegex(service["image"], r"@sha256:[0-9a-f]{64}$")
+            self.assertEqual(service["pull_policy"], "never")
+
+    def test_private_postgres_check_requires_the_exact_endpoint_for_both_roles(self):
+        script = TABLES / "projects/check-private-postgres.py"
+        address = "172.20.0.4"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "runtime.json"
+            for role in ("runtime", "migration"):
+                (root / role).write_text(f"postgresql://test:test@{address}:5432/fixture?sslmode=disable")
+            config.write_text(json.dumps({
+                "secretProviders": {"file": {"root": str(root)}},
+                "database": {"transport": "private-network-plaintext", "runtimeUrlRef": "secret:file/runtime",
+                             "migrationUrlRef": "secret:file/migration"},
+            }))
+            command = ["python3", str(script), str(config), address]
+            accepted = subprocess.run(command, check=True, capture_output=True, text=True)
+            self.assertEqual(json.loads(accepted.stdout)["rolesPinned"], ["runtime", "migration"])
+            (root / "migration").write_text("postgresql://test:test@172.20.0.5:5432/fixture?sslmode=disable")
+            refused = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertNotIn("postgresql://", refused.stderr)
+
+
+class ManagedSchedulingStartup(unittest.TestCase):
+    def run_interrupted_start(self, mode, stop_failure=False):
+        source = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        managed = source[source.index("COMPOSED_MANAGED_RUN=''\n"):
+                         source.index("composed_scheduling_url() {")]
+        driver = r"""
+source "$1/lib.sh"
+journey_init own-provider -- --product scheduling --out "$FIXTURE/run"
+journey_cell_begin scheduling
+SECRETS=$JOURNEY_OUT/secrets
+ADMIN_URL_FILE=$FIXTURE/admin-url
+COMPOSED_RSTACK_BIN=$FIXTURE/launcher
+SERVER_BIN=$COMPOSED_RSTACK_BIN TOOL_BIN=$COMPOSED_RSTACK_BIN
+if [[ "$2" == timeout ]]; then
+    eval "$(declare -f journey__watchdog | sed '1s/journey__watchdog/fixture_watchdog/')"
+    journey__watchdog() {
+        [[ "$2" != 120 ]] || set -- "$1" 2 "$3" "$4"
+        fixture_watchdog "$@"
+    }
+fi
+""" + managed + r"""
+start_composed_managed_scheduling "$FIXTURE" "$FIXTURE/start.json"
+journey_finish
+"""
+        launcher = r"""#!/usr/bin/env python3
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+fixture = Path(os.environ["FIXTURE"])
+run = Path(os.environ["RSTACK_DEV_STATE_DIR"]) / ("a" * 32)
+if sys.argv[6] == "stop":
+    if os.environ.get("RSTACK_SCHEDULINGCTL_BIN") != sys.argv[0]:
+        sys.exit(6)
+    if sys.argv[7] != run.name or not (run / "recovery").exists():
+        sys.exit(7)
+    if not (fixture / "term").exists() or not (fixture / "child-stopped").exists():
+        sys.exit(8)
+    (fixture / "stop").touch()
+    if os.environ["STOP_FAILURE"] == "1":
+        sys.exit(9)
+    shutil.rmtree(run)
+    sys.exit(0)
+
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(8)"])
+
+def terminate(_signal, _frame):
+    (fixture / "term").touch()
+    sys.exit(143)
+
+signal.signal(signal.SIGTERM, terminate)
+try:
+    run.mkdir(parents=True)
+    (run / "recovery").write_text("owned recovery fixture", encoding="utf-8")
+    (fixture / "pids.tmp").write_text(f"{os.getpid()} {child.pid}", encoding="utf-8")
+    (fixture / "pids.tmp").rename(fixture / "pids")
+    time.sleep(7)
+finally:
+    child.terminate()
+    child.wait(timeout=2)
+    (fixture / "child-stopped").touch()
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory)
+            (fixture / "admin-url").write_text("postgresql://fixture@127.0.0.1/test")
+            executable = fixture / "launcher"
+            executable.write_text(launcher, encoding="utf-8")
+            executable.chmod(0o700)
+            pids = fixture / "pids"
+            with subprocess.Popen(
+                ["bash", "-euo", "pipefail", "-c", driver,
+                 "managed-scheduling-start", str(TABLES), mode],
+                env={**os.environ, "JOURNEY_TABLES_DIR": str(TABLES),
+                     "FIXTURE": directory, "STOP_FAILURE": str(int(stop_failure))},
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                start_new_session=True,
+            ) as process:
+                try:
+                    deadline = time.monotonic() + 8
+                    while not pids.exists() and process.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    if not pids.exists():
+                        _, errors = process.communicate(timeout=10)
+                        self.fail(f"managed launcher never reached startup: {errors}")
+                    if mode == "cancel":
+                        process.terminate()
+                    _, errors = process.communicate(timeout=10)
+                    term_seen = (fixture / "term").exists()
+                    stop_seen = (fixture / "stop").exists()
+                    managed_root = fixture / "run/secrets/scheduling-managed"
+                    retained = (managed_root / "state" / ("a" * 32) / "recovery").is_file()
+                    live = []
+                    for pid in pids.read_text(encoding="utf-8").split():
+                        status = subprocess.run(
+                            ["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True,
+                        ).stdout.strip()
+                        if status and not status.startswith("Z"):
+                            live.append(pid)
+                    report = json.loads((fixture / "run/run.json").read_text(encoding="utf-8"))
+                    self.assertEqual(process.returncode, 143 if mode == "cancel" else 3, errors)
+                    if mode == "timeout":
+                        self.assertIn("did not finish within 120 seconds", report["harnessFailure"])
+                    self.assertFalse((fixture / "start.json").exists(), "unexpected start report")
+                    self.assertEqual(
+                        (term_seen, stop_seen, live, retained),
+                        (True, True, [], stop_failure), errors,
+                    )
+                    self.assertEqual(managed_root.exists(), stop_failure)
+                    failures = report["cleanup"]["failures"]
+                    self.assertEqual(
+                        "cleanup hook cleanup_composed_managed_scheduling failed" in failures,
+                        stop_failure, failures,
+                    )
+                    if not stop_failure:
+                        self.assertEqual(failures, [], errors)
+                    else:
+                        self.assertIn(f"managed Scheduling recovery state retained at {managed_root}", failures)
+                finally:
+                    # The group contains only the fixture. Reap any escaped
+                    # fake launcher and child when running against a broken runner.
+                    subprocess.run(
+                        ["kill", "-TERM", "--", f"-{process.pid}"], capture_output=True,
+                    )
+
+    def test_startup_timeout_reaches_launcher_and_waits_for_child(self):
+        self.run_interrupted_start("timeout")
+
+    def test_cancellation_before_run_id_stops_owned_state_after_launcher(self):
+        self.run_interrupted_start("cancel")
+
+    def test_failed_shutdown_keeps_owned_recovery_state(self):
+        self.run_interrupted_start("cancel", stop_failure=True)
+
+
 class HookReceiverAndAdapterSource(unittest.TestCase):
     def test_hook_receiver_signature_verification(self):
         spec = importlib.util.spec_from_file_location(
@@ -1303,9 +1741,9 @@ class HookReceiverAndAdapterSource(unittest.TestCase):
         self.assertEqual(wrong_key_status, 403)
 
     def test_assert_signed_hook_acceptance_validates_value_free_record(self):
-        script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        script = (TABLES / "lib.sh").read_text(encoding="utf-8")
         match = re.search(r"^assert_signed_hook_acceptance\(\) \{\n.*?^\}\n", script, re.S | re.M)
-        self.assertIsNotNone(match, "own-provider must define assert_signed_hook_acceptance")
+        self.assertIsNotNone(match, "lib must define assert_signed_hook_acceptance")
         good = {
             "event": "signed-hook-accepted",
             "path": "/scheduling-events",

@@ -1772,6 +1772,31 @@ journey_request_contract() {
 	done
 }
 
+# assert_signed_hook_acceptance LOG_FILE EXPECTED_PATH EXPECTED_TYPE: verify
+# the hook receiver logged one value-free acceptance record proving Standard
+# Webhooks HMAC-SHA256 receiver authority without inbound credential headers.
+assert_signed_hook_acceptance() {
+	local log_file=$1 expected_path=$2 expected_type=$3
+	# shellcheck disable=SC2016 # jq binds its own variables
+	jq -e -s --arg path "$expected_path" --arg type "$expected_type" '
+		length == 1
+		and (.[0] |
+			.event == "signed-hook-accepted"
+			and .path == $path
+			and .eventType == $type
+			and .signatureVerified == true
+			and .receiverAuthority == "standard-webhooks-hmac-sha256"
+			and .inboundCredentialHeaders == false
+			and (.headerNames | type == "array")
+			and (.headerNames | index("webhook-signature") != null)
+			and (.headerNames | index("authorization") == null)
+			and (.headerNames | index("registry-source-authorization") == null)
+			and (.headerNames | index("proxy-authorization") == null)
+			and (.headerNames | index("cookie") == null)
+		)
+	' "$log_file" >/dev/null
+}
+
 # The managed sink authenticates the delivery. Correlate its captured envelope
 # and signing headers to the operation, without accepting forwarded credentials.
 signed_hook_matches() {
@@ -2605,8 +2630,7 @@ journey__cleanup_problem() {
 	_journey_cleanup_failures+="$*"$'\n'
 }
 
-journey__stop_processes() {
-	local index pid failed=0
+journey__stop_foreground() {
 	if [[ -n "$_journey_watchdog_pid" ]]; then
 		journey__end_watchdog "$_journey_watchdog_pid"
 		_journey_watchdog_pid=''
@@ -2615,6 +2639,10 @@ journey__stop_processes() {
 		journey__terminate "$_journey_foreground_pid" "$JOURNEY_KILL_GRACE"
 		_journey_foreground_pid=''
 	fi
+}
+
+journey__stop_processes() {
+	local index pid failed=0
 	for ((index = 0; index < ${#_journey_process_pids[@]}; index++)); do
 		pid=${_journey_process_pids[$index]}
 		[[ -n "$pid" ]] || continue
@@ -2761,6 +2789,8 @@ journey__dispose_secrets() {
 
 journey__cleanup() {
 	local index failed=0
+	# A cancelled step can still be writing the state inspected by its cleanup hook.
+	journey__stop_foreground
 	for ((index = ${#_journey_cleanup_hooks[@]} - 1; index >= 0; index--)); do
 		if ! "${_journey_cleanup_hooks[$index]}"; then
 			journey__cleanup_problem "cleanup hook ${_journey_cleanup_hooks[$index]} failed"

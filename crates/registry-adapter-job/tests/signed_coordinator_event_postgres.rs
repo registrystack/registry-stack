@@ -29,7 +29,7 @@ use registry_adapter_engine::job::{compile_job, JobProgram};
 use registry_adapter_engine::job_sources::JobRuntimeConfig;
 use registry_adapter_job::destination::{DeliverableItem, HandOffOutcome, JobDestination};
 use registry_adapter_job::pass::{run_pass, PassOptions, PassReport, StopReason};
-use registry_adapter_job::runtime_destination::activate_destination;
+use registry_adapter_job::runtime_destination::{activate_destination, check_destination_runtime};
 use registry_adapter_job::signed_coordinator_event::{
     receiver_identity, CoordinatorReceiverDigestContext, SignedCoordinatorEventDestination,
     SignedCoordinatorEventReceiver,
@@ -162,6 +162,8 @@ async fn isolated_store() -> Pool {
 #[tokio::test(flavor = "multi_thread")]
 async fn runtime_binding_activates_the_signed_destination_without_fallback() {
     const KEY_ENV: &str = "ADAPTER_JOB_SIGNED_DESTINATION_TEST_KEY";
+    const RECEIVER_DIGEST: &str = "SELECT receiver_identity FROM adapter_job_items \
+        WHERE job_id = 'case-daily' AND item_key = 'submissions/a'";
     struct EnvironmentGuard;
     impl Drop for EnvironmentGuard {
         fn drop(&mut self) {
@@ -177,6 +179,7 @@ async fn runtime_binding_activates_the_signed_destination_without_fallback() {
         .await
         .expect("the signed receiver binds");
     let address = listener.local_addr().expect("the receiver address");
+    let base_url = format!("http://127.0.0.1:{}/", address.port());
     let app = Router::new()
         .route(TARGET, post(admit))
         .with_state(receiver.clone());
@@ -203,7 +206,7 @@ async fn runtime_binding_activates_the_signed_destination_without_fallback() {
     runtime["destinations"] = json!({
         "coordinator-test": {
             "type": "signed-coordinator-event",
-            "baseUrl": format!("http://127.0.0.1:{}/", address.port()),
+            "baseUrl": &base_url,
             "hmacSha256KeyRef": format!("secret:env/{KEY_ENV}"),
             "attemptTimeoutMilliseconds": 2000
         }
@@ -221,6 +224,7 @@ async fn runtime_binding_activates_the_signed_destination_without_fallback() {
     let program =
         compile_job(&fixture.pack, &fixture.job, &fixture.runtime).expect("the job compiles");
     let runtime = JobRuntimeConfig::load(&fixture.runtime).expect("the runtime snapshot loads");
+    check_destination_runtime(&program.job, &runtime).expect("the signed destination checks");
     let resolver = SecretResolver::new([SecretProvider::Environment], "")
         .expect("the environment secret resolver starts");
     let destination = activate_destination(&program, &runtime, &resolver)
@@ -249,6 +253,18 @@ async fn runtime_binding_activates_the_signed_destination_without_fallback() {
     assert_eq!(pending.sequence, 1);
     assert!(pending.run_id.is_none());
     assert!(!pending.admitted_before);
+    let expected_identity = receiver_identity(&CoordinatorReceiverDigestContext {
+        binding: "coordinator-test",
+        base_url: &base_url,
+        tls_trust_profile: None,
+        workflow: "case-ingestion",
+        trigger: "submitted",
+        source: "urn:registry-adapter:job:case-daily",
+        event_type: "org.example.case-submitted.v1",
+        data_schema: "urn:example:schema:case-submitted:v1",
+    });
+    let pending_identity: Vec<u8> = client.query_one(RECEIVER_DIGEST, &[]).await.unwrap().get(0);
+    assert_eq!(pending_identity, expected_identity);
     let state = store::read_state(&client, "case-daily")
         .await
         .unwrap()
@@ -275,9 +291,79 @@ async fn runtime_binding_activates_the_signed_destination_without_fallback() {
     assert_eq!(acknowledged.sequence, pending.sequence);
     assert_eq!(acknowledged.last_digest, pending.last_digest);
     assert!(acknowledged.run_id.is_some());
+    let retried_identity: Vec<u8> = client.query_one(RECEIVER_DIGEST, &[]).await.unwrap().get(0);
+    assert_eq!(retried_identity, pending_identity);
     let bodies = receiver.bodies.lock().expect("the receiver body lock");
     assert_eq!(bodies.len(), 2);
     assert_eq!(bodies[0], bodies[1], "a retry preserves envelope bytes");
+}
+
+#[tokio::test]
+async fn signed_destination_refuses_invalid_transports_and_origins_before_keys() {
+    let fixture = job_fixture::JobFixture::start(
+        job_fixture::PAGE_SCRIPT,
+        vec![],
+        job_fixture::Edits::Ordered,
+    )
+    .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let missing_key = tempfile::tempdir().expect("an empty directory for the missing key");
+    let resolver = SecretResolver::new([SecretProvider::File], missing_key.path())
+        .expect("the file resolver starts");
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&fixture.runtime).unwrap()).unwrap();
+    let policy_refused = "the signed-event destination policy was refused";
+    for (base_url, tls_trust_profile, expected) in [
+        // The job fixture intentionally lists a CIDR covering this address.
+        (
+            "http://192.168.10.8:41001/".to_owned(),
+            None,
+            policy_refused,
+        ),
+        (
+            format!("http://{address}/?resource=unexpected"),
+            None,
+            policy_refused,
+        ),
+        ("https://localhost:41001/".to_owned(), None, policy_refused),
+        (
+            format!("http://{address}/"),
+            Some("private-ca"),
+            "the signed-event destination TLS material was refused",
+        ),
+    ] {
+        document["destinations"] = json!({
+            "coordinator-test": {
+                "type": "signed-coordinator-event",
+                "baseUrl": base_url,
+                "hmacSha256KeyRef": "secret:file/missing-key",
+                "attemptTimeoutMilliseconds": 2000
+            }
+        });
+        if let Some(profile) = tls_trust_profile {
+            document["destinations"]["coordinator-test"]["tlsTrustProfile"] = json!(profile);
+        }
+        std::fs::write(&fixture.runtime, serde_json::to_vec(&document).unwrap()).unwrap();
+        let program = compile_job(&fixture.pack, &fixture.job, &fixture.runtime).unwrap();
+        let runtime = JobRuntimeConfig::load(&fixture.runtime).unwrap();
+        assert_eq!(
+            check_destination_runtime(&program.job, &runtime).unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            activate_destination(&program, &runtime, &resolver)
+                .await
+                .err()
+                .as_deref(),
+            Some(expected)
+        );
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), listener.accept())
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

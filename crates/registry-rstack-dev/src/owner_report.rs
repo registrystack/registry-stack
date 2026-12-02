@@ -548,6 +548,10 @@ struct ExactInteger {
     nullable: bool,
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "jsonschema requires its keyword factory to return ValidationError by value"
+)]
 fn exact_integer<'a>(
     parent: &'a serde_json::Map<String, Value>,
     _: &'a Value,

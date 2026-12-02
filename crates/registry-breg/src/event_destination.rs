@@ -17,10 +17,11 @@ use registry_platform_crypto::delivery_signature::{
 use registry_platform_hooks::delivery::{UrlDestination, UrlDestinationParts};
 use registry_platform_httputil::destination::{
     DestinationDnsFamily, DestinationProfile, DestinationTlsMaterial, EventDestinationPolicy,
-    EventDestinationRequestTemplate, MAX_DESTINATION_PRIVATE_CIDRS,
-    MAX_DESTINATION_REQUEST_BODY_BYTES, MAX_DESTINATION_REQUEST_HEADER_BYTES,
-    MAX_DESTINATION_TARGET_BYTES,
+    EventDestinationRequestTemplate, MAX_DESTINATION_ORIGIN_URL_BYTES,
+    MAX_DESTINATION_PRIVATE_CIDRS, MAX_DESTINATION_REQUEST_BODY_BYTES,
+    MAX_DESTINATION_REQUEST_HEADER_BYTES, MAX_DESTINATION_TARGET_BYTES,
 };
+use registry_platform_httputil::select::{select_destination, TransportClass};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -472,7 +473,7 @@ impl EventDestinationConfig {
         let policy = EventDestinationPolicy::new_with_dns_family(
             logical_id,
             &self.origin,
-            self.network_profile.platform(),
+            self.network_profile.select(&self.origin)?,
             &self.allowed_private_cidrs,
             self.dns_family.platform(),
         )
@@ -632,13 +633,24 @@ impl<'de> Deserialize<'de> for EventDestinationNetworkProfile {
 }
 
 impl EventDestinationNetworkProfile {
-    fn platform(self) -> DestinationProfile {
-        match self {
-            Self::ProductionHttps => DestinationProfile::ProductionHttps,
-            Self::LoopbackHttp => DestinationProfile::LoopbackHttp,
+    fn select(self, origin: &str) -> ConfigResult<DestinationProfile> {
+        let transport = match self {
+            Self::ProductionHttps => TransportClass::VerifiedTls,
+            Self::LoopbackHttp => TransportClass::LoopbackPlaintext,
             #[cfg(feature = "postgres-test")]
-            Self::PinnedLoopbackHttpsTest => DestinationProfile::PinnedLoopbackHttpsTest,
+            Self::PinnedLoopbackHttpsTest => {
+                return Ok(DestinationProfile::PinnedLoopbackHttpsTest)
+            }
+        };
+        if origin.len() > MAX_DESTINATION_ORIGIN_URL_BYTES {
+            return Err(EventDestinationConfigError);
         }
+        let url = url::Url::parse(origin).map_err(|_| EventDestinationConfigError)?;
+        // The fixed policy keeps the authored origin and its existing DNS
+        // address-family and range constraints.
+        select_destination(&url, Some(transport), &[])
+            .map(|selected| selected.profile())
+            .map_err(|_| EventDestinationConfigError)
     }
 
     /// The word the binding digest is computed over. The digest is stored
@@ -800,4 +812,88 @@ fn canonical_binding_digest(value: &Value) -> Result<String> {
     let canonical =
         canonicalize_json(value).map_err(|_| EventDestinationActivationError::InvalidBinding)?;
     Ok(format!("sha256:{}", hex::encode(Sha256::digest(canonical))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn configured_policy(
+        origin: &str,
+        profile: &str,
+        dns_family: &str,
+        cidrs: &[&str],
+    ) -> ConfigResult<EventDestinationPolicy> {
+        let binding = serde_json::from_value(json!({
+            "origin": origin,
+            "path": "/events",
+            "networkProfile": profile,
+            "dnsFamily": dns_family,
+            "allowedPrivateCidrs": cidrs,
+            "hmacSha256KeyRef": "secret:file/hook-key",
+            "classificationCeiling": "internal",
+            "deliveryCeilings": {
+                "attemptTimeoutMilliseconds": 2500,
+                "maximumAttempts": 3,
+            },
+        }))
+        .expect("a well-formed authored binding");
+        EventDestinationConfig::from_raw("events", binding)?.platform_binding("events")
+    }
+
+    #[test]
+    fn event_bindings_keep_their_configured_dns_family() {
+        let private_https = configured_policy(
+            "https://events.example/",
+            "production-https",
+            "ipv4-only",
+            &["10.42.0.0/24"],
+        )
+        .expect("private HTTPS receiver with IPv4-only DNS");
+        assert_eq!(private_https.dns_family(), DestinationDnsFamily::Ipv4Only);
+
+        let loopback = configured_policy(
+            "http://[::1]:8100/",
+            "loopback-http",
+            "dual-stack-strict",
+            &[],
+        )
+        .expect("loopback HTTP receiver");
+        assert_eq!(loopback.dns_family(), DestinationDnsFamily::DualStackStrict);
+    }
+
+    #[test]
+    fn event_bindings_refuse_mismatched_profiles_and_invalid_origins() {
+        for (origin, profile) in [
+            ("http://10.42.0.2/", "loopback-http"),
+            ("http://127.0.0.1/", "production-https"),
+            ("https://127.0.0.1/", "loopback-http"),
+            ("https://localhost/", "production-https"),
+            ("https://events.example/unexpected", "production-https"),
+        ] {
+            assert!(
+                configured_policy(origin, profile, "dual-stack-strict", &["10.42.0.0/24"]).is_err(),
+                "{origin} using {profile}"
+            );
+        }
+        assert!(configured_policy(
+            "https://events.example/",
+            "production-https",
+            "ipv4-only",
+            &["fd00::/8"],
+        )
+        .is_err());
+    }
+
+    #[cfg(feature = "postgres-test")]
+    #[test]
+    fn pinned_test_profile_still_accepts_local_https() {
+        configured_policy(
+            "https://localhost:8100/",
+            "pinned-loopback-https-test",
+            "dual-stack-strict",
+            &[],
+        )
+        .expect("native pinned TLS fixture binding");
+    }
 }
