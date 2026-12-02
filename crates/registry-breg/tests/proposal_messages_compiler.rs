@@ -175,6 +175,8 @@ fn the_message_operation_needs_a_thread_and_a_human_profile() {
     for kind in ["agent", "service"] {
         let mut machine = source.clone();
         machine["accessProfiles"]["reviewer"]["actorKind"] = json!(kind);
+        // A standing agent reads review context only for a named client.
+        machine["accessProfiles"]["reviewer"]["requesterClients"] = json!(["assistant-client"]);
         assert!(
             refusals(&machine)
                 .iter()

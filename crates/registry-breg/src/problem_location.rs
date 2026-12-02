@@ -118,6 +118,20 @@ impl RequestLocation {
             scope: Scope::Input,
         }
     }
+    /// The text of a Proposal message. No submitted value is echoed.
+    pub fn proposal_message_text() -> Self {
+        Self {
+            pointer: "/text".into(),
+            scope: Scope::Input,
+        }
+    }
+    /// The message a mark-read names. No submitted value is echoed.
+    pub fn proposal_message_through() -> Self {
+        Self {
+            pointer: "/through".into(),
+            scope: Scope::Input,
+        }
+    }
     pub fn proposal_answer_additions() -> Self {
         Self {
             pointer: "/additions".into(),

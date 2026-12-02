@@ -150,6 +150,8 @@ pub mod problem_location;
 pub mod proposal_events;
 pub mod proposal_hooks;
 #[cfg(feature = "runtime")]
+mod proposal_messages;
+#[cfg(feature = "runtime")]
 mod proposal_prepare;
 #[cfg(feature = "runtime")]
 pub mod proposal_retention;

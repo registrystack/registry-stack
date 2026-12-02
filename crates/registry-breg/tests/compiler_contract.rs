@@ -6550,6 +6550,7 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
             "precondition.failed",
             "precondition.required",
             "profile.not-authorized",
+            "proposal.message-limit-reached",
             "proposal.rejected",
             "proposal.review-result-mismatch",
             "proposal.subject-changed",

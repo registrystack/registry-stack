@@ -49,6 +49,7 @@ pub(crate) fn append_proposal_openapi(
                     ProposalOperation::GetApplicationActor
                         | ProposalOperation::Add
                         | ProposalOperation::Answer
+                        | ProposalOperation::Message
                 ) {
                     continue;
                 }

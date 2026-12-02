@@ -456,6 +456,7 @@ impl BregContextProvider {
         Ok(HumanDisplayObservation {
             additional_forms: document.context.additional_forms,
             answers,
+            messages: document.context.messages,
             identity: identity.clone(),
             reviewable: document.reviewable,
             display_reference,

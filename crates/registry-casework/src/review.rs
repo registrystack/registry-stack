@@ -1070,6 +1070,7 @@ impl CaseworkService {
         let mut retained_author_required = false;
         let mut live_answers = std::collections::BTreeMap::new();
         let mut additional_forms = std::collections::BTreeMap::new();
+        let mut live_messages = None;
         let context = match record.context.as_ref().ok_or(ReviewRuntimeError::Corrupt)? {
             ReviewContext::Submitted { snapshot } => ReviewTaskContextData::Submitted {
                 snapshot: snapshot.clone(),
@@ -1138,6 +1139,7 @@ impl CaseworkService {
                 if delegated.is_none() {
                     live_answers = view.answers;
                     additional_forms = view.additional_forms;
+                    live_messages = view.messages;
                 }
                 ReviewTaskContextData::CurrentSource {
                     reference: binding.reference.clone(),
@@ -1179,6 +1181,7 @@ impl CaseworkService {
             context,
             additional_forms,
             asks,
+            messages: live_messages,
         })
     }
 

@@ -853,7 +853,8 @@ async fn messages_need_no_review_and_close_for_writes_when_the_request_is_applie
     assert_eq!(waiting["messages"]["unread"], 1, "{waiting}");
     assert_eq!(waiting["turn"], "party", "{waiting}");
 
-    let (status, applied) = command(&fixture, officer(), id, "apply", "apply", json!({})).await;
+    let apply = json!({"submissionVersion":waiting["submissionVersion"],"effectDigest":waiting["effectDigest"]});
+    let (status, applied) = command(&fixture, officer(), id, "apply", "apply", apply).await;
     assert_eq!(status, StatusCode::OK, "{applied}");
     let (status, _, refused) = write(
         &fixture,

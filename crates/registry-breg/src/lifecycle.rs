@@ -91,6 +91,8 @@ pub(crate) struct ProposalTurnContext {
     pub(crate) submission_blocked: bool,
     pub(crate) review: ProposalReviewProgress,
     pub(crate) ask_open: bool,
+    /// An office message on the thread the party has not read.
+    pub(crate) message_unread: bool,
     pub(crate) application: ProposalApplicationProgress,
 }
 
@@ -297,6 +299,7 @@ impl ProposalTurn {
 #[derive(Clone, Copy)]
 enum TurnCondition {
     Always,
+    MessageUnread,
     SubmittedParty,
     SubmittedOfficial,
     SubmittedNobody,
@@ -306,14 +309,17 @@ impl TurnCondition {
     const fn description(self) -> &'static str {
         match self {
             Self::Always => "Always while the Proposal is in this state.",
+            Self::MessageUnread => {
+                "An office message on the thread is unread by the party. This changes the turn only, never the status."
+            }
             Self::SubmittedParty => {
                 "The submission package is blocked; Review is pending or retrying with an open ask; Review ended without a usable approval; or, after approval or when Review is not required, application is not manual and is blocked without recovery retry."
             }
             Self::SubmittedOfficial => {
-                "The submission package is not blocked, and either Review is pending or being retried without an open ask, or, after approval or when Review is not required, application is manual or is blocked with recovery retry."
+                "The submission package is not blocked, no office message is unread by the party, and either Review is pending or being retried without an open ask, or, after approval or when Review is not required, application is manual or is blocked with recovery retry."
             }
             Self::SubmittedNobody => {
-                "The submission package is not blocked, Review is approved or not required, and application is neither manual nor blocked, including queued, running, or unreported application status."
+                "The submission package is not blocked, no office message is unread by the party, Review is approved or not required, and application is neither manual nor blocked, including queued, running, or unreported application status."
             }
         }
     }
@@ -322,6 +328,7 @@ impl TurnCondition {
     fn matches(self, context: ProposalTurnContext) -> bool {
         match self {
             Self::Always => true,
+            Self::MessageUnread => context.message_unread,
             Self::SubmittedParty => submitted_turn(context) == ProposalTurn::Party,
             Self::SubmittedOfficial => submitted_turn(context) == ProposalTurn::Official,
             Self::SubmittedNobody => submitted_turn(context) == ProposalTurn::Nobody,
@@ -371,6 +378,12 @@ const DRAFT_TURN_RULES: &[TurnRule] = &[TurnRule {
     condition: TurnCondition::Always,
 }];
 const SUBMITTED_TURN_RULES: &[TurnRule] = &[
+    // An unread office message is something for the party to read. The
+    // status follows the rules after it, so no command opens or closes.
+    TurnRule {
+        turn: ProposalTurn::Party,
+        condition: TurnCondition::MessageUnread,
+    },
     // Package blocking precedes Review and application progress in the runtime.
     TurnRule {
         turn: ProposalTurn::Party,
@@ -428,9 +441,16 @@ pub(crate) fn proposal_status_and_turn(
         .find(|rule| rule.condition.matches(context))
         .expect("every Proposal state and context has a turn")
         .turn;
+    // The status follows whose move it is, which an unread message is not.
+    let moving = proposal_turn_rules(state)
+        .iter()
+        .filter(|rule| !matches!(rule.condition, TurnCondition::MessageUnread))
+        .find(|rule| rule.condition.matches(context))
+        .expect("every Proposal state and context has a turn")
+        .turn;
     let status = proposal_status_rules(state)
         .iter()
-        .find(|(_, condition)| condition.matches(context, turn))
+        .find(|(_, condition)| condition.matches(context, moving))
         .expect("every Proposal state and context has a status")
         .0;
     (status, turn)
@@ -750,9 +770,11 @@ mod tests {
                     R::Answered,
                     R::Ended,
                 ] {
-                    for ask_open in [false, true] {
+                    for (ask_open, message_unread) in
+                        [(false, false), (true, false), (false, true), (true, true)]
+                    {
                         for application in [A::Manual, A::BlockedRetry, A::BlockedOther, A::Other] {
-                            let expected = match state {
+                            let mut expected = match state {
                                 S::Draft => (0, "draft", "party"),
                                 S::Cancelled => (1, "cancelled", "nobody"),
                                 S::Applied => (2, "applied", "nobody"),
@@ -783,10 +805,16 @@ mod tests {
                                     },
                                 },
                             };
+                            // An unread office message is the party's turn
+                            // on any open submission, and never a status.
+                            if state == S::Submitted && message_unread {
+                                expected.2 = "party";
+                            }
                             let context = ProposalTurnContext {
                                 submission_blocked: blocked,
                                 review,
                                 ask_open,
+                                message_unread,
                                 application,
                             };
                             let (status, turn) = proposal_status_and_turn(state, context);
@@ -800,6 +828,7 @@ mod tests {
                             assert_eq!(
                                 turn.as_str() == "party",
                                 matches!(status.as_str(), "draft" | "awaiting-party")
+                                    || (state == S::Submitted && message_unread)
                             );
                             for terminal in ["applied", "rejected", "cancelled"] {
                                 assert_eq!(
@@ -810,10 +839,12 @@ mod tests {
                             if status.as_str() == "approved" {
                                 assert_eq!(review, R::Approved);
                             }
-                            if status.as_str() == "in-review" {
+                            if status.as_str() == "in-review" && !message_unread {
                                 assert_eq!(turn.as_str(), "official");
                             }
-                            if matches!(status.as_str(), "approved" | "processing") {
+                            if matches!(status.as_str(), "approved" | "processing")
+                                && !message_unread
+                            {
                                 assert!(matches!(turn.as_str(), "official" | "nobody"));
                             }
                         }
@@ -875,6 +906,7 @@ mod tests {
                 submission_blocked,
                 review,
                 ask_open: false,
+                message_unread: false,
                 application,
             },
         )

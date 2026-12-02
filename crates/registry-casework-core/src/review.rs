@@ -1531,6 +1531,10 @@ pub struct ReviewTaskContext {
     /// The asks of the applicant on this request, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<ReviewContextAsk>,
+    /// The source's live message thread with the applicant, as the source
+    /// served it to this reviewer. Casework stores none of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages: Option<Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

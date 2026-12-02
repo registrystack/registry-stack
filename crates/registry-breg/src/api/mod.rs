@@ -217,6 +217,14 @@ fn route_set(service: Arc<HttpService>) -> Router {
                 post(proposals::answer),
             )
             .route(
+                "/v1/proposals/{proposal_id}/messages",
+                get(proposals::messages::list).post(proposals::messages::write),
+            )
+            .route(
+                "/v1/proposals/{proposal_id}/messages/read",
+                post(proposals::messages::mark_read),
+            )
+            .route(
                 "/v1/proposals/{proposal_id}/submissions/{submission_version}",
                 get(proposals::submission),
             )
@@ -6143,6 +6151,9 @@ fn mutation_problem_response(error: MutationError) -> Response {
             FailedCheck::Ownership,
         ),
         MutationError::ProposalSubjectChanged => fixed_problem(ProblemCode::ProposalSubjectChanged),
+        MutationError::ProposalMessageLimitReached => {
+            fixed_problem(ProblemCode::ProposalMessageLimitReached)
+        }
         MutationError::AttachmentSlotWriteOnce => {
             fixed_problem(ProblemCode::AttachmentSlotWriteOnce)
         }

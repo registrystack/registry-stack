@@ -412,6 +412,10 @@ pub struct BRegProposalReviewContext {
     pub asks: Vec<BRegProposalReviewAsk>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub additional_forms: BTreeMap<String, String>,
+    /// The Proposal's message thread, read live: its newest messages and
+    /// links on a displayed context, its counts on a batch read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages: Option<Value>,
 }
 /// Exact local interface exported by the governed producer, independent of a review policy pin.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1438,7 +1442,8 @@ impl BaseRegistryClient {
             serde_json::from_value(value).map_err(|_| refusal())?;
         let is_context = binding.operation == "get-review-context";
         if document.id != id
-            || (!include_answers && !document.context.asks.is_empty())
+            || (!include_answers
+                && (!document.context.asks.is_empty() || document.context.messages.is_some()))
             || document.action_id != binding.action
             || !valid_review_document(&document, is_context, false)
             || !review_asks::profiles(&document, &binding.profile)

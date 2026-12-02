@@ -390,6 +390,7 @@ async fn mutate(
         rebase_start_authority: None,
         form: None,
         answer: None,
+        message: None,
         attachment: Some(crate::attachment::AttachmentMutation {
             slot_id: slot,
             content_type,

@@ -2251,6 +2251,7 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
         Code::PreconditionFailed => "The mutation precondition failed.",
         Code::PreconditionRequired => "The mutation precondition is required.",
         Code::ProfileNotAuthorized => "No access profile admits this caller for this request.",
+        Code::ProposalMessageLimitReached => "This Proposal's message thread is full.",
         Code::ProposalRejected => {
             "The review rejected this Proposal, and a rejection is final. A review result of changes-requested is what lets a Proposal be revised for another attempt."
         }

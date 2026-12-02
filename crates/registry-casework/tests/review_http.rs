@@ -135,6 +135,7 @@ impl ReviewContextProvider for ReviewSource {
             } else {
                 BTreeMap::new()
             },
+            messages: None,
             answers: self
                 .delegated_barrier
                 .as_ref()
@@ -6180,6 +6181,7 @@ impl ReviewContextProvider for SeparateHumanSource {
         }
         Ok(HumanDisplayObservation {
             additional_forms: Default::default(),
+            messages: None,
             answers: Default::default(),
             identity: request.identity.clone(),
             reviewable: true,
@@ -7923,6 +7925,7 @@ impl ReviewContextProvider for RecordingSourceProvider {
         }
         Ok(HumanDisplayObservation {
             additional_forms: Default::default(),
+            messages: None,
             answers: if request.include_answers {
                 self.answers.lock().unwrap().clone()
             } else {

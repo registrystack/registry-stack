@@ -7,6 +7,7 @@ mod asks;
 mod forms;
 pub(crate) use asks::ProposalReadDisclosure;
 mod context_projection;
+mod messages;
 use crate::api::proposals::ProposalMutationInput;
 use crate::lifecycle::{
     proposal_status_and_turn, ProposalApplicationProgress, ProposalAvailability,
@@ -27,6 +28,7 @@ use crate::proposal_workflow::{
     ProposalDigest, ProposalState, RecordId, RecordRevision, TrustedActorRef, TrustedTimestamp,
     TrustedTransitionContext,
 };
+pub(crate) use messages::thread_of;
 
 // Both branches are short-lived admission results with bounded protocol data.
 #[allow(clippy::large_enum_variant)]
@@ -363,6 +365,7 @@ pub(crate) fn proposal_operation_name(operation: ProposalAuthorityOperation) -> 
         ProposalAuthorityOperation::Lifecycle(ProposalOperation::GetApplicationActor) => {
             "get-application-actor"
         }
+        ProposalAuthorityOperation::Lifecycle(ProposalOperation::Message) => "message",
     }
 }
 
@@ -809,6 +812,12 @@ impl MutationTransaction {
                 answer.ask_id
             );
         }
+        if input.message.is_some() {
+            route = format!(
+                "/v1/proposals/{}/messages",
+                input.proposal_id.ok_or(MutationError::InvalidRequest)?
+            );
+        }
         let method = if let Some(attachment) = &input.attachment {
             route = format!(
                 "/v1/proposals/{}/{}/{}",
@@ -880,6 +889,9 @@ impl MutationTransaction {
         }
         if let Some(answer) = &input.answer {
             canonical_request["answer"] = json!(answer);
+        }
+        if let Some(message) = &input.message {
+            canonical_request["message"] = json!(message);
         }
         let digest = Sha256::digest(
             canonicalize_json(&canonical_request).map_err(|_| MutationError::InvalidRequest)?,
@@ -1611,6 +1623,7 @@ impl MutationTransaction {
         let mut added_form_entry = None;
         let mut terminal_error = None;
         let mut bound_subject = None;
+        let mut message_id = None;
         let (id, from_state, transition) = match input.operation {
             ProposalAuthorityOperation::Start => {
                 if existing.is_some() {
@@ -1676,9 +1689,13 @@ impl MutationTransaction {
                 {
                     return Err(MutationError::PreconditionFailed);
                 }
+                // A message does not depend on the Action revision, so a
+                // package block leaves the thread open.
                 if !matches!(
                     operation,
-                    ProposalOperation::Cancel | ProposalOperation::Rebase
+                    ProposalOperation::Cancel
+                        | ProposalOperation::Rebase
+                        | ProposalOperation::Message
                 ) {
                     let compatible = if matches!(
                         operation,
@@ -1751,6 +1768,30 @@ impl MutationTransaction {
                             .into_workflow();
                         proposal_store::save(tx, &action.id, id, previous, &workflow).await?;
                         (workflow, "added")
+                    }
+                    ProposalOperation::Message => {
+                        let message = input
+                            .message
+                            .as_deref()
+                            .ok_or(MutationError::InvalidRequest)?;
+                        message_id = Some(
+                            self.commit_message(
+                                tx,
+                                action,
+                                document,
+                                &workflow,
+                                input.authority,
+                                &actor,
+                                message,
+                            )
+                            .await?,
+                        );
+                        let workflow = workflow
+                            .record_message(context)
+                            .map_err(workflow_error)?
+                            .into_workflow();
+                        proposal_store::save(tx, &action.id, id, previous, &workflow).await?;
+                        (workflow, "messaged")
                     }
                     ProposalOperation::Add => {
                         ensure_additions_open(tx, document, &workflow).await?;
@@ -2495,7 +2536,7 @@ impl MutationTransaction {
                 from_state: &from_state,
                 state: workflow.state().as_storage(),
                 transition,
-                message_from: None,
+                message_from: message_id.map(|_| crate::proposal_messages::Side::of(input.authority.party).as_str()),
                 effect_digest: workflow
                     .current_proposal()
                     .map(|proposal| proposal.effect_digest().as_str()),
@@ -2576,6 +2617,21 @@ impl MutationTransaction {
             bound_subject.as_deref(),
             added_form_entry,
         )?;
+        // A write records which message and which side, never its text.
+        let entry = match message_id {
+            Some(message_id) => {
+                let mut record = entry.record().clone();
+                record["messageId"] = json!(message_id);
+                record["messageFrom"] =
+                    json!(crate::proposal_messages::Side::of(input.authority.party).as_str());
+                AuditEntry::response(
+                    crate::audit::AUDIT_SCHEMA,
+                    input.correlation.request_id().to_string(),
+                    record,
+                )
+            }
+            None => entry,
+        };
         if tokio::time::Instant::now() >= deadline {
             return Err(MutationError::Unavailable);
         }
@@ -4138,6 +4194,21 @@ impl MutationTransaction {
                         .intrinsic_asks(tx, registry, document, authority, frozen, &schema)
                         .await?;
                 }
+                // The thread sits beside the asks: its text for a context
+                // read that asked for it, its counts for the inbox batch.
+                if let Some((thread, text)) = &authority.review_messages {
+                    if link_readable(
+                        self.check_proposal_document(tx, registry, document, thread, false)
+                            .await,
+                    )? {
+                        if let Some(messages) = self
+                            .proposal_messages_member(tx, action, document, thread, *text)
+                            .await?
+                        {
+                            value["context"]["messages"] = messages;
+                        }
+                    }
+                }
             }
             _ => return Err(MutationError::PreconditionFailed),
         }
@@ -4213,6 +4284,12 @@ impl MutationTransaction {
         let Some(claims) = claims else {
             return Ok(value);
         };
+        if let Some(messages) = self
+            .public_messages(tx, registry, action, document, claims, current)
+            .await?
+        {
+            value["messages"] = messages;
+        }
         // A command response discloses the decision, the hand-off refusal,
         // the inputs and the attachments to a caller whose selected access
         // profile holds Get authority on this Proposal: a command's authority
@@ -4454,7 +4531,9 @@ impl MutationTransaction {
                     document.header.state != "draft" && !document.header.current_proposal_erased
                 }
                 ProposalOperation::GetApplicationActor => false,
-                ProposalOperation::Add | ProposalOperation::Answer => false,
+                ProposalOperation::Add | ProposalOperation::Answer | ProposalOperation::Message => {
+                    false
+                }
                 ProposalOperation::List => false,
             };
             if !available
@@ -5084,6 +5163,7 @@ async fn current_turn_context(
     let mut context =
         proposal_turn_context(document.blocked_reason.is_some(), review, &application);
     context.ask_open = document.ask_open;
+    context.message_unread = document.party_message_unread;
     Ok((state, context))
 }
 
@@ -5126,6 +5206,7 @@ fn proposal_turn_context(
         submission_blocked: blocked,
         review,
         ask_open: false,
+        message_unread: false,
         application,
     }
 }
@@ -5682,6 +5763,7 @@ mod disclosure_tests {
             input_targets: Vec::new(),
             blocked_reason: None,
             ask_open: false,
+            party_message_unread: false,
             created_at: "2026-10-14T00:00:00Z".to_owned(),
             header: crate::proposal_store::ProposalWorkflowHeader {
                 owner_reference: "owner".to_owned(),

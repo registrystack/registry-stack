@@ -2172,6 +2172,7 @@ impl PostgresRecordMutationService {
                     | MutationError::ProposalRejected
                     | MutationError::ProposalSubjectNotCaller
                     | MutationError::ProposalSubjectChanged
+                    | MutationError::ProposalMessageLimitReached
                     | MutationError::AuthorizationRefused(_)
                     // Ingestion consumes the batch mutation outcome through
                     // its run protocol. Its item refusal remains the generic

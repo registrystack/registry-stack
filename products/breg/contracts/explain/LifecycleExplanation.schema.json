@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://id.registrystack.org/schemas/breg/lifecycle-explanation/lifecycle-explanation.v1alpha9.schema.json",
+  "$id": "https://id.registrystack.org/schemas/breg/lifecycle-explanation/lifecycle-explanation.v1alpha10.schema.json",
   "title": "LifecycleExplanation",
   "description": "The native engine-owned Proposal lifecycle, pinned independently of project source.",
   "type": "object",
@@ -12,7 +12,7 @@
   ],
   "properties": {
     "apiVersion": {
-      "const": "id.registrystack.org/formats/breg/lifecycle-explanation/v1alpha9"
+      "const": "id.registrystack.org/formats/breg/lifecycle-explanation/v1alpha10"
     },
     "kind": {
       "const": "BRegLifecycleExplanation"
@@ -153,15 +153,19 @@
               "terminal": false,
               "turns": [
                 {
+                  "condition": "An office message on the thread is unread by the party. This changes the turn only, never the status.",
+                  "turn": "party"
+                },
+                {
                   "condition": "The submission package is blocked; Review is pending or retrying with an open ask; Review ended without a usable approval; or, after approval or when Review is not required, application is not manual and is blocked without recovery retry.",
                   "turn": "party"
                 },
                 {
-                  "condition": "The submission package is not blocked, and either Review is pending or being retried without an open ask, or, after approval or when Review is not required, application is manual or is blocked with recovery retry.",
+                  "condition": "The submission package is not blocked, no office message is unread by the party, and either Review is pending or being retried without an open ask, or, after approval or when Review is not required, application is manual or is blocked with recovery retry.",
                   "turn": "official"
                 },
                 {
-                  "condition": "The submission package is not blocked, Review is approved or not required, and application is neither manual nor blocked, including queued, running, or unreported application status.",
+                  "condition": "The submission package is not blocked, no office message is unread by the party, Review is approved or not required, and application is neither manual nor blocked, including queued, running, or unreported application status.",
                   "turn": "nobody"
                 }
               ],

@@ -12,8 +12,8 @@ pub(crate) use membership::probe_action_memberships;
 use membership::RecordMembership;
 mod proposal;
 pub(crate) use proposal::{
-    link_readable, proposal_http_method, proposal_operation_name, CheckedProposalTaskAuthority,
-    ProposalApplyPreflight, ProposalReadDisclosure,
+    link_readable, proposal_http_method, proposal_operation_name, thread_of,
+    CheckedProposalTaskAuthority, ProposalApplyPreflight, ProposalReadDisclosure,
 };
 pub(crate) use proposal::{PUBLIC_REASON_REFERENCE, REVIEW_PROGRESS_REFERENCE};
 mod timer;
@@ -2568,6 +2568,9 @@ pub enum MutationError {
     /// first Submit.
     #[error("the Proposal's subject changed since it was first submitted")]
     ProposalSubjectChanged,
+    /// The Proposal's thread holds as many messages as its Action allows.
+    #[error("the Proposal's message thread is full")]
+    ProposalMessageLimitReached,
     /// A record attachment slot already holds a file. Record slots are
     /// write-once, so a second write is refused whatever its bytes are.
     #[error("the record attachment slot already holds a file")]
@@ -2674,6 +2677,7 @@ impl MutationError {
             | Self::ProposalUniqueConflict
             | Self::ProposalRejected
             | Self::ProposalSubjectChanged
+            | Self::ProposalMessageLimitReached
             | Self::AttachmentSlotWriteOnce
             | Self::AttachmentTooLarge
             | Self::AttachmentLimitReached

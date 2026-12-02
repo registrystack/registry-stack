@@ -12,6 +12,9 @@ use crate::postgres::{begin_proposal_transaction, ProposalAuthority, ProposalAut
 use crate::proposal_store;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "proposal_messages.rs"]
+mod messages;
+
 const REVIEW_PROGRESS_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 const REVIEW_PROGRESS_FINAL_READ_RESERVE: std::time::Duration =
     std::time::Duration::from_millis(250);
@@ -312,6 +315,7 @@ impl PostgresRecordMutationService {
                     attachment: None,
                     form: None,
                     answer: None,
+                    message: None,
                     correlation: &correlation,
                     human_identity: None,
                     claims: None,

@@ -644,6 +644,9 @@ pub struct ProposalPolicySource {
     /// The person the Proposal is about, frozen at its first Submit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<ProposalSubjectSource>,
+    /// One message thread between the party and the office. Presence opens it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages: Option<ProposalMessagesSource>,
     /// Post-commit observers of the fixed, value-free Proposal lifecycle event.
     #[serde(
         default,
@@ -919,6 +922,7 @@ pub enum ProposalOperation {
     GetReviewContext,
     GetTaskGrantContext,
     GetApplicationActor,
+    Message,
 }
 impl ProposalOperation {
     pub const fn as_str(self) -> &'static str {
@@ -938,6 +942,7 @@ impl ProposalOperation {
             Self::GetReviewContext => "get-review-context",
             Self::GetTaskGrantContext => "get-task-grant-context",
             Self::GetApplicationActor => "get-application-actor",
+            Self::Message => "message",
         }
     }
 }
@@ -967,6 +972,24 @@ pub struct ProposalSubjectSource {
     pub input: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
+}
+/// The message thread on each Proposal of an Action. It needs no review.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProposalMessagesSource {
+    /// The most messages one Proposal's thread holds.
+    #[serde(default = "default_proposal_message_count")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BoundedU32<1, { MAX_PROPOSAL_MESSAGE_COUNT }>")
+    )]
+    pub maximum_count: u32,
+}
+/// The most messages an Action may allow on one Proposal.
+pub const MAX_PROPOSAL_MESSAGE_COUNT: u32 = 1000;
+fn default_proposal_message_count() -> u32 {
+    200
 }
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

@@ -544,8 +544,18 @@ pub struct CompiledProposalPolicy {
     /// Where the Proposal's subject comes from. Bound once, at the first Submit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<ProposalSubjectSource>,
+    /// The Proposal's message thread, when the Action declares one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages: Option<CompiledProposalMessages>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_apply_grant: Option<CompiledSystemApplyGrant>,
+}
+
+/// The bounds of one Proposal's message thread.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CompiledProposalMessages {
+    pub maximum_count: u32,
 }
 
 /// Static package-approved scope for the built-in executor. This definition

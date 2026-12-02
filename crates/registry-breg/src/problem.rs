@@ -52,6 +52,7 @@ pub enum ProblemCode {
     PreconditionFailed,
     PreconditionRequired,
     ProfileNotAuthorized,
+    ProposalMessageLimitReached,
     ProposalRejected,
     ProposalReviewResultMismatch,
     ProposalSubjectChanged,
@@ -109,6 +110,7 @@ impl ProblemCode {
         Self::ProfileNotAuthorized,
         Self::ProposalFormLimitReached,
         Self::ProposalFormUndeclared,
+        Self::ProposalMessageLimitReached,
         Self::ProposalRejected,
         Self::ProposalReviewResultMismatch,
         Self::ProposalSubjectChanged,
@@ -169,6 +171,7 @@ impl ProblemCode {
         Self::ProfileNotAuthorized,
         Self::ProposalFormLimitReached,
         Self::ProposalFormUndeclared,
+        Self::ProposalMessageLimitReached,
         Self::ProposalRejected,
         Self::ProposalReviewResultMismatch,
         Self::ProposalSubjectChanged,
@@ -225,6 +228,7 @@ impl ProblemCode {
             Self::PreconditionFailed => "precondition.failed",
             Self::PreconditionRequired => "precondition.required",
             Self::ProfileNotAuthorized => "profile.not-authorized",
+            Self::ProposalMessageLimitReached => "proposal.message-limit-reached",
             Self::ProposalRejected => "proposal.rejected",
             Self::ProposalReviewResultMismatch => "proposal.review-result-mismatch",
             Self::ProposalSubjectChanged => "proposal.subject-changed",
@@ -275,6 +279,7 @@ impl ProblemCode {
             | Self::IngestionRunBlocked
             | Self::IngestionRunNotOpen
             | Self::MutationConflict
+            | Self::ProposalMessageLimitReached
             | Self::ProposalRejected
             | Self::ProposalSubjectChanged
             | Self::StatisticalDatasetVersionConflict => 409,
@@ -381,6 +386,7 @@ impl ProblemCode {
             }
             Self::PreconditionFailed => "The mutation precondition failed.",
             Self::ProposalReviewResultMismatch => "The current review result does not match the retained approval.",
+            Self::ProposalMessageLimitReached => "This Proposal's message thread is full.",
             Self::ProposalSubjectChanged => "The person this Proposal is about changed since it was first submitted. Cancel it and file a new Proposal.",
             Self::ProposalSubjectNotCaller => "This Proposal names someone other than you as the person it is about, and your access profile files only for yourself.",
             Self::PreconditionRequired => "The mutation precondition is required.",

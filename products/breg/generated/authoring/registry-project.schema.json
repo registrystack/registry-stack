@@ -4257,6 +4257,21 @@
       ],
       "type": "object"
     },
+    "ProposalMessagesSource": {
+      "additionalProperties": false,
+      "description": "The message thread on each Proposal of an Action. It needs no review.",
+      "properties": {
+        "maximumCount": {
+          "default": 200,
+          "description": "The most messages one Proposal's thread holds.",
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "ProposalOperation": {
       "enum": [
         "answer",
@@ -4273,7 +4288,8 @@
         "get-review-status",
         "get-review-context",
         "get-task-grant-context",
-        "get-application-actor"
+        "get-application-actor",
+        "message"
       ],
       "type": "string"
     },
@@ -4422,6 +4438,10 @@
             "$ref": "#/$defs/ProposalHookSource"
           },
           "type": "array"
+        },
+        "messages": {
+          "$ref": "#/$defs/ProposalMessagesSource",
+          "description": "One message thread between the party and the office. Presence opens it."
         },
         "retention": {
           "$ref": "#/$defs/ProposalRetentionSource"

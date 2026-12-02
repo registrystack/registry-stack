@@ -3187,12 +3187,13 @@ fn party_label(party: Option<crate::contract::ProposalParty>) -> &'static str {
 /// The operations a subject entry may hold. The subject follows work someone
 /// else filed: it reads, answers, adds files and withdraws, and never changes
 /// what was filed.
-const SUBJECT_OPERATIONS: [crate::contract::ProposalOperation; 6] = [
+const SUBJECT_OPERATIONS: [crate::contract::ProposalOperation; 7] = [
     crate::contract::ProposalOperation::Get,
     crate::contract::ProposalOperation::List,
     crate::contract::ProposalOperation::GetReviewStatus,
     crate::contract::ProposalOperation::Answer,
     crate::contract::ProposalOperation::Add,
+    crate::contract::ProposalOperation::Message,
     crate::contract::ProposalOperation::Cancel,
 ];
 
@@ -3317,7 +3318,7 @@ fn validate_party_grant(
             "breg.proposal.subject-operation-forbidden",
             format!("{path}.operations"),
             &format!(
-                "a `party: subject` entry cannot hold {}. The subject may hold only get, list, get-review-status, answer, add and cancel",
+                "a `party: subject` entry cannot hold {}. The subject may hold only get, list, get-review-status, answer, add, message and cancel",
                 forbidden.join(", ")
             ),
         ));
@@ -3451,6 +3452,21 @@ fn compile_execution(
         validate_proposal_subject(action, entities, subject, errors);
         subject.clone()
     });
+    let messages = proposal.messages.as_ref().map(|messages| {
+        if !(1..=MAX_PROPOSAL_MESSAGE_COUNT).contains(&messages.maximum_count) {
+            errors.push(Diagnostic::error(
+                "breg.proposal.message-count-invalid",
+                format!(
+                    "actions[id={}].execution.proposal.messages.maximumCount",
+                    action.id
+                ),
+                &format!("a Proposal thread holds 1 through {MAX_PROPOSAL_MESSAGE_COUNT} messages"),
+            ));
+        }
+        CompiledProposalMessages {
+            maximum_count: messages.maximum_count,
+        }
+    });
     let mut permissions = Vec::new();
     for profile in profiles {
         for grant in profile
@@ -3461,6 +3477,25 @@ fn compile_execution(
         {
             crate::consent::validate_proposal_permission(profile, grant, entities, errors);
             validate_party_grant(action, profile, grant, subject.is_some(), errors);
+            if grant.operations.contains(&ProposalOperation::Message)
+                && (messages.is_none()
+                    || matches!(
+                        profile.actor_kind,
+                        Some(ActorKindSource::Agent | ActorKindSource::Service)
+                    ))
+            {
+                errors.push(Diagnostic::error(
+                    "breg.proposal.message-grant-invalid",
+                    format!(
+                        "accessProfiles[id={}].permissions.proposals[action={}].operations",
+                        profile.id, action.id
+                    ),
+                    &format!(
+                        "`message` reads and writes the thread between people: Action `{}` must declare `execution.proposal.messages`, and access profile `{}` must set `actorKind: human` or leave it unset",
+                        action.id, profile.id
+                    ),
+                ));
+            }
             if application.is_automatic()
                 && grant.operations.iter().any(|operation| {
                     matches!(
@@ -3920,6 +3955,7 @@ fn compile_execution(
             promotions: Vec::new(),
             permissions,
             subject,
+            messages,
         },
     }
 }
@@ -3958,6 +3994,9 @@ pub fn migration_review_revision(action: &CompiledAction) -> String {
         for hook in &mut proposal.hooks {
             hook.display = Default::default();
         }
+        // The thread changes no frozen work: requests in flight get it at
+        // activation.
+        proposal.messages = None;
         if let Some(grant) = &mut proposal.system_apply_grant {
             grant.revision.clear();
             grant.action_revision.clear();
