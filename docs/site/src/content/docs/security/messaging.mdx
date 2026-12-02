@@ -360,6 +360,13 @@ The boundaries hold only if your deployment does the following.
     queued, `unknown` and retained callback work has settled; or drain or cancel those messages
     first.
     Same receiver credential rotation needs none of this.
+14. Write `secretProviders.file.mountPolicy: compose-native` only for a container that runs
+    Messaging alone under one runtime identity.
+    The setting accepts root-owned Compose secret mounts at mode `0444`, which every user in the
+    container can read.
+    Startup and `messagingctl check` report it as `platform.posture.compose-native-secret-mount`.
+    Without it, stage the secret directory with the hardened owner and mode instead.
+    A static JWKS or CA bundle is a public document and needs no setting.
 
 {/* Evidence: crates/registry-messaging-core/src/package.rs idempotent_submit, accept_duplicates;
     crates/registry-messaging/src/package.rs a_symbolic_link_anywhere_in_the_package_is_refused;
@@ -370,7 +377,9 @@ The boundaries hold only if your deployment does the following.
     crates/registry-messaging/src/config.rs runtime_reads_the_explicit_http_issuer_opt_in;
     crates/registry-messaging/src/http_provider/aws_tests.rs aws_settings;
     crates/registry-messaging/tests/postgres_messages.rs
-    an_exact_retry_across_an_audit_key_rotation_replays_and_never_sends_again. */}
+    an_exact_retry_across_an_audit_key_rotation_replays_and_never_sends_again;
+    crates/registry-platform-config/src/blocks.rs COMPOSE_NATIVE_SECRET_MOUNT;
+    crates/registry-platform-config/src/secrets.rs resolve_public_document. */}
 
 ## Accepted residuals
 

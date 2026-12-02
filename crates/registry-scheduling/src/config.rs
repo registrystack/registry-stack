@@ -1339,12 +1339,12 @@ impl RuntimeConfig {
                 )
             }
             JwksSource::Static { document_ref } | JwksSource::TestIssuer { document_ref } => {
-                let document = secrets.resolve(document_ref).map_err(|error| {
-                    RuntimeConfigError::OidcJwksSecret {
+                let document = secrets
+                    .resolve_public_document(document_ref)
+                    .map_err(|error| RuntimeConfigError::OidcJwksSecret {
                         issuer: id.to_owned(),
                         message: describe_secret_failure(&document_field, document_ref, &error),
-                    }
-                })?;
+                    })?;
                 let jwks = parse_static_jwks(document.expose_secret()).map_err(|error| {
                     match error {
                         // The operator's document broke a key set rule: say

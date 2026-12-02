@@ -145,8 +145,15 @@
       "additionalProperties": false,
       "description": "The file secret provider.",
       "properties": {
+        "mountPolicy": {
+          "$ref": "#/$defs/SecretMountPolicy",
+          "description": "`compose-native` also accepts a root-owned regular file with one hard\nlink and mode exactly 0444, the shape of a Docker Compose secret mount.\nEvery user in the container can read such a file. Startup and `check`\nreport this explicit production setting. Absent, the stricter rule\nabove applies.",
+          "x-registry-explicit-production": [
+            "platform.posture.compose-native-secret-mount"
+          ]
+        },
         "root": {
-          "description": "Absolute directory holding one file per secret. A name may be a\nrelative link that stays below this directory, through at most 8 links.\nThe file it reaches must be a regular file with one hard link, owned by\nthe runtime user with mode 0400 or 0600, or owned by root with no\naccess beyond group read (0440 or 0640) when the runtime is not root.\nA process that declared development loads a file with looser read or\nmode bits and logs a warning.",
+          "description": "Absolute directory holding one file per secret. A name may be a\nrelative link that stays below this directory, through at most 8 links.\nThe file it reaches must be a regular file with one hard link, owned by\nthe runtime user with mode 0400 or 0600, or owned by root with no\naccess beyond group read (0440 or 0640) when the runtime is not root.\nA process that declared development loads a file with looser read or\nmode bits and logs a warning. A public document, such as a static JWKS\nor a CA bundle, may also be readable by group and others.",
           "pattern": "^/",
           "type": "string"
         }
@@ -561,6 +568,12 @@
       "maxLength": 512,
       "minLength": 1,
       "pattern": "^[!#-\\[\\]-~]+$",
+      "type": "string"
+    },
+    "SecretMountPolicy": {
+      "enum": [
+        "compose-native"
+      ],
       "type": "string"
     },
     "SecretProvidersConfig": {

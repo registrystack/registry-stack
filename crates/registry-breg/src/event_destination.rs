@@ -496,7 +496,7 @@ impl EventDestinationConfig {
             let ca_bundle = tls
                 .ca_bundle_ref
                 .as_ref()
-                .map(|reference| secrets.resolve_reference(reference))
+                .map(|reference| secrets.resolve_public_document_reference(reference))
                 .transpose()?;
             let client_identity = tls
                 .client_identity_ref

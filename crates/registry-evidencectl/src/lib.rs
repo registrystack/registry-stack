@@ -1771,6 +1771,7 @@ mod tests {
         "target explain",
         "tooling editor",
         "oid4vci check",
+        "provision",
     ];
 
     /// Protocol and artifact output, or a foreground service without a report.
