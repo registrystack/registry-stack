@@ -33,18 +33,18 @@ const rules: Record<string, unknown> = Object.fromEntries([
   ["/paths/~1v1~1services/get/responses/200/content/application~1json/schema", JSON.parse("{\"$ref\":\"/components/schemas/ServiceSearchResponse\"}")],
 ])
 const routes: Record<string, Operation> = Object.create(null)
-const knownProblems: Record<string, { title: string; status: number; code: string }> = Object.fromEntries([["https://id.registrystack.org/problems/registry-discovery/invalid-request",{"title":"Invalid request","status":400,"code":"request.invalid"}],["https://id.registrystack.org/problems/registry-discovery/not-found",{"title":"Not found","status":404,"code":"request.not-found"}],["https://id.registrystack.org/problems/registry-discovery/result-bound-exceeded",{"title":"Result bound exceeded","status":422,"code":"request.result-bound-exceeded"}],["https://id.registrystack.org/problems/registry-discovery/unavailable",{"title":"Unavailable","status":503,"code":"service.unavailable"}]])
+const knownProblems: Record<string, { status: number; code: string }> = Object.fromEntries([["https://id.registrystack.org/problems/registry-discovery/invalid-request",{"status":400,"code":"request.invalid"}],["https://id.registrystack.org/problems/registry-discovery/not-found",{"status":404,"code":"request.not-found"}],["https://id.registrystack.org/problems/registry-discovery/result-bound-exceeded",{"status":422,"code":"request.result-bound-exceeded"}],["https://id.registrystack.org/problems/registry-discovery/unavailable",{"status":503,"code":"service.unavailable"}]])
 function discoveryProblem(value: unknown, headers: Headers): boolean {
   if (!value || typeof value !== "object") return false
-  const { type, title, status, code, traceId } = value as Record<string, unknown>
-  if (typeof type !== "string" || typeof title !== "string" || typeof status !== "number" || status < 400 || status >= 600) return false
+  // A problem is classified by type, status and code; title and detail are prose a server may reword.
+  const { type, status, code, traceId } = value as Record<string, unknown>
+  if (typeof type !== "string" || typeof status !== "number" || status < 400 || status >= 600) return false
   const known = Object.hasOwn(knownProblems, type) ? knownProblems[type] : undefined
   if ((known || traceId !== undefined || headers.has("traceparent")) && !matchesTrace(headers, traceId)) return false
-  if (known) return known.title === title && known.status === status && (code === undefined || known.code === code)
+  if (known) return known.status === status && (code === undefined || known.code === code)
   const prefix = "https://id.registrystack.org/problems/registry-discovery/"
   const suffix = type.slice(prefix.length)
   return type.startsWith(prefix) && suffix.length <= 128 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(suffix)
-    && title.length > 0 && [...title].length <= 128 && !/\p{Cc}/u.test(title)
 }
 type Definition = Omit<Operation, "responses"> & { problems?: Record<string, string>; responses: Record<number, Array<ResponseVariant & { rule?: string }>> }
 const definitions: Record<string, Definition> = Object.fromEntries([
