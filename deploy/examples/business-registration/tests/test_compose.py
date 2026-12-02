@@ -19,7 +19,8 @@ class ComposeReference(unittest.TestCase):
         if subprocess.run([DOCKER, "compose", "version"], capture_output=True).returncode:
             raise unittest.SkipTest("The Docker Compose plugin is unavailable")
         env = dict(os.environ, REFERENCE_CONFIG="/reference/config", REFERENCE_ARTIFACTS="/reference/bin",
-                   BUSINESS_BUNDLE="/reference/bundle", BUSINESS_BUNDLE_SHA256="0" * 64)
+                   BUSINESS_BUNDLE="/reference/bundle", BUSINESS_BUNDLE_SHA256="0" * 64,
+                   REFERENCE_HOST_CLIENT="/reference/host-client")
         rendered = subprocess.run(
             [DOCKER, "compose", "-f", str(EXAMPLE / "compose.yaml"), "--profile", "setup",
              "config", "--format", "json"], env=env, check=True, capture_output=True, text=True,
@@ -64,6 +65,8 @@ class ComposeReference(unittest.TestCase):
         self.assertEqual([mount["target"] for mount in app["volumes"]], ["/run/bundle"])
         self.assertTrue(app["volumes"][0]["read_only"])
         self.assertEqual(app["environment"]["BUSINESS_BUNDLE_SHA256"], "0" * 64)
+        # The image takes the generated register-business client from its own build context.
+        self.assertEqual(app["build"]["additional_contexts"], {"host-client": "/reference/host-client"})
 
     def test_one_shots_keep_bootstrap_authority_out_of_serving_mounts(self):
         for name in ("breg-admin", "thunderid-setup"):

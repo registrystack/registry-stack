@@ -5,7 +5,13 @@ import { pathToFileURL } from 'node:url'
 import { serve } from 'srvx/node'
 
 const functionName = 'register-business'
-const functionPath = '/functions/' + functionName
+// The Session gateway relays the browser's /api/functions/<name> to this path on the host.
+const relayedPath = '/functions/' + functionName
+const bindingPath = '/api/functions/' + functionName
+const bregOrigin = 'http://127.0.0.1:8100'
+const preparationTimeoutMs = 2_000
+// register-business takes exactly these two fields, within the Record type's limits.
+const registrationLimits = { legalName: 160, registrationNumber: 32 }
 const pages = new Map([
   ['/index.html', 'text/html; charset=utf-8'],
   ['/app.js', 'text/javascript; charset=utf-8'],
@@ -49,17 +55,66 @@ export async function bundleDigest(directory) {
   return (await readBundle(directory)).digest
 }
 
-async function requestFunction(request, handle) {
-  const url = new URL(request.url)
-  if (url.pathname !== functionPath || url.search) return new Response(null, { status: 404 })
-  if (request.method !== 'POST') return new Response(null, { status: 405, headers: { allow: 'POST' } })
-  // The checked Envoy route supplies the caller's bearer over private loopback.
-  if (!/^Bearer [A-Za-z0-9._-]+$/u.test(request.headers.get('authorization') ?? '')) {
-    return new Response(null, { status: 401, headers: { 'cache-control': 'no-store' } })
+// Exactly the two register-business fields as nonblank strings within their limits, or
+// undefined. A value naming anything else, such as an owner or an applicant, is refused: BReg
+// derives those from the caller's verified credential.
+function registration(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const names = Object.keys(value)
+  if (names.length !== 2 || !names.every(name => Object.hasOwn(registrationLimits, name))) return undefined
+  for (const [name, limit] of Object.entries(registrationLimits)) {
+    if (typeof value[name] !== 'string' || !value[name].trim() || value[name].length > limit) return undefined
   }
-  // Read through srvx's limit before the function can catch a body read error.
-  const body = await request.arrayBuffer()
-  return handle(new Request(request.url, { method: request.method, headers: request.headers, body }))
+  return { legalName: value.legalName, registrationNumber: value.registrationNumber }
+}
+
+// The host owns the binding: what the page may submit, what the function may return, and the
+// one Action call, made with the caller's credential through the generated client.
+function registrationBinding(createRegistryServerClient) {
+  return {
+    kind: 'create',
+    path: bindingPath,
+    preparationTimeoutMs,
+    parseSubmission: value => {
+      const preparation = registration(value)
+      return preparation && { preparation }
+    },
+    parsePreparation: registration,
+    async invoke(credential, { idempotencyKey, input, signal }) {
+      const { businesses } = createRegistryServerClient({ baseUrl: bregOrigin, token: () => credential })
+      const result = await businesses.invoke(functionName, input, {
+        accessProfile: 'business-registrar',
+        idempotencyKey,
+        signal,
+      })
+      const business = result?.data?.results?.business
+      return { recordId: business?.recordId, revision: business?.revision }
+    },
+  }
+}
+
+// One line per answer for the operator: the failure class, the attempt key and the status.
+// The binding gives it no submitted or prepared value and no credential.
+function logOutcome(outcome) {
+  console.log(JSON.stringify({ event: 'holder-outcome', ...outcome }))
+}
+
+function requestFunction(request, handle, report) {
+  const url = new URL(request.url)
+  if (url.pathname !== relayedPath || url.search) {
+    report({ class: 'request-refused', attemptKey: undefined, status: 404 })
+    return new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } })
+  }
+  // This listener is private loopback inside the upstream namespace. Only Session's Envoy
+  // reaches it, through the owner-only relay socket, and the gateway supplies the caller's
+  // bearer. The binding checks the browser-facing path, so hand it that path.
+  return handle(new Request(new URL(bindingPath, url), {
+    method: request.method,
+    headers: request.headers,
+    body: request.body,
+    duplex: 'half',
+    signal: request.signal,
+  }))
 }
 
 function requestPage(request, assets) {
@@ -80,20 +135,26 @@ function requestPage(request, assets) {
   })
 }
 
-export async function startHost(directory, expectedDigest, { functionsPort = 8300, pagesPort = 8200 } = {}) {
+export async function startHost(directory, expectedDigest, {
+  functionsPort = 8300, pagesPort = 8200, client, report = logOutcome,
+} = {}) {
   const bundle = await readBundle(directory)
   if (bundle.digest !== expectedDigest) throw new Error('The preview bundle digest differs from the deployment pin.')
-  // Import the bytes that were checked. The compiler emits a self-contained ESM module.
-  const { default: createHandler } = await import('data:text/javascript;base64,' + bundle.module.toString('base64'))
-  const handle = await createHandler({ products: { businesses: { baseUrl: 'http://127.0.0.1:8100' } } })
-  if (typeof handle !== 'function') throw new TypeError('The compiled registration module must create a handler.')
+  // Import the bytes that were checked, and use only the function's prepare export. The host
+  // keeps the caller's credential and the product client; the function never receives either.
+  const { prepare } = await import('data:text/javascript;base64,' + bundle.module.toString('base64'))
+  if (typeof prepare !== 'function') throw new TypeError('The compiled registration module must export prepare.')
+  // The client generated from the sealed project at the recipe step, never from the bundle.
+  const { createRegistryServerClient, createHolderActionHandler } = client ?? await import('./host-client.mjs')
+  const handle = createHolderActionHandler(registrationBinding(createRegistryServerClient), prepare, { onOutcome: report })
 
   const options = { hostname: '127.0.0.1', silent: true, gracefulShutdown: false }
   const functions = serve({
     ...options,
     port: functionsPort,
-    maxRequestBodySize: 32_768,
-    fetch: request => requestFunction(request, handle),
+    // An outer bound only: the binding answers 413 itself past 32 KiB.
+    maxRequestBodySize: 65_536,
+    fetch: request => requestFunction(request, handle, report),
     error(error) {
       if (error?.code === 'ERR_BODY_TOO_LARGE') return new Response(null, { status: 413 })
       console.error('The registration function could not complete its request.')

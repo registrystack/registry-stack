@@ -90,7 +90,11 @@ services:
       - ${REFERENCE_CONFIG}/trust:/run/trust:ro
 
   application:
-    build: .
+    build:
+      context: .
+      # The register-business client the recipe step generated, never the function bundle.
+      additional_contexts:
+        host-client: ${REFERENCE_HOST_CLIENT:?Set REFERENCE_HOST_CLIENT}
     user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
     network_mode: service:upstreams
     read_only: true
