@@ -455,7 +455,13 @@ SERVICE_PREVIEW_INPUTS = (
     "products/platform/scripts/test-service-previews.mjs",
     "deploy/examples/business-registration/edge.yaml",
     "deploy/examples/business-registration/session.yaml",
+    # The end-to-end export check serves the exported bundle with this host.
+    "deploy/examples/business-registration/host.mjs",
 )
+
+# registry-rstack-dev pins the digest of this shared bundle fixture, and the
+# reference host's own test pins the same value.
+SHARED_PREVIEW_BUNDLE = "deploy/examples/business-registration/tests/bundle/"
 
 # The TypeScript clients generate from these OpenAPI documents, verify the
 # shared Standard Webhooks vectors, and check the documents against what the
@@ -1584,6 +1590,8 @@ def classify(
                 # Cross-product commitments select the two owning product gates
                 # explicitly below; each gate compiles and exercises its router.
                 pass
+            elif path.startswith(SHARED_PREVIEW_BUNDLE):
+                seeds.add("registry-rstack-dev")
             elif path.startswith(("crates/", "products/")):
                 # A new or moved Rust package must not silently escape the test matrix.
                 force_all = True
