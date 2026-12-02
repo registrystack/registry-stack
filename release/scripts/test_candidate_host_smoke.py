@@ -21,6 +21,8 @@ WORKFLOW = ROOT / ".github/workflows/release-candidate.yml"
 RECIPE = ROOT / "deploy/examples/business-registration"
 OVERLAY = ROOT / "release/scripts/candidate-host.compose.yaml"
 DRIVER = ROOT / "release/scripts/candidate-host-smoke.sh"
+RUNNER = RECIPE / "tests/run-reference.sh"
+CASEWORK_OVERLAY = ROOT / "release/scripts/candidate-host-casework.compose.yaml"
 DIGEST = "sha256:" + "1" * 64
 
 
@@ -34,10 +36,10 @@ class CandidateHostSmokeTest(unittest.TestCase):
             "release": {"version": "0.52.0"},
             "images": [
                 {"name": name, "digest": DIGEST, "candidate_ref": candidate_ref(name)}
-                for name in ("breg", "registry-session", "coordinator")
+                for name in ("breg", "registry-session", "casework", "coordinator")
             ],
         }
-        paths, refs = inputs.host_inputs(manifest)
+        paths, refs = inputs.host_inputs(manifest, "breg")
         self.assertEqual(set(refs), {"breg", "registry-session"})
         self.assertEqual(refs["registry-session"], candidate_ref("registry-session"))
         self.assertEqual(
@@ -50,30 +52,41 @@ class CandidateHostSmokeTest(unittest.TestCase):
                 "client.tgz": "registrystack-client-0.52.0.tgz",
             },
         )
-        with self.assertRaisesRegex(inputs.CandidateError, "registry-session"):
-            inputs.host_inputs({**manifest, "images": manifest["images"][:1]})
+        casework_paths, casework_refs = inputs.host_inputs(manifest, "casework")
+        self.assertEqual(casework_refs, {**refs, "casework": candidate_ref("casework")})
+        self.assertEqual(casework_paths, {
+            **paths,
+            "casework": "casework-v0.52.0-linux-amd64",
+            "caseworkctl": "caseworkctl-v0.52.0-linux-amd64",
+        })
+        self.assertIn("products/casework/examples/standalone-decision/casework.yaml",
+                      inputs.SOURCE_PATHS)
+        for profile, missing in (("breg", "registry-session"), ("casework", "casework")):
+            with self.subTest(profile=profile), self.assertRaisesRegex(inputs.CandidateError, missing):
+                inputs.host_inputs({**manifest, "images": [
+                    image for image in manifest["images"] if image["name"] != missing
+                ]}, profile)
+        with self.assertRaisesRegex(inputs.CandidateError, "profile"):
+            inputs.host_inputs(manifest, "coordinator")
 
     def test_image_selection_refuses_mutable_public_or_placeholder_refs(self):
-        manifest = {
-            "release": {"version": "0.52.0"},
-            "images": [
-                {"name": name, "digest": DIGEST, "candidate_ref": candidate_ref(name)}
-                for name in ("breg", "registry-session")
-            ],
-        }
-        session = manifest["images"][1]
-        for ref in (
-            "ghcr.io/registrystack/registry-session-candidate:v0.52.0",
-            "ghcr.io/registrystack/registry-session@" + DIGEST,
-        ):
-            with self.subTest(ref=ref):
-                session["candidate_ref"] = ref
-                with self.assertRaisesRegex(inputs.CandidateError, "real private digest"):
-                    inputs.host_inputs(manifest)
-        session["digest"] = "sha256:" + "0" * 64
-        session["candidate_ref"] = "ghcr.io/registrystack/registry-session-candidate@" + session["digest"]
-        with self.assertRaisesRegex(inputs.CandidateError, "real private digest"):
-            inputs.host_inputs(manifest)
+        for name in ("breg", "registry-session", "casework"):
+            for digest, ref in (
+                (DIGEST, f"ghcr.io/registrystack/{name}-candidate:v0.52.0"),
+                (DIGEST, f"ghcr.io/registrystack/{name}@{DIGEST}"),
+                ("sha256:" + "0" * 64, f"ghcr.io/registrystack/{name}-candidate@sha256:" + "0" * 64),
+            ):
+                with self.subTest(image=name, reference=ref):
+                    manifest = {
+                        "release": {"version": "0.52.0"},
+                        "images": [
+                            {"name": image, "digest": DIGEST, "candidate_ref": candidate_ref(image)}
+                            if image != name else {"name": name, "digest": digest, "candidate_ref": ref}
+                            for image in ("breg", "registry-session", "casework")
+                        ],
+                    }
+                    with self.assertRaisesRegex(inputs.CandidateError, "real private digest"):
+                        inputs.host_inputs(manifest, "casework")
 
     def test_current_run_verification_rejects_external_context_before_gh(self):
         source = "2" * 40
@@ -92,7 +105,7 @@ class CandidateHostSmokeTest(unittest.TestCase):
             args = Namespace(
                 source_sha=source, run_id=1, run_attempt=1, current_run=False,
                 manifest=scratch / "manifest.json", bundle=scratch / "bundle.tar.gz",
-                output=scratch / "output", version="0.52.0", release_id="beta",
+                output=scratch / "output", version="0.52.0", release_id="beta", profile="casework",
             )
             args.manifest.write_text("{}")
             args.bundle.write_bytes(b"other bytes")
@@ -128,58 +141,92 @@ class CandidateHostSmokeTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("docker"), "Compose v2 is required")
     def test_merged_recipe_has_only_digest_images_and_one_read_only_admin_mount(self):
         with tempfile.TemporaryDirectory() as work:
-            for area in ("admin", "rehearsal"):
-                with self.subTest(area=area):
-                    admin_dir = str(Path(work) / "breg" / area)
-                    result = subprocess.run(
-                        ["docker", "compose", "--env-file", "/dev/null", "--profile", "setup",
-                         "--file", str(RECIPE / "compose.yaml"), "--file", str(OVERLAY),
-                         "config", "--format", "json"],
-                        check=True,
-                        capture_output=True,
-                        text=True,
-                        env={
-                            **os.environ,
-                            "REFERENCE_CONFIG": work,
-                            "REFERENCE_ARTIFACTS": work,
-                            "REFERENCE_SESSION_DIGEST": DIGEST,
-                            "REFERENCE_HOST": work,
-                            "BUSINESS_BUNDLE": work,
-                            "BUSINESS_BUNDLE_SHA256": "1" * 64,
-                            "CANDIDATE_BREG_IMAGE": candidate_ref("breg"),
-                            "CANDIDATE_SESSION_IMAGE": candidate_ref("registry-session"),
-                            "CANDIDATE_BREG_ADMIN_DIR": admin_dir,
-                        },
-                    )
-                    services = json.loads(result.stdout)["services"]
-                    for name, service in services.items():
-                        self.assertRegex(service["image"], r"@sha256:[0-9a-f]{64}$", name)
-                        self.assertNotIn("build", service, name)
-                    self.assertEqual(services["session"]["image"], candidate_ref("registry-session"))
-                    self.assertEqual(services["breg"]["image"], candidate_ref("breg"))
-                    self.assertEqual(services["breg-admin"]["image"], candidate_ref("breg"))
-                    for name in ("session", "breg", "breg-admin"):
-                        self.assertTrue(all("/opt/native" not in v["target"]
-                                            for v in services[name]["volumes"]), name)
-                    self.assertIn("/opt/native/registry-session",
-                                  [v["target"] for v in services["gateway-check"]["volumes"]])
-                    for name, source in (
-                        ("breg-admin", admin_dir),
-                        ("breg", str(Path(work) / "breg" / "runtime")),
-                    ):
-                        mounts = [v for v in services[name]["volumes"] if v["target"] == "/run/breg"]
-                        self.assertEqual(len(mounts), 1)
-                        self.assertEqual(mounts[0]["source"], source)
-                        self.assertIs(mounts[0]["read_only"], True)
+            for profile in ("breg", "casework"):
+                for area in ("admin", "rehearsal"):
+                    with self.subTest(profile=profile, area=area):
+                        admin_dir = str(Path(work) / "breg" / area)
+                        files = [RECIPE / "compose.yaml"]
+                        if profile == "casework":
+                            files.append(RECIPE / "casework/compose.yaml")
+                        files.append(OVERLAY)
+                        if profile == "casework":
+                            files.append(CASEWORK_OVERLAY)
+                        result = subprocess.run(
+                            ["docker", "compose", "--env-file", "/dev/null", "--profile", "setup",
+                             *[item for path in files for item in ("--file", str(path))],
+                             "config", "--format", "json"],
+                            check=True,
+                            capture_output=True,
+                            text=True,
+                            env={
+                                **os.environ,
+                                "REFERENCE_CONFIG": work,
+                                "REFERENCE_ARTIFACTS": work,
+                                "REFERENCE_SESSION_DIGEST": DIGEST,
+                                "REFERENCE_HOST": work,
+                                "REFERENCE_HOST_CLIENT": work,
+                                "BUSINESS_BUNDLE": work,
+                                "BUSINESS_BUNDLE_SHA256": "1" * 64,
+                                "CANDIDATE_BREG_IMAGE": candidate_ref("breg"),
+                                "CANDIDATE_SESSION_IMAGE": candidate_ref("registry-session"),
+                                "CANDIDATE_CASEWORK_IMAGE": candidate_ref("casework"),
+                                "CANDIDATE_BREG_ADMIN_DIR": admin_dir,
+                            },
+                        )
+                        services = json.loads(result.stdout)["services"]
+                        for name, service in services.items():
+                            self.assertRegex(service["image"], r"@sha256:[0-9a-f]{64}$", name)
+                            self.assertNotIn("build", service, name)
+                        self.assertEqual(services["session"]["image"], candidate_ref("registry-session"))
+                        self.assertEqual(services["breg"]["image"], candidate_ref("breg"))
+                        self.assertEqual(services["breg-admin"]["image"], candidate_ref("breg"))
+                        host = [v for v in services["application"]["volumes"] if v["target"] == "/app"]
+                        self.assertEqual([(v["source"], v["read_only"]) for v in host], [(work, True)])
+                        for name in ("session", "breg", "breg-admin"):
+                            self.assertTrue(all("/opt/native" not in v["target"]
+                                                for v in services[name]["volumes"]), name)
+                        self.assertIn("/opt/native/registry-session",
+                                      [v["target"] for v in services["gateway-check"]["volumes"]])
+                        for name, source in (
+                            ("breg-admin", admin_dir),
+                            ("breg", str(Path(work) / "breg" / "runtime")),
+                        ):
+                            mounts = [v for v in services[name]["volumes"] if v["target"] == "/run/breg"]
+                            self.assertEqual(len(mounts), 1)
+                            self.assertEqual(mounts[0]["source"], source)
+                            self.assertIs(mounts[0]["read_only"], True)
+
+                        self.assertEqual("casework" in services, profile == "casework")
+                        if profile == "casework":
+                            for name, tool, area in (
+                                ("casework", "casework", "runtime"),
+                                ("casework-admin", "caseworkctl", "admin"),
+                            ):
+                                service = services[name]
+                                self.assertEqual(service["image"], candidate_ref("casework"))
+                                self.assertEqual(service["entrypoint"], [f"/usr/local/bin/{tool}"])
+                                self.assertTrue(all("/opt/native" not in v["target"]
+                                                    for v in service["volumes"]), name)
+                                mounts = [v for v in service["volumes"] if v["target"] == "/run/casework"]
+                                self.assertEqual([(v["source"], v["read_only"]) for v in mounts],
+                                                 [(f"{work}/casework/{area}", True)])
+                            self.assertEqual([name for name, service in services.items()
+                                              if service.get("ports")], ["edge"])
+                            for name in ("session", "gateway-check"):
+                                mounts = [v for v in services[name]["volumes"]
+                                          if v["target"] == "/run/reference/session.yaml"]
+                                self.assertEqual([(v["source"], v["read_only"]) for v in mounts],
+                                                 [(f"{work}/session.yaml", True)])
+                            self.assertEqual(services["casework-seed"]["profiles"], ["setup"])
 
     def test_driver_selects_rehearsal_mount_without_cli_override(self):
-        driver = DRIVER.read_text()
+        driver = RUNNER.read_text()
         self.assertIn('export CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/admin"', driver)
         self.assertIn('CANDIDATE_BREG_ADMIN_DIR="$REFERENCE_CONFIG/breg/rehearsal"', driver)
-        self.assertNotRegex(driver, r'--volume[^\n]*:/run/breg:ro')
+        self.assertIn('rehearse_command=("${run[@]}")', driver)
 
     def test_driver_gates_first_smoke_on_bounded_serving_probes(self):
-        driver = DRIVER.read_text()
+        driver = RUNNER.read_text()
         wait = driver.index("wait_for_serving || refuse")
         self.assertLess(driver.index('cmp "$REFERENCE_CONFIG/gateway/envoy.json"'), wait)
         self.assertLess(wait, driver.index('bash "$recipe/tests/smoke.sh"'))
@@ -187,12 +234,12 @@ class CandidateHostSmokeTest(unittest.TestCase):
         self.assertIn("SECONDS < deadline", driver)
         self.assertIn("--max-time 2", driver)
         self.assertIn("timeout --kill-after=1s 4s", driver)
-        for endpoint in ("/session/me", "/apply/", "8100/ready", "8200/", "8300/functions/register-business"):
+        for endpoint in ("/session/me", "/apply/", "8100/ready", "8200/", "8300/functions/register-business", "8500/ready"):
             self.assertIn(endpoint, driver)
 
     def test_driver_uses_locked_playwright_and_explicit_dependency_opt_in(self):
-        driver = DRIVER.read_text()
-        self.assertIn('[[ $# == 3 && $3 == --with-deps ]]', driver)
+        driver = RUNNER.read_text()
+        self.assertIn('[[ $# == 4 && $4 == --with-deps ]]', driver)
         self.assertIn("chromium_options+=(--with-deps)", driver)
         install = driver.index('npm --prefix "$dependencies" ci --ignore-scripts')
         chromium = driver.index('playwright-core/cli.js" install "${chromium_options[@]}" chromium')
@@ -205,6 +252,9 @@ class CandidateHostSmokeTest(unittest.TestCase):
         self.assertEqual(job["permissions"], {
             "actions": "read", "attestations": "read",
             "contents": "read", "packages": "read",
+        })
+        self.assertEqual(job["strategy"], {
+            "fail-fast": False, "matrix": {"profile": ["breg", "casework"]},
         })
         self.assertNotIn("environment", job)
         self.assertIn("outputs.unit == 'stack'", job["if"])
@@ -221,6 +271,39 @@ class CandidateHostSmokeTest(unittest.TestCase):
         self.assertNotIn("env", steps[run])
         self.assertIn('"${RUNNER_TEMP}/candidate-host-receipt.json" --with-deps',
                       steps[run]["run"])
+        self.assertEqual(steps[verify]["env"]["REFERENCE_PROFILE"], "${{ matrix.profile }}")
+        self.assertIn('--profile "${REFERENCE_PROFILE}"', steps[verify]["run"])
+        self.assertIn('--run-id "${GITHUB_RUN_ID}" --run-attempt "${GITHUB_RUN_ATTEMPT}"',
+                      steps[verify]["run"])
         self.assertIn("docker logout", steps[pull]["run"])
         self.assertIn("docker pull --platform linux/amd64", steps[pull]["run"])
         self.assertEqual(steps[-1]["with"]["path"], "${{ runner.temp }}/candidate-host-receipt.json")
+
+        self.assertEqual(steps[-1]["with"]["name"],
+                         "candidate-host-receipt-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.profile }}")
+
+    def test_candidate_uses_the_shared_runner_and_receipt_validator(self):
+        self.assertIn('tests/run-reference.sh" --candidate "$@"', DRIVER.read_text())
+        driver = RUNNER.read_text()
+        self.assertIn('compose_files+=("$recipe/compose.local.yaml")', driver)
+        self.assertIn('archive="$REFERENCE_ARTIFACTS/client.tgz"', driver)
+        self.assertIn("stagePreviewClient", driver)
+        self.assertIn('fixture="$recipe/tests/prepare-inputs.mjs"', driver)
+        self.assertIn('bash "$recipe/tests/cleanup-preview.sh"', driver)
+        self.assertIn('node "$recipe/tests/receipt.mjs" "$profile"', driver)
+        self.assertIn('run+=(--pull never)', driver)
+        browser = (RECIPE / "tests/browser.mjs").read_text()
+        self.assertIn("'--no-deps', '--pull', 'never', 'casework-seed'", browser)
+
+    def test_candidate_uses_the_export_and_generated_holder_client(self):
+        driver = RUNNER.read_text()
+        self.assertIn('export REFERENCE_HOST="$REFERENCE_HOST_CLIENT"', driver)
+        self.assertNotIn('"$rstack" dev start', driver)
+        install = driver.index('npm ci --prefix "$preview"')
+        export = driver.index('"$rstack" dev export-preview')
+        digest = driver.index('.bundleDigest', export)
+        generate = driver.index('build-host-client.mjs" "$preview" "$REFERENCE_HOST_CLIENT"')
+        check = driver.index('build-host-client.mjs" --check "$preview" "$REFERENCE_HOST_CLIENT"')
+        serve = driver.index('"${up[@]}"', check)
+        self.assertEqual([install, export, digest, generate, check, serve],
+                         sorted((install, export, digest, generate, check, serve)))

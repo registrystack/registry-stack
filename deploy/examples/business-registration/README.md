@@ -474,8 +474,8 @@ Keep the audit files if you need them, then delete `REFERENCE_CONFIG` with root,
 because some files belong to UIDs 999 and 10001. Also delete `REFERENCE_CA`,
 `BUSINESS_BUNDLE` and the identity work directory.
 
-Release-candidate smoke wiring and published Session and Coordinator images are
-tracked separately.
+To replay the BReg or Casework proof with an attested candidate, follow the
+[candidate reference-host replay](../../../release/OPERATIONS.md#replay-the-candidate-reference-host-locally).
 
 ## Check browser route parity
 
