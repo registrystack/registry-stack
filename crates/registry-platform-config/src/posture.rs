@@ -139,7 +139,7 @@ pub struct DevelopmentSetting {
     pub code: &'static str,
     /// The authored key that holds the value: the last pointer segment.
     pub key: &'static str,
-    /// Value-free: what the setting weakens.
+    /// Value-free sentence describing what the setting weakens, without a final period.
     pub summary: &'static str,
     /// What to write for production.
     pub production: &'static str,
@@ -438,7 +438,7 @@ pub struct ExplicitProductionSetting {
     pub code: &'static str,
     /// The authored key, the last pointer segment.
     pub key: &'static str,
-    /// Value-free: what it relaxes and why the operator states it.
+    /// Value-free sentence describing what it relaxes, without a final period.
     pub summary: &'static str,
 }
 

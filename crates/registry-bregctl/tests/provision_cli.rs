@@ -16,7 +16,7 @@ const RUNTIME_PASSWORD: &str = "runtime-password-for-print-mode";
 fn assert_only_the_jwt_notice(stderr: &str) {
     assert_eq!(
         stderr,
-        "Explicit production setting platform.posture.jwt-access-token at /authentication/oidc/issuers/primary/accessTokenType. Admits access tokens typed JWT. ID tokens stay refused.\n"
+        "Explicit production setting platform.posture.jwt-access-token at /authentication/oidc/issuers/primary/accessTokenType. This setting admits access tokens typed JWT. ID tokens stay refused.\n"
     );
 }
 

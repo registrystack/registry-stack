@@ -85,7 +85,7 @@ fn the_committed_example_passes_in_both_formats() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
-        "Explicit production setting platform.posture.unrestricted-clients at /applicantTokens/issuers/primary/allowedClients. Admits a token from every client this issuer signs for.\n0 errors, 0 warnings in 1 file\n"
+        "Explicit production setting platform.posture.unrestricted-clients at /applicantTokens/issuers/primary/allowedClients. This issuer entry admits a token from every client this issuer signs for.\n0 errors, 0 warnings in 1 file\n"
     );
 }
 

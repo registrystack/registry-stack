@@ -815,6 +815,11 @@ example `documents.runtime.insecure-url`). The spellings that predate this are
 listed under [recorded
 exceptions](#recorded-exceptions-outside-the-lint-register).
 
+Write summaries for explicit production settings and development settings as
+sentences beginning with an uppercase letter. Omit the final period because
+the notice adds it. The configuration conventions lint checks authored setting
+summaries. The report uses the authored text.
+
 **CFG-DIAG-4 (MUST). Exit codes:** 0 when no error was reported (warnings
 allowed), 1 when the input was refused, 2 for a usage error, 3 when something
 the command depends on was unavailable or an internal error stopped it. An

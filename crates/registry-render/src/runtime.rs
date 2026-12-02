@@ -838,14 +838,14 @@ pub enum AssuranceProfile {
 static RENDER_LOCAL_ASSURANCE: DevelopmentSetting = DevelopmentSetting {
     code: "render.posture.local-assurance",
     key: "assuranceProfile",
-    summary: "seals use a local key file and are marked as test seals",
+    summary: "Seals use a local key file and are marked as test seals",
     production: "Configure assuranceProfile: production and sign through Transit.",
 };
 
 static RENDER_SEALS_NOT_SERVED: DevelopmentSetting = DevelopmentSetting {
     code: "render.posture.seals-not-served",
     key: "signing",
-    summary: "the bundle declares seals, but this runtime has no signing block and renders those document types unsealed",
+    summary: "The bundle declares seals, but this runtime has no signing block and renders those document types unsealed",
     production: "Configure signing.seals for the bundle's seals, or deploy a bundle whose documents do not declare seals.",
 };
 
