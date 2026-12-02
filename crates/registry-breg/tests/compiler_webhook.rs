@@ -78,6 +78,118 @@ fn webhook_mut(value: &mut Value) -> &mut serde_json::Map<String, Value> {
         .expect("hook object")
 }
 
+fn proposal_hook_project_value() -> Value {
+    let mut source = project_value();
+    source["recordTypes"]["case"]["hooks"][0]["principal"] = json!("case-hook");
+    source["recordTypes"]["followup"] = json!({
+        "primaryDataset": "test-dataset",
+        "route": "followups",
+        "mutationMode": "create-only",
+        "classification": "internal",
+        "fields": [{
+            "id": "label",
+            "type": "string",
+            "maximumLength": 64,
+            "classification": "internal"
+        }]
+    });
+    source["actions"] = json!({
+        "open-followup": {
+            "execution": {"mode": "immediate"},
+            "inputs": [{
+                "id": "label",
+                "type": "string",
+                "maximumLength": 64,
+                "classification": "internal"
+            }],
+            "plan": {
+                "type": "fixed",
+                "effects": [{
+                    "id": "followup",
+                    "target": {"recordType": "followup"},
+                    "operation": "create",
+                    "set": {"label": {"fromInput": "label"}}
+                }]
+            }
+        }
+    });
+    source["accessProfiles"] = json!({
+        "case-hook": {
+            "principalClaim": "registry_principal",
+            "requiredScopes": "unrestricted",
+            "permissions": {
+                "actions": [{
+                    "action": "open-followup",
+                    "operations": ["invoke"],
+                    "targets": [{
+                        "recordType": "followup",
+                        "rowBoundaries": "unrestricted"
+                    }],
+                    "results": ["followup"]
+                }]
+            }
+        }
+    });
+    source
+}
+
+#[test]
+fn proposal_hook_authority_requires_a_caller_independent_profile() {
+    for (member, value) in [
+        ("requiredScopes", json!(["registry.write"])),
+        ("requiredPurposes", json!(["case-management"])),
+        ("actorKind", json!("human")),
+        ("requesterClients", json!(["case-worker"])),
+    ] {
+        let mut source = proposal_hook_project_value();
+        source["accessProfiles"]["case-hook"][member] = value;
+        assert_compile_code(&source, "breg.event.hook-authority-unsupported");
+    }
+}
+
+#[test]
+fn proposal_hook_authority_must_bind_an_existing_profile() {
+    let mut source = proposal_hook_project_value();
+    source["recordTypes"]["case"]["hooks"][0]["principal"] = json!("missing-profile");
+    assert_compile_code(&source, "breg.event.hook-authority-unknown");
+}
+
+#[test]
+fn proposal_hook_accepts_a_bounded_profile_and_keeps_its_authored_binding() {
+    let compiled = compile(&proposal_hook_project_value())
+        .expect("a caller-independent hook action grant compiles");
+    let delivery = &compiled.event_deliveries().deliveries[0];
+    assert_eq!(delivery.principal.as_deref(), Some("case-hook"));
+    let action = compiled
+        .actions()
+        .actions
+        .iter()
+        .find(|action| action.id == "open-followup")
+        .expect("the granted action compiles");
+    let grant = action
+        .permissions
+        .iter()
+        .find(|grant| grant.profile_id == "case-hook")
+        .expect("the hook profile grant compiles");
+    assert_eq!(grant.principal_claim.as_deref(), Some("registry_principal"));
+    assert!(grant.required_scopes.is_empty());
+    assert!(grant.required_purposes.is_empty());
+    assert!(grant.actor_kind.is_none());
+    assert!(grant.requester_clients.is_empty());
+    assert!(grant.task_grant.is_none());
+}
+
+#[test]
+fn notification_only_hook_does_not_constrain_unrelated_caller_profiles() {
+    let mut source = proposal_hook_project_value();
+    source["recordTypes"]["case"]["hooks"][0]
+        .as_object_mut()
+        .expect("hook object")
+        .remove("principal");
+    source["accessProfiles"]["case-hook"]["requiredScopes"] = json!(["registry.write"]);
+    compile(&source).expect("a hook without proposal authority remains notification-only");
+}
+
 #[test]
 fn governed_webhook_compiles_to_deterministic_destination_neutral_inventory() {
     let source = project_value();

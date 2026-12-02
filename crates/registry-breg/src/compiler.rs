@@ -325,6 +325,12 @@ pub fn compile_project_with_assets(
         &mut diagnostics,
     );
     validate_project_entity_access_profiles(project, &mut diagnostics);
+    validate_hook_proposal_authorities(
+        &sources,
+        &project.access_profiles,
+        &origins.hook_paths,
+        &mut diagnostics,
+    );
     validate_module_access_profile_task_grants(&sources, &mut diagnostics);
     disclosure::validate_module_access_reason_operations(&sources, &mut diagnostics);
     let module_profiles = crate::access::module_profile_keys(&sources);
@@ -3999,6 +4005,54 @@ fn validate_project_entity_access_profiles(
             "project.recordTypes[].accessProfiles",
             "root project record types must declare access through top-level accessProfiles",
         ));
+    }
+}
+
+/// A Record hook is not an HTTP caller. Its authored `principal` is an
+/// explicit binding to one project access profile, but the worker has no
+/// verified token scopes, purpose, actor, OAuth client, or task grant to
+/// satisfy caller-dependent conditions on that profile. Refuse such a
+/// binding during authoring instead of manufacturing claims at delivery.
+fn validate_hook_proposal_authorities(
+    entities: &BTreeMap<String, EntitySource>,
+    profiles: &[ProjectAccessProfileSource],
+    hook_paths: &HookPathMap,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let profiles = profiles
+        .iter()
+        .map(|profile| (profile.id.as_str(), profile))
+        .collect::<BTreeMap<_, _>>();
+    for entity in entities.values() {
+        for hook in &entity.hooks {
+            let Some(principal) = hook.principal.as_deref() else {
+                continue;
+            };
+            let hook_path = hook_paths
+                .get(&(entity.id.clone(), hook.id.clone()))
+                .cloned()
+                .unwrap_or_else(|| format!("recordTypes[id={}].hooks[id={}]", entity.id, hook.id));
+            let Some(profile) = profiles.get(principal) else {
+                errors.push(Diagnostic::error(
+                    "breg.event.hook-authority-unknown",
+                    format!("{hook_path}.principal"),
+                    "a proposing hook must bind an existing project access profile",
+                ));
+                continue;
+            };
+            if !profile.required_scopes.is_empty()
+                || !profile.required_purposes.is_empty()
+                || profile.actor_kind.is_some()
+                || !profile.requester_clients.is_empty()
+                || profile.task_grant.is_some()
+            {
+                errors.push(Diagnostic::error(
+                    "breg.event.hook-authority-unsupported",
+                    format!("{hook_path}.principal"),
+                    "a proposing hook must bind a profile with unrestricted scopes and no purpose, actor, requester-client, or task-grant requirement",
+                ));
+            }
+        }
     }
 }
 

@@ -882,6 +882,21 @@ pub struct CompiledActionTargetPermission {
 }
 
 impl CompiledActionPermission {
+    /// Whether a Record hook can use this grant without inventing caller
+    /// context. The principal claim remains mandatory profile metadata, while
+    /// the hook's authored principal binding selects the profile directly.
+    #[cfg(feature = "runtime")]
+    pub(crate) fn is_caller_independent_hook_authority(&self) -> bool {
+        self.principal_claim
+            .as_ref()
+            .is_some_and(|claim| !claim.is_empty())
+            && self.actor_kind.is_none()
+            && self.task_grant.is_none()
+            && self.requester_clients.is_empty()
+            && self.required_scopes.is_empty()
+            && self.required_purposes.is_empty()
+    }
+
     /// Returns each entity-level authority lock once. Permission targets are
     /// discriminated by action use for authoring and explanation, but runtime
     /// row authority remains one lock per entity.
@@ -2072,6 +2087,34 @@ pub struct CompiledRegistry {
 }
 
 impl CompiledRegistry {
+    /// Add one caller scope to an already compiled Action grant without
+    /// reconstructing the compiled registry. PostgreSQL defense tests use
+    /// this to exercise the live hook-authority guard against a loaded model
+    /// while preserving handler programs and every other package binding.
+    #[cfg(feature = "postgres-test")]
+    pub fn add_action_grant_required_scope_for_test(
+        &mut self,
+        action_id: &str,
+        profile_id: &str,
+        scope: &str,
+    ) -> bool {
+        let Some(grant) = self
+            .action_inventory
+            .actions
+            .iter_mut()
+            .find(|action| action.id == action_id)
+            .and_then(|action| {
+                action
+                    .permissions
+                    .iter_mut()
+                    .find(|grant| grant.profile_id == profile_id)
+            })
+        else {
+            return false;
+        };
+        grant.required_scopes.insert(scope.to_owned())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         registry_id: String,

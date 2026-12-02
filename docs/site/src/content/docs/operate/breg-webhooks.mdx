@@ -204,6 +204,31 @@ input.
     crates/registry-breg/tests/postgres_ingestion_runs.rs
     event_inventory_faults_are_unavailable_for_direct_and_ingestion_writes. */}
 
+### Authorize a proposing hook
+
+A receiver can return a canonical proposal answer only when the Record hook declares `principal`.
+That value names the project access profile whose Action grant limits the proposal. It is an
+authored authority binding, not a token subject or a claim value supplied by the receiver.
+
+Every access profile still declares `principalClaim`, because the same profile contract describes
+authenticated HTTP callers. A hook does not manufacture that claim, a token, or other caller
+context. Its profile must therefore use `requiredScopes: unrestricted` and omit
+`requiredPurposes`, `actorKind`, `requesterClients` and `taskGrant`. The Action grant must allow
+`invoke`, name the permitted results and use unrestricted target row boundaries. The compiler
+refuses an unknown or caller-dependent hook profile. The delivery worker checks the compiled grant
+again before applying an answer.
+
+Omit `principal` for a notification-only webhook. It can still deliver and acknowledge events, but
+any proposal answer is dead-lettered rather than applied.
+
+{/* Evidence: crates/registry-breg/tests/compiler_webhook.rs,
+    proposal_hook_authority_requires_a_caller_independent_profile,
+    proposal_hook_accepts_a_bounded_profile_and_keeps_its_authored_binding,
+    notification_only_hook_does_not_constrain_unrelated_caller_profiles;
+    crates/registry-breg/tests/postgres_hook_changes.rs,
+    real_postgres_a_loaded_hook_grant_requiring_caller_context_is_refused_without_mutation,
+    real_postgres_a_hook_without_a_principal_compiles_and_delivers. */}
+
 ## Bind each destination
 
 Add a `destinations.hooks` block to the runtime file, with one entry per destination the package

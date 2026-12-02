@@ -263,6 +263,22 @@ fn proposal_registry() -> CompiledRegistry {
     )
 }
 
+/// Models a loaded compiled package whose action grant no longer matches the
+/// caller-independent hook authority the authoring compiler accepted. The
+/// live apply path must independently refuse it before any Record mutation.
+fn proposal_registry_with_substituted_grant_scope() -> CompiledRegistry {
+    let mut compiled = proposal_registry();
+    assert!(
+        compiled.add_action_grant_required_scope_for_test(
+            "open-followup",
+            "case-hook",
+            "registry.write",
+        ),
+        "the compiled hook grant is present and changed"
+    );
+    compiled
+}
+
 /// The standard proposal registry with the action's `origin` target sealed
 /// at rest. The proposal still carries plaintext process-local input; only
 /// the committed field changes storage shape.
@@ -2507,6 +2523,50 @@ async fn real_postgres_a_proposal_without_a_declared_principal_is_dead_lettered_
         Ok(HookWorkOutcome::Idle),
         "the dead letter is terminal"
     );
+
+    setup.teardown().await;
+    receiver.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn real_postgres_a_loaded_hook_grant_requiring_caller_context_is_refused_without_mutation() {
+    let receiver = HttpsReceiver::start().await;
+    let setup = setup(
+        proposal_registry_with_substituted_grant_scope(),
+        &receiver,
+        false,
+    )
+    .await;
+    let mut mutation_client = setup
+        .pool
+        .get_for_test()
+        .await
+        .expect("runtime mutation connection is available");
+    let event = create_case(&setup, &mut mutation_client, "caller-context").await;
+    let delivery_id = single_delivery(&event).to_owned();
+    drop(mutation_client);
+
+    assert_eq!(
+        setup.service.deliver_once().await,
+        Ok(HookWorkOutcome::Delivered),
+        "the incompatible proposal settles as a refusal"
+    );
+    let row = delivery_row(&setup, event.event_id, &delivery_id).await;
+    assert_eq!(row.state, "delivered");
+    assert_eq!(row.disposition.as_deref(), Some("refused"));
+    assert_eq!(row.resulting_revision, None);
+    assert_eq!(row.code.as_deref(), Some("hook.proposal.unauthorized"));
+    assert_eq!(
+        row.summary.as_deref(),
+        Some("The declared principal's grant requires caller context a hook does not carry."),
+        "the live hook-authority guard produced the refusal"
+    );
+    assert_eq!(
+        record_count(&setup, "followup").await,
+        0,
+        "a caller-dependent hook grant applies no Record mutation"
+    );
+    assert_eq!(record_count(&setup, "case").await, 1);
 
     setup.teardown().await;
     receiver.stop().await;
