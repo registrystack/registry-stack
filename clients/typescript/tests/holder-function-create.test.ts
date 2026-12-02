@@ -335,10 +335,13 @@ test('a synchronous preparation that overruns its deadline makes no Action call'
 
 test('the preparation signal aborts at the deadline', { timeout: 3000 }, async () => {
   let observed: AbortSignal | undefined
-  const { handle, calls } = setup(prepareRegistration, { preparationTimeoutMs: 20 })
+  let invoked = 0
   const slow = createHolderActionHandler({
     kind: 'create', path: route, preparationTimeoutMs: 20, parseSubmission, parsePreparation,
-    async invoke() { throw new Error('No Action may be called.') },
+    async invoke() {
+      invoked += 1
+      return { recordId: '00000000-0000-4000-8000-000000000001', revision: 1 }
+    },
   }, async (value, { signal }) => {
     observed = signal
     await new Promise(resolve => setTimeout(resolve, 80))
@@ -346,8 +349,7 @@ test('the preparation signal aborts at the deadline', { timeout: 3000 }, async (
   })
   assert.equal((await slow(request())).status, 502)
   assert.equal(observed?.aborted, true)
-  assert.equal(calls.length, 0)
-  void handle
+  assert.equal(invoked, 0)
 })
 
 test('the preparation deadline removes its timer and abort listener', async () => {

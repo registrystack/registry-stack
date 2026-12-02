@@ -41,8 +41,9 @@ export interface HolderCreateCommand<Input extends object> {
 
 /**
  * Host-owned parsing and invocation for one generated BReg Action that creates one new Record.
- * The submission names no target and no condition, and neither the page nor the function can
- * name the new Record's owner: the Action's own plan and row boundaries decide it.
+ * The submission names no target and no condition. Neither the page nor the function can name
+ * the new Record's owner, as long as the host's preparation parser admits only the Action's
+ * inputs: the Action's own plan and row boundaries then decide it.
  */
 export interface HolderCreateBinding<Preparation extends object, Input extends object> {
   kind: 'create'
