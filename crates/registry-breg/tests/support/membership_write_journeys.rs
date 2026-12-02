@@ -4172,11 +4172,13 @@ async fn a_steward_reads_their_organisation_by_its_identifier_and_no_other() {
 }
 
 /// A principal's answers on every path a membership probe guards: a facility
-/// read, a direct create, and an Action on a facility target.
+/// read and list, a direct create and patch, and an Action on a facility
+/// target. A list answers with the number of rows it returned.
 async fn member_answers(
     fixture: &Fixture,
     principal: &str,
     open: &str,
+    etag: &str,
 ) -> Vec<(StatusCode, Value)> {
     let token = mint(&fixture.idp, principal, "", &[]);
     let read = request(
@@ -4199,6 +4201,30 @@ async fn member_answers(
         None,
     )
     .await;
+    let list = request(
+        &fixture.app,
+        &token,
+        Method::GET,
+        RECORDS,
+        MEMBER,
+        Value::Null,
+        None,
+    )
+    .await;
+    let listed = (
+        list.status,
+        json!(list.body["items"].as_array().map(Vec::len)),
+    );
+    let patched = request(
+        &fixture.app,
+        &token,
+        Method::PATCH,
+        &record(open),
+        MEMBER,
+        patch("label", "open"),
+        Some(etag),
+    )
+    .await;
     let close = action(
         &fixture.app,
         &token,
@@ -4207,10 +4233,12 @@ async fn member_answers(
         json!({"facility":open}),
     )
     .await;
-    [read, create, close]
+    let mut answers = [read, create, patched, close]
         .into_iter()
         .map(|reply| (reply.status, reply.body["code"].clone()))
-        .collect()
+        .collect::<Vec<_>>();
+    answers.push(listed);
+    answers
 }
 
 #[tokio::test]
@@ -4220,10 +4248,9 @@ async fn a_removed_member_gets_a_strangers_answer_on_every_membership_path() {
         .stewardship(&fixture.keys.allowed, STEWARD_OF_ALLOWED)
         .await;
     let steward = fixture.organisation_steward(STEWARD_OF_ALLOWED);
-    let open = fixture
-        .seed(Some(&fixture.keys.allowed), "open")
-        .await
-        .record_id();
+    let seeded = fixture.seed(Some(&fixture.keys.allowed), "open").await;
+    let open = seeded.record_id();
+    let etag = seeded.etag().to_owned();
     let membership = appoint(&fixture, &steward, &fixture.keys.allowed, "removed-member")
         .await
         .success(StatusCode::OK)
@@ -4231,20 +4258,25 @@ async fn a_removed_member_gets_a_strangers_answer_on_every_membership_path() {
         .as_str()
         .unwrap()
         .to_owned();
-    let member = member_answers(&fixture, "removed-member", &open).await;
+    let member = member_answers(&fixture, "removed-member", &open, &etag).await;
     assert_eq!(member[0].0, StatusCode::OK, "{member:?}");
     assert_eq!(member[1].0, StatusCode::CREATED, "{member:?}");
+    assert_eq!(member[4], (StatusCode::OK, json!(2)), "{member:?}");
 
     remove(&fixture, &steward, &membership)
         .await
         .success(StatusCode::OK);
-    let stranger = member_answers(&fixture, "never-a-member", &open).await;
+    let stranger = member_answers(&fixture, "never-a-member", &open, &etag).await;
+    // A stranger is refused on every write and read, and lists no rows.
     assert!(
-        stranger.iter().all(|(status, _)| status.is_client_error()),
+        stranger[..4]
+            .iter()
+            .all(|(status, _)| status.is_client_error()),
         "{stranger:?}"
     );
+    assert_eq!(stranger[4], (StatusCode::OK, json!(0)), "{stranger:?}");
     assert_eq!(
-        member_answers(&fixture, "removed-member", &open).await,
+        member_answers(&fixture, "removed-member", &open, &etag).await,
         stranger
     );
     // The nested probe: the steward's membership read runs the stewardship
@@ -4262,7 +4294,7 @@ async fn a_removed_member_gets_a_strangers_answer_on_every_membership_path() {
     .success(StatusCode::OK);
     assert!(members.body.to_string().contains("removed-member"));
     assert_eq!(
-        member_answers(&fixture, "removed-member", &open).await,
+        member_answers(&fixture, "removed-member", &open, &etag).await,
         stranger
     );
 }
@@ -4285,13 +4317,10 @@ async fn removing_an_inactive_member_is_refused_by_the_commit_guard() {
         .await
         .success(StatusCode::OK);
     let before = fixture.durable_state().await;
+    // The guard, not a membership refusal: only a guard names its reason.
     let again = remove(&fixture, &steward, &membership).await;
-    assert_eq!(
-        again.status,
-        StatusCode::PRECONDITION_FAILED,
-        "{}",
-        again.body
-    );
+    again.problem(StatusCode::PRECONDITION_FAILED, "action.guard-failed");
+    assert_eq!(again.body["guardReason"], "membership-inactive");
     assert_eq!(fixture.durable_state().await, before);
 }
 
@@ -4456,6 +4485,73 @@ async fn every_membership_helper_restores_the_probe_marker_beside_the_steward_po
         assert!(granted >= 1, "{profile} reached nothing");
         tx.rollback().await.unwrap();
     }
+
+    // A helper that fails hands back the caller's marker too: a lock helper
+    // in a read-only transaction errors inside its own block.
+    let lock = helpers
+        .iter()
+        .find(|helper| helper.starts_with("membership_lock_"))
+        .expect("the steward's Actions lock their source");
+    let tx = client.transaction().await.unwrap();
+    tx.batch_execute(
+        "SET TRANSACTION READ ONLY;
+         SELECT set_config('registry.membership_probe', 'prior-marker', true);
+         SAVEPOINT probe",
+    )
+    .await
+    .unwrap();
+    tx.query_one(
+        &format!("SELECT registry_context.\"{lock}\"($1)"),
+        &[&allowed],
+    )
+    .await
+    .expect_err("a locking helper cannot run read-only");
+    tx.batch_execute("ROLLBACK TO SAVEPOINT probe")
+        .await
+        .unwrap();
+    let marker: String = tx
+        .query_one("SELECT current_setting('registry.membership_probe')", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(marker, "prior-marker");
+    tx.rollback().await.unwrap();
+
+    // With the stewardship deactivated, no helper grants the steward
+    // anything, nested or not.
+    let stewardship = &fixture.registry.entities()["stewardship"];
+    fixture
+        .database
+        .admin
+        .execute(
+            &format!(
+                "UPDATE registry_data.\"{}\" SET \"{}\" = false",
+                stewardship.physical_table, stewardship.fields["active"].physical_name
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+    let tx = client.transaction().await.unwrap();
+    tx.query_one(
+        "SELECT set_config('registry.access_profile', $1, true),
+                set_config('registry.principal', $2, true)",
+        &[&ORGANISATION_STEWARD, &STEWARD_OF_ALLOWED],
+    )
+    .await
+    .unwrap();
+    for helper in &helpers {
+        let answer: bool = tx
+            .query_one(
+                &format!("SELECT registry_context.\"{helper}\"($1)"),
+                &[&allowed],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert!(!answer, "{helper} granted through an inactive stewardship");
+    }
+    tx.rollback().await.unwrap();
     drop(client);
     fixture.database.cleanup().await;
 }
@@ -4543,5 +4639,45 @@ async fn appoint_member_availability_answers_for_the_stewards_own_organisation()
     let outside = ask(fixture.keys.foreign.clone()).await;
     assert!(outside.status.is_client_error(), "{}", outside.body);
     outside.assert_same_problem(&ask(Uuid::new_v4().to_string()).await);
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn two_concurrent_appointments_of_one_person_leave_one_live_row() {
+    let fixture = steward_fixture().await;
+    fixture
+        .stewardship(&fixture.keys.allowed, STEWARD_OF_ALLOWED)
+        .await;
+    let steward = fixture.organisation_steward(STEWARD_OF_ALLOWED);
+    let (first, second) = tokio::join!(
+        appoint(&fixture, &steward, &fixture.keys.allowed, "raced-member"),
+        appoint(&fixture, &steward, &fixture.keys.allowed, "raced-member"),
+    );
+    let mut statuses = [first.status, second.status];
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        [StatusCode::OK, StatusCode::CONFLICT],
+        "{} {}",
+        first.body,
+        second.body
+    );
+    let membership = &fixture.registry.entities()["membership"];
+    let live: i64 = fixture
+        .database
+        .admin
+        .query_one(
+            &format!(
+                "SELECT count(*) FROM registry_data.\"{}\" WHERE \"{}\" = $1 AND \"{}\" IS TRUE AND record_lifecycle = 'active'",
+                membership.physical_table,
+                membership.fields["principal"].physical_name,
+                membership.fields["active"].physical_name,
+            ),
+            &[&"raced-member"],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(live, 1);
     fixture.database.cleanup().await;
 }
