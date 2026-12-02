@@ -40,11 +40,41 @@ async function call(path: string, init: { method?: string; body?: unknown; heade
 const alert = element('error')
 const status = element('status')
 
+type ApplicationAttempt = {
+  applicationKey: string
+  startKey: string
+  recordId?: string
+  startBody?: { workflow: string; workflowRevision: string; input: { applicationId: string } }
+}
+
 async function applicant() {
   element('applicant').hidden = false
   const form = element<HTMLFormElement>('application')
+  const submit = element<HTMLButtonElement>('submit')
+  const retryStatus = element<HTMLButtonElement>('retry-status')
+  // Editing the form and returning to the same details resumes the original attempt.
+  const attempts = new Map<string, ApplicationAttempt>()
+  let submitting = false
+  let runId: string | undefined
+
+  async function showRun(currentRunId: string) {
+    retryStatus.hidden = true
+    alert.textContent = ''
+    try {
+      await follow(currentRunId)
+    } catch {
+      alert.textContent = 'We could not check the review status. Try again.'
+      retryStatus.hidden = false
+    }
+  }
+
+  retryStatus.addEventListener('click', () => {
+    if (runId && !retryStatus.hidden) void showRun(runId)
+  })
+
   form.addEventListener('submit', async (event) => {
     event.preventDefault()
+    if (submitting || runId !== undefined) return
     alert.textContent = ''
     const data = new FormData(form)
     const activity = text(data.get('activity'), 160)
@@ -53,38 +83,60 @@ async function applicant() {
       alert.textContent = 'Enter an activity and a site within the stated limits.'
       return
     }
-    element<HTMLButtonElement>('submit').disabled = true
-    status.textContent = 'Submitting the application.'
-    try {
-      const submitted = await call('/registry/permits/v1/actions/submit-application', {
-        method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() },
-        body: { input: { activity, site } },
-      })
-      const recordId = field(submitted.body, 'results', 'application', 'recordId')
-      if (submitted.status !== 200 || typeof recordId !== 'string') throw new Error('submit')
-      element('application-id').textContent = recordId
 
-      const contract = await call('/registry/permit-flow/v1/workflows/permit-flow')
-      const workflowRevision = field(contract.body, 'workflowRevision')
-      if (contract.status !== 200 || typeof workflowRevision !== 'string') throw new Error('workflow')
-      // The run names only the application. The Coordinator reads it under
-      // its own profile and reviews and decides only what it read.
+    const input = { activity, site }
+    const submission = JSON.stringify(input)
+    let attempt = attempts.get(submission)
+    if (!attempt) {
+      attempt = { applicationKey: crypto.randomUUID(), startKey: crypto.randomUUID() }
+      attempts.set(submission, attempt)
+    }
+    submitting = true
+    submit.disabled = true
+    try {
+      if (attempt.recordId === undefined) {
+        status.textContent = 'Submitting the application.'
+        const submitted = await call('/registry/permits/v1/actions/submit-application', {
+          method: 'POST', headers: { 'Idempotency-Key': attempt.applicationKey },
+          body: { input },
+        })
+        const recordId = field(submitted.body, 'results', 'application', 'recordId')
+        if (submitted.status !== 200 || typeof recordId !== 'string' || !recordId) throw new Error('submit')
+        attempt.recordId = recordId
+      }
+
+      status.textContent = 'Starting the review.'
+      // A retry after an ambiguous start must replay the selected revision.
+      if (attempt.startBody === undefined) {
+        const contract = await call('/registry/permit-flow/v1/workflows/permit-flow')
+        const workflowRevision = field(contract.body, 'workflowRevision')
+        if (contract.status !== 200 || typeof workflowRevision !== 'string' || !workflowRevision) throw new Error('workflow')
+        // The run names only the application. The Coordinator reads it under
+        // its own profile and reviews and decides only what it read.
+        attempt.startBody = { workflow: 'permit-flow', workflowRevision, input: { applicationId: attempt.recordId } }
+      }
       const started = await call('/registry/permit-flow/v1/runs', {
-        method: 'POST', headers: { 'Idempotency-Key': crypto.randomUUID() },
-        body: { workflow: 'permit-flow', workflowRevision, input: { applicationId: recordId } },
+        method: 'POST', headers: { 'Idempotency-Key': attempt.startKey }, body: attempt.startBody,
       })
-      const runId = field(started.body, 'runId')
-      if (started.status !== 200 || typeof runId !== 'string') throw new Error('start')
+      const startedRunId = field(started.body, 'runId')
+      if (started.status !== 200 || typeof startedRunId !== 'string' || !startedRunId) throw new Error('start')
+      runId = startedRunId
+
+      element('application-id').textContent = attempt.recordId
       element('run-id').textContent = runId
       element('submitted').hidden = false
       form.hidden = true
-      status.textContent = ''
-      await follow(runId)
+      attempts.clear()
     } catch {
-      alert.textContent = 'We could not submit the application and start its review.'
+      alert.textContent = attempt.recordId === undefined
+        ? 'We could not confirm the application submission. Submit the same details to retry.'
+        : 'We could not confirm the review started. Submit the same details to retry the review.'
+    } finally {
       status.textContent = ''
-      element<HTMLButtonElement>('submit').disabled = false
+      submitting = false
+      submit.disabled = runId !== undefined
     }
+    if (runId !== undefined) await showRun(runId)
   })
 
   // The applicant's own attempt to decide: Casework, not the page, refuses it.
@@ -107,10 +159,11 @@ async function follow(runId: string) {
   for (;;) {
     const run = await call('/registry/permit-flow/v1/runs/' + runId)
     const state = field(run.body, 'state')
+    if (run.status !== 200 || typeof state !== 'string' || !state) throw new Error('poll')
     element('run-step').textContent = String(field(run.body, 'step') ?? '')
-    element('run-state').textContent = String(state ?? '')
+    element('run-state').textContent = state
     // Every state but these two is terminal or needs an operator.
-    if (typeof state === 'string' && state !== 'running' && state !== 'cancel-requested') {
+    if (state !== 'running' && state !== 'cancel-requested') {
       element('run-outcome').textContent = String(field(run.body, 'outcome') ?? '')
       element('run-assessment').textContent = String(field(run.body, 'output', 'assessment') ?? '')
       return
