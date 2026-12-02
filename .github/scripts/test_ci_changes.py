@@ -1804,6 +1804,51 @@ class CiChangesTest(unittest.TestCase):
         self.assertFalse(unrelated["messaging_contracts"])
         self.assertFalse(unrelated["messaging_postgres"])
 
+    def test_rstack_dev_change_runs_the_native_messaging_role_check(self) -> None:
+        # The check is an ignored registry-rstack-dev test that needs the
+        # messagingctl the Messaging PostgreSQL job already builds. messagingctl
+        # links registry-rstack-dev, so a change on either side selects that job.
+        for path in (
+            "crates/registry-rstack-dev/src/dev_facts.rs",
+            "products/messaging/scripts/check-role-assignment.sh",
+        ):
+            with self.subTest(path=path):
+                outputs = classify(self.workspace, (path,), pull_request=True)
+                self.assertTrue(outputs["messaging_postgres"])
+        unrelated = classify(
+            self.workspace, ("crates/registry-scheduling/src/lib.rs",), pull_request=True
+        )
+        self.assertFalse(unrelated["messaging_postgres"])
+
+    def test_messaging_role_check_runs_on_the_built_messagingctl(self) -> None:
+        script = "products/messaging/scripts/check-role-assignment.sh"
+        steps = self.workflow_jobs["messaging-postgres"]["steps"]
+        runs = [str(step.get("run", "")) for step in steps]
+        carriers = [index for index, run in enumerate(runs) if script in run]
+        self.assertEqual(1, len(carriers))
+        step = steps[carriers[0]]
+        self.assertEqual(script, step["run"])
+        self.assertNotIn("if", step)
+        self.assertNotIn("continue-on-error", step)
+        self.assertEqual(
+            "${{ github.workspace }}/target/debug/messagingctl",
+            step["env"]["MESSAGINGCTL_BIN"],
+        )
+        builds = [
+            index
+            for index, run in enumerate(runs)
+            if run.startswith("cargo build") and "-p registry-messagingctl" in run
+        ]
+        self.assertTrue(builds and builds[0] < carriers[0])
+        self_test = "products/messaging/scripts/test-check-role-assignment.sh"
+        self.assertIn(
+            self_test,
+            [
+                str(step.get("run", ""))
+                for step in self.workflow_jobs["messaging-contracts"]["steps"]
+            ],
+        )
+
     def test_document_store_product_and_core_select_its_own_gates(self) -> None:
         for path in (
             "products/documents/README.md",

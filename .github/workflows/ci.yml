@@ -1536,6 +1536,9 @@ jobs:
       - name: Self-test the Messaging vendor-neutrality gate
         run: products/messaging/scripts/test-check-vendor-neutrality.sh
 
+      - name: Self-test the Messaging role-assignment check
+        run: products/messaging/scripts/test-check-role-assignment.sh
+
       - name: Enforce Messaging vendor neutrality
         run: products/messaging/scripts/check-vendor-neutrality.sh
 
@@ -1582,6 +1585,10 @@ jobs:
         env:
           MESSAGINGCTL_BIN: ${{ github.workspace }}/target/debug/messagingctl
         run: uv run --no-project --with PyYAML==6.0.2 products/messaging/scripts/check-checkpoint.sh
+      - name: Verify the native Messaging role assignment that rstack dev check reads
+        env:
+          MESSAGINGCTL_BIN: ${{ github.workspace }}/target/debug/messagingctl
+        run: products/messaging/scripts/check-role-assignment.sh
       - name: Verify migrations, readiness, and the served runtime
         env:
           MESSAGING_TEST_DATABASE_URL: postgresql://messaging:messaging_test@localhost:${{ job.services.postgres.ports['5432'] }}/messaging
