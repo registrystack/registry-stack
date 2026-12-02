@@ -16,8 +16,9 @@ use axum::http::{Request, Response, StatusCode};
 use axum::routing::any;
 use axum::Router;
 use registry_breg_client::{
-    BRegActionInvocationRequest, BRegIdempotencyKey, BaseRegistryClient, BaseRegistryClientConfig,
-    BaseRegistryClientError,
+    BRegActionAvailabilityRequest, BRegActionInvocationRequest, BRegActionTargetConditionsRequest,
+    BRegIdempotencyKey, BRegPreparedAction, BRegProtocolFailure, BaseRegistryClient,
+    BaseRegistryClientConfig, BaseRegistryClientError,
 };
 use registry_platform_httputil::client::{BearerToken, TokenError, TokenProvider};
 use serde_json::{json, Map, Value};
@@ -72,23 +73,31 @@ impl TokenProvider for StaticToken {
 
 #[derive(Clone)]
 struct MockState {
-    responses: Arc<Mutex<VecDeque<Value>>>,
+    responses: Arc<Mutex<VecDeque<String>>>,
     served: Arc<AtomicUsize>,
 }
 
-async fn handler(State(state): State<MockState>, _request: Request<Body>) -> Response<Body> {
+async fn handler(State(state): State<MockState>, request: Request<Body>) -> Response<Body> {
     state.served.fetch_add(1, Ordering::SeqCst);
     let body = state
         .responses
         .lock()
         .expect("response queue lock")
         .pop_front()
-        .expect("a queued metadata response");
-    let mut response = Response::new(Body::from(serde_json::to_vec(&body).expect("body")));
+        .expect("a queued response");
+    let mut response = Response::new(Body::from(body));
     *response.status_mut() = StatusCode::OK;
     response
         .headers_mut()
         .insert("content-type", "application/json".parse().expect("header"));
+    if request.method() == axum::http::Method::POST {
+        response
+            .headers_mut()
+            .insert("cache-control", "no-store".parse().expect("header"));
+        response
+            .headers_mut()
+            .insert("vary", "authorization, accept".parse().expect("header"));
+    }
     response
         .headers_mut()
         .insert("traceparent", TRACEPARENT.parse().expect("header"));
@@ -107,7 +116,7 @@ async fn caller_metadata_vocabulary_codes_prepare_and_recover_exactly() {
     });
     let served = Arc::new(AtomicUsize::new(0));
     let state = MockState {
-        responses: Arc::new(Mutex::new(VecDeque::from([metadata]))),
+        responses: Arc::new(Mutex::new(VecDeque::from([metadata.to_string()]))),
         served: served.clone(),
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -174,8 +183,8 @@ async fn saved_command_refuses_after_registry_revision_change() {
     let served = Arc::new(AtomicUsize::new(0));
     let state = MockState {
         responses: Arc::new(Mutex::new(VecDeque::from([
-            action_metadata(REVISION_A),
-            action_metadata(REVISION_B),
+            action_metadata(REVISION_A).to_string(),
+            action_metadata(REVISION_B).to_string(),
         ]))),
         served: served.clone(),
     };
@@ -253,5 +262,199 @@ async fn saved_command_refuses_after_registry_revision_change() {
         served.load(Ordering::SeqCst),
         2,
         "prepare and recover perform no exchange"
+    );
+}
+
+#[tokio::test]
+async fn action_responses_admit_additions_with_exact_bindings() {
+    let mut metadata = action_metadata(REVISION_A);
+    let action = &mut metadata["actions"][0];
+    action["inputs"][0]["schema"] = json!({"type":"string","format":"uuid"});
+    action["inputs"][0]["fieldType"] =
+        json!({"type":"reference","target":"incorporation","onDelete":"restrict"});
+    action["referenceInputs"] =
+        json!([{"input":"reference","apiName":"reference","targetRecordType":"incorporation"}]);
+    action["requiredConditionKeys"] = json!(["reference"]);
+    for route in ["target-conditions", "availability"] {
+        let path = format!("/v1/actions/incorporate-company/{route}");
+        let key = if route == "availability" {
+            "availability"
+        } else {
+            action["conditionRoute"] = json!(path);
+            "targetConditions"
+        };
+        action["routes"][key] = json!({
+            "method": "POST", "path": path,
+            "operationId": format!("actions.incorporate-company.{route}"),
+            "requiresIdempotencyKey": false,
+            "inputSchema": format!("action-incorporate-company-{route}-input"),
+            "responseSchema": format!("action-incorporate-company-{route}-response")
+        });
+    }
+
+    let invalid_availability = [
+        r#"{"availability":{"available":true}}"#,
+        r#"{"availability":{"available":true,"observedRevision":3,"reason":"not-disclosed"}}"#,
+        r#"{"availability":{"available":true,"observedRevision":3,"extra":{"x":1,"x":2}}}"#,
+    ];
+    let invalid_conditions = [
+        r#"{"preconditions":{"reference":{"extra":true}}}"#,
+        r#"{"preconditions":{"reference":{"ifMatch":"W/\"r3\""}}}"#,
+        r#"{"preconditions":{"reference":{"ifMatch":"\"r3\""},"extra":{"ifMatch":"\"r3\""}}}"#,
+        r#"{"preconditions":{"reference":{"ifMatch":"\"r3\"","ifMatch":"\"r3\""}}}"#,
+    ];
+    let invalid_receipts = [
+        r#"{"action":"incorporate-company","applicationId":"00000000-0000-4000-8000-000000000010","results":{"record-incorporation":{"recordType":"incorporation","recordId":"00000000-0000-4000-8000-000000000001"}}}"#,
+        r#"{"action":"incorporate-company","applicationId":"00000000-0000-4000-8000-000000000010","results":{"record-incorporation":{"recordType":"other","recordId":"00000000-0000-4000-8000-000000000001","revision":4}}}"#,
+        r#"{"action":"incorporate-company","applicationId":"00000000-0000-4000-8000-000000000010","results":{"extra":{"recordType":"incorporation","recordId":"00000000-0000-4000-8000-000000000001","revision":4}}}"#,
+        r#"{"action":"incorporate-company","applicationId":"00000000-0000-4000-8000-000000000010","results":{"record-incorporation":{"recordType":"incorporation","recordId":"00000000-0000-4000-8000-000000000001","revision":4,"revision":4}}}"#,
+    ];
+    let availability =
+        r#"{"availability":{"available":true,"observedRevision":3,"extra":true},"extra":{}}"#;
+    let conditions =
+        r#"{"preconditions":{"reference":{"ifMatch":"\"r3\"","extra":true}},"extra":{}}"#;
+    let receipt = r#"{"action":"incorporate-company","applicationId":"00000000-0000-4000-8000-000000000010","results":{"record-incorporation":{"recordType":"incorporation","recordId":"00000000-0000-4000-8000-000000000001","revision":4,"extra":true}},"extra":{}}"#;
+    let responses = [metadata.to_string()]
+        .into_iter()
+        .chain(
+            invalid_availability
+                .into_iter()
+                .chain([availability])
+                .chain(invalid_conditions)
+                .chain([conditions])
+                .chain(invalid_receipts)
+                .chain([receipt])
+                .map(str::to_owned),
+        )
+        .collect();
+    let state = MockState {
+        responses: Arc::new(Mutex::new(responses)),
+        served: Arc::new(AtomicUsize::new(0)),
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = Router::new()
+        .fallback(any(handler))
+        .with_state(state.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = BaseRegistryClient::new(
+        BaseRegistryClientConfig::new_without_peer_policy(
+            format!("http://{address}/").parse().unwrap(),
+        )
+        .with_token_provider(Arc::new(StaticToken(AtomicUsize::new(0))))
+        .with_maximum_mutation_retries(0),
+    )
+    .unwrap();
+    let action = client
+        .registry_contract(Some("preparer"))
+        .await
+        .unwrap()
+        .value
+        .select_action("incorporate-company", "preparer")
+        .unwrap();
+    let inputs = Map::from_iter([(
+        "reference".to_owned(),
+        json!("00000000-0000-4000-8000-000000000001"),
+    )]);
+
+    let request = BRegActionAvailabilityRequest::new(&action, "reference", inputs.clone()).unwrap();
+    for _ in invalid_availability {
+        let error = client
+            .action_availability(&action, &request)
+            .await
+            .err()
+            .unwrap();
+        assert_action_body_error(error);
+    }
+    let availability = client
+        .action_availability(&action, &request)
+        .await
+        .expect("additive availability")
+        .value;
+    assert_eq!(availability.available(), Some(true));
+    assert_eq!(availability.observed_revision(), Some(3));
+
+    let request = BRegActionTargetConditionsRequest::new(&action, inputs.clone()).unwrap();
+    for _ in invalid_conditions {
+        let error = client
+            .action_target_conditions(&action, &request)
+            .await
+            .err()
+            .unwrap();
+        assert_action_body_error(error);
+    }
+    let conditions = client
+        .action_target_conditions(&action, &request)
+        .await
+        .expect("additive target conditions")
+        .value;
+    assert_eq!(
+        serde_json::to_value(&conditions).unwrap(),
+        json!({"preconditions":{"reference":{"ifMatch":"\"r3\""}}})
+    );
+    let other_inputs = Map::from_iter([(
+        "reference".to_owned(),
+        json!("00000000-0000-4000-8000-000000000002"),
+    )]);
+    assert!(BRegActionInvocationRequest::new(&action, other_inputs, Some(&conditions)).is_err());
+
+    let request =
+        BRegActionInvocationRequest::new(&action, inputs.clone(), Some(&conditions)).unwrap();
+    let key = BRegIdempotencyKey::parse("incorporate-1").unwrap();
+
+    // A caller-held prepared command still requires the exact canonical body.
+    let prepared = client.prepare_action(&action, &request, &key).unwrap();
+    let mut saved: Value = serde_json::from_slice(prepared.as_bytes()).unwrap();
+    let body = saved["body"].as_str().unwrap();
+    let extended = body.replace(
+        r#"{"ifMatch":"\"r3\""}"#,
+        r#"{"ifMatch":"\"r3\"","extra":true}"#,
+    );
+    assert_ne!(extended, body);
+    saved["body"] = json!(extended);
+    let saved = BRegPreparedAction::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert!(client
+        .recover_action(&action, &saved, &inputs, &key)
+        .is_err());
+
+    for _ in invalid_receipts {
+        let error = client
+            .invoke_action(&action, &request, &key)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.is_outcome_unknown());
+        assert_action_body_error(error);
+    }
+    let receipt = client
+        .invoke_action(&action, &request, &key)
+        .await
+        .expect("additive receipt")
+        .value;
+    let result = &receipt.results()["record-incorporation"];
+    assert_eq!(result.revision(), 4);
+    assert_eq!(
+        result.record_identifier().to_string(),
+        inputs["reference"].as_str().unwrap()
+    );
+    assert_eq!(
+        receipt.application_identifier().to_string(),
+        "00000000-0000-4000-8000-000000000010"
+    );
+    assert!(state.responses.lock().unwrap().is_empty());
+    server.abort();
+}
+
+fn assert_action_body_error(error: BaseRegistryClientError) {
+    assert!(
+        matches!(
+            error,
+            BaseRegistryClientError::Protocol {
+                status: 200,
+                failure: BRegProtocolFailure::Body,
+                ..
+            }
+        ),
+        "{error}"
     );
 }
