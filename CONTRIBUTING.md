@@ -261,6 +261,12 @@ Git dependencies require an immutable commit pin, a rationale, and a documented
 review trigger. [`external/README.md`](external/README.md) records the retired
 Crosswalk input and the review required before any reintroduction.
 
+A Rust toolchain update changes `rust-toolchain.toml` and every workflow that
+names the toolchain, in the same pull request. The workflows under
+`.github/workflows/` pin it by version (for example the `RUSTUP_TOOLCHAIN` of
+the path classification step in `ci.yml`), and `test_ci_changes.py` fails
+while the classification pin differs from `rust-toolchain.toml`.
+
 For new Rust YAML parsing or serialization, use the workspace-pinned
 `serde_norway` dependency. Do not introduce a direct `serde_yaml` dependency
 without an approved compatibility or security rationale.
