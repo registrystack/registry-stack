@@ -140,27 +140,34 @@ Your team owns four things:
   That answer means that the first request completed.
   Read its result, such as the Record or the Proposal, and do not send the request again.
 
-Each product still checks every call itself and stores its own results.
-
-Some sequences of steps run for days or weeks.
-For example: ask a reviewer, wait for the decision, then send the applicant a notice.
-Add [Registry Coordinator](../../reference/glossary/#registry-coordinator) only when such a
-sequence must continue without a person or a running script keeping track of it.
-Coordinator runs the sequence as a reviewed workflow.
-It keeps the workflow going across long waits, outages, and restarts.
-Read the [Coordinator overview](../coordinator/) for more.
-
-Review alone does not need Coordinator.
-Your application can prepare a Proposal, get a Casework review, and have BReg apply it.
-A Proposal is a change that BReg holds before it applies it.
-BReg freezes exactly what will change when the Proposal is submitted.
-Where the Action requires a review, BReg applies the change only after approval.
-
 Add [Registry Messaging](../../reference/glossary/#registry-messaging) only when the application
 must send messages from templates that were reviewed in advance.
 Messaging sends one message to one destination over one channel, such as SMS or email.
 It sends through a messaging provider that is configured for your deployment.
 It then reports what it knows about delivery.
+
+### Choose a service function or a Coordinator flow
+
+Use a service function when the work finishes within one request, such as preparing the input
+for a licence renewal. The function holds no authority of its own. It asks the owning product
+to make the change, and the product checks the caller's authority and stores the result.
+
+Use a [Registry Coordinator](../coordinator/) flow when the work must wait or someone needs to
+review the procedure's steps. For example, the flow can ask for a review, wait for the
+decision, and then send the applicant a notice. Call a service function for a step the flow
+cannot express. If you write the whole procedure as function code, you give up the drawing
+and the record of each step. See [how to choose a service function or a flow](../../configure/run-a-project-with-rstack-dev/#choose-a-service-function-or-a-coordinator-flow).
+
+If the work is a single review of a BReg change, your application can submit a Proposal to
+BReg and let BReg and Casework handle the review. BReg freezes what will change when the
+Proposal is submitted. Where the Action requires review, BReg applies the change only after
+approval.
+
+{/* Evidence: crates/registry-coordinator/src/definition.rs, Step::WaitUntil, Step::WaitFor;
+    crates/registry-coordinator/src/cli.rs, render_explain;
+    crates/registry-coordinator/src/store.rs, RunInspection;
+    crates/registry-breg/src/api/actions.rs, authorize_action_mode;
+    products/breg/contracts/security-invariant-matrix.yaml. */}
 
 ## Run your own module
 
