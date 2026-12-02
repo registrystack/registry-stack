@@ -76,7 +76,7 @@ pub fn capture(name: &str) -> (u16, String) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Listener {
-    Facade,
+    Service,
     Metrics,
 }
 
@@ -153,6 +153,59 @@ impl StderrLog {
         self.listening.get_mut().expect("the listening lock")
     }
 
+    /// Refuse a readiness announcement while startup is expected to be blocked.
+    pub fn assert_not_listening(&mut self) {
+        assert!(
+            self.listening().try_recv().is_err(),
+            "the adapter started serving"
+        );
+    }
+
+    /// Collect stderr from a child that exited without announcing a listener.
+    pub fn await_refusal(&mut self, child: &mut Child) -> String {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(status) = child.try_wait().expect("poll the adapter") {
+                assert!(!status.success(), "the adapter exited successfully");
+                let stderr = self.read_to_end();
+                self.assert_not_listening();
+                return stderr;
+            }
+            self.assert_not_listening();
+            assert!(
+                Instant::now() < deadline,
+                "the adapter never exited: {}",
+                self.snapshot()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Take the bound service port from the facade or payments-only ready line.
+    pub fn wait_for_service(&mut self, child: &mut Child) -> u16 {
+        self.wait_for_listener(child, Listener::Service)
+    }
+
+    fn wait_for_listener(&mut self, child: &mut Child, expected: Listener) -> u16 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Ok((listener, port)) = self.listening().recv_timeout(Duration::from_millis(100))
+            {
+                assert_eq!(listener, expected, "unexpected listener announcement");
+                return port;
+            }
+            if let Some(status) = child.try_wait().expect("poll the adapter") {
+                let stderr = self.read_to_end();
+                panic!("the adapter exited ({status}) before {expected:?} bound: {stderr}");
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the adapter never announced {expected:?}: {}",
+                self.snapshot()
+            );
+        }
+    }
+
     /// Everything the adapter wrote, once it has exited and the pipe closed.
     fn read_to_end(&mut self) -> String {
         if let Some(reader) = self.reader.take() {
@@ -167,7 +220,7 @@ fn listener_announcement(line: &str) -> Option<(Listener, u16)> {
     let event: Value = serde_json::from_str(line.trim()).ok()?;
     let fields = &event["fields"];
     let listener = match fields["message"].as_str()? {
-        "listening" => Listener::Facade,
+        "listening" | "payment listener ready" => Listener::Service,
         "serving metrics" => Listener::Metrics,
         _ => return None,
     };
@@ -786,48 +839,17 @@ idempotency:
     /// The stderr of an adapter that refuses to start; panics when it
     /// starts, or never exits.
     fn await_refusal(&mut self) -> String {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            if let Some(status) = self.child.try_wait().expect("poll the adapter") {
-                assert!(!status.success(), "the adapter exited successfully");
-                return self.stderr.read_to_end();
-            }
-            assert!(
-                self.stderr.listening().try_recv().is_err(),
-                "the adapter started serving"
-            );
-            assert!(Instant::now() < deadline, "the adapter never exited");
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        self.stderr.await_refusal(&mut self.child)
     }
 
     /// Wait for this adapter's own `listening` line, so readiness never
     /// rests on whichever process happens to answer on a port.
     fn wait_until_listening(&mut self) {
-        self.port = self.wait_for_listener(Listener::Facade);
+        self.port = self.stderr.wait_for_service(&mut self.child);
     }
 
     fn wait_for_listener(&mut self, expected: Listener) -> u16 {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            if let Ok((listener, port)) = self
-                .stderr
-                .listening()
-                .recv_timeout(Duration::from_millis(100))
-            {
-                assert_eq!(listener, expected, "unexpected listener announcement");
-                return port;
-            }
-            if let Some(status) = self.child.try_wait().expect("poll the adapter") {
-                let stderr = self.stderr.read_to_end();
-                panic!("the adapter exited ({status}) before {expected:?} bound: {stderr}");
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the adapter never announced {expected:?}: {}",
-                self.stderr.snapshot()
-            );
-        }
+        self.stderr.wait_for_listener(&mut self.child, expected)
     }
 
     /// Stop the adapter and return what it wrote to stderr.

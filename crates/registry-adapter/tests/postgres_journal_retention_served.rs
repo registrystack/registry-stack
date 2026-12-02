@@ -14,8 +14,7 @@
 #[path = "support/served/mod.rs"]
 mod served_harness;
 
-use std::io::Read;
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -24,7 +23,7 @@ use std::time::{Duration, Instant};
 use registry_adapter::journal::MAX_RETENTION_BATCH;
 use registry_platform_testing::{access_token_test_key, jwks_from_private_jwk};
 use served_harness::upstream::UpstreamDouble;
-use served_harness::{Served, AUDIENCE, ISSUER, PASSWORD, USERNAME};
+use served_harness::{Served, StderrLog, AUDIENCE, ISSUER, PASSWORD, USERNAME};
 
 /// Exactly 32 bytes, the cursor key length.
 const CURSOR_KEY: &str = "synthetic-cursor-key-0123456789!";
@@ -147,6 +146,7 @@ async fn a_write_deployment_deletes_journal_events_past_audit_retention() {
 /// One `adapter` process whose runtime and migration roles differ.
 struct SplitRoles {
     child: Child,
+    stderr: StderrLog,
     port: u16,
     _directory: tempfile::TempDir,
     key: registry_platform_crypto::PrivateJwk,
@@ -235,11 +235,6 @@ impl SplitRoles {
         };
         let key = access_token_test_key(jsonwebtoken::Algorithm::ES256);
         let jwks = jwks_from_private_jwk(&key).to_string();
-        let port = TcpListener::bind("127.0.0.1:0")
-            .expect("bind a free loopback port")
-            .local_addr()
-            .expect("local address")
-            .port();
         let directory = private_scratch().expect("a scratch directory");
         let runtime = directory.path().join("runtime.yaml");
         std::fs::write(
@@ -249,7 +244,7 @@ impl SplitRoles {
 kind: AdapterRuntimeConfig
 id: govstack-split-roles
 {endpoints}listener:
-  bind: 127.0.0.1:{port}
+  bind: 127.0.0.1:0
 database:
   runtimeUrlRef: secret:env/TEST_DB_RUNTIME_URL
   migrationUrlRef: secret:env/TEST_DB_MIGRATION_URL
@@ -296,7 +291,7 @@ cursorKeyRef: secret:env/TEST_CURSOR_KEY
                 command.arg("--payment-provider-pack").arg(pack);
             }
         }
-        let child = command
+        let mut child = command
             .env("TEST_UPSTREAM_USERNAME", USERNAME)
             .env("TEST_UPSTREAM_PASSWORD", PASSWORD)
             .env("TEST_DB_MIGRATION_URL", migration_url)
@@ -308,9 +303,11 @@ cursorKeyRef: secret:env/TEST_CURSOR_KEY
             .stderr(Stdio::piped())
             .spawn()
             .expect("the adapter binary starts");
+        let stderr = StderrLog::drain(&mut child);
         Self {
             child,
-            port,
+            stderr,
+            port: 0,
             _directory: directory,
             key,
         }
@@ -319,41 +316,11 @@ cursorKeyRef: secret:env/TEST_CURSOR_KEY
     /// The stderr of an adapter that refuses to start; panics when it
     /// listens, or never exits.
     fn refusal(mut self) -> String {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            if let Some(status) = self.child.try_wait().expect("poll the adapter") {
-                assert!(!status.success(), "the adapter exited successfully");
-                let mut stderr = String::new();
-                if let Some(mut pipe) = self.child.stderr.take() {
-                    pipe.read_to_string(&mut stderr).expect("read stderr");
-                }
-                return stderr;
-            }
-            assert!(
-                TcpStream::connect(("127.0.0.1", self.port)).is_err(),
-                "the adapter started serving"
-            );
-            assert!(Instant::now() < deadline, "the adapter never exited");
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        self.stderr.await_refusal(&mut self.child)
     }
 
     fn wait_until_listening(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            if let Some(status) = self.child.try_wait().expect("poll the adapter") {
-                let mut stderr = String::new();
-                if let Some(mut pipe) = self.child.stderr.take() {
-                    pipe.read_to_string(&mut stderr).expect("read stderr");
-                }
-                panic!("the adapter exited early ({status}): {stderr}");
-            }
-            if TcpStream::connect(("127.0.0.1", self.port)).is_ok() {
-                return;
-            }
-            assert!(Instant::now() < deadline, "the adapter never listened");
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        self.port = self.stderr.wait_for_service(&mut self.child);
     }
 }
 
@@ -976,21 +943,40 @@ async fn the_grant_step_waits_for_the_grant_lock() {
             .is_none(),
         "the adapter exited while the grant lock was held"
     );
-    assert!(
-        TcpStream::connect(("127.0.0.1", serving.port)).is_err(),
-        "the adapter served while the grant lock was held"
-    );
+    serving.stderr.assert_not_listening();
     assert_eq!(
         acl_grantees(&database, &schema).await,
         std::collections::BTreeSet::new(),
         "the adapter granted before it held the grant lock"
     );
+    // Occupy the port the old readiness probe would treat as the adapter.
+    // The grant lock keeps the real adapter from reaching its listener.
+    let stranger =
+        TcpListener::bind(("127.0.0.1", serving.port)).expect("bind a different listener");
+    let stranger_port = stranger.local_addr().expect("stranger address").port();
+    let (started, waiting) = tokio::sync::oneshot::channel();
+    let mut readiness = tokio::task::spawn_blocking(move || {
+        started.send(()).expect("test is waiting");
+        serving.wait_until_listening();
+        serving
+    });
+    waiting.await.expect("start the readiness wait");
+    let early = tokio::time::timeout(Duration::from_secs(1), &mut readiness).await;
     holder
         .query_one("SELECT pg_advisory_unlock($1)", &[&GRANT_LOCK_KEY])
         .await
         .expect("release the grant lock");
-    serving.wait_until_listening();
+    assert!(
+        early.is_err(),
+        "readiness returned while the adapter still needed the grant lock"
+    );
+    let serving = readiness.await.expect("the adapter announces readiness");
+    assert_ne!(
+        serving.port, stranger_port,
+        "readiness chose the unrelated listener"
+    );
     drop(serving);
+    drop(stranger);
     drop_role(&database, &role).await;
 }
 
