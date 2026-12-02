@@ -1308,7 +1308,7 @@ class LocalHookWalk(unittest.TestCase):
         script = (TABLES / "rstack-dev.sh").read_text(encoding="utf-8")
         functions = []
         for name in (
-            "walk_product", "recipe", "hook_received", "breg_hook_matches",
+            "walk_product", "recipe", "write_keep", "hook_received", "breg_hook_matches",
             "managed_hook_url", "check_managed_hook",
             "documents_ready_hook", "documents_ready_matches",
         ):
@@ -1357,7 +1357,7 @@ start_run() {
 }
 run_url() { printf '%s\n' 'http://127.0.0.1:49192'; }
 issue_token() { measure_reader_action "$1"; }
-write_keep() {
+fake_write_keep() {
     KEEP_PERSON=$PERSON
     KEEP_PATH=/retained
     KEEP_EXPECT=retained-id
@@ -1379,7 +1379,7 @@ sink_response() {
         return
     fi
     case "$delivered" in
-    yes | missing-on-read) record=retained-id ;;
+    yes | missing-on-read | measure-keep) record=retained-id ;;
     wrong-record) record=other-id ;;
     *) printf '%s\n' '[]'; return ;;
     esac
@@ -1427,6 +1427,18 @@ documents_http() {
     esac
 }
 journey_http() {
+    if [[ "$delivered" == measure-keep ]]; then
+        local typed="curl -X ${@: -2:1} ${!#}"
+        local -a arguments=("$@")
+        local i
+        for ((i=1; i < ${#arguments[@]}-2; i++)); do
+            case "${arguments[i]}" in
+            --typed) typed=${arguments[i+1]}; break ;;
+            esac
+        done
+        journey_step "$1" --typed "$typed" -- true
+        printf 'typed: %s\n' "$typed" >>"$trace"
+    fi
     JOURNEY_STEP_STDOUT=$scratch/response.json
     if [[ "$CELL" == documents ]]; then
         case "${!#}" in
@@ -1457,6 +1469,12 @@ journey_http() {
         fi
         ;;
     hook)
+        if [[ "${@: -2:1} ${!#}" == 'POST http://127.0.0.1:49192/v1/records/contacts' ]]; then
+            [[ -f "$work/keep-body.json" ]]
+            saved_id=retained-id
+            printf 'write %s\n' "$CELL" >>"$trace"
+            return
+        fi
         [[ "${!#}" == http://127.0.0.1:49191/received ]]
         printf '%s\n' 'read sink' >>"$trace"
         if [[ "$delivered" == missing-on-read ]]; then
@@ -1487,6 +1505,9 @@ journey_check_absent() { :; }
 
 options=()
 [[ "$delivered" != first-hour ]] || options+=(--timed)
+if [[ "$delivered" != measure-keep ]]; then
+    write_keep() { fake_write_keep "$@"; }
+fi
 journey_init rstack-dev -- --product "$product" --out "$scratch/run" "${options[@]}"
 JOURNEY_BIN_DIR=$scratch
 printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"$scratch/evidence"
@@ -1499,6 +1520,10 @@ else
 fi
 if [[ "$delivered" == first-hour ]]; then
     jq -r '.toT1.steps' "$scratch/run/$product/cell.json" >>"$trace"
+fi
+if [[ "$delivered" == measure-keep ]]; then
+    jq -c '[.toT2.linesWritten, .toT2.filesTouched, .toT2.steps, .toT2.charactersTyped]' \
+        "$scratch/run/$product/cell.json" >>"$trace"
 fi
 journey_finish
 """
@@ -1565,6 +1590,22 @@ journey_finish
         self.assertEqual(outcomes[-3:], [("keep", "pass"), ("attach", "pass"), ("stop", "pass")])
         self.assertEqual(trace, ["write breg", "poll sink", "read sink", "read retained record"])
 
+    def test_breg_retention_charges_the_authored_body_and_write_but_not_the_sink(self):
+        result, _, trace = self.walk("breg", "measure-keep")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("read sink", trace)
+        self.assert_retention_counters(trace, lines=1, files=1, body_bytes=95)
+        self.assertEqual([line.removeprefix("typed: ") for line in trace if line.startswith("typed: ")][1:3], [
+            "curl -H @HEADER_FILE -H 'Idempotency-Key:journey-keep' --json @keep-body.json "
+            "http://127.0.0.1:49192/v1/records/contacts",
+            "",
+        ])
+
+    def assert_retention_counters(self, trace, *, lines, files, body_bytes):
+        commands = [line.removeprefix("typed: ") for line in trace if line.startswith("typed: ") and line != "typed: "]
+        commands.extend(("write_starter ./project", "rstack dev stop start-run"))
+        self.assertEqual(json.loads(trace[-1]), [lines, files, len(commands), sum(map(len, commands)) + body_bytes])
+
     def test_breg_does_not_pass_hook_without_payload(self):
         for delivered in ("no", "wrong-record", "missing-on-read"):
             with self.subTest(delivered=delivered):
@@ -1589,6 +1630,19 @@ journey_finish
         self.assertEqual(trace, ["reserve document", "upload document", "poll sink", "read sink",
                                  "read ready document", "read ready document"])
 
+    def test_documents_retention_charges_the_reservation_and_upload_syntax(self):
+        result, _, trace = self.walk("documents", "measure-keep")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("read sink", trace)
+        self.assertEqual([line.removeprefix("typed: ") for line in trace if line.startswith("typed: ")][1:4], [
+            "curl -H @HEADER_FILE -H 'Idempotency-Key:journey-document-reservation' --json @document-reserve.json "
+            "http://127.0.0.1:49192/v1/documents",
+            "curl -X PUT -H @HEADER_FILE -H 'Content-Type: application/pdf' --data-binary @retained.pdf "
+            "http://127.0.0.1:49192/v1/uploads/abcd/content",
+            "",
+        ])
+        self.assert_retention_counters(trace, lines=0, files=0, body_bytes=0)
+
     def test_documents_refuses_unmatched_capture_or_readback(self):
         for delivered, diagnostic in (
             ("no-sink", "did not report its hook sink"),
@@ -1603,6 +1657,48 @@ journey_finish
                 self.assertNotIn(("keep", "pass"), outcomes)
                 if delivered == "no-sink":
                     self.assertEqual(trace, [])
+
+
+class OwnProviderFirstRead(unittest.TestCase):
+    def test_t1_stops_at_the_read_and_total_retains_control_time_and_credit(self):
+        script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        match = re.search(r"^step_call\(\) \{\n.*?^\}\n", script, re.M | re.S)
+        self.assertIsNotNone(match)
+        driver = r"""
+source "$1/lib.sh"
+CELL=breg ISSUER_KIND=thunderid CALL_METHOD=GET
+REACHED_AUTH_PRODUCTS=()
+call_request() {
+    journey__count_command 'curl reader-route'
+    journey__add_step_time call 0 2
+}
+check_thunderid_negative_auth() {
+    journey__add_step_time call 0 3
+    journey_count errors-that-say-what-to-change
+}
+check_wrong_kind() { :; }
+journey_init own-provider-thunderid --default-expected "$1/expected-failures-thunderid.yaml" -- --product breg --out "$2/run"
+journey_cell_begin breg
+step_call
+journey_pass stop
+journey_cell_end
+journey_finish
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", match.group(0) + driver,
+                 "own-provider-t1", str(TABLES), directory],
+                env={**os.environ, "JOURNEY_TABLES_DIR": str(TABLES)},
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            cell = json.loads((Path(directory) / "run/breg/cell.json").read_text())
+            self.assertEqual(cell["toT1"]["machineSeconds"], 2)
+            self.assertEqual(cell["total"]["machineSeconds"], 5)
+            self.assertEqual(cell["toT1"]["steps"], cell["total"]["steps"])
+            self.assertEqual(cell["toT1"]["charactersTyped"], cell["total"]["charactersTyped"])
+            self.assertIsNone(cell["toT1"]["errorsThatSayWhatToChange"])
+            self.assertEqual(cell["passRule"]["errors-that-say-what-to-change"], 1)
 
 
 class DevelopmentAttachments(unittest.TestCase):

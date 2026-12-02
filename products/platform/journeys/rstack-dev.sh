@@ -436,8 +436,7 @@ write_keep() {
 		path=/v1/messages
 		body=$CALL_BODY
 		field='.id'
-		options+=(--expect-status 202
-			--typed "curl -H @HEADER_FILE -H 'Idempotency-Key:journey-keep' --json @keep-body.json $url$path")
+		options+=(--expect-status 202)
 		;;
 	scheduling)
 		local config
@@ -464,12 +463,15 @@ write_keep() {
 	local saved_id
 	case "$product" in
 	coordinator | messaging) printf '%s\n' "$body" >"$work/keep-body.json" ;;
-	*) printf '%s\n' "$body" | journey_write_file "$work/keep-body.json" ;;
+	*) journey_write_file "$work/keep-body.json" <<<"$body" ;;
 	esac
-	local step=keep write_path=$path
+	local step=keep write_path=$path reader_url
 	[[ "$product" != breg ]] || step=hook
 	[[ "$product" != casework ]] || write_path="$path?accessProfile=requester"
-	journey_http "$step" "${options[@]}" --data-file "$work/keep-body.json" --capture "$field" saved_id "$method" "$url$write_path" || unexpected_answer "$step"
+	printf -v reader_url '%q' "$url$write_path"
+	journey_http "$step" "${options[@]}" --data-file "$work/keep-body.json" --capture "$field" saved_id \
+		--typed "curl -H @HEADER_FILE -H 'Idempotency-Key:journey-keep' --json @keep-body.json $reader_url" \
+		"$method" "$url$write_path" || unexpected_answer "$step"
 	case "$product" in
 	breg | coordinator | messaging) KEEP_PATH=$path/$saved_id ;;
 	casework) KEEP_PATH=$path/$saved_id ;;
@@ -742,7 +744,7 @@ walk_product() {
 			sink=$(jq -er '.bregHookSink.receivedUrl' "$START_FILE")
 			journey_poll 30 -- hook_received "$sink" "$KEEP_EXPECT" ||
 				journey_harness_failure "the BReg hook sink did not receive the retained contact's creation event"
-			journey_http hook GET "$sink" || unexpected_answer hook
+			journey_http hook --typed '' GET "$sink" || unexpected_answer hook
 			breg_hook_matches "$KEEP_EXPECT" "$JOURNEY_STEP_STDOUT" ||
 				journey_harness_failure "the BReg hook receipt does not contain the retained contact's creation event"
 		fi
@@ -791,18 +793,21 @@ walk_product() {
 			journey_harness_failure "the keep start of $product did not skip every authored journey"
 		issue_token keep "$RUN" "$KEEP_PERSON" token2
 		local -a keep_options=(--bearer token2)
-		local method=GET
+		local method=GET keep_url
 		if [[ "$product" == casework ]]; then
 			KEEP_PATH+='?accessProfile=requester'
 		fi
+		keep_url="$(run_url "$product")$KEEP_PATH"
 		if [[ "$product" == adapter ]]; then
 			# The sole write route returns its retained response for the
 			# same request and key even with the upstream offline.
 			method=POST
-			keep_options+=(--header 'Content-Type: application/json' --header 'Idempotency-Key: journey-keep' --data-file "$work/keep-body.json")
+			keep_options+=(--header 'Content-Type: application/json' --header 'Idempotency-Key: journey-keep'
+				--data-file "$work/keep-body.json"
+				--typed "curl -H @HEADER_FILE -H 'Idempotency-Key:journey-keep' --json @keep-body.json $keep_url")
 		fi
 		status=0
-		journey_http keep "${keep_options[@]}" "$method" "$(run_url "$product")$KEEP_PATH" || status=$?
+		journey_http keep "${keep_options[@]}" "$method" "$keep_url" || status=$?
 		if [[ $status -ne 0 ]]; then
 			if [[ "$JOURNEY_HTTP_STATUS" == 404 ]]; then
 				journey_fail keep journey.keep.state-lost
@@ -935,7 +940,7 @@ check_managed_hook() {
 	local product=$1 sink=$2 expected=$3
 	journey_poll 45 -- signed_hook_received "$sink" "$expected" ||
 		journey_harness_failure "the local $product hook sink did not receive the expected event"
-	journey_http hook GET "$sink" || unexpected_answer hook
+	journey_http hook --typed '' GET "$sink" || unexpected_answer hook
 	signed_hook_matches "$expected" "$JOURNEY_STEP_STDOUT" ||
 		journey_harness_failure "the local $product hook receipt did not contain the expected event"
 }
@@ -962,11 +967,13 @@ documents_ready_hook() {
 		journey_harness_failure "cannot prepare the document reservation"
 	journey_http hook --expect-status 201 --bearer "$bearer" --header 'Content-Type: application/json' \
 		--header 'Idempotency-Key: journey-document-reservation' --data-file "$reserve" \
+		--typed "curl -H @HEADER_FILE -H 'Idempotency-Key:journey-document-reservation' --json @document-reserve.json $origin/v1/documents" \
 		--capture .uploadPath upload --capture .document.id document --capture .document.version.id version \
 		POST "$origin/v1/documents" || unexpected_answer hook
 	[[ "$upload" =~ ^/v1/uploads/[0-9a-f-]+/content$ ]] ||
 		journey_harness_failure "the document reservation returned an invalid upload path"
 	journey_http hook --expect-status 200 --bearer "$bearer" --header 'Content-Type: application/pdf' \
+		--typed "curl -X PUT -H @HEADER_FILE -H 'Content-Type: application/pdf' --data-binary @retained.pdf $origin$upload" \
 		--data-file "$pdf" PUT "$origin$upload" || unexpected_answer hook
 	ready_event=$(jq -cn --arg document "$document" --arg version "$version" --arg digest "$digest" \
 		'{source:"urn:registrystack:documents:civil-registry-documents", type:"document-version-ready",
