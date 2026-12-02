@@ -58,8 +58,8 @@ impl OidcError {
     }
 
     /// The sentence for the operator's log line that names the issuer entry
-    /// setting involved in a caller-contract refusal, or `None` for a refusal
-    /// no setting changes. `admits_jwt` says whether the entry that refused
+    /// setting or the token claim involved in a caller-contract refusal, or
+    /// `None` for a refusal no setting or claim names a fix for. `admits_jwt` says whether the entry that refused
     /// admits access tokens typed `JWT`.
     ///
     /// A remedy names keys, never values. It belongs on the log line beside
@@ -99,6 +99,15 @@ impl OidcError {
                 "The token grants no scope and its kind is not declared. Declare the client's \
                  kind in clientActorKinds, or the issuer's in actorKind, or have the provider \
                  grant a scope.",
+            ),
+            Self::AudienceMismatch => Some(
+                "The token's aud claim does not name the audience this issuer entry declares. \
+                 Have the provider issue the token for that audience, or correct audience on \
+                 the entry.",
+            ),
+            Self::TokenExpired => Some(
+                "The token is past the time in its exp claim. Request a new token, or have the \
+                 provider issue tokens whose lifetime covers the caller's use.",
             ),
             _ => None,
         }
@@ -233,6 +242,8 @@ mod failed_check_tests {
             OidcError::ActorKindConflict,
             OidcError::ActorKindMalformed,
             OidcError::IdentityOnly,
+            OidcError::AudienceMismatch,
+            OidcError::TokenExpired,
         ]
         .into_iter()
         .map(|error| {
@@ -254,6 +265,8 @@ mod failed_check_tests {
                     OidcError::ActorKindConflict
                     | OidcError::ActorKindMalformed
                     | OidcError::IdentityOnly => &["actorKind", "clientActorKinds"],
+                    OidcError::AudienceMismatch => &["aud", "audience"],
+                    OidcError::TokenExpired => &["exp"],
                     _ => &[],
                 };
                 for key in keys {
@@ -309,12 +322,22 @@ mod failed_check_tests {
     }
 
     #[test]
-    fn a_refusal_no_setting_changes_has_no_remedy() {
+    fn the_expiry_remedy_names_exp_and_no_other_time_claim() {
+        let remedy = OidcError::TokenExpired.remedy(true).unwrap();
+        assert!(remedy.contains("exp"), "{remedy}");
+        assert!(
+            !remedy.contains("nbf") && !remedy.contains("iat"),
+            "{remedy}"
+        );
+    }
+
+    #[test]
+    fn a_refusal_no_setting_or_claim_changes_has_no_remedy() {
         for error in [
             OidcError::MalformedToken,
             OidcError::SignatureInvalid,
-            OidcError::TokenExpired,
-            OidcError::AudienceMismatch,
+            OidcError::TokenNotYetValid,
+            OidcError::InvalidTimeClaims,
             OidcError::ClientNotAllowed,
             OidcError::UnknownKid,
             OidcError::DevelopmentAssertion,
