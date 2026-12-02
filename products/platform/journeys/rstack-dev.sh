@@ -520,20 +520,33 @@ issue_token() {
 	journey_secret_register "token-$variable" "$variable"
 }
 
-# Scope fixtures share an inert scope so both signed tokens remain access
-# tokens. Their only authorization difference is the required staff scope.
+# Reuse the generated staff identity. Current plans narrow its derived scopes
+# with a token fixture. Released plans with direct grants use a shared inert scope.
 prepare_casework_scope_probe() {
 	perl -0pi -e '
+		if ($runtime) {
+			if ($role_based) {
+				my $scope = qr/^(  staff:\n(?:^ {4}[^\n]*\n)*?    requiredScopes: \[)casework:staff\]$/m;
+				s/$scope/${1}casework:staff, casework:diagnostic-control]/ or die "expected generated Casework staff scopes\n";
+			}
+			next;
+		}
+		$runtime = 1;
 		my $entry = qr/^  staff:\n((?:^ {4}[^\n]*\n)+)/m;
 		!/^  staff-missing-scope:/m && /$entry/ or die "expected a generated staff plan entry\n";
 		my $staff = $1;
 		my $control = $staff;
 		my $required = "        - casework:staff\n";
 		my $shared = "        - casework:diagnostic-control\n";
-		$control =~ s/^\Q$required\E/$shared/m or die "generated staff scope is missing\n";
-		$staff =~ s/^\Q$required\E/$required$shared/m or die "generated staff scope is missing\n";
+		$role_based = ($staff =~ /^    roles:/m);
+		if ($role_based) {
+			$control .= "    tokenFixtures:\n      casework:\n        scopes: [casework:diagnostic-control]\n";
+		} else {
+			$control =~ s/^\Q$required\E/$shared/m or die "generated staff scope is missing\n";
+			$staff =~ s/^\Q$required\E/$required$shared/m or die "generated staff scope is missing\n";
+		}
 		s/$entry/  staff:\n$staff  staff-missing-scope:\n$control/;
-	' "$1"
+	' "$@"
 }
 
 record_casework_scope_probe() {
@@ -626,7 +639,7 @@ walk_product() {
 			perl -pi -e 's@^    issuer: http://127[.]0[.]0[.]1:8093$@    issuer: https://identity.casework.example.test@' "$project/casework.yaml"
 		fi
 		if [[ "${RSTACK_PLANTED_ERROR:-}" == casework-missing-scope ]]; then
-			prepare_casework_scope_probe "$project/dev.yaml" ||
+			prepare_casework_scope_probe "$project/dev.yaml" "$project/casework.yaml" ||
 				journey_harness_failure "cannot prepare the Casework missing-scope control"
 		fi
 		;;

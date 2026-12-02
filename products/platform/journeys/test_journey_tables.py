@@ -1219,6 +1219,28 @@ record_casework_scope_probe sample http://localhost /read "$1"
             self.assertTrue(control_scopes and set(control_scopes) < set(scopes))
             self.assertEqual(people["supervisor"], {"client": "supervisor"})
 
+    def test_planted_scope_fixture_uses_the_generated_staff_role(self):
+        source = (TABLES / "rstack-dev.sh").read_text(encoding="utf-8")
+        prepare = re.search(r"^prepare_casework_scope_probe\(\) \{\n.*?^\}\n", source, re.M | re.S)
+        self.assertIsNotNone(prepare)
+        staff = {"client": "staff", "roles": ["staff"], "subject": "staff"}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "dev.yaml"
+            path.write_text(yaml.safe_dump({"people": {"staff": staff}}), encoding="utf-8")
+            runtime = path.with_name("casework.yaml")
+            runtime.write_text("accessProfiles:\n  staff:\n    requiredScopes: [casework:staff]\n", encoding="utf-8")
+            subprocess.run(
+                ["bash", "-eu", "-c", prepare.group(0) + '\nprepare_casework_scope_probe "$1" "$2"',
+                 "casework-scope-probe", str(path), str(runtime)], check=True, timeout=5,
+            )
+            people = yaml.safe_load(path.read_text(encoding="utf-8"))["people"]
+            self.assertEqual(people["staff"], staff)
+            control = people["staff-missing-scope"]
+            self.assertEqual(control.pop("tokenFixtures"), {"casework": {"scopes": ["casework:diagnostic-control"]}})
+            self.assertEqual(control, staff)
+            profile = yaml.safe_load(runtime.read_text(encoding="utf-8"))["accessProfiles"]["staff"]
+            self.assertEqual(profile["requiredScopes"], ["casework:staff", "casework:diagnostic-control"])
+
     def test_managed_starter_only_rewrites_the_released_issuer(self):
         source = (TABLES / "rstack-dev.sh").read_text(encoding="utf-8")
         start = source[source.index("# start: one command"):source.index("start_run start")]
