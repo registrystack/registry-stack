@@ -27,7 +27,7 @@ contracts:
   invitations:
     type: breg
     source: generated/invitations.contract.json
-functions:
+transforms:
   issue-request:
     runtime: rhai
     source: functions.rhai
@@ -62,8 +62,8 @@ workflow:
       type: call
       operation: invitations-issue
       input:
-        type: function
-        function: issue-request
+        type: transform
+        transform: issue-request
         inputs:
           input: {type: input}
       next: read-invitation
@@ -80,8 +80,8 @@ workflow:
       type: call
       operation: notices-submit-message
       input:
-        type: function
-        function: notice-request
+        type: transform
+        transform: notice-request
         inputs:
           invitation: {type: step, step: read-invitation}
       next: accepted

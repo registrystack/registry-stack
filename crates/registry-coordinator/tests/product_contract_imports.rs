@@ -299,10 +299,9 @@ fn template_import_checks_computed_data_and_keeps_local_schema_references() {
     project["contracts"] = json!({"notices": {"type": "messaging", "source": "contract.json"}});
     project["operations"]["request"]["template"] =
         json!({"contract": "notices", "id": "licence-issued", "version": "1"});
-    project["functions"] = json!({"message": {"runtime": "rhai", "source": "functions.rhai", "entrypoint": "message",
+    project["transforms"] = json!({"message": {"runtime": "rhai", "source": "functions.rhai", "entrypoint": "message",
         "inputs": {"input": {"type": "object"}}, "output": {"type": "object"}}});
-    project["workflow"]["steps"]["call"]["input"] =
-        json!({"type": "function", "function": "message", "inputs": {"input": {"type": "input"}}});
+    project["workflow"]["steps"]["call"]["input"] = json!({"type": "transform", "transform": "message", "inputs": {"input": {"type": "input"}}});
     fs::write(
         root.path().join("functions.rhai"),
         "fn message(args) { args.input }",

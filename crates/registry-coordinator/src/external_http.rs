@@ -275,7 +275,7 @@ impl ExternalHttpConnection {
     /// so the same command can still be retried. A `Retry-After` either
     /// answer carries that the command cannot use is ignored. Only a status
     /// `command_status` classifies as interpreted reaches the operation's
-    /// pinned interpretation Function, which receives the response.
+    /// pinned interpretation Transform, which receives the response.
     pub async fn command(
         &self,
         input: &Value,
@@ -478,12 +478,12 @@ impl ExternalHttpConnection {
 
 /// What an `external.command/v1` attempt does with the provider's HTTP status
 /// before any body is read. Only [`CommandStatus::Interpreted`] reaches the
-/// operation's interpretation Function; scenario checks use the same
-/// classification, so a synthetic response reply cannot show the Function
+/// operation's interpretation Transform; scenario checks use the same
+/// classification, so a synthetic response reply cannot show the Transform
 /// reading a status the worker never hands it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CommandStatus {
-    /// The bounded response goes to the interpretation Function.
+    /// The bounded response goes to the interpretation Transform.
     Interpreted,
     /// A redirect is never followed. It may answer an accepted command, so
     /// the command is uncertain.
@@ -512,8 +512,8 @@ pub(crate) fn command_status(status: reqwest::StatusCode) -> CommandStatus {
 }
 
 /// Interpret one provider response to an `external.command/v1` call with the
-/// project's pinned pure Function. The response is held to its declared
-/// schema before the Function reads it. Anything the Function cannot turn into
+/// project's pinned pure Transform. The response is held to its declared
+/// schema before the Transform reads it. Anything the Transform cannot turn into
 /// an accepted result or a declared refusal leaves the command uncertain,
 /// never failed: the provider may already have applied it. No code carries a
 /// response or command value.

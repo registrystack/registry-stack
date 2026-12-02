@@ -76,11 +76,11 @@ fn event_path(paths: &mut Map<String, Value>) {
         "description":"Run admission is committed, or the exact event was already admitted. Empty Hook response proposes no source mutation.",
         "headers":{"X-Coordinator-Run-Id":{"schema":{"type":"string","format":"uuid"}}}
     }));
-    let mut parameters = ["workflow", "trigger"].into_iter().map(|name| {
+    let mut parameters = ["workflowId", "triggerId"].into_iter().map(|name| {
         json!({"name":name,"in":"path","required":true,"schema":{"type":"string","minLength":1,"maxLength":64}})
     }).collect::<Vec<_>>();
     parameters.extend(webhook_parameters());
-    paths.insert("/v1/events/{workflow}/{trigger}".into(), json!({"post":{
+    paths.insert("/v1/events/{workflowId}/{triggerId}".into(), json!({"post":{
         "operationId":"admitEvent","summary":"Start a workflow from an authenticated product event",
         "description":"Accept at most 1048576 canonical JSON bytes in a HookEnvelope, then hold the admitted event to the 131072-byte structured value profile. Standard Webhooks signs the webhook ID, Unix timestamp and exact body using the key for the trigger in the URL. The signed timestamp must be within 300 seconds in either direction. The webhook ID must equal the envelope ID, and the envelope must match the configured producer URI and authored event type and data schema. The source URI, event ID and trigger bind admission across retries. Every downstream call uses its own product authorization.",
         "security":[{"eventSource":[]}],"parameters":parameters,

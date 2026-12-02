@@ -390,7 +390,7 @@ types:
 operations:
   act: {uses: breg.invoke-action/v1, connection: applications, action: {contract: source, id: update-item}}
   notify: {uses: messaging.submit-message/v1, connection: notices}
-functions:
+transforms:
   action_request:
     runtime: rhai
     source: functions.rhai
@@ -417,17 +417,17 @@ workflow:
     act:
       type: call
       operation: act
-      input: {type: function, function: action_request, inputs: {input: {type: input}}}
+      input: {type: transform, transform: action_request, inputs: {input: {type: input}}}
       next: notify
     notify:
       type: call
       operation: notify
-      input: {type: function, function: notice_request, inputs: {action: {type: step, step: act}}}
+      input: {type: transform, transform: notice_request, inputs: {action: {type: step, step: act}}}
       next: done
     done:
       type: finish
       outcome: accepted
-      output: {type: function, function: result, inputs: {action: {type: step, step: act}, notice: {type: step, step: notify}}}
+      output: {type: transform, transform: result, inputs: {action: {type: step, step: act}, notice: {type: step, step: notify}}}
   outcomes:
     accepted: {typeRef: accepted-output}
 "#).unwrap();

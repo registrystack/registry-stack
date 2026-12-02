@@ -172,7 +172,7 @@ fn a_function_returning_an_undeclared_label_is_reported_at_its_step_by_check_and
     let findings = check["diagnostics"].as_array().unwrap();
     assert_eq!(findings.len(), 1, "{check}");
     let finding = &findings[0];
-    assert_eq!(finding["code"], "coordinator.function.output");
+    assert_eq!(finding["code"], "coordinator.transform.output");
     assert_eq!(finding["path"], "/workflow/steps/permission/choose");
     assert!(finding["source"]["file"]
         .as_str()
@@ -181,7 +181,7 @@ fn a_function_returning_an_undeclared_label_is_reported_at_its_step_by_check_and
     assert_eq!(finding["source"]["line"], workflow_line("choose:") + 1);
     let message = finding["message"].as_str().unwrap();
     for expected in [
-        "function notice-route returned a value of class string",
+        "Transform notice-route returned a value of class string",
         "declared output schema refuses it",
     ]
     .into_iter()
@@ -215,14 +215,14 @@ fn a_rhai_failure_names_its_kind_and_position_offline() {
     let (check, test) = refused(&root);
     assert_eq!(check["diagnostics"], test["diagnostics"], "{check}\n{test}");
     let finding = &check["diagnostics"][0];
-    assert_eq!(finding["code"], "coordinator.function.execution");
+    assert_eq!(finding["code"], "coordinator.transform.execution");
     assert_eq!(finding["path"], "/workflow/steps/permission/choose");
     assert_eq!(finding["source"]["line"], workflow_line("choose:") + 1);
     let message = finding["message"].as_str().unwrap();
     // The kind of failure and its position in functions.rhai, never the
     // engine's own words, which may repeat the values it was given.
     assert!(
-        message.contains("function notice-route failed: a property is missing in function notice_route at line 6, column "),
+        message.contains("Transform notice-route failed: a property is missing in function notice_route at line 6, column "),
         "{message}"
     );
     assert!(!message.contains("member"), "{message}");
@@ -245,10 +245,10 @@ fn a_thrown_rhai_error_names_its_kind_and_position_but_no_value() {
     let (check, test) = refused(&root);
     assert_eq!(check["diagnostics"], test["diagnostics"], "{check}\n{test}");
     let finding = &check["diagnostics"][0];
-    assert_eq!(finding["code"], "coordinator.function.execution");
+    assert_eq!(finding["code"], "coordinator.transform.execution");
     let message = finding["message"].as_str().unwrap();
     assert!(
-        message.contains("function notice-route failed: an error was thrown in function notice_route at line 6, column "),
+        message.contains("Transform notice-route failed: an error was thrown in function notice_route at line 6, column "),
         "{message}"
     );
     assert_unrepeated(&root, &[MARKER, RECORD_ID]);
@@ -273,7 +273,7 @@ fn a_failure_in_a_called_function_is_placed_in_that_function() {
     let message = check["diagnostics"][0]["message"].as_str().unwrap();
     assert!(
         message.contains(
-            "function notice-route failed: an error was thrown in function helper at line 10, column 5"
+            "Transform notice-route failed: an error was thrown in function helper at line 10, column 5"
         ),
         "{message}"
     );
@@ -548,18 +548,18 @@ fn a_refused_step_value_is_named_by_its_class_and_rule_never_by_value() {
         let mut functions = FUNCTIONS.to_owned();
         let expected = match kind {
             "wait" => {
-                workflow["functions"]["send-after"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"send_after","inputs":{"input":{"typeRef":"workflow-input"}},"output":{"type":"string"}});
-                workflow["workflow"]["steps"]["due"]["waitUntil"] = json!({"type":"function","function":"send-after","inputs":{"input":{"type":"input"}}});
+                workflow["transforms"]["send-after"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"send_after","inputs":{"input":{"typeRef":"workflow-input"}},"output":{"type":"string"}});
+                workflow["workflow"]["steps"]["due"]["waitUntil"] = json!({"type":"transform","transform":"send-after","inputs":{"input":{"type":"input"}}});
                 functions.push_str(&format!(
                     "\nfn send_after(args) {{ \"{MARKER}\" + args.input.applicationId }}"
                 ));
-                "function send-after returned a value of class string; expected an RFC 3339 instant with an offset"
+                "Transform send-after returned a value of class string; expected an RFC 3339 instant with an offset"
             }
             "finish" => {
-                workflow["functions"]["accepted-output"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"accepted_output","inputs":{"input":{"typeRef":"workflow-input"}},"output":{"type":"object"}});
-                workflow["workflow"]["steps"]["accepted"]["output"] = json!({"type":"function","function":"accepted-output","inputs":{"input":{"type":"input"}}});
+                workflow["transforms"]["accepted-output"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"accepted_output","inputs":{"input":{"typeRef":"workflow-input"}},"output":{"type":"object"}});
+                workflow["workflow"]["steps"]["accepted"]["output"] = json!({"type":"transform","transform":"accepted-output","inputs":{"input":{"type":"input"}}});
                 functions.push_str(&format!("\nfn accepted_output(args) {{ #{{messageId: \"{MARKER}\" + args.input.applicationId}} }}"));
-                "function accepted-output returned a value of class object; the message-accepted outcome schema refuses it at /messageId by its rule /properties/messageId/format"
+                "Transform accepted-output returned a value of class object; the message-accepted outcome schema refuses it at /messageId by its rule /properties/messageId/format"
             }
             _ => {
                 fs::write(
@@ -747,13 +747,13 @@ fn a_connection_name_is_bound_at_deployment_and_changes_the_semantic_revision() 
 #[test]
 fn an_unknown_function_is_reported_at_its_step_with_the_declared_functions() {
     let mut workflow = authored_value();
-    workflow["workflow"]["steps"]["notify"]["input"]["function"] = json!("notice-reqest");
+    workflow["workflow"]["steps"]["notify"]["input"]["transform"] = json!("notice-reqest");
     let findings = checked_value(workflow);
     assert_eq!(findings.len(), 1);
     finding(
         &findings,
-        "/workflow/steps/notify/input/function",
-        "coordinator.mapping.function",
+        "/workflow/steps/notify/input/transform",
+        "coordinator.mapping.transform",
         &["notice-reqest", "notice-request", "notice-route"],
     );
 }
@@ -770,8 +770,8 @@ fn a_function_called_with_the_wrong_inputs_is_reported_at_its_step() {
     finding(
         &findings,
         "/workflow/steps/notify/input/inputs",
-        "coordinator.mapping.function",
-        &["named Function inputs", "signature"],
+        "coordinator.mapping.transform",
+        &["named Transform inputs", "signature"],
     );
 }
 
@@ -855,7 +855,7 @@ fn authored_semantic_errors_and_warnings_share_one_file_budget() {
 fn check_reports_every_independent_error_in_one_run() {
     let mut workflow = authored_value();
     workflow["workflow"]["start"] = json!("begin");
-    workflow["workflow"]["steps"]["permission"]["choose"]["function"] = json!("notice-rout");
+    workflow["workflow"]["steps"]["permission"]["choose"]["transform"] = json!("notice-rout");
     workflow["workflow"]["steps"]["skipped"]["outcome"] = json!("no-permission");
     let findings = checked_value(workflow);
     let mut paths = findings
@@ -868,7 +868,7 @@ fn check_reports_every_independent_error_in_one_run() {
         [
             "/workflow/outcomes/no-current-permission",
             "/workflow/start",
-            "/workflow/steps/permission/choose/function",
+            "/workflow/steps/permission/choose/transform",
             "/workflow/steps/skipped/outcome"
         ],
         "{findings:#?}"

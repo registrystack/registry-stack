@@ -69,10 +69,10 @@ Registry Evidence's versioned routes are `POST /v1/evidence`, `POST /v1/evidence
 [experimental surfaces](#experimental-surfaces).
 
 Registry Coordinator's promise covers its workflow model of five step types, its run API, and
-the `coordinator` SDK namespace. Its versioned routes are `GET /v1/workflows/{workflow}`,
-`POST /v1/runs`, `GET /v1/runs`, `GET /v1/runs/{run}`, `GET /v1/runs/{run}/inspect`,
-`POST /v1/runs/{run}/retry-same`, `POST /v1/runs/{run}/cancel`, `POST /v1/runs/{run}/reconcile`,
-`POST /v1/runs/{run}/check`, `POST /v1/events/{workflow}/{trigger}`, and
+the `coordinator` SDK namespace. Its versioned routes are `GET /v1/workflows/{workflowId}`,
+`POST /v1/runs`, `GET /v1/runs`, `GET /v1/runs/{runId}`, `GET /v1/runs/{runId}/inspect`,
+`POST /v1/runs/{runId}/retry-same`, `POST /v1/runs/{runId}/cancel`, `POST /v1/runs/{runId}/reconcile`,
+`POST /v1/runs/{runId}/check`, `POST /v1/events/{workflowId}/{triggerId}`, and
 `POST /v1/review-completions`. Its deployment-wide operator routes are `GET /v1/doctor`,
 `POST /v1/restore-hold`, `POST /v1/release-restore-hold`, `POST /v1/release-admission-hold`,
 `POST /v1/complete-execution-recovery`, and `POST /v1/retention`. Its operational routes are

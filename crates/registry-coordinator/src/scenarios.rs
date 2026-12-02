@@ -119,7 +119,7 @@ enum AuthoredReply {
     /// The product returned a package-declared, no-effect business refusal.
     /// A supported call takes its `onDeclaredRefusal` edge when it has one;
     /// otherwise the run stops as refused. An `external.command/v1` step
-    /// takes a `response` reply instead, which its interpretation Function
+    /// takes a `response` reply instead, which its interpretation Transform
     /// may turn into a declared refusal.
     DeclaredRefusal {
         /// The validated refusal code the package declares.
@@ -132,9 +132,9 @@ enum AuthoredReply {
         code: LocalId,
     },
     /// The provider answered an `external.command/v1` call with `value`. The
-    /// operation's pinned interpretation Function turns it into an accepted
+    /// operation's pinned interpretation Transform turns it into an accepted
     /// result, a declared refusal or an uncertain outcome, as it would at run
-    /// time. The status must be one the worker hands to that Function: a
+    /// time. The status must be one the worker hands to that Transform: a
     /// redirect, a 429 or a 5xx never reaches it, so a fixture models those
     /// with an `uncertain` or `retryable` reply.
     Response {
@@ -210,7 +210,7 @@ enum AuthoredWait {
         value: ForeignValue,
     },
     /// The host repeats the accepted external read and interprets these
-    /// synthetic typed responses under the completion's named Function.
+    /// synthetic typed responses under the completion's named Transform.
     Observations {
         /// One to 128 bounded response objects in observation order.
         #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 128)))]
@@ -939,7 +939,7 @@ fn execute(definition: &Definition, scenario: &Scenario) -> Result<ScenarioRepor
         let operation = call.operation.as_str();
         for (index, reply) in replies.iter().enumerate() {
             // A command's result and refusal come only from its pinned
-            // interpretation Function, as every provider answer does at run
+            // interpretation Transform, as every provider answer does at run
             // time, so a scenario cannot supply either directly.
             if call.operation == crate::protocol::Operation::ExternalCommand
                 && matches!(reply, Reply::Success { .. } | Reply::DeclaredRefusal { .. })
@@ -947,8 +947,8 @@ fn execute(definition: &Definition, scenario: &Scenario) -> Result<ScenarioRepor
                 return Err(error(
                     "scenario.reply",
                     format!("/replies/{step}/{index}"),
-                    format!("step {step} calls {operation}, whose result and declared refusal come only from its interpret Function"),
-                    "Reply with type: response and a {status, body} value; the pinned interpret Function produces the result.",
+                    format!("step {step} calls {operation}, whose result and declared refusal come only from its interpret Transform"),
+                    "Reply with type: response and a {status, body} value; the pinned interpret Transform produces the result.",
                 ));
             }
             match reply {
@@ -1007,7 +1007,7 @@ fn execute(definition: &Definition, scenario: &Scenario) -> Result<ScenarioRepor
                         return Err(error(
                             "scenario.reply",
                             format!("/replies/{step}/{index}/value/status"),
-                            format!("the response reply to step {step} has status {status}, which {operation} never hands to its interpret Function"),
+                            format!("the response reply to step {step} has status {status}, which {operation} never hands to its interpret Transform"),
                             action,
                         ));
                     }
@@ -1184,7 +1184,7 @@ fn execute(definition: &Definition, scenario: &Scenario) -> Result<ScenarioRepor
                             match crate::completion::interpret_poll(definition, command, wait_for, response.clone(), true) {
                                 crate::protocol::CompletionObservation::Settled(value) => { terminal = Some(value); break; },
                                 crate::protocol::CompletionObservation::Pending { .. } => { now += chrono::Duration::seconds(i64::from(*interval_seconds)); },
-                                _ => return Err(error("scenario.wait-observation", format!("/waits/{step}/responses/{index}"), "the pinned polling interpretation did not establish a valid observation", "Correct the interpretation Function and response correlation under the named completion contract.")),
+                                _ => return Err(error("scenario.wait-observation", format!("/waits/{step}/responses/{index}"), "the pinned polling interpretation did not establish a valid observation", "Correct the interpretation Transform and response correlation under the named completion contract.")),
                             }
                         }
                         if let Some(value) = terminal {
@@ -1867,7 +1867,7 @@ fn disbursement_acceptance(value: &Value) -> Option<registry_payment_client::Dis
 /// The differences one case lists before it counts the rest.
 const MISMATCHES_LISTED: usize = 20;
 
-const EXPECTATION_ACTION: &str = "Correct this expectation if the run is right; otherwise correct the workflow, functions or synthetic replies that produced it.";
+const EXPECTATION_ACTION: &str = "Correct this expectation if the run is right; otherwise correct the workflow, Transforms or synthetic replies that produced it.";
 
 /// Each way a finished run differs from its case's expectation, at the
 /// expectation it breaks. Steps, run states and outcomes are declared
@@ -2267,9 +2267,9 @@ pub(crate) fn case_pointer(error: &CoordinatorError) -> String {
 }
 
 /// The status of a synthetic command response the worker would never hand to
-/// the interpretation Function, with the reply that models what the worker
+/// the interpretation Transform, with the reply that models what the worker
 /// does instead. The worker reads the status before any body, so a scenario
-/// cannot show the Function reading a redirect, a 429 or a server failure.
+/// cannot show the Transform reading a redirect, a 429 or a server failure.
 fn uninterpreted_status(response: &Value) -> Option<(String, &'static str)> {
     use crate::external_http::{command_status, CommandStatus};
     let Some(status) = response

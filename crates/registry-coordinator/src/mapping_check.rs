@@ -70,17 +70,17 @@ fn check_step(
     if let Mapping::Function { function, inputs } = mapping {
         let signature = workflow.functions.get(function).ok_or_else(|| {
             authored(
-                "mapping.function",
+                "mapping.transform",
                 &format!("{base}.function"),
-                "the named Function is not declared",
-                "Name one of the project's declared Functions.",
+                "the named Transform is not declared",
+                "Name one of the project's declared Transforms.",
             )
         })?;
         if inputs.keys().ne(signature.inputs.keys()) {
             return Err(authored(
-                "mapping.function",
+                "mapping.transform",
                 &format!("{base}.inputs"),
-                "the named Function inputs must match its declared signature exactly",
+                "the named Transform inputs must match its declared signature exactly",
                 "Supply every declared input name once and remove undeclared names.",
             ));
         }
@@ -192,7 +192,7 @@ fn schema_fits(target: &Value, read: &Read<'_>, field: &str) -> Result<()> {
                 wanted.describe(),
                 offered.describe()
             ),
-            "Select a value of the target type, or convert it with a typed Function.",
+            "Select a value of the target type, or convert it with a typed Transform.",
         ));
     }
     Ok(())

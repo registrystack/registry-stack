@@ -432,7 +432,7 @@ pub trait AdapterSet: Send + Sync {
 
     /// Observe a named completion of the exact accepted call. Both arguments
     /// are protected durable values. The host interprets bounded external
-    /// reads using the immutable Workflow Function, never an adapter script.
+    /// reads using the immutable Workflow Transform, never an adapter script.
     async fn observe_completion(
         &self,
         _request: &CallRequest,

@@ -14,7 +14,7 @@ types:
       applicationVersion: {type: string, minLength: 1, maxLength: 64}
       applicationDigest: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
       email: {type: string, format: email}
-functions:
+transforms:
   review-request:
     runtime: rhai
     source: functions.rhai
@@ -41,7 +41,7 @@ workflow:
     submit-review:
       type: call
       operation: submit-review-request
-      input: {type: function, function: review-request, inputs: {input: {type: input}}}
+      input: {type: transform, transform: review-request, inputs: {input: {type: input}}}
       next: await-review
     await-review:
       type: wait-for
@@ -62,7 +62,7 @@ workflow:
     notify:
       type: call
       operation: submit-message
-      input: {type: function, function: notice-request, inputs: {input: {type: input}, result: {type: step, step: await-review}}}
+      input: {type: transform, transform: notice-request, inputs: {input: {type: input}, result: {type: step, step: await-review}}}
       next: notice-sent
     notice-sent:
       type: finish

@@ -28,7 +28,7 @@ contracts:
   notice-templates:
     type: messaging
     source: generated/notices.contract.json
-functions:
+transforms:
   source-route:
     runtime: rhai
     source: functions.rhai
@@ -155,8 +155,8 @@ workflow:
     source-state:
       type: choose
       choose:
-        type: function
-        function: source-route
+        type: transform
+        transform: source-route
         inputs: {subscription: {type: step, step: read-subscription}}
       cases:
         inspect: read-appointment
@@ -167,8 +167,8 @@ workflow:
       type: call
       operation: scheduling-read-appointment
       input:
-        type: function
-        function: appointment-request
+        type: transform
+        transform: appointment-request
         inputs:
           input: {type: input}
           subscription: {type: step, step: read-subscription}
@@ -176,8 +176,8 @@ workflow:
     appointment-state:
       type: choose
       choose:
-        type: function
-        function: appointment-route
+        type: transform
+        transform: appointment-route
         inputs:
           subscription: {type: step, step: read-subscription}
           appointment: {type: step, step: read-appointment}
@@ -186,30 +186,30 @@ workflow:
       type: call
       operation: scheduling-preview-availability
       input:
-        type: function
-        function: preview-request
+        type: transform
+        transform: preview-request
         inputs: {subscription: {type: step, step: read-subscription}}
       next: capacity
     capacity:
       type: choose
       choose:
-        type: function
-        function: capacity-route
+        type: transform
+        transform: capacity-route
         inputs: {preview: {type: step, step: preview}}
       cases: {available: claim-state, unavailable: no-capacity}
     claim-state:
       type: choose
       choose:
-        type: function
-        function: claim-route
+        type: transform
+        transform: claim-route
         inputs: {subscription: {type: step, step: read-subscription}}
       cases: {claim: claim, resume: read-current-subscription}
     claim:
       type: call
       operation: alerts-claim
       input:
-        type: function
-        function: claim-request
+        type: transform
+        transform: claim-request
         inputs: {subscription: {type: step, step: read-subscription}}
       next: read-current-subscription
     read-current-subscription:
@@ -225,8 +225,8 @@ workflow:
       type: call
       operation: scheduling-read-appointment
       input:
-        type: function
-        function: appointment-request
+        type: transform
+        transform: appointment-request
         inputs:
           input: {type: input}
           subscription: {type: step, step: read-current-subscription}
@@ -234,8 +234,8 @@ workflow:
     final-state:
       type: choose
       choose:
-        type: function
-        function: final-route
+        type: transform
+        transform: final-route
         inputs:
           subscription: {type: step, step: read-current-subscription}
           appointment: {type: step, step: read-current-appointment}
@@ -244,23 +244,23 @@ workflow:
       type: call
       operation: scheduling-preview-availability
       input:
-        type: function
-        function: preview-request
+        type: transform
+        transform: preview-request
         inputs: {subscription: {type: step, step: read-current-subscription}}
       next: final-capacity
     final-capacity:
       type: choose
       choose:
-        type: function
-        function: capacity-route
+        type: transform
+        transform: capacity-route
         inputs: {preview: {type: step, step: final-preview}}
       cases: {available: authorize-dispatch, unavailable: capacity-changed}
     authorize-dispatch:
       type: call
       operation: alerts-authorize-dispatch
       input:
-        type: function
-        function: authorize-request
+        type: transform
+        transform: authorize-request
         inputs: {subscription: {type: step, step: read-current-subscription}}
       next: read-dispatching-subscription
     read-dispatching-subscription:
@@ -276,8 +276,8 @@ workflow:
       type: call
       operation: scheduling-read-appointment
       input:
-        type: function
-        function: appointment-request
+        type: transform
+        transform: appointment-request
         inputs:
           input: {type: input}
           subscription: {type: step, step: read-dispatching-subscription}
@@ -285,8 +285,8 @@ workflow:
     dispatch-state:
       type: choose
       choose:
-        type: function
-        function: dispatch-route
+        type: transform
+        transform: dispatch-route
         inputs:
           subscription: {type: step, step: read-dispatching-subscription}
           appointment: {type: step, step: read-dispatching-appointment}
@@ -295,16 +295,16 @@ workflow:
       type: call
       operation: notices-submit-message
       input:
-        type: function
-        function: notice-request
+        type: transform
+        transform: notice-request
         inputs: {subscription: {type: step, step: read-dispatching-subscription}}
       next: record-submission
     record-submission:
       type: call
       operation: alerts-record-submission
       input:
-        type: function
-        function: completion-request
+        type: transform
+        transform: completion-request
         inputs:
           subscription: {type: step, step: read-dispatching-subscription}
           message: {type: step, step: notify}
