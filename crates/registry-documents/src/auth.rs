@@ -797,6 +797,45 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_wrong_audience_or_expired_token_logs_the_claim_to_change() {
+        let mut other_audience = citizen_claims();
+        other_audience["aud"] = json!("urn:example:another-service");
+        let refused = authenticator()
+            .authenticate_declaring(&token(other_audience))
+            .await
+            .expect_err("a token for another audience is refused");
+        assert_eq!(
+            refused.error,
+            AuthenticationError::Refused(FailedCheck::TokenAudience)
+        );
+        assert!(
+            refused
+                .remedy
+                .is_some_and(|remedy| remedy.contains("aud") && remedy.contains("audience")),
+            "{:?}",
+            refused.remedy
+        );
+
+        let mut expired = citizen_claims();
+        let issued = chrono::Utc::now().timestamp() - 3_600;
+        expired["iat"] = json!(issued);
+        expired["exp"] = json!(issued + 300);
+        let refused = authenticator()
+            .authenticate_declaring(&token(expired))
+            .await
+            .expect_err("an expired token is refused");
+        assert_eq!(
+            refused.error,
+            AuthenticationError::Refused(FailedCheck::TokenTime)
+        );
+        assert!(
+            refused.remedy.is_some_and(|remedy| remedy.contains("exp")),
+            "{:?}",
+            refused.remedy
+        );
+    }
+
+    #[tokio::test]
     async fn a_jwt_typed_token_is_admitted_when_the_issuer_states_it() {
         let stating = authenticator_with(verifier_typed(AccessTokenType::Jwt), DeclaredKinds::None);
         let caller = stating
