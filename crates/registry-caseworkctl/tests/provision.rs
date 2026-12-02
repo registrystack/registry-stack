@@ -312,6 +312,30 @@ fn a_runtime_url_secret_that_is_not_text_is_refused() {
 }
 
 #[test]
+fn a_ca_bundle_that_is_not_text_is_refused_with_its_reason() {
+    let (migration, runtime) = offline_urls();
+    let ca = tempfile::NamedTempFile::new().unwrap();
+    fs::write(ca.path(), "replaced below").unwrap();
+    let deployment = deployment(&DatabaseUrls {
+        migration: &migration,
+        runtime: &runtime,
+        ca_pem: Some(ca.path()),
+        plaintext: false,
+        bind: "127.0.0.1:8100",
+    });
+    let bundle = deployment.root.join("secrets/ca");
+    fs::write(&bundle, [0xff, 0xfe, 0xfd]).unwrap();
+    fs::set_permissions(&bundle, fs::Permissions::from_mode(0o644)).unwrap();
+    let refused = refused_print(&deployment.runtime);
+    assert_loader_refusal(
+        &refused,
+        "casework.runtime.secret-unavailable",
+        "/database/caBundleRef",
+    );
+    assert!(refused.2.contains("not UTF-8 text"), "{}", refused.2);
+}
+
+#[test]
 fn a_missing_ca_bundle_secret_is_refused() {
     let (migration, runtime) = offline_urls();
     let ca = tempfile::NamedTempFile::new().unwrap();

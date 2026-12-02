@@ -365,6 +365,7 @@ fn a_ca_bundle_that_is_not_text_is_refused_at_its_member() {
     let runtime = write_runtime(directory.path());
     let ca = directory.path().join("secrets").join("database-ca.pem");
     std::fs::write(&ca, [0xff, 0xfe, 0xfd]).unwrap();
+    std::fs::set_permissions(&ca, std::fs::Permissions::from_mode(0o644)).unwrap();
     let text = std::fs::read_to_string(&runtime).unwrap();
     let stated = text.replace(
         "  migrationUrlRef: secret:file/migration-database-url\n",
@@ -377,6 +378,13 @@ fn a_ca_bundle_that_is_not_text_is_refused_at_its_member() {
     let diagnostic = first_diagnostic(&report);
     assert_eq!(diagnostic["code"], "config.refused", "{report:#}");
     assert_eq!(diagnostic["path"], "/database/caBundleRef", "{report:#}");
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("not UTF-8 text"),
+        "{report:#}"
+    );
 }
 
 #[test]

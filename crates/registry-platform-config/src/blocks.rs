@@ -397,6 +397,10 @@ pub fn describe_secret_failure(field: &str, _reference: &str, error: &SecretErro
             "the public document holds a PEM private key block. {}",
             error.suggested_action()
         ),
+        SecretError::PublicDocumentNotText => format!(
+            "the public document is not UTF-8 text. {}",
+            error.suggested_action()
+        ),
         SecretError::Read => "the secret could not be read".to_owned(),
         SecretError::InvalidValue => format!(
             "the secret value must be non-empty text of at most {MAX_SECRET_BYTES} bytes \
@@ -457,16 +461,16 @@ impl DatabaseMember {
     }
 
     /// Read the member's reference with the rule the member takes. A CA
-    /// bundle is a public document holding PEM text, so bytes that are not
-    /// UTF-8 are [`SecretError::InvalidValue`] here rather than a failure at
-    /// the TLS connection.
+    /// bundle is a public document read as text, so bytes that are not UTF-8
+    /// are [`SecretError::PublicDocumentNotText`]. Its certificates are
+    /// parsed where the connection is configured, not here.
     pub fn read(
         self,
         resolver: &SecretResolver,
         reference: &str,
     ) -> Result<ProtectedSecret, SecretError> {
         match self {
-            Self::CaBundle => pem_text(resolver.resolve_public_document(reference)?),
+            Self::CaBundle => utf8_text(resolver.resolve_public_document(reference)?),
             Self::RuntimeUrl | Self::MigrationUrl => resolver.resolve(reference),
         }
     }
@@ -478,15 +482,15 @@ impl DatabaseMember {
         reference: &SecretReference,
     ) -> Result<ProtectedSecret, SecretError> {
         match self {
-            Self::CaBundle => pem_text(resolver.resolve_public_document_reference(reference)?),
+            Self::CaBundle => utf8_text(resolver.resolve_public_document_reference(reference)?),
             Self::RuntimeUrl | Self::MigrationUrl => resolver.resolve_reference(reference),
         }
     }
 }
 
-fn pem_text(document: ProtectedSecret) -> Result<ProtectedSecret, SecretError> {
+fn utf8_text(document: ProtectedSecret) -> Result<ProtectedSecret, SecretError> {
     if std::str::from_utf8(document.expose_secret()).is_err() {
-        return Err(SecretError::InvalidValue);
+        return Err(SecretError::PublicDocumentNotText);
     }
     Ok(document)
 }

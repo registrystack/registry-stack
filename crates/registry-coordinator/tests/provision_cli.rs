@@ -384,12 +384,15 @@ fn a_certificate_authority_file_that_is_not_text_is_refused() {
     let runtime = runtime_file(directory.path());
     let root_pem = directory.path().join("secrets/postgres-root.pem");
     fs::write(&root_pem, [0xff, 0xfe, 0xfd]).unwrap();
+    fs::set_permissions(&root_pem, fs::Permissions::from_mode(0o600)).unwrap();
     let output = provision(&runtime, &["--print-sql"]);
     assert_refused(
         &output,
         "coordinator.runtime-config.refused",
         "/database/caBundleRef",
     );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("not UTF-8 text"), "{stderr}");
 }
 
 #[test]

@@ -96,11 +96,15 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
         Some(reference) => Some(
             registry_platform_config::DatabaseMember::CaBundle
                 .read(&resolver, reference)
-                .map_err(|_| {
+                .map_err(|error| {
                     vec![*refusal(
                         "/database/caBundleRef",
-                        "the referenced CA bundle could not be read",
-                        "Make the CA bundle the runtime file names available to this command.",
+                        &registry_platform_config::describe_secret_failure(
+                            "database.caBundleRef",
+                            reference,
+                            &error,
+                        ),
+                        error.suggested_action(),
                     )]
                 })?
                 .expose_secret()

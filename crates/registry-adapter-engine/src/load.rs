@@ -518,7 +518,9 @@ fn secret_refusal_fix(error: &SecretError) -> &'static str {
         }
         SecretError::UnsafeFile(check) => check.suggested_action(),
         SecretError::UnsafePublicDocument(check) => check.public_suggested_action(),
-        SecretError::PrivateKeyInPublicDocument => error.suggested_action(),
+        SecretError::PrivateKeyInPublicDocument | SecretError::PublicDocumentNotText => {
+            error.suggested_action()
+        }
         SecretError::Read => "check that the service user can read the secret file",
         SecretError::InvalidValue => {
             "store a non-empty value with no NUL byte, within the secret size limit"

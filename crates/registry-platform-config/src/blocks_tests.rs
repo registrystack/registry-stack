@@ -116,30 +116,89 @@ fn a_database_ca_bundle_reads_as_a_public_document_and_a_url_as_a_secret() {
     }
 }
 
+/// A resolver over a fresh root holding each `(name, bytes)` as a 0644 file,
+/// the mode a public document may have whatever the process umask.
 #[cfg(unix)]
-#[test]
-fn a_database_ca_bundle_that_is_not_text_is_an_invalid_value() {
+fn public_documents(files: &[(&str, &[u8])]) -> (tempfile::TempDir, SecretResolver) {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let root = tempfile::tempdir().expect("tempdir");
     let canonical = std::fs::canonicalize(root.path()).expect("canonical root");
-    std::fs::write(canonical.join("binary"), [0xff, 0xfe, 0xfd]).expect("write file");
+    for (name, bytes) in files {
+        let path = canonical.join(name);
+        std::fs::write(&path, bytes).expect("write file");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("0644");
+    }
     let resolver = SecretProvidersConfig {
         file: Some(FileSecretProviderConfig::new(canonical)),
         environment: None,
     }
     .resolver(None)
     .expect("production resolver");
+    (root, resolver)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_database_ca_bundle_that_is_not_text_is_refused_as_not_text() {
+    let (_root, resolver) = public_documents(&[("binary", &[0xff, 0xfe, 0xfd])]);
     let reference = SecretReference::parse("secret:file/binary").unwrap();
     assert_eq!(
         DatabaseMember::CaBundle
             .read(&resolver, "secret:file/binary")
             .unwrap_err(),
-        SecretError::InvalidValue
+        SecretError::PublicDocumentNotText
     );
     assert_eq!(
         DatabaseMember::CaBundle
             .read_reference(&resolver, &reference)
             .unwrap_err(),
-        SecretError::InvalidValue
+        SecretError::PublicDocumentNotText
+    );
+    let described = describe_secret_failure(
+        "database.caBundleRef",
+        "secret:file/binary",
+        &SecretError::PublicDocumentNotText,
+    );
+    assert!(described.contains("not UTF-8 text"), "{described}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_database_ca_bundle_accepts_every_text_shape_of_pem() {
+    let certificate = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+    let bom = [b"\xEF\xBB\xBF".as_slice(), certificate.as_bytes()].concat();
+    let crlf = certificate.replace('\n', "\r\n");
+    let several = format!("issuer comment\n{certificate}{certificate}  \n");
+    let (_root, resolver) = public_documents(&[
+        ("bom", &bom),
+        ("crlf", crlf.as_bytes()),
+        ("several", several.as_bytes()),
+    ]);
+    for name in ["bom", "crlf", "several"] {
+        assert!(
+            DatabaseMember::CaBundle
+                .read(&resolver, &format!("secret:file/{name}"))
+                .is_ok(),
+            "{name}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_private_key_is_refused_before_the_text_rule() {
+    let key = [
+        &[0xff, 0xfe][..],
+        b"\n-----BEGIN PRIVATE KEY-----\nMII\n-----END PRIVATE KEY-----\n",
+    ]
+    .concat();
+    let (_root, resolver) = public_documents(&[("key", &key)]);
+    assert_eq!(
+        DatabaseMember::CaBundle
+            .read(&resolver, "secret:file/key")
+            .unwrap_err(),
+        SecretError::PrivateKeyInPublicDocument
     );
 }
 

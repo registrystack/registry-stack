@@ -136,6 +136,6 @@ fn secret_diagnostic(
         "casework.runtime.secret-unavailable",
         format!("runtime.yaml:{pointer}"),
         describe_secret_failure(field, reference, error),
-        SECRET_ACTION,
+        error.suggested_action(),
     ))
 }
