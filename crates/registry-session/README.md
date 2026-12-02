@@ -8,7 +8,8 @@ bearer token to attach. The service checks. It never proxies.
 This is not an identity provider or a token issuer. It uses the configured
 identity provider's authorization-code and refresh-token flows. Sessions and
 pending sign-ins live only in memory, in one replica. A restart loses them.
-The binary is source-build only while `SESSION_FIRST_RELEASE` in
+Releases ship the Linux amd64 executable from v0.52.0. Other platforms are
+source-build only while `SESSION_FIRST_RELEASE` in
 `release/scripts/release_roster.py` is unset.
 The numbered image roster includes `ghcr.io/registrystack/registry-session`
 from v0.52.0. Use the digest from the verified release manifest.

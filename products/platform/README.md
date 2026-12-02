@@ -18,8 +18,9 @@ Platform also owns the [session service](../../crates/registry-session/README.md
 `registry-session`. It holds a person's tokens on the server and answers an
 Envoy gateway's per-call check. It uses only platform workspace dependencies,
 and no product crate depends on it. Sessions live in memory in one replica.
-The check listener is private to the gateway. The service stays source-build
-only while `SESSION_FIRST_RELEASE` is unset.
+The check listener is private to the gateway. Its release image and Linux amd64
+executable ship from v0.52.0. Other platforms stay source-build only while
+`SESSION_FIRST_RELEASE` is unset.
 
 ## Crates
 

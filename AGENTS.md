@@ -113,7 +113,7 @@ not products of their own.
 | `crates/registry-evidence-authoring` | The authoring form: the single implementation of the model an adopter writes and the checks it must satisfy, shared by adopter tooling |
 | `crates/registry-manifest-*` | Manifest core types and CLI |
 | `crates/registry-platform-*` | Shared primitives used by the maintained runtimes and tooling |
-| `crates/registry-session` | Platform-owned browser session service and `registry-session` binary: server-held person tokens and the gateway's per-call check, held out of releases |
+| `crates/registry-session` | Platform-owned browser session service and `registry-session` binary: server-held person tokens and the gateway's per-call check. Its image and Linux amd64 executable ship from v0.52.0 |
 | `crates/registry-platform-sqlite` | Shared bounded read-only SQLite security boundary used by Evidence |
 | `crates/registry-platform-x509` | Pure X.509 path validation outside TLS, against configured anchors only |
 | `crates/registry-platform-text` | Pure, versioned Unicode text normalisation pipelines; products own their named profiles |
@@ -362,8 +362,10 @@ Envoy gateway. It holds a person's tokens in memory and answers the gateway's
 per-call check. It issues no token and adds no product authority. Among
 workspace crates it depends on `registry-platform-*` only, and no product
 crate depends on it. It runs as one replica, with a check listener private to
-the gateway. It is held out of releases while `SESSION_FIRST_RELEASE` in
-`release/scripts/release_roster.py` is unset.
+the gateway. Its image and Linux amd64 executable ship from the release that
+`SESSION_IMAGE_FIRST_RELEASE` in `release/scripts/release_roster.py` names
+(v0.52.0). Its other native builds stay held while `SESSION_FIRST_RELEASE` is
+unset.
 
 The adopter demo is maintained separately in
 [`registrystack/solmara-lab`](https://github.com/registrystack/solmara-lab).

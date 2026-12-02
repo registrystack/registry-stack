@@ -385,7 +385,8 @@ published platform inventory forward through the distribution lock and does
 not rebuild or relabel Discovery assets for other platforms. The Coordinator
 runtime `coordinator` and
 operator tool `coordinatorctl` join that verified binary payload under
-`COORDINATOR_BINARY_FIRST_RELEASE`; its separately governed image remains held.
+`COORDINATOR_BINARY_FIRST_RELEASE`; its separately governed image joins from
+`v0.52.0` under `COORDINATOR_FIRST_RELEASE`.
 From `v0.44.0`, the unified Node.js and Python client packages carry the
 `coordinator` namespace under `COORDINATOR_CLIENT_FIRST_RELEASE`.
 From `v0.46.0`, the Adapter runtime `adapter` and author tool `adapterctl`
