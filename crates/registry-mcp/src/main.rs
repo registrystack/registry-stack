@@ -141,22 +141,11 @@ async fn main() -> ExitCode {
             };
         // Each explicit production setting the file states, as every check
         // reports it: a fact for review, not a diagnostic.
-        let explicit: Vec<serde_json::Value> = settings
+        let file = given.display().to_string();
+        let explicit: Vec<_> = settings
             .iter()
             .map(|found| {
-                let mut line = serde_json::json!({
-                    "code": found.setting.code,
-                    "file": given.display().to_string(),
-                    "summary": found.setting.summary,
-                });
-                if let Some(pointer) = &found.pointer {
-                    line["pointer"] = pointer.as_str().into();
-                }
-                if let Some(position) = found.position {
-                    line["line"] = position.line.into();
-                    line["column"] = position.column.into();
-                }
-                line
+                registry_platform_config::ExplicitSettingLine::from_found(found, Some(&file))
             })
             .collect();
         let failed = unavailable

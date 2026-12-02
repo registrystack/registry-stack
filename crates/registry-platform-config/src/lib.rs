@@ -86,8 +86,8 @@ pub use posture::{
     declared_from_with_production_alias, declared_with_production_alias, has_denied_warnings,
     CollectedSettings, DeclaredPosture, DevelopmentClass, DevelopmentOnlyRefused,
     DevelopmentSetting, DevelopmentWitness, ExplicitClass, ExplicitProductionSetting,
-    FoundExplicitSetting, FoundSetting, Gated, Posture, PostureError, PostureReport, PostureSource,
-    SettingOrigin, Stated, DEVELOPMENT, POSTURE_ENV,
+    ExplicitSettingLine, FoundExplicitSetting, FoundSetting, Gated, Posture, PostureError,
+    PostureReport, PostureSource, SettingOrigin, Stated, DEVELOPMENT, POSTURE_ENV,
 };
 pub use secrets::{
     validate_secret_root, ProtectedSecret, SecretError, SecretFileCheck, SecretProvider,

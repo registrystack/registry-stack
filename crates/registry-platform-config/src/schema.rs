@@ -6,7 +6,7 @@ use crate::blocks::{
     AttachmentVerifierConfig, AuditKeyConfig, DatabaseConfig, JwksSource, ListenerConfig,
     MetricsListenerConfig, ObjectStorageConfig, OidcClientsConfig, OidcIssuerConfig,
     OidcPackageClientsConfig, PackageConfig, PrivateListenerConfig, SecretProvidersConfig,
-    TaskGrantStatusConfig, UrlHookDestinationConfig,
+    StrictSecretProvidersConfig, TaskGrantStatusConfig, UrlHookDestinationConfig,
 };
 use crate::caller_issuers::{
     AccessProfileClients, AllowedClients, CallerIssuerCore, CallerIssuers, ClientList,
@@ -22,6 +22,7 @@ pub const SHARED_BLOCKS_SCHEMA_FILE: &str = "runtime-config-blocks.schema.json";
 #[allow(dead_code)]
 struct SharedBlocks {
     secret_providers: SecretProvidersConfig,
+    strict_secret_providers: StrictSecretProvidersConfig,
     database: DatabaseConfig,
     jwks_source: JwksSource,
     package: PackageConfig,

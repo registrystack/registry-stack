@@ -3,7 +3,7 @@
 
 use std::io::{self, Write};
 
-use registry_platform_config::FoundExplicitSetting;
+pub use registry_platform_config::ExplicitSettingLine;
 #[doc(hidden)]
 pub use registry_platform_posture::declared_from;
 /// The declaration used by CLI report producers.
@@ -77,62 +77,6 @@ pub struct Report<'a> {
     outcome: Option<&'a Value>,
     posture: Option<DeclaredPosture>,
     explicit_settings: Option<Vec<ExplicitSettingLine>>,
-}
-
-/// One explicit production setting an operator stated, as a `check` report
-/// lists it: a setting valid in every posture that relaxes something and is
-/// worth a reviewer's attention. It is a list of facts, not a diagnostic, so
-/// `--deny-warnings` is unaffected. The summary is value-free.
-///
-/// `file` names the document `pointer` refers to, such as the runtime file or
-/// the package, and is left out when absent. `pointer`, `line` and `column`
-/// are left out when unknown.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ExplicitSettingLine {
-    pub code: String,
-    pub file: Option<String>,
-    pub pointer: Option<String>,
-    pub line: Option<usize>,
-    pub column: Option<usize>,
-    pub summary: String,
-}
-
-impl ExplicitSettingLine {
-    /// The line a `check` report lists for `found`. `file` names the document
-    /// the pointer refers to: the runtime file, or the package for a setting
-    /// found there.
-    #[must_use]
-    pub fn from_found(found: &FoundExplicitSetting, file: Option<&str>) -> Self {
-        Self {
-            code: found.setting.code.to_owned(),
-            file: file.map(ToOwned::to_owned),
-            pointer: found.pointer.clone(),
-            line: found.position.map(|position| position.line),
-            column: found.position.map(|position| position.column),
-            summary: found.setting.summary.to_owned(),
-        }
-    }
-}
-
-impl Serialize for ExplicitSettingLine {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(None)?;
-        map.serialize_entry("code", &self.code)?;
-        if let Some(file) = &self.file {
-            map.serialize_entry("file", file)?;
-        }
-        if let Some(pointer) = &self.pointer {
-            map.serialize_entry("pointer", pointer)?;
-        }
-        if let Some(line) = self.line {
-            map.serialize_entry("line", &line)?;
-        }
-        if let Some(column) = self.column {
-            map.serialize_entry("column", &column)?;
-        }
-        map.serialize_entry("summary", &self.summary)?;
-        map.end()
-    }
 }
 
 impl<'a> Report<'a> {

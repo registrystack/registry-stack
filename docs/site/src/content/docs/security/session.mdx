@@ -105,6 +105,13 @@ A module's `signIns` list routes kinds of sessions, but grants no product permis
     crates/registry-session/src/public.rs sign_out;
     crates/registry-session/README.md. */}
 
+Secret files follow the [hardening checklist](../hardening-checklist/#secret-files). The
+explicit `secretProviders.file.mountPolicy: compose-native` setting lets every user in the
+container read root-owned `0444` secret mounts. Write it only for a container that runs this
+service alone under one runtime identity.
+
+{/* Evidence: crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}
+
 ## Accepted residuals
 
 ### SESSION-RES-01: a restart loses sessions
