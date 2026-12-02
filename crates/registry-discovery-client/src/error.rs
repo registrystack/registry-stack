@@ -57,10 +57,15 @@ pub enum DiscoveryClientError {
         status: u16,
         problem: DiscoveryProblem,
     },
-    /// A valid Problem whose type is newer than this client. Only its HTTP
-    /// status carries semantics; service-authored text and extensions are discarded.
+    /// A valid Problem whose type is newer than this client. It keeps the
+    /// Discovery problem type and, when the server supplied one, its bounded
+    /// code; service-authored text and extensions are discarded.
     #[error("Discovery refused or failed the request: status {status}, unrecognized problem type")]
-    UnrecognizedProblem { status: u16 },
+    UnrecognizedProblem {
+        status: u16,
+        problem_type: String,
+        code: Option<String>,
+    },
     #[error("the Discovery response did not satisfy its closed wire contract")]
     Protocol,
 }
@@ -95,7 +100,12 @@ mod tests {
                 status: 503,
                 problem: DiscoveryProblem::Unavailable,
             },
-            DiscoveryClientError::UnrecognizedProblem { status: 409 },
+            DiscoveryClientError::UnrecognizedProblem {
+                status: 409,
+                problem_type: "https://id.registrystack.org/problems/registry-discovery/future"
+                    .into(),
+                code: Some("future".into()),
+            },
         ];
         for error in errors {
             let rendered = format!("{error:?} {error}");
