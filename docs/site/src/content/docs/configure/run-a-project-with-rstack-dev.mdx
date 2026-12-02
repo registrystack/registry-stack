@@ -376,13 +376,17 @@ Stop the run with `rstack dev stop "$RUN"`.
 To adapt a plan to your own project, change these parts and leave the structure alone:
 
 - `issuer` names the identity issuer the local test tokens claim. Use a name that is yours.
-- `products` lists each product's project directory and token audience, in any order. Name any
-  nonempty subset of `breg`, `casework`, `evidence`, `messaging`, `scheduling`,
-  `documents`, `coordinator`, `adapter`, `render` and `discovery`. The run starts
-  BReg before Casework. An application needs BReg.
+- `products` maps each product kind to its project directory, the same shape as `service.yaml`.
+  BReg, Coordinator and Evidence name their projects under `projects`
+  (`products.breg.projects.breg.path`); `casework`, `messaging`, `scheduling`, `documents`,
+  `adapter`, `render` and `discovery` take one `path`. Use one project of each kind. The run
+  starts BReg before Casework. An application needs BReg. A directory has one inventory: when
+  a sibling `service.yaml` declares `products`, leave them out of `dev.yaml`.
+- `audiences` gives each project its token audience, keyed by its project ID (the member name
+  under `projects`, or the product kind for a single `path`).
 - `personAudience` is optional. It names one audience, an absolute URI, that products a person
-  calls from a page will share. Only BReg can be a member, by setting its `audience` to the same
-  value. It may be a member whether or not it checks task grants, because it is the one member
+  calls from a page will share. Only BReg can be a member, by setting its entry in `audiences`
+  to the same value. It may be a member whether or not it checks task grants, because it is the one member
   allowed to. Casework keeps its own audience, Messaging takes no person token, and Evidence cannot
   join yet, so `check` and `start` refuse each of them as a member. Declaring `personAudience` alone
   changes nothing at run time. Every other audience must stay distinct.
@@ -471,7 +475,7 @@ fields.
 ## Use an issuer you run
 
 Set `issuer` to the exact token issuer and `externalJwksUri` to its public key endpoint.
-Use numeric loopback HTTP with an explicit port for the issuer, key endpoint and external BReg connections. Keep each product's audience in its `products` entry.
+Use numeric loopback HTTP with an explicit port for the issuer, key endpoint and external BReg connections. Keep each product's audience in `audiences`.
 Tokens from an issuer you run carry no development mark, so use an issuer that only this run trusts.
 BReg expects RS256 access tokens from an external issuer.
 
@@ -677,7 +681,7 @@ Supply person-specific claim values in the person's product-keyed `claims` mappi
 The run derives scopes and purposes from the product facts for the selected profiles.
 Each selected profile receives the test person's subject in its principal claim.
 The products enforce their ordinary permissions.
-Every product keeps its own audience. `personAudience` records the audience that products a person calls from a page will share. Only BReg can take it, by setting its `audience` to the same value.
+Every product keeps its own audience. `personAudience` records the audience that products a person calls from a page will share. Only BReg can take it, by setting its entry in `audiences` to the same value.
 Set `actor` on each step in the BReg project's `tests/journeys.yaml` to choose the test person by ID.
 When each step names its actor and the run uses its own issuer, the rehearsal obtains each bearer in memory.
 The run obtains the normal schema-test receipt before packaging.

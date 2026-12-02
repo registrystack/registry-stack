@@ -1994,10 +1994,11 @@ impl DevNeeds {
     }
 }
 
-/// The hosting products the project's dev.yaml lists under
-/// `/products/*/product`, in hosting order. A missing, unreadable, oversized
-/// or unparsable plan, or one without a products list, lists none: the first
-/// available host then reports the real plan error, with the positioned
+/// The hosting products the project's inventory names, in hosting order: the
+/// product kinds under dev.yaml `products`, or else those of the sibling
+/// service.yaml when dev.yaml only gives `audiences`. A missing, unreadable,
+/// oversized or unparsable plan, or one without an inventory, lists none: the
+/// first available host then reports the real plan error, with the positioned
 /// diagnostics every product gives for a malformed configuration file.
 fn plan_dev_products(project: &std::path::Path) -> Vec<&'static DevHost> {
     use registry_platform_yaml::{NodeValue, Reader, MAXIMUM_DOCUMENT_BYTES};
@@ -2013,30 +2014,25 @@ fn plan_dev_products(project: &std::path::Path) -> Vec<&'static DevHost> {
     let Ok(Some(root)) = Reader::new(file.display().to_string()).scan(&bytes) else {
         return Vec::new();
     };
-    if root.pointer("/audiences").is_some() {
-        let Ok(kinds) = service_plan::development_product_kinds(project) else {
-            return Vec::new();
-        };
-        return DEV_HOSTS
+    match root.pointer("/products").map(|node| &node.value) {
+        Some(NodeValue::Mapping(_)) => DEV_HOSTS
             .iter()
-            .filter(|host| kinds.contains(&host.component))
-            .collect();
-    }
-    let Some(NodeValue::Sequence(entries)) = root.pointer("/products").map(|node| &node.value)
-    else {
-        return Vec::new();
-    };
-    DEV_HOSTS
-        .iter()
-        .filter(|host| {
-            entries.iter().any(|entry| {
-                matches!(
-                    entry.pointer("/product").map(|node| &node.value),
-                    Some(NodeValue::String(text)) if text.text == host.component
-                )
+            .filter(|host| {
+                root.pointer(&format!("/products/{}", host.component))
+                    .is_some()
             })
-        })
-        .collect()
+            .collect(),
+        None if root.pointer("/audiences").is_some() => {
+            let Ok(kinds) = service_plan::development_product_kinds(project) else {
+                return Vec::new();
+            };
+            DEV_HOSTS
+                .iter()
+                .filter(|host| kinds.contains(&host.component))
+                .collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// The refusal when no host is available for an action that any host serves.

@@ -8,7 +8,12 @@ kind: RStackDev
 # dev-journeys.yaml holds the run's HTTP requests.
 issuer: https://identity.generic-registry.example.test
 products:
-  - {product: breg, project: ., audience: "urn:example:generic-registry"}
+  breg:
+    projects:
+      breg:
+        path: .
+audiences:
+  breg: "urn:example:generic-registry"
 people:
   operator:
     subject: generic-registry-operator

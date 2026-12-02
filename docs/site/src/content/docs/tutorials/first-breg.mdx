@@ -127,7 +127,12 @@ claim `zone-b`:
 ```yaml title="dev.yaml" test-excerpt="dev.yaml"
 issuer: https://identity.directory.example.test
 products:
-  - {product: breg, project: ., audience: "urn:example:local-directory"}
+  breg:
+    projects:
+      breg:
+        path: .
+audiences:
+  breg: "urn:example:local-directory"
 people:
   editor:
     subject: synthetic-directory-editor

@@ -939,12 +939,14 @@ fn check(
             Ok(report) => (report, DOMAIN_REFUSAL_EXIT),
             Err(error) => {
                 if let Some(unavailable) = error.downcast_ref::<products::InspectionUnavailable>() {
-                    let report = Report::new(vec![Diagnostic::error(
+                    let mut diagnostic = Diagnostic::error(
                         "rstack.dev.check-unavailable",
                         unavailable.field(),
                         unavailable.reason(),
                         unavailable.remedy(),
-                    )]);
+                    );
+                    diagnostic.source = unavailable.location().cloned();
+                    let report = Report::new(vec![diagnostic]);
                     return write_check_report(
                         report,
                         OPERATIONAL_FAILURE_EXIT,

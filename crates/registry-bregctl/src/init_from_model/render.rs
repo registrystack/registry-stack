@@ -65,9 +65,12 @@ fn development_plan(plan: &Plan) -> String {
     yaml.line(0, "kind: RStackDev");
     yaml.entry(0, "issuer", &base_iri(plan));
     yaml.line(0, "products:");
-    yaml.line(1, "- product: breg");
-    yaml.line(2, "project: .");
-    yaml.entry(2, "audience", &format!("urn:example:{}", plan.registry_id));
+    yaml.line(1, "breg:");
+    yaml.line(2, "projects:");
+    yaml.line(3, "breg:");
+    yaml.line(4, "path: .");
+    yaml.line(0, "audiences:");
+    yaml.entry(1, "breg", &format!("urn:example:{}", plan.registry_id));
     yaml.line(0, "people:");
     let callers = [
         Some((OPERATOR_PROFILE, operator_principal(plan))),
