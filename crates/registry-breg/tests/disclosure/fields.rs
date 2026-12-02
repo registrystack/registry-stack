@@ -65,7 +65,10 @@ fn the_fixture_withholds_contacts_from_the_registrar_only() {
 
 /// The fixture project with create and patch granted on `person`.
 fn writable_project() -> registry_breg::CompiledRegistry {
-    let mut source = project_source();
+    compile_writable_project(project_source())
+}
+
+fn compile_writable_project(mut source: Value) -> registry_breg::CompiledRegistry {
     source["recordTypes"]["person"]["batch"] = json!({"maximumItems": 4, "maximumBytes": 8192});
     for profile in source["accessProfiles"]
         .as_object_mut()
@@ -92,7 +95,10 @@ impl ReadinessProbe for Ready {
 /// The fixture rows installed under the writable project, with the router that
 /// serves them.
 async fn serve() -> (Fixture, axum::Router) {
-    let registry = writable_project();
+    serve_project(writable_project()).await
+}
+
+async fn serve_project(registry: registry_breg::CompiledRegistry) -> (Fixture, axum::Router) {
     let database = TestDatabase::create(4).await;
     let (migration, task) = database.connect_migration().await;
     install_compiled_schema(&migration, &registry, &database.runtime_role)
@@ -277,6 +283,89 @@ fn api_names(fixture: &Fixture, fields: &[&str]) -> BTreeSet<String> {
                 .clone()
         })
         .collect()
+}
+
+fn project_with_stored_field_ceiling() -> Value {
+    let mut source = project_source();
+    let fields = source["recordTypes"]["person"]["fields"]
+        .as_array_mut()
+        .unwrap();
+    fields[0]["classification"] = json!("public");
+    fields[4]["classification"] = json!("restricted");
+    source["accessProfiles"][REGISTRAR]["permissions"]["records"][0]["readableFields"] =
+        json!({"upToClassification": "internal"});
+    source
+}
+
+#[test]
+fn classification_ceiling_keeps_the_authored_shape_and_refuses_unknown_members() {
+    let mut source = project_with_stored_field_ceiling();
+    let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+    assert_eq!(
+        serde_json::to_value(project).unwrap()["accessProfiles"][REGISTRAR]["permissions"]
+            ["records"][0]["readableFields"],
+        json!({"upToClassification": "internal"})
+    );
+    source["accessProfiles"][REGISTRAR]["permissions"]["records"][0]["readableFields"]
+        ["unexpected"] = json!("restricted");
+    assert!(parse_project_json(&serde_json::to_vec(&source).unwrap()).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stored_field_classification_ceiling_limits_the_served_profile() {
+    let (fixture, app) =
+        serve_project(compile_writable_project(project_with_stored_field_ceiling())).await;
+
+    let open = send(
+        &app,
+        Method::GET,
+        &person_path(OPEN_PERSON_ID),
+        REGISTRAR,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(open.status, StatusCode::OK, "{}", open.text);
+    assert_eq!(
+        data_members(&open),
+        api_names(&fixture, &PERSON_FIELDS[..4])
+    );
+    assert_eq!(
+        find_object(&open.body, "domainData").unwrap()["familyName"],
+        "Open"
+    );
+
+    let protected = send(
+        &app,
+        Method::GET,
+        &person_path(PERSON_ID),
+        REGISTRAR,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(protected.status, StatusCode::OK, "{}", protected.text);
+    assert_eq!(
+        find_object(&protected.body, "domainData").unwrap()["emailAddress"],
+        Value::Null
+    );
+    assert_no_sentinel(&protected.text);
+
+    let officer = send(
+        &app,
+        Method::GET,
+        &person_path(PERSON_ID),
+        PROTECTION_OFFICER,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(officer.status, StatusCode::OK, "{}", officer.text);
+    assert_eq!(
+        find_object(&officer.body, "domainData").unwrap()["phoneNumber"],
+        CANARY_PHONE
+    );
+    fixture.database.cleanup().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

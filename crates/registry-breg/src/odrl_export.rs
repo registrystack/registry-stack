@@ -351,6 +351,7 @@ fn audit_access_profile(access: &AccessProfileSource) {
         required_purposes: _,
         operations: _,
         readable_fields: _,
+        readable_fields_ceiling: _,
         // The export describes record field projections only. A profile's
         // file downloads are not part of the exported permission.
         readable_attachments: _,

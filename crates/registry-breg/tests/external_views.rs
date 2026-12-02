@@ -103,6 +103,32 @@ fn external_views_are_compiled_separately_from_owned_fields_and_permissions() {
 }
 
 #[test]
+fn both_external_projection_modes_require_explicit_readable_fields() {
+    let indexed = PROJECT.to_owned();
+    let live = PROJECT
+        .replace("mode: indexed", "mode: live")
+        .replace("    cacheTtlSeconds: 600\n", "")
+        .replace("              filterableFields: [label]\n", "");
+    for source in [indexed, live] {
+        compile(&source).expect("an explicit external field list compiles");
+        let ceiling = source.replace(
+            "readableFields: [label]",
+            "readableFields: {upToClassification: internal}",
+        );
+        let error =
+            parse_project_yaml(ceiling.as_bytes()).expect_err("external ceiling is refused");
+        assert!(
+            error.diagnostics().iter().any(|diagnostic| {
+                diagnostic.code == "config.invalid-type"
+                    && diagnostic.path
+                        == "project.accessProfiles.reader.permissions.externalViews[0].links[0].readableFields"
+            }),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
 fn query_grant_cannot_use_a_hidden_external_field() {
     rejects(
         &PROJECT.replace("filterableFields: [label]", "filterableFields: [code]"),

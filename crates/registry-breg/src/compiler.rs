@@ -329,6 +329,7 @@ pub fn compile_project_with_assets(
     disclosure::validate_module_access_reason_operations(&sources, &mut diagnostics);
     let module_profiles = crate::access::module_profile_keys(&sources);
     expand_project_access(project, &mut sources, &mut diagnostics);
+    resolve_readable_fields(&mut sources, &mut diagnostics);
     resolve_vocabularies(project, &mut sources, &mut action_sources, &mut diagnostics);
     validate_entities(
         &project.project.id,
@@ -4188,6 +4189,7 @@ pub(crate) fn expand_project_access(
                 require_access_reason: profile.require_access_reason,
                 operations: grant.operations.clone(),
                 readable_fields: grant.readable_fields.clone(),
+                readable_fields_ceiling: grant.readable_fields_ceiling,
                 readable_attachments: grant.readable_attachments.clone(),
                 writable_fields: grant.writable_fields.clone(),
                 filterable_fields: grant.filterable_fields.clone(),
@@ -4206,6 +4208,76 @@ pub(crate) fn expand_project_access(
             });
         }
     }
+}
+
+// Resolve against the composed record types, so grants include fields supplied
+// by extensions and paths see the fields of their target record type.
+fn resolve_readable_fields(
+    entities: &mut BTreeMap<String, EntitySource>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    for id in entities.keys().cloned().collect::<Vec<_>>() {
+        if entities[&id].access_profiles.iter().all(|profile| {
+            profile.readable_fields_ceiling.is_none()
+                && profile
+                    .read_paths
+                    .iter()
+                    .all(|grant| grant.readable_fields_ceiling.is_none())
+        }) {
+            continue;
+        }
+        let mut profiles = std::mem::take(&mut entities.get_mut(&id).unwrap().access_profiles);
+        let entity = &entities[&id];
+        for profile in &mut profiles {
+            let consent_scope = (!profile.require_consent.is_empty())
+                .then(|| format!("recordTypes[id={id}].accessProfiles[id={}]", profile.id));
+            if let Some(ceiling) = profile.readable_fields_ceiling.take() {
+                if let Some(path) = &consent_scope {
+                    errors.push(consent_ceiling_refusal(format!("{path}.readableFields")));
+                }
+                profile.readable_fields = ceiling.select(
+                    entity
+                        .fields
+                        .iter()
+                        .map(|field| (&field.id, field.classification)),
+                );
+            }
+            for grant in &mut profile.read_paths {
+                let Some(ceiling) = grant.readable_fields_ceiling.take() else {
+                    continue;
+                };
+                if let Some(path) = &consent_scope {
+                    errors.push(consent_ceiling_refusal(format!(
+                        "{path}.readPaths[path={}].readableFields",
+                        grant.path
+                    )));
+                }
+                let target = entity
+                    .read_paths
+                    .iter()
+                    .rfind(|path| path.id == grant.path)
+                    .and_then(|path| entities.get(&path.to));
+                // Existing path validation reports an unknown path or target.
+                if let Some(target) = target {
+                    grant.readable_fields = ceiling.select(
+                        target
+                            .fields
+                            .iter()
+                            .map(|field| (&field.id, field.classification)),
+                    );
+                }
+            }
+        }
+        entities.get_mut(&id).unwrap().access_profiles = profiles;
+    }
+}
+
+fn consent_ceiling_refusal(path: String) -> Diagnostic {
+    Diagnostic::error(
+        "breg.consent.readable-fields-explicit-required",
+        path,
+        "a permission with requireConsent needs an explicit readableFields list for it and its read paths, so the existing consent scope cannot grow when fields change",
+    )
 }
 
 fn resolve_vocabularies(
