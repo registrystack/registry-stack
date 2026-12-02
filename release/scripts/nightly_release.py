@@ -336,10 +336,14 @@ def read_manifest(path: Path) -> dict:
 
 def image_names(version: str) -> list[str]:
     # Session is a numbered release image. Nightlies keep their frozen roster.
-    return sorted(
+    names = (
         release_candidate._candidate_image_names(version)
         - release_candidate.SESSION_RUNTIME_IMAGE_NAMES
     )
+    parsed = tuple(int(part) for part in version.split("."))
+    if not release_roster.coordinator_nightly_image_in_release(parsed):
+        names -= release_candidate.COORDINATOR_RUNTIME_IMAGE_NAMES
+    return sorted(names)
 
 
 def historical_image_names(version: str) -> list[str]:
@@ -368,7 +372,7 @@ def current_roster(version: str, tag: str) -> dict:
         raise NightlyError("nightly roster version does not match its tag")
     parsed = tuple(int(part) for part in version.split("."))
     if parsed >= release_roster.ALL_PLATFORMS_FIRST_RELEASE:
-        coordinator_image = release_roster.coordinator_in_release(parsed)
+        coordinator_image = release_roster.coordinator_nightly_image_in_release(parsed)
         if release_roster.language_server_in_release(parsed):
             return frozen_roster(
                 V2_7_ROSTER_PROFILE if coordinator_image else V2_6_ROSTER_PROFILE,
@@ -379,7 +383,7 @@ def current_roster(version: str, tag: str) -> dict:
         else:
             profile = V2_3_ROSTER_PROFILE if coordinator_image else V2_2_ROSTER_PROFILE
         return frozen_roster(profile, tag)
-    if release_roster.coordinator_in_release(parsed):
+    if release_roster.coordinator_nightly_image_in_release(parsed):
         return frozen_roster(V2_1_ROSTER_PROFILE, tag)
     return frozen_roster(V2_ROSTER_PROFILE, tag)
 

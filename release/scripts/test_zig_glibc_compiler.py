@@ -634,6 +634,15 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
             ).is_file()
         )
 
+    def test_nightly_core_holds_the_coordinator_image_inputs(self) -> None:
+        nightly_tag = f"v0.52.0-nightly.20261202.{'1' * 40}"
+        result, _ = self.run_payload(version="0.52.0", group="core", nightly_tag=nightly_tag)
+        self.assertEqual(0, result.returncode, result.stderr)
+        binaries, images = self.staged()
+        self.assertIn(f"coordinator-{nightly_tag}-linux-amd64", binaries)
+        self.assertNotIn("coordinator", images)
+        self.assertNotIn("coordinatorctl", images)
+
     def test_core_stages_coordinator_only_from_its_first_release(self) -> None:
         self.move_copied_coordinator_first_release((0, 42, 0))
         result, historical_calls = self.run_payload(version="0.40.0", group="core")

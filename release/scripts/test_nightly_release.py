@@ -450,6 +450,7 @@ class NightlyTest(unittest.TestCase):
                     nightly.read_manifest(path)
 
     @roster_patch("release_roster.COORDINATOR_FIRST_RELEASE", (0, 42, 0))
+    @roster_patch("release_roster.COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE", (0, 42, 0))
     def test_coordinator_joins_the_nightly_roster_under_profile_v2_1(self):
         tag_40 = f"v0.40.0-nightly.20261012.{SHA}"
         tag_41 = f"v0.42.0-nightly.20261012.{SHA}"
@@ -470,6 +471,23 @@ class NightlyTest(unittest.TestCase):
         )
         self.assertEqual(after, nightly.validate_v2_roster(after, tag_41))
 
+    def test_coordinator_image_waits_for_its_nightly_first_release(self):
+        base = "0.52.0"
+        tag = f"v{base}-nightly.20261202.{SHA}"
+        held = nightly.current_roster(base, tag)
+        self.assertEqual("registry-stack.nightly-roster.v2.6", held["profile"])
+        self.assertNotIn("coordinator", held["images"])
+        self.assertNotIn("coordinator", nightly.image_names(base))
+        self.assertIn(f"coordinator-{tag}-linux-amd64", held["payloads"])
+        with roster_patch.object(
+            nightly.release_roster, "COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE", (0, 52, 0)
+        ):
+            reviewed = nightly.current_roster(base, tag)
+            reviewed_images = nightly.image_names(base)
+        self.assertEqual("registry-stack.nightly-roster.v2.7", reviewed["profile"])
+        self.assertIn("coordinator", reviewed["images"])
+        self.assertIn("coordinator", reviewed_images)
+
     def test_no_nightly_roster_carries_the_document_store_while_it_is_held_out(self):
         # The Document Store is held out by DOCUMENTS_FIRST_RELEASE and has no
         # release packaging yet, so no nightly roster profile may name it.
@@ -485,6 +503,7 @@ class NightlyTest(unittest.TestCase):
                     )
 
     @roster_patch("release_roster.COORDINATOR_FIRST_RELEASE", (0, 42, 0))
+    @roster_patch("release_roster.COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE", (0, 42, 0))
     def test_published_roster_profiles_keep_their_meaning(self):
         path = self.root / "nightly.json"
         tag_41 = f"v0.42.0-nightly.20261012.{SHA}"
@@ -520,6 +539,7 @@ class NightlyTest(unittest.TestCase):
                     nightly.read_manifest(path)
 
     @roster_patch("release_roster.COORDINATOR_FIRST_RELEASE", (0, 42, 0))
+    @roster_patch("release_roster.COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE", (0, 42, 0))
     def test_v0_42_nightly_publishes_coordinator(self):
         base = "0.42.0"
         tag = f"v{base}-nightly.20261012.{SHA}"

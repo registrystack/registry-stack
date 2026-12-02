@@ -489,6 +489,18 @@ class MergeReleaseBinaryShardsTest(unittest.TestCase):
         nightly_shards, nightly_bins = MODULE.rosters("0.52.0", nightly)
         self.assertNotIn("registry-session", dict(nightly_bins))
         self.assertNotIn(f"registry-session-{nightly}-linux-amd64", nightly_shards["core"])
+        # The Coordinator binaries stay in the nightly, but its image inputs wait
+        # for the reviewed advisory baseline.
+        self.assertIn(f"coordinator-{nightly}-linux-amd64", nightly_shards["core"])
+        self.assertNotIn("coordinator", dict(nightly_bins))
+        self.assertNotIn("coordinatorctl", dict(nightly_bins))
+        with mock.patch.object(
+            MODULE.release_roster, "COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE", (0, 52, 0)
+        ):
+            _, reviewed_bins = MODULE.rosters("0.52.0", nightly)
+        self.assertEqual(
+            f"coordinator-{nightly}-linux-amd64", dict(reviewed_bins)["coordinator"]
+        )
 
     def test_adapter_joins_the_core_shard_from_v0_46_0_without_an_image(self) -> None:
         rosters_045, _ = MODULE.rosters("0.45.0")

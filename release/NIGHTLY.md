@@ -40,7 +40,8 @@ inventory. `registry-stack.nightly-roster.v2.0` is the roster before Registry
 Coordinator joined. `registry-stack.nightly-roster.v2.1` adds the
 `coordinator` image and the Linux amd64 `coordinator` and `coordinatorctl`
 binaries, and nightlies use it from the base version that
-`COORDINATOR_FIRST_RELEASE` in `release/scripts/release_roster.py` names. The
+`COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE` in `release/scripts/release_roster.py`
+names, never ahead of `COORDINATOR_FIRST_RELEASE`. The
 reader accepts both, so a v2.0 nightly built from the same base version before
 Coordinator joined stays readable. `registry-stack.nightly-roster.v2.2` adds
 the v0.44.0 binary roster for all supported platforms and additional installers
@@ -57,11 +58,18 @@ add the standalone `registry-language-server` for Linux amd64 and macOS arm64
 to v2.4 and v2.5 respectively, from the base version that
 `LANGUAGE_SERVER_FIRST_RELEASE` names. Its `--version` reports the Cargo package
 version; `nightly.json`, the asset name, and its checksum authenticate the exact
-nightly source. No profile
+nightly source. The numbered v0.52.0 release adds the
+Coordinator image, but nightlies keep it out while
+`COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE` is `None`, until the Coordinator
+release advisory baseline is reviewed. Until then, nightlies from base version
+v0.52.0 use v2.6, which carries the Coordinator binaries without the image.
+No profile
 carries the Registry Document Store, which stays held out while
-`DOCUMENTS_FIRST_RELEASE` is `None`. The session service is also held out
-while `SESSION_FIRST_RELEASE` is `None`. No release script builds
-`registry-session` yet. An incompatible inventory requires a
+`DOCUMENTS_FIRST_RELEASE` is `None`. No profile carries the Session image or
+the standalone `registry-session` executable either. The numbered release adds
+both from the version that `SESSION_IMAGE_FIRST_RELEASE` names, and the
+additional native Session builds stay held while `SESSION_FIRST_RELEASE` is
+`None`. An incompatible inventory requires a
 new schema and profile. The reader still accepts frozen
 `registry-stack.nightly.v1` manifests, including historical v0.39.0 nightlies
 that carried Relay, so an existing channel head can be reconciled and advanced

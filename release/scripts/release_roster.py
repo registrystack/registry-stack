@@ -49,6 +49,9 @@ does not admit the runtime artifacts, which follow their own roster gates.
 its image-specific security evidence join. They remain held until that evidence
 is ready. ``COORDINATOR_BINARY_FIRST_RELEASE`` independently adds the runtime,
 operator CLI, and installer in v0.44.0. Client facades are governed independently.
+``COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE`` holds the Coordinator image out of
+nightlies until its release advisory baseline is reviewed. A nightly never
+carries the image ahead of the numbered release.
 
 ``ADAPTER_FIRST_RELEASE`` decides when the Registry Adapter binaries join the
 Stack train: the ``adapter`` facade, the ``adapterctl`` author tool and their
@@ -111,6 +114,8 @@ COORDINATOR_CLIENT_FIRST_RELEASE: tuple[int, int, int] | None = (0, 44, 0)
 RENDER_CLIENT_FIRST_RELEASE: tuple[int, int, int] | None = None
 
 COORDINATOR_FIRST_RELEASE: tuple[int, int, int] | None = (0, 52, 0)
+# Held until the Coordinator release advisory baseline is reviewed.
+COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = None
 
 DOCUMENTS_FIRST_RELEASE: tuple[int, int, int] | None = None
 
@@ -278,6 +283,19 @@ def coordinator_in_release(version: tuple[int, int, int]) -> bool:
     """
     first_release = COORDINATOR_FIRST_RELEASE
     return first_release is not None and tuple(version) >= first_release
+
+
+def coordinator_nightly_image_in_release(version: tuple[int, int, int]) -> bool:
+    """Return whether a nightly at base ``version`` carries the Coordinator image.
+
+    The constants are read at call time so tests can patch them.
+    """
+    first_release = COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE
+    return (
+        coordinator_in_release(version)
+        and first_release is not None
+        and tuple(version) >= first_release
+    )
 
 
 def documents_in_release(version: tuple[int, int, int]) -> bool:
@@ -457,6 +475,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     coordinator.add_argument("version", type=version_argument, help="release version as X.Y.Z")
     coordinator.set_defaults(in_release=coordinator_in_release)
+    coordinator_nightly_image = commands.add_parser(
+        "coordinator-nightly-image-in-release",
+        help="print true when a nightly at the base version carries the Coordinator image, else false",
+    )
+    coordinator_nightly_image.add_argument("version", type=version_argument, help="release version as X.Y.Z")
+    coordinator_nightly_image.set_defaults(in_release=coordinator_nightly_image_in_release)
     documents = commands.add_parser(
         "documents-in-release",
         help="print true when the release version ships Registry Document Store, else false",
