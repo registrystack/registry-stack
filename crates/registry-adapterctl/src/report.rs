@@ -311,6 +311,12 @@ mod tests {
         let report: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(report["apiVersion"], ADAPTER_CTL_REPORT_API_VERSION);
         assert_eq!(report["kind"], ADAPTER_CTL_REPORT_KIND);
+        let example: Value = serde_json::from_slice(include_bytes!(
+            "../../../products/adapter/examples/formats/ctl-report.json"
+        ))
+        .unwrap();
+        assert_eq!(example["apiVersion"], report["apiVersion"]);
+        assert_eq!(example["kind"], report["kind"]);
         assert_eq!(report.as_object().unwrap().len(), 5);
     }
 
