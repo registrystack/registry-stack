@@ -5,6 +5,8 @@
 - Record and read-path permissions can select stored fields with
   `readableFields.upToClassification`. Consent-gated permissions require
   explicit fields.
+- The Evidence provider `trustedJwksRef` key set is read as a public document
+  and refused when it holds a private or symmetric member.
 
 ## 0.49.0 - 2026-12-01
 

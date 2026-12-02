@@ -71,7 +71,19 @@ async fn entry_verifier(
         }
         registry_platform_config::JwksSource::Static { document_ref }
         | registry_platform_config::JwksSource::TestIssuer { document_ref } => {
-            let document = crate::runtime::resolve_public_document(runtime, witness, document_ref)
+            // A provider that cannot be built is named as such, as every other
+            // reference this runtime resolves names it.
+            let resolver = runtime
+                .secret_providers
+                .resolver(witness)
+                .map_err(|error| {
+                    RenderProblem::new(
+                        ProblemKind::RuntimeInvalid,
+                        format!("secretProviders: {error}"),
+                    )
+                })?;
+            let document = resolver
+                .resolve_public_document(document_ref)
                 .map_err(|error| {
                     RenderProblem::new(ProblemKind::RuntimeInvalid, format!("{error}"))
                 })?;

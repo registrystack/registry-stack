@@ -44,7 +44,9 @@ audit destination before listening.
 `registry-session --runtime-config /absolute/path/session-runtime.yaml check`
 checks the same runtime model offline. It reads no secret, calls no provider,
 opens no socket and writes no audit file. `--format json` writes a
-`PlatformSessionCtlReport`. It exits 0 when accepted, 1 when refused (or on
+`PlatformSessionCtlReport`, which lists each explicit production setting the
+file states under `explicitProductionSettings`. The human output prints each
+as a notice on stderr. It exits 0 when accepted, 1 when refused (or on
 a warning with `--deny-warnings`), 2 for usage errors and 3 for unreadable
 input. Without `--environment`, environment expressions are checked only
 for syntax and position. `--identity-receipt /absolute/path/identity-receipt.json`

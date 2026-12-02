@@ -12,19 +12,17 @@
       "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
       "type": "string"
     },
-    "FileSecretProviderConfig": {
+    "SecretReference": {
+      "description": "An exact secret reference: secret:file/name, resolved under secretProviders.file.root, or secret:env/NAME, resolved only when secretProviders.environment is declared.",
+      "pattern": "^(?:secret:env/[A-Z][A-Z0-9_]{0,127}|secret:file/[a-z][a-z0-9._-]{0,127})$",
+      "type": "string"
+    },
+    "StrictFileSecretProviderConfig": {
       "additionalProperties": false,
-      "description": "The file secret provider.",
+      "description": "The file secret provider of an operator-local file.",
       "properties": {
-        "mountPolicy": {
-          "$ref": "#/$defs/SecretMountPolicy",
-          "description": "`compose-native` also accepts a root-owned regular file with one hard\nlink and mode exactly 0444, the shape of a Docker Compose secret mount.\nEvery user in the container can read such a file. Startup and `check`\nreport this explicit production setting. Absent, the stricter rule\nabove applies.",
-          "x-registry-explicit-production": [
-            "platform.posture.compose-native-secret-mount"
-          ]
-        },
         "root": {
-          "description": "Absolute directory holding one file per secret. A name may be a\nrelative link that stays below this directory, through at most 8 links.\nThe file it reaches must be a regular file with one hard link, owned by\nthe runtime user with mode 0400 or 0600, or owned by root with no\naccess beyond group read (0440 or 0640) when the runtime is not root.\nA process that declared development loads a file with looser read or\nmode bits and logs a warning. A public document, such as a static JWKS\nor a CA bundle, may also be readable by group and others.",
+          "description": "Absolute directory holding one file per secret. A name may be a\nrelative link that stays below this directory, through at most 8 links.\nThe file it reaches must be a regular file with one hard link, owned by\nthe user running the tool with mode 0400 or 0600, or owned by root with\nno access beyond group read (0440 or 0640) when that user is not root.\nA command that declared development loads a file with looser read or\nmode bits and logs a warning.",
           "pattern": "^/",
           "type": "string"
         }
@@ -34,19 +32,13 @@
       ],
       "type": "object"
     },
-    "SecretMountPolicy": {
-      "enum": [
-        "compose-native"
-      ],
-      "type": "string"
-    },
-    "SecretProvidersConfig": {
+    "StrictSecretProvidersConfig": {
       "additionalProperties": false,
       "anyOf": [
         {
           "properties": {
             "file": {
-              "$ref": "#/$defs/FileSecretProviderConfig"
+              "$ref": "#/$defs/StrictFileSecretProviderConfig"
             }
           },
           "required": [
@@ -64,23 +56,18 @@
           ]
         }
       ],
-      "description": "The secret providers a runtime enables. A reference is resolved only by a\nprovider declared here: `secret:file/name` under `file.root`, and\n`secret:env/NAME` only when `environment: {}` is present.",
+      "description": "The secret providers of an operator-local file read outside any runtime,\nsuch as a saved CLI connection or a task connection. It enables the same\nproviders as a runtime's `secretProviders` without the Compose mount\npolicy: nothing reports an explicit production setting for these files,\nso the strict file rule always applies.",
       "properties": {
         "environment": {
           "$ref": "#/$defs/EnvironmentSecretProviderConfig",
           "description": "Enables `secret:env/NAME` references, read from the process\nenvironment. Declared as an empty mapping: `environment: {}`."
         },
         "file": {
-          "$ref": "#/$defs/FileSecretProviderConfig",
+          "$ref": "#/$defs/StrictFileSecretProviderConfig",
           "description": "Enables `secret:file/name` references, read from files under `root`."
         }
       },
       "type": "object"
-    },
-    "SecretReference": {
-      "description": "An exact secret reference: secret:file/name, resolved under secretProviders.file.root, or secret:env/NAME, resolved only when secretProviders.environment is declared.",
-      "pattern": "^(?:secret:env/[A-Z][A-Z0-9_]{0,127}|secret:file/[a-z][a-z0-9._-]{0,127})$",
-      "type": "string"
     },
     "TaskClient": {
       "additionalProperties": false,
@@ -194,7 +181,7 @@
       "type": "string"
     },
     "secretProviders": {
-      "$ref": "#/$defs/SecretProvidersConfig",
+      "$ref": "#/$defs/StrictSecretProvidersConfig",
       "description": "The providers that resolve each client's `assertionKeyRef`."
     },
     "tokenEndpoint": {

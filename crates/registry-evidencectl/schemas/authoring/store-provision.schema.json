@@ -60,12 +60,24 @@
       "description": "The environment secret provider. It takes no settings.",
       "type": "object"
     },
-    "FileSecretProviderConfig": {
+    "SecretReference": {
+      "description": "An exact secret reference: secret:file/name, resolved under secretProviders.file.root, or secret:env/NAME, resolved only when secretProviders.environment is declared.",
+      "pattern": "^(?:secret:env/[A-Z][A-Z0-9_]{0,127}|secret:file/[a-z][a-z0-9._-]{0,127})$",
+      "type": "string"
+    },
+    "Store": {
+      "enum": [
+        "status",
+        "oid4vci"
+      ],
+      "type": "string"
+    },
+    "StrictFileSecretProviderConfig": {
       "additionalProperties": false,
-      "description": "The file secret provider.",
+      "description": "The file secret provider of an operator-local file.",
       "properties": {
         "root": {
-          "description": "Absolute directory holding one file per secret. A name may be a\nrelative link that stays below this directory, through at most 8 links.\nThe file it reaches must be a regular file with one hard link, owned by\nthe runtime user with mode 0400 or 0600, or owned by root with no\naccess beyond group read (0440 or 0640) when the runtime is not root.\nA process that declared development loads a file with looser read or\nmode bits and logs a warning.",
+          "description": "Absolute directory holding one file per secret. A name may be a\nrelative link that stays below this directory, through at most 8 links.\nThe file it reaches must be a regular file with one hard link, owned by\nthe user running the tool with mode 0400 or 0600, or owned by root with\nno access beyond group read (0440 or 0640) when that user is not root.\nA command that declared development loads a file with looser read or\nmode bits and logs a warning.",
           "pattern": "^/",
           "type": "string"
         }
@@ -75,13 +87,13 @@
       ],
       "type": "object"
     },
-    "SecretProvidersConfig": {
+    "StrictSecretProvidersConfig": {
       "additionalProperties": false,
       "anyOf": [
         {
           "properties": {
             "file": {
-              "$ref": "#/$defs/FileSecretProviderConfig"
+              "$ref": "#/$defs/StrictFileSecretProviderConfig"
             }
           },
           "required": [
@@ -99,30 +111,18 @@
           ]
         }
       ],
-      "description": "The secret providers a runtime enables. A reference is resolved only by a\nprovider declared here: `secret:file/name` under `file.root`, and\n`secret:env/NAME` only when `environment: {}` is present.",
+      "description": "The secret providers of an operator-local file read outside any runtime,\nsuch as a saved CLI connection or a task connection. It enables the same\nproviders as a runtime's `secretProviders` without the Compose mount\npolicy: nothing reports an explicit production setting for these files,\nso the strict file rule always applies.",
       "properties": {
         "environment": {
           "$ref": "#/$defs/EnvironmentSecretProviderConfig",
           "description": "Enables `secret:env/NAME` references, read from the process\nenvironment. Declared as an empty mapping: `environment: {}`."
         },
         "file": {
-          "$ref": "#/$defs/FileSecretProviderConfig",
+          "$ref": "#/$defs/StrictFileSecretProviderConfig",
           "description": "Enables `secret:file/name` references, read from files under `root`."
         }
       },
       "type": "object"
-    },
-    "SecretReference": {
-      "description": "An exact secret reference: secret:file/name, resolved under secretProviders.file.root, or secret:env/NAME, resolved only when secretProviders.environment is declared.",
-      "pattern": "^(?:secret:env/[A-Z][A-Z0-9_]{0,127}|secret:file/[a-z][a-z0-9._-]{0,127})$",
-      "type": "string"
-    },
-    "Store": {
-      "enum": [
-        "status",
-        "oid4vci"
-      ],
-      "type": "string"
     }
   },
   "$id": "https://id.registrystack.org/schemas/evidence/store-provision/store-provision.v1alpha1.schema.json",
@@ -141,7 +141,7 @@
       "type": "string"
     },
     "secretProviders": {
-      "$ref": "#/$defs/SecretProvidersConfig"
+      "$ref": "#/$defs/StrictSecretProvidersConfig"
     },
     "store": {
       "$ref": "#/$defs/Store",

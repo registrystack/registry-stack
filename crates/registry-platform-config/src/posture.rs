@@ -451,6 +451,20 @@ pub struct FoundExplicitSetting {
     pub origin: SettingOrigin,
 }
 
+impl FoundExplicitSetting {
+    /// The one line a command prints for this setting, as the check commands
+    /// print it: the code, the member and what the setting relaxes.
+    #[must_use]
+    pub fn notice(&self) -> String {
+        format!(
+            "Explicit production setting {} at {}. {}.",
+            self.setting.code,
+            self.pointer.as_deref().unwrap_or_default(),
+            self.setting.summary
+        )
+    }
+}
+
 /// What one decode found: the development-only settings a [`Gated`] recorded
 /// and the explicit production settings a [`Stated`] recorded.
 #[derive(Clone, Debug, Default)]
@@ -557,6 +571,15 @@ impl PostureReport {
     #[must_use]
     pub fn explicit_settings(&self) -> &[FoundExplicitSetting] {
         &self.explicit
+    }
+
+    /// [`FoundExplicitSetting::notice`] for each explicit production setting.
+    #[must_use]
+    pub fn explicit_setting_notices(&self) -> Vec<String> {
+        self.explicit
+            .iter()
+            .map(FoundExplicitSetting::notice)
+            .collect()
     }
 
     /// The one decision. Production refuses every recorded setting and

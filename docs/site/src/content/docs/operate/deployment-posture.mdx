@@ -86,8 +86,10 @@ Explicit production settings are valid in every posture.
 They represent deliberate operator choices that relax a stricter default, such as
 `accessTokenType: JWT`, a custom `scopeClaim`, issuer-level `actorKind` or `clientActorKinds`,
 loopback HTTP issuer URLs, `private-network-plaintext` observer hook destinations in
-Document Store and Registry Scheduling, or
-`anonymousHttps: operator-approved` in Registry Adapter.
+Document Store and Registry Scheduling,
+`anonymousHttps: operator-approved` in Registry Adapter, or
+`secretProviders.file.mountPolicy: compose-native`, which accepts root-owned Docker Compose
+secret mounts at mode `0444` (Registry Evidence and both wallet adapters refuse it).
 
 Explicit production settings never refuse and are never diagnostics or warnings:
 
@@ -98,7 +100,7 @@ Explicit production settings never refuse and are never diagnostics or warnings:
 
 {/* Evidence: crates/registry-platform-config/src/posture.rs, DevelopmentClass, Gated,
     ExplicitClass, Stated, PostureReport, ready_member, log_startup, has_denied_warnings;
-    crates/registry-platform-config/src/blocks.rs, DatabaseTransport;
+    crates/registry-platform-config/src/blocks.rs, DatabaseTransport, COMPOSE_NATIVE_SECRET_MOUNT;
     crates/registry-platform-config/src/caller_issuers.rs, ExplicitProductionSetting;
     crates/registry-platform-config/src/destination.rs, private-network-plaintext;
     crates/registry-cli-report/tests/envelope.rs, explicitProductionSettings. */}

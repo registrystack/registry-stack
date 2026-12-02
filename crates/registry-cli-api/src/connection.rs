@@ -10,8 +10,8 @@ use std::{
 use clap::{Args, Subcommand};
 use fs2::FileExt as _;
 use registry_platform_config::{
-    AuthoredExpressions, EnvironmentSecretProviderConfig, FileSecretProviderConfig,
-    SecretProvidersConfig, SecretReference,
+    AuthoredExpressions, EnvironmentSecretProviderConfig, SecretReference,
+    StrictFileSecretProviderConfig, StrictSecretProvidersConfig,
 };
 use registry_platform_crypto::PrivateJwk;
 use registry_platform_httputil::client::{
@@ -176,7 +176,7 @@ struct SavedConnection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trusted_root_certificates_file: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    secret_providers: Option<SecretProvidersConfig>,
+    secret_providers: Option<StrictSecretProvidersConfig>,
     auth: SavedAuth,
 }
 
@@ -544,7 +544,7 @@ fn add(path: &Path, product: &str, mut args: AddConnectionArgs) -> Result<(), Ap
 }
 
 fn saved_auth(
-    secret_providers: &mut Option<SecretProvidersConfig>,
+    secret_providers: &mut Option<StrictSecretProvidersConfig>,
     mut args: AddConnectionArgs,
 ) -> Result<SavedAuth, ApiError> {
     let choices = usize::from(args.anonymous)
@@ -776,7 +776,7 @@ fn secret(
 }
 
 fn resolve_secret(
-    providers: Option<&SecretProvidersConfig>,
+    providers: Option<&StrictSecretProvidersConfig>,
     reference: &SecretReference,
 ) -> Result<registry_platform_config::ProtectedSecret, ApiError> {
     let providers = providers.ok_or(ApiError::Credential)?;
@@ -791,7 +791,7 @@ fn resolve_secret(
 }
 
 fn file_reference(
-    secret_providers: &mut Option<SecretProvidersConfig>,
+    secret_providers: &mut Option<StrictSecretProvidersConfig>,
     path: &Path,
 ) -> Result<SecretReference, ApiError> {
     let canonical = path
@@ -810,7 +810,7 @@ fn file_reference(
             "the secret file name must use lowercase letters, digits, '.', '_' or '-'".to_owned(),
         )
     })?;
-    let providers = secret_providers.get_or_insert_with(SecretProvidersConfig::default);
+    let providers = secret_providers.get_or_insert_with(StrictSecretProvidersConfig::default);
     match &providers.file {
         Some(existing) if existing.root != root => {
             return Err(ApiError::Usage(
@@ -819,7 +819,7 @@ fn file_reference(
             ));
         }
         Some(_) => {}
-        None => providers.file = Some(FileSecretProviderConfig::new(root)),
+        None => providers.file = Some(StrictFileSecretProviderConfig { root }),
     }
     Ok(reference)
 }
@@ -838,14 +838,14 @@ fn canonical_public_file(path: &Path) -> Result<PathBuf, ApiError> {
 }
 
 fn environment_reference(
-    secret_providers: &mut Option<SecretProvidersConfig>,
+    secret_providers: &mut Option<StrictSecretProvidersConfig>,
     name: &str,
 ) -> Result<SecretReference, ApiError> {
     let reference = SecretReference::parse(format!("secret:env/{name}")).map_err(|_| {
         ApiError::Usage("the token environment variable name is invalid".to_owned())
     })?;
     secret_providers
-        .get_or_insert_with(SecretProvidersConfig::default)
+        .get_or_insert_with(StrictSecretProvidersConfig::default)
         .environment = Some(EnvironmentSecretProviderConfig::default());
     Ok(reference)
 }

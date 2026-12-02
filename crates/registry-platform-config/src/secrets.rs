@@ -193,6 +193,13 @@ pub enum SecretError {
     Unavailable,
     #[error("the referenced secret file is unsafe")]
     UnsafeFile(SecretFileCheck),
+    /// A public document's file failed a check. The check is the one a
+    /// secret file fails, worded for a document anyone may read.
+    #[error("the referenced public document file is unsafe")]
+    UnsafePublicDocument(SecretFileCheck),
+    /// A public document holds a PEM private key block.
+    #[error("the referenced public document holds a private key")]
+    PrivateKeyInPublicDocument,
     #[error("the referenced secret could not be read")]
     Read,
     #[error("the referenced secret value is invalid")]
@@ -218,6 +225,10 @@ impl SecretError {
                 "Create the secret under the configured provider, or correct the name."
             }
             Self::UnsafeFile(check) => check.suggested_action(),
+            Self::UnsafePublicDocument(check) => check.public_suggested_action(),
+            Self::PrivateKeyInPublicDocument => {
+                "Put only certificates or public keys in the document, and keep the private key in its own secret file."
+            }
             Self::Read => "Check that the secret can be read by the runtime user.",
             Self::InvalidValue => {
                 "Store a non-empty value of at most 64 KiB, without NUL bytes unless the secret is a binary key."
@@ -323,6 +334,51 @@ impl SecretFileCheck {
                 "Use mode 0400 or 0600 for a file the runtime user owns. Group read is accepted only on a root-owned file (0440 or 0640) read by a non-root runtime."
             }
             Self::ModeBits => "Set mode 0400 or 0600.",
+        }
+    }
+
+    /// [`Self::message`] for a public document such as a JWKS or a CA bundle.
+    #[must_use]
+    pub const fn public_message(self) -> &'static str {
+        match self {
+            Self::LinkLeavesRoot => {
+                "the public document is reached through a link that leaves secretProviders.file.root"
+            }
+            Self::TooManyLinks => "the public document is reached through more than 8 links",
+            Self::CannotOpen => "the runtime user cannot open the public document",
+            Self::NotRegular => "the public document is not a regular file",
+            Self::HardLinked => "the public document has more than one hard link",
+            Self::Owner => "the public document is owned by neither the runtime user nor root",
+            Self::WorldWritable => {
+                "users outside the file's owner and group can write the public document"
+            }
+            Self::WorldReadable | Self::GroupAccess => "the public document's group can write or execute it",
+            Self::ModeBits => {
+                "the public document has an execute, setuid, setgid or sticky bit, or its owner cannot read it"
+            }
+        }
+    }
+
+    /// [`Self::suggested_action`] for a public document: anyone may read it,
+    /// so only who can change it matters.
+    #[must_use]
+    pub const fn public_suggested_action(self) -> &'static str {
+        match self {
+            Self::LinkLeavesRoot
+            | Self::TooManyLinks
+            | Self::NotRegular
+            | Self::HardLinked => self.suggested_action(),
+            Self::CannotOpen => {
+                "Let the runtime user read the file, for example mode 0644, or 0444 owned by root."
+            }
+            Self::Owner => "Give the file to the runtime user or to root.",
+            Self::WorldWritable => "Remove write access for others (chmod o-w).",
+            Self::WorldReadable | Self::GroupAccess => {
+                "Remove group write and execute (chmod g-wx)."
+            }
+            Self::ModeBits => {
+                "Clear the execute, setuid, setgid and sticky bits, and let the owner read the file, for example mode 0644."
+            }
         }
     }
 
@@ -460,6 +516,13 @@ impl SecretResolver {
         self
     }
 
+    /// Whether this resolver admits root-owned mode 0444 Compose mounts, so a
+    /// test can prove which configurations switch the rule on.
+    #[cfg(test)]
+    pub(crate) fn admits_compose_native_mounts(&self) -> bool {
+        self.file_access.compose_native
+    }
+
     /// Run every check a read runs, without retaining the bytes. A check tool
     /// uses this to give the verdict the runtime would give.
     pub fn inspect_reference(&self, reference: &SecretReference) -> Result<(), SecretError> {
@@ -470,6 +533,7 @@ impl SecretResolver {
     /// [`Self::resolve_public_document_reference`] applies.
     pub fn inspect_public_document(&self, reference: &SecretReference) -> Result<(), SecretError> {
         self.inspect_with(reference, self.public_access())
+            .map_err(public_document_error)
     }
 
     fn inspect_with(
@@ -509,7 +573,17 @@ impl SecretResolver {
         &self,
         reference: &SecretReference,
     ) -> Result<ProtectedSecret, SecretError> {
-        validate_secret(self.read_with(reference, self.public_access())?.0)
+        let document = validate_secret(
+            self.read_with(reference, self.public_access())
+                .map_err(public_document_error)?
+                .0,
+        )?;
+        // A public document may be readable by everyone, so a private key
+        // staged in it by mistake is refused rather than loaded.
+        if holds_pem_private_key(document.expose_secret()) {
+            return Err(SecretError::PrivateKeyInPublicDocument);
+        }
+        Ok(document)
     }
 
     fn public_access(&self) -> FileAccess {
@@ -661,6 +735,22 @@ fn judge(
         (false, Some(check)) => Err(*check),
         _ => Ok(failed),
     }
+}
+
+/// A file refusal from a public-document read names the public document.
+fn public_document_error(error: SecretError) -> SecretError {
+    match error {
+        SecretError::UnsafeFile(check) => SecretError::UnsafePublicDocument(check),
+        other => other,
+    }
+}
+
+/// Whether `bytes` hold a PEM private key block of any kind: PKCS #8
+/// (encrypted or not), RSA, EC, DSA or OpenSSH.
+fn holds_pem_private_key(bytes: &[u8]) -> bool {
+    bytes
+        .windows(b"PRIVATE KEY-----".len())
+        .any(|window| window == b"PRIVATE KEY-----")
 }
 
 /// Walk `name` from the root by openat steps, following only relative

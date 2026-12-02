@@ -302,6 +302,24 @@ fn check_secrets(
 
     let mut root_run = CheckRun::new("secret root", project);
     root_run.read_declaration();
+    // Evidence keeps the Version 1 secret file rule and refuses the Compose
+    // mount policy, so doctor refuses it too. Every other file then gets the
+    // strict verdict the runtime gives below.
+    if runtime
+        .get("secretProviders")
+        .and_then(|providers| providers.get("file"))
+        .and_then(|file| file.get("mountPolicy"))
+        .is_some()
+    {
+        root_run.refuse(
+            runtime_path,
+            "/secretProviders/file/mountPolicy (evidence.runtime.invalid-secret-providers): \
+             Evidence keeps the Version 1 secret file rule, so it does not accept mountPolicy. \
+             Remove mountPolicy. Stage each secret file owned by the runtime user with mode \
+             0400 or 0600, or owned by root with no bits outside 0640."
+                .to_owned(),
+        );
+    }
     if let Err(error) = registry_platform_config::validate_secret_root(&root) {
         let diagnostic = error.diagnostic();
         root_run.refuse(
