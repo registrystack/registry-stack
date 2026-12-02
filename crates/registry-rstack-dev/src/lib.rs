@@ -3010,6 +3010,33 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Write the stub in a separate process so sibling forks cannot inherit its writable handle.
+#[cfg(test)]
+fn write_executable_fixture(path: &Path, contents: &str) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory =
+        tempfile::tempdir_in(path.parent().context("fixture has no parent directory")?)?;
+    let temporary = directory.path().join("stub");
+    let writer = Command::new("/bin/sh")
+        .args([
+            "-c",
+            r#"printf '%s' "$2" > "$1""#,
+            "write-executable-fixture",
+        ])
+        .arg(&temporary)
+        .arg(contents)
+        .output()?;
+    ensure!(
+        writer.status.success(),
+        "cannot write fixture: {}",
+        String::from_utf8_lossy(&writer.stderr)
+    );
+    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o700))?;
+    fs::rename(&temporary, path)?;
+    Ok(())
+}
+
 fn clock() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
@@ -4312,7 +4339,6 @@ mod tests {
     #[test]
     fn issuer_only_token_for_default_breg_project_carries_registry_principal() {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-        use std::os::unix::fs::PermissionsExt;
 
         let scratch = tempfile::tempdir().unwrap();
         let project = scratch.path().join("project");
@@ -4385,7 +4411,7 @@ mod tests {
         .unwrap();
 
         let fake_bregctl = scratch.path().join("fake-bregctl");
-        fs::write(
+        write_executable_fixture(
             &fake_bregctl,
             r#"#!/usr/bin/env bash
 set -euo pipefail
@@ -4401,10 +4427,9 @@ fi
 "#,
         )
         .unwrap();
-        fs::set_permissions(&fake_bregctl, fs::Permissions::from_mode(0o755)).unwrap();
 
         let fake_caseworkctl = scratch.path().join("fake-caseworkctl");
-        fs::write(
+        write_executable_fixture(
             &fake_caseworkctl,
             r#"#!/usr/bin/env bash
 set -euo pipefail
@@ -4414,7 +4439,6 @@ EOF
 "#,
         )
         .unwrap();
-        fs::set_permissions(&fake_caseworkctl, fs::Permissions::from_mode(0o755)).unwrap();
 
         let terminate = AtomicBool::new(false);
         let loaded = plan::LoadedPlan {
