@@ -1351,7 +1351,12 @@ impl RuntimeConfig {
                         .suggest(format!(
                             "Name the function bound as connections.{}.function in runtime.yaml, or add one service-function connection for this function.",
                             call.connection
-                        )));
+                        ))
+                        .related(
+                            "runtime.yaml",
+                            &pointer(&format!("connections.{}.function", call.connection)),
+                            "the function the connection binds",
+                        ));
                     }
                 }
                 if call.operation == crate::protocol::Operation::ExternalCommand

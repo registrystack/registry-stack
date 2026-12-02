@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: already-decided-is-not-reviewed
+admittedAt: '2026-12-01T09:00:00Z'
+input:
+  applicationId: 00000000-0000-4000-8000-000000000001
+replies:
+  read-application:
+  - type: success
+    value:
+      '@context': https://id.registrystack.org/contexts/registry-record/v1
+      data:
+        recordId: 00000000-0000-4000-8000-000000000001
+        revisionId: '1'
+        domainData:
+          activity: Night resurfacing
+          site: North road
+          office: central
+          status: approved
+      meta:
+        registryId: permit-register
+        datasetId: applications
+        recordTypeId: permit-application
+expect:
+  path: [read-application, check-submitted, not-submitted]
+  state: completed
+  outcome: {type: named, value: not-submitted}

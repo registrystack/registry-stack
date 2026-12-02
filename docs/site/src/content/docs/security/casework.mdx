@@ -145,6 +145,9 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
   alongside the `casework` header file.
   Casework applies its usual client, profile, and human-identity checks
   ([run isolation](../../configure/run-a-project-with-rstack-dev/#run-isolation)).
+  A development binding may rewrite one named trusted producer's issuer to the run issuer, in a
+  private copy of the project and only when its pinned issuer, profile and subject match exact
+  guards. The source project and production Casework are unchanged.
   {/* Evidence: crates/registry-cli-api/README.md, Security boundary. */}
 - Separate credentials for the same human: every current-source provider binding requires
   `humanSourceAuthentication.audience`, distinct from every Casework issuer entry's audience, and

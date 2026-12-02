@@ -226,6 +226,12 @@ fn an_unbound_function_name_is_refused_against_the_runtime_binding() {
         binding_finding(&RUNTIME.replace("function: draft-notice", "function: publish-notice"));
     assert_eq!(unbound["path"], "/operations/draft-notice/serviceFunction");
     assert!(
+        unbound["related"].as_array().is_some_and(|related| related
+            .iter()
+            .any(|other| other["path"] == "/connections/notices/function")),
+        "{unbound}"
+    );
+    assert!(
         unbound["message"]
             .as_str()
             .unwrap()

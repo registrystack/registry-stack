@@ -48,6 +48,7 @@ pub(super) fn load(
     external_jwks_uri: Option<&str>,
     products: &[ProductPlan],
     clients: &BTreeSet<String>,
+    completion_destination: Option<&str>,
     offline_check: bool,
 ) -> Result<BTreeMap<String, DevFacts>> {
     let scratch = tempfile::tempdir()?;
@@ -81,6 +82,7 @@ pub(super) fn load(
                 issuer,
                 external_jwks_uri,
                 clients,
+                completion_destination,
                 &terminate,
                 offline_check,
             )
@@ -115,6 +117,7 @@ fn load_product_facts(
     issuer: &str,
     external_jwks_uri: Option<&str>,
     clients: &BTreeSet<String>,
+    completion_destination: Option<&str>,
     terminate: &AtomicBool,
     offline_check: bool,
 ) -> Result<DevFacts> {
@@ -139,6 +142,7 @@ fn load_product_facts(
         issuer,
         external_jwks_uri,
         clients,
+        completion_destination,
         &file,
         terminate,
         offline_check,
@@ -234,6 +238,7 @@ fn native_facts(
     issuer: &str,
     external_jwks_uri: Option<&str>,
     clients: &BTreeSet<String>,
+    completion_destination: Option<&str>,
     output: &Path,
     terminate: &AtomicBool,
     offline_check: bool,
@@ -276,7 +281,15 @@ fn native_facts(
             None,
         )
     } else {
-        let config = runtime_for_facts(plan, project, scratch, &package, issuer, clients)?;
+        let config = runtime_for_facts(
+            plan,
+            project,
+            scratch,
+            &package,
+            issuer,
+            clients,
+            completion_destination,
+        )?;
         let bytes = serde_json::to_vec(&config)?;
         write_private(&runtime, &bytes)?;
         let pins = if let Some(tool) = messaging_tool {
@@ -574,6 +587,7 @@ fn runtime_for_facts(
     package: &Path,
     issuer: &str,
     clients: &BTreeSet<String>,
+    completion_destination: Option<&str>,
 ) -> Result<Value> {
     let product = plan.product;
     let version = format!(
@@ -623,6 +637,14 @@ fn runtime_for_facts(
                     config["authentication"]["oidc"]["issuers"]["main"]["allowedClients"] =
                         json!(clients);
                 }
+            }
+            // The run binds this destination to the Coordinator's completion
+            // endpoint, so the facts runtime declares it as the run will.
+            if let Some(destination) = completion_destination {
+                config["destinations"]["hooks"][destination] = json!({
+                    "url": format!("http://127.0.0.1:1{}", super::bindings::REVIEW_COMPLETIONS_PATH),
+                    "hmacSha256KeyRef": "secret:file/coordinator-completion-key",
+                });
             }
             config["audit"]
                 .as_object_mut()
@@ -1187,6 +1209,42 @@ mod tests {
         );
         plan.people.get_mut("worker").unwrap().subject = "unlisted".to_owned();
         assert!(coordinator_profiles_for_run(&runtime, &plan).is_err());
+    }
+
+    #[test]
+    fn casework_facts_configure_the_bound_completion_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let plan: ProductPlan = serde_json::from_value(json!({
+            "product": "casework", "project": ".", "audience": "urn:casework",
+        }))
+        .unwrap();
+        for destination in [None, Some("coordinator-wake")] {
+            let config = runtime_for_facts(
+                &plan,
+                root.path(),
+                root.path(),
+                &root.path().join("package"),
+                "https://issuer.example.test",
+                &BTreeSet::new(),
+                destination,
+            )
+            .unwrap();
+            let hooks = &config["destinations"]["hooks"];
+            match destination {
+                None => assert!(config.get("destinations").is_none(), "{config}"),
+                Some(id) => {
+                    assert_eq!(hooks.as_object().unwrap().len(), 1, "{config}");
+                    assert!(hooks[id]["url"]
+                        .as_str()
+                        .unwrap()
+                        .ends_with(super::super::bindings::REVIEW_COMPLETIONS_PATH));
+                    assert!(hooks[id]["hmacSha256KeyRef"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("secret:file/"));
+                }
+            }
+        }
     }
 
     #[test]

@@ -126,6 +126,13 @@ fn workflow_binding_diagnostics(
                 format!("/{}", field.replace('.', "/"))
             }
         });
+    // A related runtime location the refusal names keeps its position here.
+    let related: Vec<(String, String)> = error
+        .diagnostics
+        .iter()
+        .flat_map(|diagnostic| diagnostic.related.iter())
+        .map(|related| (related.path.clone(), related.message.clone()))
+        .collect();
     let mut diagnostic = checked.error_at(
         runtime::KIND,
         "coordinator.runtime.workflow-binding",
@@ -135,6 +142,9 @@ fn workflow_binding_diagnostics(
             "Use the same logical connection name in the project and runtime.".into()
         }),
     );
+    for (path, message) in related {
+        checked.add_related_key(&mut diagnostic, &path, message);
+    }
     // A missing member has no span. Anchor it to its nearest existing runtime
     // container while retaining the missing path.
     if diagnostic
