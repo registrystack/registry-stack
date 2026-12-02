@@ -9,7 +9,7 @@ import { createHolderActionHandler } from '../holder-function.ts'
 // plan, BReg plans the owning office itself and refuses a create outside the
 // caller's office through the Action target's row boundary.
 const route = '/api/functions/register-business'
-const idempotencyKey = '6c0e4c3d-1d0b-4c55-9d43-4ad2a3b3a1f7'
+const attemptId = '6c0e4c3d-1d0b-4c55-9d43-4ad2a3b3a1f7'
 const registrarAuthorization = 'Bearer synthetic-registrar'
 const traceId = '33333333333333333333333333333333'
 const traceparent = `00-${traceId}-4444444444444444-01`
@@ -63,7 +63,7 @@ function prepareRegistration({ legalName, registrationNumber }: RegistrationInpu
 }
 
 function request(options: { path?: string; method?: string; authorization?: string | null; body?: unknown; key?: string; signal?: AbortSignal } = {}) {
-  const { path = route, method = 'POST', authorization = registrarAuthorization, body = submission, key = idempotencyKey, signal } = options
+  const { path = route, method = 'POST', authorization = registrarAuthorization, body = submission, key = attemptId, signal } = options
   const headers = new Headers({
     'Content-Type': 'application/json', 'Idempotency-Key': key,
     'Registry-Client': 'page', Cookie: 'synthetic-cookie', 'X-Actor': 'synthetic-spoofed-actor',
@@ -104,7 +104,7 @@ function setup(prepare: (input: RegistrationInput) => unknown = prepareRegistrat
       status, code, detail: 'product-only detail', title: 'BReg refused the request.', traceId,
       type: 'https://id.registrystack.org/problems/registry-breg/' + code.replaceAll('.', '/'),
     }, { status, headers: { 'Content-Type': 'application/problem+json', 'Cache-Control': 'no-store', traceparent } })
-    const receipt = (recordId: string) => Response.json({ action: 'register-business', applicationId: idempotencyKey,
+    const receipt = (recordId: string) => Response.json({ action: 'register-business', applicationId: attemptId,
       results: omitReceipt ? {} : { business: { recordId: receiptRecordId ?? recordId, recordType: 'business', revision: receiptRevision } },
     }, { headers: { 'Cache-Control': 'no-store', traceparent } })
     const identity = identities.get(headers.get('authorization') ?? '')
@@ -170,7 +170,7 @@ test('a create binding prepares the projected value and invokes the Action with 
   const call = calls[0]!
   assert.equal(call.url, 'https://businesses.test/v1/actions/register-business?accessProfile=business-registrar')
   assert.equal(call.headers.authorization, registrarAuthorization)
-  assert.equal(call.headers['idempotency-key'], idempotencyKey)
+  assert.equal(call.headers['idempotency-key'], attemptId)
   for (const header of ['cookie', 'registry-client', 'x-actor']) assert.equal(call.headers[header], undefined)
   assert.deepEqual(call.body, { input: prepared })
   assert.deepEqual([...records], [[recordId, { owner: 'central', input: prepared }]])
@@ -426,8 +426,8 @@ test('the caller signal reaches the Action call and the preparation', async () =
 
 test('the attempt key is forwarded in lower case', async () => {
   const { handle, calls } = setup()
-  assert.equal((await handle(request({ key: idempotencyKey.toUpperCase() }))).status, 200)
-  assert.equal(calls[0]!.headers['idempotency-key'], idempotencyKey)
+  assert.equal((await handle(request({ key: attemptId.toUpperCase() }))).status, 200)
+  assert.equal(calls[0]!.headers['idempotency-key'], attemptId)
 })
 
 test('a binding kind changed after construction has no effect', async () => {

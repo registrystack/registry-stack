@@ -15,7 +15,7 @@ const reviewedExpiresOn = '2027-06-30'
 const newExpiresOn = '2028-06-30'
 const ifMatch = '"reviewed-revision"'
 const otherIfMatch = '"other-reviewed-revision"'
-const idempotencyKey = '08114403-75d2-48d3-961a-5d4fb8b19687'
+const attemptId = '08114403-75d2-48d3-961a-5d4fb8b19687'
 const holderAuthorization = 'Bearer synthetic-holder'
 const traceId = '11111111111111111111111111111111'
 const traceparent = `00-${traceId}-2222222222222222-01`
@@ -90,7 +90,7 @@ function parsePreparation(value: unknown) {
 }
 
 function request(options: { path?: string; authorization?: string | null; body?: unknown; key?: string; signal?: AbortSignal } = {}) {
-  const { path = route, authorization = holderAuthorization, body = submission, key = idempotencyKey, signal } = options
+  const { path = route, authorization = holderAuthorization, body = submission, key = attemptId, signal } = options
   const headers = new Headers({
     'Content-Type': 'application/json', 'Idempotency-Key': key,
     'Registry-Client': 'page', Cookie: 'synthetic-cookie', 'X-Actor': 'synthetic-spoofed-actor',
@@ -129,7 +129,7 @@ function setup(prepare: (input: { reviewedExpiresOn: string }) => unknown = prep
       status, code, detail: 'product-only detail', title: 'BReg refused the request.', traceId,
       type: 'https://id.registrystack.org/problems/registry-breg/' + code.replaceAll('.', '/'),
     }, { status, headers: { 'Content-Type': 'application/problem+json', 'Cache-Control': 'no-store', traceparent } })
-    const receipt = () => Response.json({ action: 'renew', applicationId: idempotencyKey,
+    const receipt = () => Response.json({ action: 'renew', applicationId: attemptId,
       results: receiptRecordId === null ? {} : { licence: { recordId: receiptRecordId || body.input.licenceId,
         recordType: 'licence', revision: omitReceiptRevision ? undefined : 2 } },
     }, { headers: { 'Cache-Control': 'no-store', traceparent } })
@@ -194,7 +194,7 @@ test('preparation receives one projected value and the checked Action receives t
   assert.equal(call.url, 'https://licences.test/v1/actions/renew?accessProfile=licence-holder')
   assert.equal(call.method, 'POST')
   assert.equal(call.headers.authorization, holderAuthorization)
-  assert.equal(call.headers['idempotency-key'], idempotencyKey)
+  assert.equal(call.headers['idempotency-key'], attemptId)
   for (const header of ['cookie', 'registry-client', 'x-actor']) assert.equal(call.headers[header], undefined)
   assert.deepEqual(call.body, { input: { licenceId, newExpiresOn }, preconditions: { licenceId: { ifMatch } } })
   assert.deepEqual(writes, [licenceId])
@@ -366,7 +366,7 @@ test('a product receipt missing the exact record leaves the original attempt unr
       code: 'holder-action.outcome-unresolved', message: 'The Action outcome is unconfirmed. Keep the original attempt.',
     })
     assert.equal(calls.length, 1)
-    assert.equal(calls[0]?.headers['idempotency-key'], idempotencyKey)
+    assert.equal(calls[0]?.headers['idempotency-key'], attemptId)
   }
 })
 
@@ -409,7 +409,7 @@ test('a spent key leaves the original attempt unresolved without dispatching wit
     assert.deepEqual(await retry.json(), {
       code: 'holder-action.outcome-unresolved', message: 'The Action outcome is unconfirmed. Keep the original attempt.',
     })
-    assert.deepEqual(calls.map(call => call.headers['idempotency-key']), [idempotencyKey, idempotencyKey])
+    assert.deepEqual(calls.map(call => call.headers['idempotency-key']), [attemptId, attemptId])
     assert.deepEqual(writes, [licenceId])
   }
 })
