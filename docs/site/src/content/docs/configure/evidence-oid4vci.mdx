@@ -160,6 +160,18 @@ schema gives it, and `check` also enforces the rules a schema cannot hold:
     evidence.oid4vci.secret-file-root;
     products/evidence/examples/oid4vci-runtime/runtime.yaml. */}
 
+## Prepare a PostgreSQL store for qualification
+
+To prepare a database for the OID4VCI store, follow
+[Provision a PostgreSQL store for qualification](../../products/registry-evidence/operator-contract/#provision-a-postgresql-store-for-qualification)
+and set `store: oid4vci` in the provisioning file. Provisioning prepares the
+database and logins for a separate migration. `evidence-oid4vci serve` uses the
+bounded in-memory store.
+
+{/* Evidence: crates/registry-evidencectl/src/store_provision.rs;
+    crates/registry-evidence-oid4vci/src/lib.rs;
+    crates/registry-evidence-oid4vci/src/storage/postgres.rs, migrate(). */}
+
 ## Check offline
 
 Check the file before the service reads it:

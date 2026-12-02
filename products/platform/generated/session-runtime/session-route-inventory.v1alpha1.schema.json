@@ -1,0 +1,118 @@
+{
+  "$defs": {
+    "Digest": {
+      "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "LocalId": {
+      "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
+    "Url": {
+      "description": "An absolute http or https URL with a host preserved as written, no user information, and no backslash, whitespace or control character. DNS case and equivalent IPv6 literals are permitted.",
+      "format": "uri",
+      "maxLength": 2048,
+      "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^/?#@\\u005C\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]+([/?#][^\\u005C\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*)?$",
+      "type": "string"
+    }
+  },
+  "$id": "https://id.registrystack.org/schemas/platform/session-route-inventory/session-route-inventory.v1alpha1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One Base Registry Engine browser route and its page bindings from an exact, verified Envoy JSON file.",
+  "properties": {
+    "apiVersion": {
+      "const": "id.registrystack.org/formats/platform/session-route-inventory/v1alpha1",
+      "type": "string"
+    },
+    "gatewayDigest": {
+      "$ref": "#/$defs/Digest"
+    },
+    "kind": {
+      "const": "PlatformSessionRouteInventory",
+      "type": "string"
+    },
+    "modules": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "prefix": {
+            "maxLength": 256,
+            "pattern": "^/(?:(?!\\.\\.?/)[A-Za-z0-9._:-]+/)+$",
+            "type": "string"
+          },
+          "prefixRewrite": {
+            "const": "/",
+            "type": "string"
+          },
+          "product": {
+            "const": "breg",
+            "type": "string"
+          },
+          "signIns": {
+            "items": {
+              "$ref": "#/$defs/LocalId"
+            },
+            "maxItems": 64,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "id",
+          "product",
+          "prefix",
+          "prefixRewrite",
+          "signIns"
+        ],
+        "type": "object"
+      },
+      "maxItems": 1,
+      "minItems": 1,
+      "type": "array"
+    },
+    "pages": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "prefix": {
+            "maxLength": 256,
+            "pattern": "^/(?:(?!\\.\\.?(?:/|$))[A-Za-z0-9._:~-]+(?:/|$))+$",
+            "type": "string"
+          },
+          "signIn": {
+            "$ref": "#/$defs/LocalId"
+          }
+        },
+        "required": [
+          "prefix",
+          "signIn"
+        ],
+        "type": "object"
+      },
+      "maxItems": 64,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "publicOrigin": {
+      "$ref": "#/$defs/Url",
+      "pattern": "^https://127(?:\\.[0-9]{1,3}){3}(?::[0-9]{1,5})?$"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "publicOrigin",
+    "gatewayDigest",
+    "modules",
+    "pages"
+  ],
+  "title": "Checked Registry Session route inventory",
+  "type": "object"
+}

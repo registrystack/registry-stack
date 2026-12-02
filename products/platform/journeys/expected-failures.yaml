@@ -224,7 +224,7 @@ passes:
   - journey: own-provider
     product: breg
     basis: observed
-    observedOn: "v0.49.0 binaries, own-provider run 20261201170814-cac9"
+    observedOn: "same-source binaries, strict Keycloak own-provider run 20261201182016-4bf3"
   - journey: own-provider
     product: adapter
     basis: observed

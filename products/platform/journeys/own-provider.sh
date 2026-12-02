@@ -114,7 +114,8 @@ select_journey_init_args() {
 INIT_JOURNEY_NAME=own-provider
 INIT_DEFAULT_EXPECTED=$JOURNEY_LIB_DIR/expected-failures.yaml
 select_journey_init_args "$@"
-journey_init "$INIT_JOURNEY_NAME" --default-expected "$INIT_DEFAULT_EXPECTED" --value-option issuer -- "$@"
+journey_init "$INIT_JOURNEY_NAME" --default-expected "$INIT_DEFAULT_EXPECTED" \
+	--value-option issuer --value-option scheduling-runtime -- "$@"
 
 REALM=registry-journey
 POSTGRES_IMAGE=postgres:18.7@sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc
@@ -139,6 +140,17 @@ keycloak | thunderid) ;;
 *)
 	journey_usage_error "--issuer $ISSUER_KIND: choose keycloak or thunderid"
 	;;
+esac
+
+journey_option_value scheduling-runtime SCHEDULING_RUNTIME
+SCHEDULING_RUNTIME=${SCHEDULING_RUNTIME:-standalone}
+case "$SCHEDULING_RUNTIME" in
+standalone) ;;
+managed)
+	[[ "$ISSUER_KIND" == thunderid && $JOURNEY_KEEP -eq 0 && "${JOURNEY_PRODUCTS[*]}" == scheduling ]] ||
+		journey_usage_error "--scheduling-runtime managed requires --issuer thunderid --product scheduling and no --keep"
+	;;
+*) journey_usage_error "--scheduling-runtime $SCHEDULING_RUNTIME: choose standalone or managed" ;;
 esac
 
 KEYCLOAK_IMAGE=''
@@ -405,6 +417,60 @@ stop_thunderid_sessions() {
 	return "$status"
 }
 journey_at_cleanup stop_thunderid_sessions
+
+COMPOSED_MANAGED_RUN=''
+COMPOSED_MANAGED_ROOT=$SECRETS/scheduling-managed
+
+composed_managed_dev() {
+	RSTACK_DEV_STATE_DIR="$COMPOSED_MANAGED_ROOT/state" \
+		RSTACK_SCHEDULING_BIN="$SERVER_BIN" RSTACK_SCHEDULINGCTL_BIN="$TOOL_BIN" \
+		"$COMPOSED_RSTACK_BIN" --install-root "$COMPOSED_MANAGED_ROOT/install" --format json dev "$@"
+}
+
+stop_composed_managed_scheduling() {
+	[[ -n "$COMPOSED_MANAGED_RUN" ]] || return 0
+	composed_managed_dev stop "$COMPOSED_MANAGED_RUN" >/dev/null || return 1
+	COMPOSED_MANAGED_RUN=''
+}
+
+cleanup_composed_managed_scheduling() {
+	stop_composed_managed_scheduling || return 1
+	[[ ! -d "$COMPOSED_MANAGED_ROOT" ]] ||
+		python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1])' "$COMPOSED_MANAGED_ROOT"
+}
+journey_at_cleanup cleanup_composed_managed_scheduling
+
+composed_managed_start() (
+	unset RSTACK_DEV_DATABASE_CA
+	composed_managed_dev start "$@"
+)
+
+start_composed_managed_scheduling() {
+	local _cms_project=$1 _cms_report=$2 _cms_url=''
+	IFS= read -r _cms_url <"$ADMIN_URL_FILE" || [[ -n "$_cms_url" ]] ||
+		journey_harness_failure "cannot read the disposable PostgreSQL admin URL"
+	RSTACK_DEV_DATABASE_URL="$_cms_url?sslmode=disable" \
+		journey_step hook --timeout 120 --typed "rstack dev start $_cms_project" -- \
+		composed_managed_start "$_cms_project" ||
+		journey_harness_failure "managed Scheduling did not start; see $JOURNEY_STEP_STDERR"
+	COMPOSED_MANAGED_RUN=$(jq -er '.run_id | strings | select(test("^[0-9a-f]{32}$"))' "$JOURNEY_STEP_STDOUT") ||
+		journey_harness_failure "managed Scheduling start report has no run ID"
+	copy_file "$JOURNEY_STEP_STDOUT" "$_cms_report"
+}
+
+composed_scheduling_url() {
+	jq -er '.products.scheduling | select(test("^http://127[.]0[.]0[.]1:[0-9]+$"))' "$1"
+}
+
+assert_composed_scheduling_authority_refused() {
+	local origin=$1 request=$2 key=$3
+	journey_http hook --expect-status 401 --bearer exchanged_token \
+		--header 'Content-Type: application/json' --header "Idempotency-Key: $key" \
+		--data-file "$request" POST "$origin/v1/holds" ||
+		journey_harness_failure "managed Scheduling did not refuse the exchanged bearer with HTTP 401"
+	jq -e '.code == "authentication.refused" and .failedCheck == "token-assertion-issuer"' "$JOURNEY_STEP_STDOUT" >/dev/null ||
+		journey_harness_failure "managed Scheduling did not refuse at token-assertion-issuer"
+}
 
 # read_secret NAME VAR: the value of a generated secret into VAR.
 read_secret() {
@@ -2339,6 +2405,7 @@ composed_scheduling_hook() {
 	local breg_final=$comp/breg-final breg_final_rt=$comp/breg-final-runtime.yaml breg_final_build=$comp/breg-final-build
 	local sched_proj=$comp/sched-project sched_pkg=$comp/sched-package sched_rt=$comp/sched-runtime.yaml
 	local task_conn=$comp/task-connection.json receipt=$comp/scheduling-hook.json
+	local managed_report=$comp/managed-scheduling.json bound_plan=$comp/managed-dev-plan.json
 	local day start_time
 	local breg_url cw_url sched_url comp_hook_out='' comp_cw_out=''
 	# shellcheck disable=SC2034 # journey_process_log sets comp_cw_err while refreshing comp_cw_out
@@ -2547,21 +2614,37 @@ JSON
 	# 5) Build, package, provision & apply composed Scheduling with appointment-observer hook.
 	day=$(python3 -c 'from datetime import datetime, timedelta, timezone; print((datetime.now(timezone.utc) + timedelta(days=2)).strftime("%Y-%m-%d"))')
 	start_time="${day}T10:00:00Z"
+	if [[ "$SCHEDULING_RUNTIME" == managed ]]; then
+		mkdir -m 700 -- "$COMPOSED_MANAGED_ROOT" "$COMPOSED_MANAGED_ROOT/state" "$COMPOSED_MANAGED_ROOT/install"
+		sched_proj=$COMPOSED_MANAGED_ROOT/project
+		journey_step hook -- "$TOOL_BIN" init --template standalone-exact-time "$COMPOSED_MANAGED_ROOT/starter" ||
+			journey_harness_failure "cannot initialize the managed Scheduling fixture"
+		mkdir -m 700 -- "$sched_proj"
+		copy_file "$COMPOSED_MANAGED_ROOT/starter/runtime.example.yaml" "$sched_proj/runtime.example.yaml"
+	fi
 	python3 "$PROJECTS_DIR/composed_fixtures.py" scheduling-project "$sched_proj" --day "$day" ||
 		journey_harness_failure "cannot write composed Scheduling project"
-	journey_step hook -- "$TOOL_BIN" package --output "$sched_pkg" "$sched_proj" ||
-		journey_harness_failure "composed Scheduling package failed; see $JOURNEY_STEP_STDERR"
-	python3 "$PROJECTS_DIR/composed_fixtures.py" scheduling-runtime "$sched_rt" \
-		--port "$sched_port" --metrics-port "$sched_metrics_port" --secrets "$SECRETS" \
-		--package "$sched_pkg" --audit "$comp/sched-audit.ndjson" \
-		--issuer "$comp_tid_issuer" --casework-port "$cw_port" --hook-port "$hook_port" ||
-		journey_harness_failure "cannot write composed Scheduling runtime"
-	journey_step hook -- "$TOOL_BIN" provision --runtime-config "$sched_rt" --admin-url-file "$ADMIN_URL_FILE" --posture development ||
-		journey_harness_failure "composed Scheduling provision failed; see $JOURNEY_STEP_STDERR"
-	journey_step hook -- "$TOOL_BIN" apply --runtime-config "$sched_rt" --posture development --format json ||
-		journey_harness_failure "composed Scheduling apply failed; see $JOURNEY_STEP_STDERR"
-	journey_step hook -- "$TOOL_BIN" records apply --runtime-config "$sched_rt" "$sched_proj/records.yaml" --posture development --format json ||
-		journey_harness_failure "composed Scheduling records apply failed; see $JOURNEY_STEP_STDERR"
+	if [[ "$SCHEDULING_RUNTIME" == managed ]]; then
+		python3 "$PROJECTS_DIR/composed_fixtures.py" scheduling-managed-plan "$sched_proj" \
+			--issuer "$comp_tid_issuer" --jwks "$comp_tid_issuer/oauth2/jwks" \
+			--casework-port "$cw_port" --agent-subject "$agent_sub" --status-key "$SECRETS/comp-sched-status-key" ||
+			journey_harness_failure "cannot write the managed Scheduling plan"
+		copy_file "$sched_proj/dev.yaml" "$bound_plan"
+	else
+		journey_step hook -- "$TOOL_BIN" package --output "$sched_pkg" "$sched_proj" ||
+			journey_harness_failure "composed Scheduling package failed; see $JOURNEY_STEP_STDERR"
+		python3 "$PROJECTS_DIR/composed_fixtures.py" scheduling-runtime "$sched_rt" \
+			--port "$sched_port" --metrics-port "$sched_metrics_port" --secrets "$SECRETS" \
+			--package "$sched_pkg" --audit "$comp/sched-audit.ndjson" \
+			--issuer "$comp_tid_issuer" --casework-port "$cw_port" --hook-port "$hook_port" ||
+			journey_harness_failure "cannot write composed Scheduling runtime"
+		journey_step hook -- "$TOOL_BIN" provision --runtime-config "$sched_rt" --admin-url-file "$ADMIN_URL_FILE" --posture development ||
+			journey_harness_failure "composed Scheduling provision failed; see $JOURNEY_STEP_STDERR"
+		journey_step hook -- "$TOOL_BIN" apply --runtime-config "$sched_rt" --posture development --format json ||
+			journey_harness_failure "composed Scheduling apply failed; see $JOURNEY_STEP_STDERR"
+		journey_step hook -- "$TOOL_BIN" records apply --runtime-config "$sched_rt" "$sched_proj/records.yaml" --posture development --format json ||
+			journey_harness_failure "composed Scheduling records apply failed; see $JOURNEY_STEP_STDERR"
+	fi
 
 	python3 "$PROJECTS_DIR/composed_fixtures.py" task-connection "$task_conn" \
 		--casework-port "$cw_port" --issuer "$comp_tid_issuer" --secrets "$SECRETS" ||
@@ -2572,13 +2655,15 @@ JSON
 	cw_url=http://127.0.0.1:$cw_port
 	sched_url=http://127.0.0.1:$sched_port
 
-	journey_start hook comp-hook-receiver -- python3 "$PROJECTS_DIR/hook-receiver.py" \
-		"$hook_port" /scheduling-events appointment-observer "$SECRETS/comp-sched-hook-hmac" "$receipt" ||
-		journey_harness_failure "composed Scheduling hook receiver failed to start"
-	comp_hook_out=$JOURNEY_STEP_STDOUT
-	journey_ready hook comp-hook-receiver --timeout 30 -- \
-		curl --silent --show-error --fail --output /dev/null "http://127.0.0.1:$hook_port/ready" ||
-		journey_harness_failure "composed Scheduling hook receiver did not answer /ready"
+	if [[ "$SCHEDULING_RUNTIME" == standalone ]]; then
+		journey_start hook comp-hook-receiver -- python3 "$PROJECTS_DIR/hook-receiver.py" \
+			"$hook_port" /scheduling-events appointment-observer "$SECRETS/comp-sched-hook-hmac" "$receipt" ||
+			journey_harness_failure "composed Scheduling hook receiver failed to start"
+		comp_hook_out=$JOURNEY_STEP_STDOUT
+		journey_ready hook comp-hook-receiver --timeout 30 -- \
+			curl --silent --show-error --fail --output /dev/null "http://127.0.0.1:$hook_port/ready" ||
+			journey_harness_failure "composed Scheduling hook receiver did not answer /ready"
+	fi
 
 	journey_start hook comp-breg --settle 2 -- "$breg_bin" --posture development --runtime-config "$breg_final_rt" ||
 		journey_harness_failure "composed BReg failed to start"
@@ -2597,11 +2682,13 @@ JSON
 		jq -e '[.keys[]? | select(.kid == "journey-task-authority")] | length == 1' >/dev/null ||
 		journey_harness_failure "composed Casework did not publish journey-task-authority on /.well-known/jwks.json"
 
-	journey_start hook comp-scheduling --settle 2 -- "$SERVER_BIN" --posture development --runtime-config "$sched_rt" serve ||
-		journey_harness_failure "composed Scheduling failed to start"
-	journey_ready hook comp-scheduling --timeout 90 -- \
-		curl --silent --show-error --fail --output /dev/null "$sched_url/ready" ||
-		journey_harness_failure "composed Scheduling did not become ready"
+	if [[ "$SCHEDULING_RUNTIME" == standalone ]]; then
+		journey_start hook comp-scheduling --settle 2 -- "$SERVER_BIN" --posture development --runtime-config "$sched_rt" serve ||
+			journey_harness_failure "composed Scheduling failed to start"
+		journey_ready hook comp-scheduling --timeout 90 -- \
+			curl --silent --show-error --fail --output /dev/null "$sched_url/ready" ||
+			journey_harness_failure "composed Scheduling did not become ready"
+	fi
 
 	# 7) Bootstrap Casework directory.
 	# shellcheck disable=SC2034 # read by name through journey_http --bearer
@@ -2767,6 +2854,15 @@ JSON
 		journey_harness_failure "exchanged Scheduling task grant token lacks scalar Scheduling audience"
 
 	# 13) Negative check: ordinary task-agent token without a task grant is refused by Scheduling POST /v1/holds.
+	if [[ "$SCHEDULING_RUNTIME" == managed ]]; then
+		# The same real exchanged bearer must be refused without an explicit
+		# assertion-authority binding. Use a separate stopped/restarted run.
+		jq 'del(.externalScheduling)' "$bound_plan" >"$sched_proj/dev.yaml" ||
+			journey_harness_failure "cannot assemble the unbound managed Scheduling control"
+		start_composed_managed_scheduling "$sched_proj" "$comp/unbound-scheduling.json"
+		sched_url=$(composed_scheduling_url "$comp/unbound-scheduling.json") ||
+			journey_harness_failure "the unbound Scheduling run has no loopback address"
+	fi
 	thunderid_fetch_token "$comp_tid_root" "$comp_reg" task-agent ordinary_agent_token "urn:example:journey:scheduling"
 	token_has_scalar_audience ordinary_agent_token "urn:example:journey:scheduling" ||
 		journey_harness_failure "composed ordinary task-agent token lacks string scalar Scheduling audience"
@@ -2777,49 +2873,102 @@ JSON
 	jq -cn --arg start "$start_time" --arg app "$app_id" --arg duplicate_key "cross-product-$app_id" --argjson rev "$sched_rev" \
 		'{offering:"application-review",start:$start,party:{recipients:1,attendees:1},channel:"assisted",duplicateKey:$duplicate_key,policyRevision:$rev,windowRevision:null,capabilities:[],prerequisites:[],externalReferences:[{product:"breg",recordType:"application",identifier:$app}]}' \
 		>"$comp/hold-request.json"
+	if [[ "$SCHEDULING_RUNTIME" == managed ]]; then
+		assert_composed_scheduling_authority_refused "$sched_url" "$comp/hold-request.json" journey-comp-unbound-authority
+		stop_composed_managed_scheduling || journey_harness_failure "cannot stop the unbound managed Scheduling control"
+
+		# The genuine exchanged token also fails when the same named client is
+		# bound to a different authority. Only this disposable plan is varied.
+		jq '.externalScheduling.taskGrant.sourceIssuer = "https://unrelated.casework.journey.example"' \
+			"$bound_plan" >"$sched_proj/dev.yaml" ||
+			journey_harness_failure "cannot assemble the wrong-authority managed Scheduling control"
+		start_composed_managed_scheduling "$sched_proj" "$comp/wrong-authority-scheduling.json"
+		sched_url=$(composed_scheduling_url "$comp/wrong-authority-scheduling.json") ||
+			journey_harness_failure "the wrong-authority Scheduling run has no loopback address"
+		assert_composed_scheduling_authority_refused "$sched_url" "$comp/hold-request.json" journey-comp-wrong-authority
+		stop_composed_managed_scheduling || journey_harness_failure "cannot stop the wrong-authority managed Scheduling control"
+
+		copy_file "$bound_plan" "$sched_proj/dev.yaml"
+		start_composed_managed_scheduling "$sched_proj" "$managed_report"
+		sched_url=$(composed_scheduling_url "$managed_report") ||
+			journey_harness_failure "the managed Scheduling run has no loopback address"
+		local managed_config
+		managed_config=$(jq -er '.runtimeConfigs.scheduling' "$managed_report") ||
+			journey_harness_failure "the managed Scheduling run did not report its runtime configuration"
+		jq -e --slurpfile plan "$bound_plan" '
+			$plan[0].externalScheduling.taskGrant as $binding |
+			.authentication.oidc.issuers.main as $issuer |
+			$issuer.issuer == $plan[0].issuer and $issuer.audience == $plan[0].products[0].audience and
+			$issuer.allowedClients == [$binding.assertionClient] and
+			$issuer.assertionIssuers == {($binding.assertionClient): [$binding.sourceIssuer]} and
+			(.taskGrantStatus | type == "array" and length == 1) and
+			(.taskGrantStatus[0] | .sourceIssuer == $binding.sourceIssuer and .baseUrl == $binding.statusUrl and
+			 .tokenEndpoint == $binding.tokenEndpoint and .clientAssertionAudience == $issuer.issuer and
+			 .clientId == $binding.statusClient and .statusResource == $binding.statusResource and
+			 (.privateKeyRef | startswith("secret:file/")))' "$managed_config" >"$comp/managed-status-binding.json" ||
+			journey_harness_failure "managed Scheduling did not project the exact live Casework status binding"
+		journey_http hook --bearer ordinary_agent_token GET "$sched_url/v1/scheduling" ||
+			journey_harness_failure "the managed Scheduling policy metadata request failed"
+		jq -e --argjson revision "$sched_rev" '.policyRevision == $revision' "$JOURNEY_STEP_STDOUT" >/dev/null ||
+			journey_harness_failure "the managed Scheduling run did not load the same booking policy revision"
+	fi
 	journey_http hook --expect-status 403 --bearer ordinary_agent_token \
 		--header 'Content-Type: application/json' \
 		--header 'Idempotency-Key: journey-comp-hold-no-grant' \
 		--data-file "$comp/hold-request.json" \
 		POST "$sched_url/v1/holds" ||
 		journey_harness_failure "composed Scheduling did not refuse grantless hold with HTTP 403 (got HTTP $JOURNEY_HTTP_STATUS)"
+	[[ "$JOURNEY_HTTP_PROBLEM_CODE" == operation.not-authorized ]] ||
+		journey_harness_failure "composed Scheduling returned an unexpected grantless hold problem code"
+	if [[ "$SCHEDULING_RUNTIME" == managed ]]; then
+		jq -e '.failedCheck == "task-grant-missing"' "$JOURNEY_STEP_STDOUT" >/dev/null ||
+			journey_harness_failure "managed Scheduling grantless hold did not refuse at task-grant-missing"
+	fi
 
 	# 14) Positive check: create hold and confirm appointment with the exchanged grant,
 	#     then verify signed Standard Webhooks appointment-observer delivery.
-	local hold_id='' appt_id=''
-	journey_http hook --expect-status 201 --bearer exchanged_token \
-		--header 'Content-Type: application/json' \
-		--header 'Idempotency-Key: journey-comp-hold-create' \
-		--data-file "$comp/hold-request.json" \
-		--capture .holdId hold_id \
-		POST "$sched_url/v1/holds" ||
-		journey_harness_failure "composed Scheduling hold creation failed (HTTP $JOURNEY_HTTP_STATUS, $JOURNEY_HTTP_PROBLEM_CODE)"
-	jq -cn --arg hold "$hold_id" '{hold:$hold,admission:null}' >"$comp/appt-request.json"
-	journey_http hook --expect-status 201 --bearer exchanged_token \
-		--header 'Content-Type: application/json' \
-		--header 'Idempotency-Key: journey-comp-appt-confirm' \
-		--data-file "$comp/appt-request.json" \
-		--capture .appointmentId appt_id \
-		POST "$sched_url/v1/appointments" ||
-		journey_harness_failure "composed Scheduling appointment confirmation failed (HTTP $JOURNEY_HTTP_STATUS, $JOURNEY_HTTP_PROBLEM_CODE)"
+	local appt_id=''
+	journey_scheduling_appointment "$sched_url" "$comp" "$comp/hold-request.json" exchanged_token appt_id
 	[[ -n "$appt_id" ]] || journey_harness_failure "composed Scheduling appointment response carried no appointmentId"
 
-	journey_ready hook comp-hook-receiver --timeout 45 -- test -s "$receipt" ||
-		journey_harness_failure "composed Scheduling hook receiver did not accept the signed appointment-observer hook"
-	# shellcheck disable=SC2016 # jq binds its own variables
-	journey_step hook -- jq -e --arg appt "$appt_id" \
-		'.type == "appointment-observer" and .data.appointmentId == $appt and .data.state == "confirmed"' \
-		"$receipt" ||
-		journey_harness_failure "composed Scheduling signed hook did not carry appointment-observer for appointment $appt_id"
+	if [[ "$SCHEDULING_RUNTIME" == managed ]]; then
+		local sink expected
+		sink=$(jq -er '.hookSinks.scheduling.receivedUrl | select(test("^http://127[.]0[.]0[.]1:[0-9]+/received$"))' "$managed_report") ||
+			journey_harness_failure "managed Scheduling did not report a loopback hook sink"
+		expected=$(jq -cn --arg id "$appt_id" '{type:"appointment-observer", source:"urn:registrystack:scheduling:journey-composed-scheduling",data:{appointmentId:$id,state:"confirmed"}}')
+		journey_poll 45 -- signed_hook_received "$sink" "$expected" ||
+			journey_harness_failure "the managed Scheduling hook sink did not receive the signed appointment"
+		journey_http hook GET "$sink" || journey_harness_failure "the managed Scheduling hook sink did not answer"
+		signed_hook_matches "$expected" "$JOURNEY_STEP_STDOUT" ||
+			journey_harness_failure "the managed Scheduling hook receipt does not match the confirmed appointment"
+		# A subsequent write with the same issued bearer needs a fresh status
+		# result. Stop our disposable Casework after proving the appointment.
+		journey_stop hook comp-casework || journey_harness_failure "composed Casework ignored SIGTERM"
+		journey_http hook --expect-status 503 --bearer exchanged_token \
+			--header 'Content-Type: application/json' --header 'Idempotency-Key: journey-comp-status-unavailable' \
+			--data-file "$comp/hold-request.json" POST "$sched_url/v1/holds" ||
+			journey_harness_failure "managed Scheduling returned HTTP $JOURNEY_HTTP_STATUS when live status was unavailable"
+		[[ "$JOURNEY_HTTP_PROBLEM_CODE" == service.unavailable ]] ||
+			journey_harness_failure "managed Scheduling did not report service.unavailable for the stopped status authority"
+		stop_composed_managed_scheduling || journey_harness_failure "managed Scheduling did not stop"
+	else
+		journey_ready hook comp-hook-receiver --timeout 45 -- test -s "$receipt" ||
+			journey_harness_failure "composed Scheduling hook receiver did not accept the signed appointment-observer hook"
+		# shellcheck disable=SC2016 # jq binds its own variables
+		journey_step hook -- jq -e --arg appt "$appt_id" \
+			'.type == "appointment-observer" and .data.appointmentId == $appt and .data.state == "confirmed"' \
+			"$receipt" ||
+			journey_harness_failure "composed Scheduling signed hook did not carry appointment-observer for appointment $appt_id"
+		journey_stop hook comp-scheduling || journey_harness_failure "composed Scheduling ignored SIGTERM"
+		journey_stop hook comp-hook-receiver || journey_harness_failure "composed Scheduling hook receiver ignored SIGTERM"
+		journey_step hook -- assert_signed_hook_acceptance "$comp_hook_out" /scheduling-events appointment-observer ||
+			journey_harness_failure "composed Scheduling signed hook acceptance record did not confirm HMAC receiver authority without inbound credential headers"
+		journey_stop hook comp-casework || journey_harness_failure "composed Casework ignored SIGTERM"
+	fi
 
 	# 15) Stop composed processes and composed ThunderID session cleanly, then
 	#     restore the outer standalone session variables.
-	journey_stop hook comp-scheduling || journey_harness_failure "composed Scheduling ignored SIGTERM"
-	journey_stop hook comp-casework || journey_harness_failure "composed Casework ignored SIGTERM"
 	journey_stop hook comp-breg || journey_harness_failure "composed BReg ignored SIGTERM"
-	journey_stop hook comp-hook-receiver || journey_harness_failure "composed Scheduling hook receiver ignored SIGTERM"
-	journey_step hook -- assert_signed_hook_acceptance "$comp_hook_out" /scheduling-events appointment-observer ||
-		journey_harness_failure "composed Scheduling signed hook acceptance record did not confirm HMAC receiver authority without inbound credential headers"
 	stop_thunderid_session "$comp_tid_root" ||
 		journey_harness_failure "cannot stop composed ThunderID session"
 	TID_ROOT=$saved_tid_root
@@ -2982,7 +3131,9 @@ if [[ ${#PRIMARY[@]} -gt 0 ]]; then
 			fi
 		done
 	fi
+	[[ "$SCHEDULING_RUNTIME" != managed ]] || BIN_OPTS+=(--package registry-rstack)
 	journey_resolve_binaries ${BIN_OPTS[@]+"${BIN_OPTS[@]}"} "${PRIMARY[@]}"
+	[[ "$SCHEDULING_RUNTIME" != managed ]] || journey_bin rstack COMPOSED_RSTACK_BIN
 	if [[ "$ISSUER_KIND" == thunderid && $NEEDS_ISSUER -eq 1 ]]; then
 		journey_resolve_example registry-thunderid-tooling session journey-issuer JOURNEY_ISSUER_BIN
 	fi

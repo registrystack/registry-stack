@@ -43,6 +43,7 @@ mod scaffold;
 mod source_cli;
 mod source_import;
 mod source_mock;
+mod store_provision;
 mod suggest;
 mod target;
 mod tooling;
@@ -90,6 +91,8 @@ enum Command {
     Types(normalized::TypesArgs),
     /// Check a normalized project and, when selected, deployment closure, or one tooling file, offline.
     Check(CheckArgs),
+    /// Create split PostgreSQL roles and an empty database for a held Evidence store.
+    Provision(registry_platform_provision::ProvisionArgs),
     /// Explain the authored inventory and optional target-owned governance.
     Explain(ExplainArgs),
     /// Run the project's synthetic Evidence fixtures.
@@ -181,7 +184,7 @@ enum CliFormat {
     ArgGroup::new("checked")
         .required(true)
         .multiple(false)
-        .args(["project", "file"])
+        .args(["project", "file", "store_provision_config"])
 ))]
 struct CheckArgs {
     #[arg(
@@ -190,13 +193,19 @@ struct CheckArgs {
         help = "Declared posture: development or production. Unset means production."
     )]
     posture: Option<String>,
-    /// Editable Evidence project directory. Required unless --file is given.
+    /// Editable Evidence project directory. Required unless --file or --store-provision-config is given.
     project: Option<PathBuf>,
     /// Check one tooling file on its own, offline: a client profile, reviewed
     /// contracts, a ThunderID task connection or session file, a source-import
     /// baseline or journal, a source resolution file, or a source export manifest.
     #[arg(long, conflicts_with_all = ["project", "target", "production"])]
     file: Option<PathBuf>,
+    /// Check a store provisioning file offline without resolving secrets.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["target", "production"])]
+    store_provision_config: Option<PathBuf>,
+    /// Resolve text substitutions in the provisioning file from the environment.
+    #[arg(long, requires = "store_provision_config")]
+    environment: bool,
     /// Explicit deployment target whose governance and runtime structure are checked.
     #[arg(long)]
     target: Option<PathBuf>,
@@ -365,16 +374,22 @@ fn cli_command() -> clap::Command {
     let command = HUMAN_ONLY_COMMANDS
         .iter()
         .fold(Cli::command(), |command, path| narrow_format(command, path));
-    command.mut_subcommand("runtime", |subcommand| {
-        subcommand.arg(
-            clap::Arg::new("output_format")
-                .long("format")
-                .value_name("FORMAT")
-                .default_value("human")
-                .hide(true)
-                .value_parser(clap::builder::EnumValueParser::<CliFormat>::new()),
-        )
-    })
+    command
+        .mut_subcommand("provision", |subcommand| {
+            subcommand.mut_arg("runtime_config", |argument| {
+                argument.help("Runtime configuration file for Evidence store provisioning")
+            })
+        })
+        .mut_subcommand("runtime", |subcommand| {
+            subcommand.arg(
+                clap::Arg::new("output_format")
+                    .long("format")
+                    .value_name("FORMAT")
+                    .default_value("human")
+                    .hide(true)
+                    .value_parser(clap::builder::EnumValueParser::<CliFormat>::new()),
+            )
+        })
 }
 
 fn narrow_format(command: clap::Command, path: &[&str]) -> clap::Command {
@@ -586,6 +601,7 @@ fn run_entry() -> ExitCode {
     }
     let posture_flag = match &cli.command {
         Command::Check(args) => Some(args.posture.as_deref()),
+        Command::Provision(args) => Some(args.posture.as_deref()),
         Command::Package(args) => Some(args.posture.as_deref()),
         Command::Test(args) => Some(args.posture.as_deref()),
         Command::Fixtures(fixtures::FixturesCommand::Run(args)) => Some(args.posture.as_deref()),
@@ -687,11 +703,24 @@ fn run_entry() -> ExitCode {
             )
         }
         Command::Types(args) => normalized::generate_types(args, format),
+        Command::Provision(args) => Ok(store_provision::run(&args, format, posture)),
         Command::Check(CheckArgs {
             file: Some(file),
             deny_warnings,
             ..
         }) => Ok(file_check::run(&file, format, deny_warnings)),
+        Command::Check(CheckArgs {
+            store_provision_config: Some(file),
+            deny_warnings,
+            environment,
+            ..
+        }) => Ok(store_provision::check(
+            &file,
+            format,
+            deny_warnings,
+            environment,
+            posture,
+        )),
         Command::Check(args) => {
             let artifact = project_of(&args).display().to_string();
             safe_command(
