@@ -66,7 +66,7 @@ export class ProjectClient {
     const result = await this.native.getRecord(definitions.records[recordType].route, id, {accessProfile: this.profile});
     return this.view(recordType, result.value.data);
   }
-  async related<K extends keyof ProjectRelationships, R extends keyof ProjectRelationships[K]>(recordType: K, id: string, relationship: R, top = 50): Promise<ProjectRelationships[K][R]> {
+  async related<K extends keyof ProjectRelationships, R extends keyof ProjectRelationships[K]>(recordType: K, id: string, relationship: R, limit = 50): Promise<ProjectRelationships[K][R]> {
     const relation = definitions.relationships[recordType]?.[String(relationship)];
     if (!relation) throw new TypeError('Relationship is not in the compiled project contract');
     const source = await this.read(recordType as keyof ProjectRecords, id);
@@ -86,8 +86,8 @@ export class ProjectClient {
       next: result.continuation ? async () => page(await resume(result.continuation!), resume) : undefined,
     });
     const result = relation.kind === 'join'
-      ? page(await this.native.listRelationshipRecords(definitions.records[recordType].route, id, relation.path!, {accessProfile: this.profile, top}), continuation => this.native.continueRelationshipList(continuation))
-      : page(await this.native.listRecords(definitions.records[relation.target].route, {accessProfile: this.profile, top, filter: `${relation.field} eq '${id}'`}), continuation => this.native.continueList(continuation));
+      ? page(await this.native.listRelationshipRecords(definitions.records[recordType].route, id, relation.path!, {accessProfile: this.profile, limit}), continuation => this.native.continueRelationshipList(continuation))
+      : page(await this.native.listRecords(definitions.records[relation.target].route, {accessProfile: this.profile, limit, filter: `${relation.field} eq '${id}'`}), continuation => this.native.continueList(continuation));
     if (relation.cardinality === 'one') {
       if (result.items.length !== 1 || result.next) throw new TypeError('Required relationship did not resolve exactly one readable record');
       return result.items[0] as ProjectRelationships[K][R];

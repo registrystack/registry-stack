@@ -883,6 +883,30 @@ function stageMainPlan(root: string, dhis2Origin: string): string {
     '',
   ].join('\n'))
 
+  // People name roles, and the sibling service.yaml declares each role once.
+  // The run derives scopes and purposes from the selected profiles.
+  const serviceRoles = {
+    apiVersion: 'id.registrystack.org/formats/rstack/service/v1alpha1',
+    kind: 'RStackService',
+    roles: {
+      'directory-editor': { actorKind: 'human', claims: ['jurisdiction'], accessProfiles: { breg: ['directory-editor'] } },
+      'casework-administrator': { actorKind: 'human', accessProfiles: { casework: ['administrator'] } },
+      'casework-staff': { actorKind: 'human', accessProfiles: { casework: ['staff'] } },
+      'casework-requester': { actorKind: 'service', accessProfiles: { casework: ['requester'] } },
+      'coordinator-starter': { actorKind: 'service', accessProfiles: { coordinator: ['starter-reader'] } },
+      'documents-custodian': { actorKind: 'service', accessProfiles: { documents: ['custodian-app'] } },
+      'documents-citizen': { actorKind: 'human', accessProfiles: { documents: ['citizen'] } },
+      'documents-staff': { actorKind: 'human', accessProfiles: { documents: ['staff'] } },
+      'documents-reader': { actorKind: 'human', accessProfiles: { documents: ['reader'] } },
+      'messaging-case-notices': { actorKind: 'service', accessProfiles: { messaging: ['case-notices'] } },
+      'messaging-operations': { actorKind: 'human', accessProfiles: { messaging: ['operations'] } },
+      'scheduling-reader': { actorKind: 'service', accessProfiles: { scheduling: ['reads'] } },
+      'render-caller': { actorKind: 'service', accessProfiles: { render: ['render'] } },
+      'adapter-records-reader': { actorKind: 'service', accessProfiles: { adapter: ['records-reader'] } },
+      'adapter-records-writer': { actorKind: 'service', accessProfiles: { adapter: ['records-writer'] } },
+    },
+  }
+
   const devPlan = {
     apiVersion: 'id.registrystack.org/formats/rstack/dev/v1alpha1',
     kind: 'RStackDev',
@@ -902,180 +926,86 @@ function stageMainPlan(root: string, dhis2Origin: string): string {
       editor: {
         subject: 'synthetic-directory-editor',
         client: 'directory-editor',
-        grants: {
-          breg: {
-            profile: 'directory-editor',
-            scopes: ['registry:directory:write'],
-            claims: {
-              registry_actor_kind: 'human',
-              registry_purpose: 'directory-administration',
-              jurisdiction: 'zone-a',
-            },
-          },
-        },
+        roles: ['directory-editor'],
+        claims: { breg: { jurisdiction: 'zone-a' } },
+        purposes: { breg: 'directory-administration' },
       },
       'foreign-editor': {
         subject: 'synthetic-foreign-editor',
         client: 'directory-editor',
-        grants: {
-          breg: {
-            profile: 'directory-editor',
-            scopes: ['registry:directory:write'],
-            claims: {
-              registry_actor_kind: 'human',
-              registry_purpose: 'directory-administration',
-              jurisdiction: 'zone-b',
-            },
-          },
-        },
+        roles: ['directory-editor'],
+        claims: { breg: { jurisdiction: 'zone-b' } },
+        purposes: { breg: 'directory-administration' },
       },
       administrator: {
         subject: 'administrator',
         client: 'standalone-workbench',
-        grants: {
-          casework: {
-            profile: 'administrator',
-            scopes: ['casework:admin'],
-            claims: { registry_actor_kind: 'human' },
-          },
-        },
+        roles: ['casework-administrator'],
       },
       staff: {
         subject: 'staff',
         client: 'standalone-workbench',
-        grants: {
-          casework: {
-            profile: 'staff',
-            scopes: ['casework:staff'],
-            claims: { registry_actor_kind: 'human' },
-          },
-        },
+        roles: ['casework-staff'],
       },
       requester: {
         subject: 'requester',
         client: 'standalone-requester',
-        grants: {
-          casework: {
-            profile: 'requester',
-            scopes: ['casework:request'],
-          },
-        },
+        roles: ['casework-requester'],
       },
       'coordinator-caller': {
         subject: 'starter-reader',
         client: 'starter-reader',
-        grants: {
-          coordinator: {
-            profile: 'starter-reader',
-            scopes: ['coordinator:start'],
-          },
-        },
+        roles: ['coordinator-starter'],
       },
       custodian: {
         subject: 'starter-reader',
         client: 'civil-registry-app',
-        grants: {
-          documents: {
-            profile: 'custodian-app',
-            scopes: ['documents:custody'],
-            claims: { registry_actor_kind: 'service' },
-          },
-        },
+        roles: ['documents-custodian'],
       },
       'doc-citizen': {
         subject: 'starter-citizen',
         client: 'citizen-portal',
-        grants: {
-          documents: {
-            profile: 'citizen',
-            scopes: ['documents:own'],
-            claims: { registry_actor_kind: 'human' },
-          },
-        },
+        roles: ['documents-citizen'],
       },
       'doc-staff': {
         subject: 'starter-staff',
         client: 'case-portal',
-        grants: {
-          documents: {
-            profile: 'staff',
-            scopes: ['documents:staff'],
-            claims: { registry_actor_kind: 'human' },
-          },
-        },
+        roles: ['documents-staff'],
       },
       'doc-partner': {
         subject: 'starter-partner',
         client: 'partner-portal',
-        grants: {
-          documents: {
-            profile: 'reader',
-            scopes: ['documents:read'],
-            claims: { registry_actor_kind: 'human' },
-          },
-        },
+        roles: ['documents-reader'],
       },
       'case-system': {
         subject: 'case-system',
         client: 'case-system',
-        grants: {
-          messaging: {
-            profile: 'case-notices',
-            scopes: ['messaging:send'],
-            claims: { registry_actor_kind: 'service' },
-          },
-        },
+        roles: ['messaging-case-notices'],
       },
       'messaging-operator': {
         subject: 'operator',
         client: 'operations-console',
-        grants: {
-          messaging: {
-            profile: 'operations',
-            scopes: ['messaging:operate'],
-          },
-        },
+        roles: ['messaging-operations'],
       },
       'scheduling-reader': {
         subject: 'starter-reader',
         client: 'starter-client',
-        grants: {
-          scheduling: {
-            profile: 'reader',
-            scopes: ['scheduling:read'],
-            claims: { registry_actor_kind: 'service' },
-          },
-        },
+        roles: ['scheduling-reader'],
       },
       'render-caller': {
         subject: 'starter-reader',
         client: 'render-client',
-        grants: {
-          render: {
-            profile: 'reader',
-            scopes: ['render:render'],
-          },
-        },
+        roles: ['render-caller'],
       },
       'adapter-reader': {
         subject: 'adapter-reader',
         client: 'adapter-reader-client',
-        grants: {
-          adapter: {
-            profile: 'records-reader',
-            scopes: ['records.read'],
-          },
-        },
+        roles: ['adapter-records-reader'],
       },
       'adapter-writer': {
         subject: 'adapter-writer',
         client: 'adapter-writer-client',
-        grants: {
-          adapter: {
-            profile: 'records-writer',
-            scopes: ['records.write'],
-          },
-        },
+        roles: ['adapter-records-writer'],
       },
     },
     schemaTestPeople: {
@@ -1094,6 +1024,7 @@ function stageMainPlan(root: string, dhis2Origin: string): string {
   }
 
   writeFileSync(join(planDir, 'dev.yaml'), JSON.stringify(devPlan, null, 2) + '\n')
+  writeFileSync(join(planDir, 'service.yaml'), JSON.stringify(serviceRoles, null, 2) + '\n')
   writeFileSync(join(planDir, 'dev-journeys.yaml'), JSON.stringify({
     apiVersion: 'id.registrystack.org/formats/rstack/journeys/v1alpha1',
     kind: 'RStackJourneys',

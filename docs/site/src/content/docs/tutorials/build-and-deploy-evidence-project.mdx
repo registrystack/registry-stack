@@ -157,7 +157,7 @@ Access profiles: 1
 Run the production closure check with production declared for this command. The remaining commands run in development.
 
 ```sh test-exit="1"
-rstack evidence check adult-status --target deploy-target/target.yaml --posture production --require-deployment-closure
+REGISTRY_STACK_POSTURE=production rstack evidence check adult-status --target deploy-target/target.yaml --require-deployment-closure
 ```
 
 ```text test-expect

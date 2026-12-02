@@ -40,7 +40,7 @@ recordTypes:
       - {id: by-registration-number, fields: [registration-number]}
       - {id: by-legal-name, fields: [legal-name]}
 
-functions:
+actionPlans:
   register-business-plan:
     runtime: rhai
     source: plans/register-business.rhai
@@ -59,8 +59,8 @@ actions:
       - {id: legal-name, apiName: legalName, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
       - {id: registration-number, apiName: registrationNumber, type: string, required: true, minimumLength: 1, maximumLength: 32, classification: internal}
     plan:
-      type: function
-      function: register-business-plan
+      type: scripted
+      actionPlan: register-business-plan
       inputs: [legal-name, registration-number]
       writes:
         - id: business
