@@ -639,6 +639,111 @@ class NightlyTest(unittest.TestCase):
             ):
                 nightly.check_scan(report)
 
+    def test_advisory_expiry_reports_all_dates_and_the_advance_window(self):
+        today = dt.date(2026, 12, 1)
+        paths = []
+        for image, exceptions in (
+            (
+                "breg",
+                [
+                    self.exception(
+                        package="libssl3t64", reviewed_at="2026-11-30",
+                        expires_at="2026-12-31",
+                    ),
+                    self.exception(
+                        package="libother", reviewed_at="2026-11-30",
+                        expires_at="2027-01-26",
+                    ),
+                ],
+            ),
+            (
+                "evidence",
+                [
+                    self.exception(
+                        package="libssl3t64", reviewed_at="2026-11-30",
+                        expires_at="2026-12-31",
+                    ),
+                    self.exception(
+                        package="libfuture", reviewed_at="2026-12-02",
+                        expires_at="2027-01-09",
+                    ),
+                ],
+            ),
+        ):
+            path = release_candidate.advisory_baseline_path(self.root, image)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(self.baseline(*exceptions, service=image).read_bytes())
+            paths.append(path)
+        before = [path.read_bytes() for path in paths]
+        with (
+            patch.object(nightly, "ROOT", self.root),
+            patch.object(nightly, "workspace_version", return_value="0.49.0"),
+            patch.object(nightly, "image_names", return_value=["breg"]),
+        ):
+            report = nightly.advisory_expiry_report(today)
+            self.assertIn("Earliest active expiry is 2026-12-31.", report)
+            self.assertIn(
+                "**2026-12-31 (review due in 30 days).** 2 exceptions across 2 images. Package libssl3t64.",
+                report,
+            )
+            self.assertIn(
+                "**2027-01-26 (expires in 56 days).** 1 exception across 1 image. Package libother.",
+                report,
+            )
+            self.assertNotIn("libfuture", report)
+            self.assertLess(report.index("libssl3t64"), report.index("libother"))
+            self.assertIn(
+                "2026-12-31 (expires in 31 days)",
+                nightly.advisory_expiry_report(today - dt.timedelta(days=1)),
+            )
+            self.assertIn(
+                "2026-12-31 (expires today)",
+                nightly.advisory_expiry_report(dt.date(2026, 12, 31)),
+            )
+            overdue = nightly.advisory_expiry_report(dt.date(2027, 1, 1))
+            self.assertIn("2026-12-31 (expired 1 day ago)", overdue)
+            self.assertIn("Earliest active expiry is 2027-01-09.", overdue)
+            self.assertIn(
+                "No active image advisory exceptions.",
+                nightly.advisory_expiry_report(dt.date(2027, 1, 27)),
+            )
+        self.assertEqual(before, [path.read_bytes() for path in paths])
+
+    def test_advisory_expiry_refuses_a_missing_or_mismatched_roster_baseline(self):
+        path = release_candidate.advisory_baseline_path(self.root, "breg")
+        mismatched = self.baseline(service="evidence").read_bytes()
+        with (
+            patch.object(nightly, "ROOT", self.root),
+            patch.object(nightly, "workspace_version", return_value="0.49.0"),
+            patch.object(nightly, "image_names", return_value=["breg"]),
+        ):
+            with self.assertRaisesRegex(ValueError, "breg advisory baseline is missing"):
+                nightly.advisory_expiry_report(dt.date(2026, 12, 1))
+            path.parent.mkdir(parents=True)
+            path.write_bytes(mismatched)
+            with self.assertRaisesRegex(nightly.NightlyError, "breg.*service"):
+                nightly.advisory_expiry_report(dt.date(2026, 12, 1))
+
+    def test_advisory_expiry_command_uses_the_explicit_date(self):
+        output = io.StringIO()
+        with (
+            patch.object(sys, "argv", ["nightly_release.py", "advisory-expiry", "--today", "2026-12-01"]),
+            patch.object(nightly, "advisory_expiry_report", return_value="expiry report") as report,
+            contextlib.redirect_stdout(output),
+        ):
+            self.assertEqual(nightly.main(), 0)
+        report.assert_called_once_with(dt.date(2026, 12, 1))
+        self.assertEqual(output.getvalue(), "expiry report\n")
+        for arguments in ([], ["--today", "2026-02-30"]):
+            with (
+                self.subTest(arguments=arguments),
+                patch.object(sys, "argv", ["nightly_release.py", "advisory-expiry", *arguments]),
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as result,
+            ):
+                nightly.main()
+            self.assertEqual(result.exception.code, 2)
+
     def test_nightly_admits_a_finding_the_release_baseline_reviewed(self):
         exception = self.exception()
         baseline = self.baseline(exception)

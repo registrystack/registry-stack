@@ -18,12 +18,21 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
+        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           submodules: false
 
+      - name: Remind of image advisory exception expiries
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 release/scripts/nightly_release.py advisory-expiry \
+            --today "$(date -u +%F)" >>"${GITHUB_STEP_SUMMARY}"
+
       - name: Release and adopter image Dockerfile checks
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: |
           python3 - <<'PY'
           import re

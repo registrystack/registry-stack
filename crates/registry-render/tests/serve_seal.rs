@@ -1861,7 +1861,7 @@ fn each_authorization_refusal_has_its_own_problem() {
 }
 
 #[test]
-fn the_legacy_api_key_never_seals() {
+fn the_shared_api_key_never_seals() {
     let pki = seal_pki();
     let fixture = deployment(Some(SealSpec {
         tsa_url: None,

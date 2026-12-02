@@ -139,7 +139,7 @@
       "properties": {
         "apiKeyRef": {
           "$ref": "#/$defs/SecretReference",
-          "description": "Secret reference to the caller API key, under a declared provider.\nOmit when OIDC authentication is configured."
+          "description": "Secret reference to the shared API key, under a declared provider: one\nstatic bearer credential that every request presents. It is supported for a\nsingle trusted caller where no OIDC issuer is available. It never seals.\nEvery request carries the same key, so the audit records one fingerprint\nfor all calls and cannot tell callers apart. Omit when OIDC authentication\nis configured."
         },
         "oidc": {
           "$ref": "#/$defs/OidcRuntime"

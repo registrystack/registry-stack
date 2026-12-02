@@ -92,9 +92,12 @@ kind: SchedulingRuntimeConfig
 
 The earlier `registry.registrystack.org/scheduling-runtime/v1alpha1` envelope is refused with a
 diagnostic naming the current one.
-So are the renamed keys `audit.retainDays`, `retention.attemptReceiptDays`,
-`retention.attemptReceiptRetentionDays`, `retention.hookPayloadDays`, and `caseworkResource` in a
-`taskGrantStatus` entry, each naming the key that replaced it.
+So are these renamed keys, each with a diagnostic naming the key that replaced it:
+
+- `audit.retainDays`, now `audit.retentionDays`
+- `retention.attemptReceiptDays` and `retention.attemptReceiptRetentionDays`, now `retention.receiptRetentionDays`
+- `retention.hookPayloadDays`, now `retention.hookPayloadRetentionDays`
+- `caseworkResource` in a `taskGrantStatus` entry, now `statusResource`
 
 String values in `runtime.yaml` may take a deployment value from the environment when the runtime
 starts: `${VAR}` requires `VAR`, `${VAR:-default}` falls back to `default`, and `${VAR:?message}`
