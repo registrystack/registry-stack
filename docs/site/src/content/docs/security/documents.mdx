@@ -52,7 +52,7 @@ and the restore drill is in
   Members it does not know, such as `x5c` or `ext`, are ignored.
 - The Document Store counts every refused request by the check that refused it, in
   `documents_request_refusals_total{check}` on the private metrics listener.
-  The `check` label is a closed set of 45 names such as `credential-missing`, `token-signature`,
+  The `check` label is a closed set of 46 names such as `credential-missing`, `token-signature`,
   `scope`, `actor-kind`, `access-profile`, `operation`, `ownership` and `visibility`, every one
   published at zero, and no caller value becomes a label.
   The counter covers a missing or refused credential, a token that resolves to no access profile, a
