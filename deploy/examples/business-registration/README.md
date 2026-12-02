@@ -131,7 +131,7 @@ needs Node.js 24 with npm, and the two-person browser check needs Playwright.
 Set `RECIPE` to the absolute path of this directory and prepare a fresh private
 directory for `REFERENCE_CONFIG`.
 
-Use Registry Stack v0.51.0 or later. From v0.51.0, numbered releases ship
+Use Registry Stack v0.52.0 or later. From v0.51.0, numbered releases ship
 `registry-session` as a standalone asset beside the `rstack` installer. Stage
 `breg`, `bregctl` and `registry-session` from the same release in
 `REFERENCE_ARTIFACTS`, and verify each against the release manifest.
@@ -166,15 +166,13 @@ Generate the host's `register-business` client. The host image copies it in,
 so the image digest binds its bytes, but it never comes from the function
 bundle. `tests/build-host-client.mjs` runs `registry-generate` from the
 `@registrystack/client` package the preview's `package-lock.json` pins, over
-the sealed project in `$PREVIEW/project`, with the same `bregctl` the instance
-serves with, and bundles the server client and the holder binding into
+the sealed project in `$PREVIEW/project`, using `bregctl` from the same release
+as the serving BReg. It bundles the server client and the holder binding into
 `host-client.mjs`. It writes `host-client.json` beside it. The record holds
 the client version with the lock's source and integrity, a digest of the
 installed client files that ran, the project's file-tree digest, the
-`bregctl --version` line and the output digest. Install the preview's locked
-dependencies into
-`$PREVIEW/node_modules` first. Set `REFERENCE_HOST_CLIENT` to a new private
-directory.
+`bregctl --version` line and the output digest. Set `REFERENCE_HOST_CLIENT` to
+a new private directory.
 
 ```bash
 export RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl"
