@@ -50,6 +50,23 @@ const TIME_PATTERN: &str = r"^\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})?$"
 const DECIMAL_PRECISION: u8 = 18;
 const DECIMAL_SCALE: u8 = 6;
 
+/// PublicSchema properties whose disclosure classification depends on the
+/// canonical concept that carries them. Exact semantic identities keep this
+/// policy attached to the vocabulary terms rather than similarly named local
+/// concepts or properties.
+const CONTEXTUAL_SENSITIVITY: &[(&str, &str, Sensitivity)] = &[
+    (
+        "https://publicschema.org/ServiceApplication",
+        "https://publicschema.org/subject_uri",
+        Sensitivity::Sensitive,
+    ),
+    (
+        "https://publicschema.org/AdministrativeDecision",
+        "https://publicschema.org/subject_uri",
+        Sensitivity::Sensitive,
+    ),
+];
+
 /// Text in one or more of the model's languages, keyed by language.
 pub(crate) type Text = BTreeMap<String, String>;
 
@@ -755,7 +772,7 @@ fn resolve_entity(
                 ),
             ));
         }
-        let classification = slot_classification(slot)
+        let classification = slot_classification(class, slot)
             .map_err(|error| convention_error(&property_path, &error))?
             .max(floor);
         fields.push(PlannedField {
@@ -1165,7 +1182,7 @@ fn object_schema(model: &Model, class: &ClassDef) -> Option<InlineObject> {
             }
             Range::Class(_) => continue,
         };
-        classification = classification.max(slot_classification(slot).ok()?);
+        classification = classification.max(slot_classification(class, slot).ok()?);
         let schema = if slot.multivalued {
             json!({"type": "array", "maxItems": LIST_MAX_ITEMS, "items": item})
         } else {
@@ -1186,9 +1203,26 @@ fn object_schema(model: &Model, class: &ClassDef) -> Option<InlineObject> {
     })
 }
 
-/// The classification a property's own sensitivity earns.
-fn slot_classification(slot: &SlotDef) -> Result<Classification, publicschema::ConventionError> {
-    Ok(match publicschema::sensitivity(slot)? {
+/// The sensitivity a property earns in the canonical concept that carries it.
+pub(super) fn effective_sensitivity(
+    class: &ClassDef,
+    slot: &SlotDef,
+) -> Result<Option<Sensitivity>, publicschema::ConventionError> {
+    let authored = publicschema::sensitivity(slot)?;
+    Ok(authored.or_else(|| {
+        CONTEXTUAL_SENSITIVITY
+            .iter()
+            .find(|(class_uri, slot_uri, _)| class.uri == *class_uri && slot.uri == *slot_uri)
+            .map(|(_, _, sensitivity)| *sensitivity)
+    }))
+}
+
+/// The classification a property earns in the concept that carries it.
+fn slot_classification(
+    class: &ClassDef,
+    slot: &SlotDef,
+) -> Result<Classification, publicschema::ConventionError> {
+    Ok(match effective_sensitivity(class, slot)? {
         Some(Sensitivity::Sensitive | Sensitivity::Restricted) => Classification::Restricted,
         None => Classification::Internal,
     })
@@ -1689,6 +1723,46 @@ mod tests {
             "recordTypes:\n  - concept: Person\n    properties:\n      - name: given_name\n",
         );
         assert_eq!(plan.classification_ceiling, Classification::Internal);
+    }
+
+    #[test]
+    fn contextual_subject_sensitivity_is_limited_to_the_two_public_service_contexts() {
+        for concept in ["ServiceApplication", "AdministrativeDecision"] {
+            let plan = resolved(&format!(
+                "recordTypes:\n  - concept: {concept}\n    properties:\n      - name: subject_uri\n"
+            ));
+            assert_eq!(
+                field(&plan, &kebab_case(concept), "subject-uri").classification,
+                Classification::Restricted,
+                "{concept}.subject_uri"
+            );
+            assert_eq!(plan.classification_ceiling, Classification::Restricted);
+        }
+
+        let unrelated = resolved(
+            "recordTypes:\n  - concept: ServiceCapacityObservation\n    properties:\n      - name: subject_uri\n",
+        );
+        assert_eq!(
+            field(&unrelated, "service-capacity-observation", "subject-uri").classification,
+            Classification::Internal
+        );
+        assert_eq!(unrelated.classification_ceiling, Classification::Internal);
+
+        let mut same_name_class = model().classes["ServiceApplication"].clone();
+        same_name_class.uri = "https://example.invalid/ServiceApplication".to_owned();
+        let subject = &model().slots["subject_uri"];
+        assert_eq!(
+            effective_sensitivity(&same_name_class, subject).unwrap(),
+            None,
+            "a custom class with the same name is not a PublicSchema context"
+        );
+        let mut same_name_slot = subject.clone();
+        same_name_slot.uri = "https://example.invalid/subject_uri".to_owned();
+        assert_eq!(
+            effective_sensitivity(&model().classes["ServiceApplication"], &same_name_slot).unwrap(),
+            None,
+            "a custom slot with the same name is not the PublicSchema property"
+        );
     }
 
     #[test]

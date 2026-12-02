@@ -53,12 +53,18 @@ select becomes a Record type with an identifier the caller supplies, each proper
 bounded field, an enumeration short enough to read becomes a closed list of codes, and a property
 the model marks sensitive becomes a `restricted` field.
 
+BReg treats subject references in `ServiceApplication` and `AdministrativeDecision` as
+`restricted`. The generated `reader` profile omits those fields. If you already use a project
+derived from either concept, compare its `reader` permissions with a fresh derivation before
+redeploying.
+
 The derivation is a starting point, not a governance decision. It cannot know who in your country
 may read a person's marital status, or what a record means in law. Those stay with your
 institution: once derived, the project is ordinary source you edit like any other.
 
 {/* Evidence: crates/registry-linkml/publicschema/PIN.yaml;
-    crates/registry-bregctl/src/init_from_model/resolve.rs, resolve_entity(), field_kind(), and slot_classification(). */}
+    crates/registry-bregctl/src/init_from_model/resolve.rs, resolve_entity(), field_kind(), slot_classification(), and effective_sensitivity();
+    crates/registry-bregctl/src/init_from_model/render.rs, the_reporting_reader_omits_contextually_sensitive_subjects_from_get_and_list. */}
 
 ## Derive a project
 

@@ -2059,6 +2059,69 @@ mod tests {
     }
 
     #[test]
+    fn the_reporting_reader_omits_contextually_sensitive_subjects_from_get_and_list() {
+        let selection = Selection::parse(
+            "public-services",
+            b"apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1
+kind: BRegModelSelection
+model: publicschema
+registry:
+  id: public-services
+  title: Public services
+recordTypes:
+  - concept: ServiceApplication
+    properties:
+      - name: subject_uri
+  - concept: AdministrativeDecision
+    properties:
+      - name: subject_uri
+  - concept: ServiceCapacityObservation
+    properties:
+      - name: subject_uri
+",
+        )
+        .expect("the selection parses");
+        let model = publicschema::model().expect("the snapshot reads");
+        let plan = resolve(&selection, &model).expect("the selection resolves");
+        let files = render(&plan, &selection);
+        let (_root, path) = write_project(&files);
+        compile(&path, ProfileArg::Authoring, "init").unwrap_or_else(|failure| {
+            panic!("{}", serde_json::to_string_pretty(&failure).unwrap())
+        });
+        let registry = yaml(&files, "registry.yaml");
+        let permissions = registry["accessProfiles"][READER_PROFILE]["permissions"]["records"]
+            .as_array()
+            .expect("reader permissions");
+
+        for record_type in ["service-application", "administrative-decision"] {
+            let permission = permissions
+                .iter()
+                .find(|permission| permission["recordType"] == record_type)
+                .unwrap_or_else(|| panic!("reader permission for {record_type}"));
+            assert_eq!(permission["operations"], yaml_value("[get, list]"));
+            assert!(
+                !permission["readableFields"]
+                    .as_array()
+                    .expect("readable fields")
+                    .iter()
+                    .any(|field| field == "subject-uri"),
+                "{record_type}.subject-uri"
+            );
+        }
+
+        let unrelated = permissions
+            .iter()
+            .find(|permission| permission["recordType"] == "service-capacity-observation")
+            .expect("reader permission for the unrelated subject usage");
+        assert_eq!(unrelated["operations"], yaml_value("[get, list]"));
+        assert!(unrelated["readableFields"]
+            .as_array()
+            .expect("readable fields")
+            .iter()
+            .any(|field| field == "subject-uri"));
+    }
+
+    #[test]
     fn the_plan_and_journeys_open_with_their_schema_modeline() {
         let (plan, selection) = starter_plan("household");
         let files = render(&plan, &selection);

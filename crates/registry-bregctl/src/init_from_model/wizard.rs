@@ -513,13 +513,14 @@ fn property_offer(
     let slots = model
         .induced_slots(concept)
         .map_err(|error| resolve::model_error("model", &error))?;
+    let class = &model.classes[concept];
     let mut offered = Vec::new();
     let mut withheld = Vec::new();
     for slot in slots {
         match resolve::property_support(model, slot, concepts) {
             Ok(()) => offered.push(PropertyOption {
                 name: slot.name.clone(),
-                label: property_label(model, slot, concepts)?,
+                label: property_label(model, class, slot, concepts)?,
                 ticked: ticked(slot)? || refers_to_chosen(model, slot, concepts),
             }),
             Err(reason) => withheld.push(WithheldProperty {
@@ -536,11 +537,12 @@ fn property_offer(
 /// behind the model record it.
 fn property_label(
     model: &Model,
+    class: &ClassDef,
     slot: &SlotDef,
     concepts: &[String],
 ) -> Result<String, Diagnostic> {
     let mut label = format!("{}: {}", slot.name, shape(model, slot, concepts));
-    match publicschema::sensitivity(slot)
+    match resolve::effective_sensitivity(class, slot)
         .map_err(|error| resolve::convention_error("model", &error))?
     {
         Some(Sensitivity::Sensitive) => label.push_str(", sensitive"),
@@ -1140,6 +1142,24 @@ mod tests {
             offered(&places, "administrative_level").label,
             "administrative_level: whole number (3 of 6 systems)"
         );
+    }
+
+    #[test]
+    fn contextual_subject_sensitivity_is_visible_in_the_property_offer() {
+        for concept in ["ServiceApplication", "AdministrativeDecision"] {
+            let choices = offer(concept, &[concept]);
+            assert!(
+                offered(&choices, "subject_uri")
+                    .label
+                    .ends_with(", sensitive"),
+                "{concept}.subject_uri"
+            );
+        }
+        let unrelated = offer(
+            "ServiceCapacityObservation",
+            &["ServiceCapacityObservation"],
+        );
+        assert_eq!(offered(&unrelated, "subject_uri").label, "subject_uri: URI");
     }
 
     #[test]
