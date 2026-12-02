@@ -514,19 +514,20 @@ fn bind_request(
     request
 }
 
+fn review_test_database_url() -> String {
+    env::var("CASEWORK_REVIEW_TEST_DATABASE_URL")
+        .expect("CASEWORK_REVIEW_TEST_DATABASE_URL is required for review PostgreSQL tests")
+}
+
 async fn fixture() -> Fixture {
-    let base = env::var("CASEWORK_REVIEW_TEST_DATABASE_URL")
-        .expect("CASEWORK_REVIEW_TEST_DATABASE_URL is required for review PostgreSQL tests");
+    let base = review_test_database_url();
     let schema = format!("review_{}", Uuid::new_v4().simple());
     let application_name = format!("casework-review-{}", Uuid::new_v4().simple());
     let separator = if base.contains('?') { '&' } else { '?' };
     let scoped_url = format!(
         "{base}{separator}options=-csearch_path%3D{schema}&application_name={application_name}"
     );
-    let (admin, admin_connection) = tokio_postgres::connect(&base, NoTls)
-        .await
-        .expect("connect dedicated review test database");
-    tokio::spawn(async move { admin_connection.await.expect("admin connection") });
+    let admin = connect_review_test_database(&base).await;
     admin
         .batch_execute(&format!("CREATE SCHEMA {schema}"))
         .await
@@ -551,7 +552,7 @@ async fn fixture() -> Fixture {
     let store = PostgresStore::connect_runtime(&database_config, &secrets, None)
         .expect("runtime store")
         .with_audit(registry_casework::CaseworkAudit::capture().0);
-    let database = connect_scoped(&scoped_url).await;
+    let database = connect_review_test_database(&scoped_url).await;
     database
         .batch_execute(
             "INSERT INTO casework_teams(team_id,revision) VALUES('review-team',1);
@@ -612,11 +613,11 @@ async fn fixture() -> Fixture {
     }
 }
 
-async fn connect_scoped(url: &str) -> tokio_postgres::Client {
+async fn connect_review_test_database(url: &str) -> tokio_postgres::Client {
     let (client, connection) = tokio_postgres::connect(url, NoTls)
         .await
-        .expect("schema connection");
-    tokio::spawn(async move { connection.await.expect("schema connection task") });
+        .expect("connect review test database");
+    tokio::spawn(async move { connection.await.expect("review test database connection") });
     client
 }
 
@@ -696,50 +697,57 @@ async fn assert_terminal_atomic(fixture: &Fixture, request_id: Uuid, completion_
     );
 }
 
-async fn assert_store_sessions_hold_no_transaction_or_row_lock(fixture: &Fixture) {
-    let sessions = fixture
-        .database
-        .query_one(
-            "SELECT count(*),
-                    count(*) FILTER (WHERE xact_start IS NOT NULL),
-                    count(*) FILTER (WHERE state <> 'idle')
-             FROM pg_stat_activity
-             WHERE datname=current_database() AND application_name=$1
-               AND pid<>pg_backend_pid()",
-            &[&fixture.application_name],
-        )
-        .await
-        .expect("inspect completion dispatcher database sessions");
-    assert!(sessions.get::<_, i64>(0) > 0, "observe the dispatcher pool");
-    assert_eq!(
-        sessions.get::<_, i64>(1),
-        0,
-        "completion delivery must not retain an open database transaction"
-    );
-    assert_eq!(
-        sessions.get::<_, i64>(2),
-        0,
-        "completion delivery must leave its database sessions idle"
-    );
-
-    let row_locks: i64 = fixture
-        .database
-        .query_one(
-            "SELECT count(*)
-             FROM pg_locks l
-             JOIN pg_stat_activity a ON a.pid=l.pid
-             WHERE a.datname=current_database() AND a.application_name=$1
-               AND a.pid<>pg_backend_pid() AND l.granted
-               AND l.locktype IN ('tuple','transactionid')",
-            &[&fixture.application_name],
-        )
-        .await
-        .expect("inspect completion dispatcher row locks")
-        .get(0);
-    assert_eq!(
-        row_locks, 0,
-        "completion delivery must not retain a row or transaction-id lock"
-    );
+async fn wait_for_idle_store_sessions(
+    observer: &tokio_postgres::Client,
+    application_name: &str,
+    budget: std::time::Duration,
+) -> Result<(), String> {
+    let mut last_observation = None;
+    tokio::time::timeout(budget, async {
+        loop {
+            // Each autocommit query takes a fresh activity snapshot. The backend
+            // can still report an active transaction briefly after commit returns.
+            let observation = observer
+                .query_one(
+                    "WITH sessions AS MATERIALIZED (
+                         SELECT pid, xact_start, state
+                         FROM pg_stat_activity
+                         WHERE datname=current_database() AND application_name=$1
+                           AND pid<>pg_backend_pid()
+                     )
+                     SELECT count(*),
+                            count(*) FILTER (WHERE xact_start IS NOT NULL),
+                            count(*) FILTER (WHERE state IS DISTINCT FROM 'idle'),
+                            (SELECT count(*) FROM pg_locks l
+                             JOIN sessions s ON s.pid=l.pid
+                             WHERE l.granted AND l.locktype IN ('tuple','transactionid'))
+                     FROM sessions",
+                    &[&application_name],
+                )
+                .await
+                .expect("inspect completion dispatcher database sessions and locks");
+            let sessions: i64 = observation.get(0);
+            let transactions: i64 = observation.get(1);
+            let busy_sessions: i64 = observation.get(2);
+            let locks: i64 = observation.get(3);
+            if sessions > 0 && transactions == 0 && busy_sessions == 0 && locks == 0 {
+                return;
+            }
+            last_observation = Some((sessions, transactions, busy_sessions, locks));
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .map_err(|_| {
+        let details = match last_observation {
+            Some((sessions, transactions, busy_sessions, locks)) => format!(
+                "sessions={sessions}, transactions={transactions}, busy_sessions={busy_sessions}, \
+                 tuple_or_transaction_id_locks={locks}"
+            ),
+            None => "no PostgreSQL activity observation completed".to_owned(),
+        };
+        format!("timed out waiting for the dispatcher pool to be idle without transactions or locks ({details})")
+    })
 }
 
 #[derive(Default)]
@@ -1271,6 +1279,85 @@ async fn at_least_once_completion_durably_deduplicates_after_lost_ack_and_exhaus
 }
 
 #[tokio::test]
+async fn completion_lease_observer_bounds_a_stalled_database_query() {
+    let fixture = fixture().await;
+    let blocker = connect_review_test_database(&review_test_database_url()).await;
+    let pid: i32 = fixture
+        .database
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .expect("read the observer backend PID")
+        .get(0);
+    blocker
+        .query_one("SELECT pg_advisory_lock(2828, $1)", &[&pid])
+        .await
+        .expect("hold the observer's advisory lock");
+
+    let bounded = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::select! {
+            biased;
+            // Queue a lock wait ahead of the observer query on the same connection.
+            result = async {
+                fixture.database.query_one("SELECT pg_advisory_xact_lock(2828, $1)", &[&pid]).await
+            } => {
+                panic!("the queued query must remain blocked: {result:?}");
+            }
+            result = wait_for_idle_store_sessions(
+                &fixture.database,
+                &fixture.application_name,
+                std::time::Duration::from_millis(250),
+            ) => result,
+        }
+    })
+    .await;
+    let unlocked: bool = blocker
+        .query_one("SELECT pg_advisory_unlock(2828, $1)", &[&pid])
+        .await
+        .expect("release the observer's advisory lock")
+        .get(0);
+    assert!(unlocked);
+    let diagnostic = bounded
+        .expect("the observer must finish while its database query is stalled")
+        .expect_err("a stalled observer must time out");
+    assert!(
+        diagnostic.contains("no PostgreSQL activity observation completed"),
+        "expected the stalled query in the diagnostic: {diagnostic}"
+    );
+}
+
+#[tokio::test]
+async fn completion_lease_observer_refuses_a_held_row_lock_until_rollback() {
+    let mut fixture = fixture().await;
+    let request_id = settle_review_for_completion(&fixture, "held-completion-row").await;
+    let observer = connect_review_test_database(&review_test_database_url()).await;
+    let transaction = fixture
+        .database
+        .transaction()
+        .await
+        .expect("begin row locker");
+    transaction
+        .query_one(
+            "SELECT request_id FROM casework_review_completion_outbox
+             WHERE request_id=$1 FOR UPDATE",
+            &[&request_id],
+        )
+        .await
+        .expect("lock the completion row");
+
+    let budget = std::time::Duration::from_secs(2);
+    let observed = wait_for_idle_store_sessions(&observer, &fixture.application_name, budget).await;
+    transaction.rollback().await.expect("release the row lock");
+    let diagnostic = observed.expect_err("a held transaction must exhaust the observer timeout");
+    assert!(
+        diagnostic.contains("transactions=1, busy_sessions=1, tuple_or_transaction_id_locks=1"),
+        "expected the held transaction and lock in the diagnostic: {diagnostic}"
+    );
+    wait_for_idle_store_sessions(&observer, &fixture.application_name, budget)
+        .await
+        .expect("observe fresh idle activity after rollback");
+}
+
+#[tokio::test]
 async fn completion_dispatcher_leases_one_at_a_time_and_fences_a_stale_owner() {
     let fixture = fixture().await;
     let request_id = settle_review_for_completion(&fixture, "ha-completion-first").await;
@@ -1329,7 +1416,13 @@ async fn completion_dispatcher_leases_one_at_a_time_and_fences_a_stale_owner() {
     )
     .await
     .expect("completion receiver observes the first leased delivery");
-    assert_store_sessions_hold_no_transaction_or_row_lock(&fixture).await;
+    wait_for_idle_store_sessions(
+        &fixture.database,
+        &fixture.application_name,
+        std::time::Duration::from_secs(2),
+    )
+    .await
+    .unwrap_or_else(|diagnostic| panic!("{diagnostic}"));
     let first_pass_states = fixture
         .database
         .query(
