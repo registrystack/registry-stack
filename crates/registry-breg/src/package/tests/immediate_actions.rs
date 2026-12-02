@@ -1129,6 +1129,85 @@ fn sealed_package_sources_require_one_action_plan_spelling_per_file() {
     );
 }
 
+/// The closure of a prepared package with one scripted Action Plan, and the
+/// same project bytes in the historical Action Plan spelling.
+fn scripted_action_package() -> (PackageManifest, BTreeMap<String, Vec<u8>>, Vec<u8>) {
+    let mut request = package_capacity_request("scripted-source");
+    let mut value: Value = serde_json::from_slice(&request.project.bytes).unwrap();
+    value["actionPlans"] = json!({"rename-plan": {"runtime": "rhai",
+        "source": "handlers/rename.rhai",
+        "entrypoint": "plan",
+        "abi": "registry.action-plan/v1",
+    }});
+    value["actions"]["rename-item"]["plan"] = json!({
+        "type": "scripted",
+        "actionPlan": "rename-plan",
+        "inputs": ["item", "label"],
+        "writes": [{
+            "id": "renamed",
+            "target": {"fromInput": "item"},
+            "operation": "patch",
+            "fields": ["label"],
+        }],
+    });
+    request.project.bytes = serde_json::to_vec(&value).unwrap();
+    let historical = String::from_utf8(request.project.bytes.clone())
+        .unwrap()
+        .replace("\"actionPlans\":", "\"functions\":")
+        .replace("\"type\":\"scripted\"", "\"type\":\"function\"")
+        .replace("\"actionPlan\":", "\"function\":")
+        .into_bytes();
+    let prepared = prepare_package_with_project_assets(
+        request,
+        vec![PackageSourceFile {
+            path: "handlers/rename.rhai".to_owned(),
+            bytes: b"fn plan(ctx) { #{effects: []} }".to_vec(),
+        }],
+    )
+    .expect("the scripted package prepares");
+    (prepared.manifest, prepared.files, historical)
+}
+
+#[test]
+fn strict_package_sources_refuse_translated_action_plan_spelling() {
+    let (manifest, mut loaded, historical) = scripted_action_package();
+    let (current, _) = compile_package_sources(&manifest, &loaded, PackageSourceMode::Strict)
+        .expect("the current spelling compiles strictly");
+
+    loaded.insert(manifest.sources.project.clone(), historical);
+    assert_eq!(
+        compile_package_sources(&manifest, &loaded, PackageSourceMode::Strict).err(),
+        Some(PackageError::GeneratedArtifactsMismatch)
+    );
+    let (predecessor, _) =
+        compile_package_sources(&manifest, &loaded, PackageSourceMode::Predecessor)
+            .expect("a predecessor reads the historical spelling");
+    assert_eq!(predecessor.registry_id(), current.registry_id());
+    assert_eq!(predecessor.artifacts(), current.artifacts());
+}
+
+#[test]
+fn package_sources_mixing_action_plan_spellings_are_integrity_refusals() {
+    let (manifest, mut loaded, historical) = scripted_action_package();
+    let project = manifest.sources.project.clone();
+    let mixed = String::from_utf8(historical.clone())
+        .unwrap()
+        .replace("\"functions\":", "\"actionPlans\":");
+    let doubled = String::from_utf8(historical).unwrap().replace(
+        "\"function\":",
+        "\"actionPlan\":\"rename-plan\",\"function\":",
+    );
+    for source in [mixed, doubled] {
+        loaded.insert(project.clone(), source.into_bytes());
+        for mode in [PackageSourceMode::Strict, PackageSourceMode::Predecessor] {
+            assert_eq!(
+                compile_package_sources(&manifest, &loaded, mode).err(),
+                Some(PackageError::Integrity)
+            );
+        }
+    }
+}
+
 fn commit_evidence_source() -> Value {
     let mut value = source();
     value["evidenceProviders"] = json!({"provider": {"contracts": "evidence/contracts.json",

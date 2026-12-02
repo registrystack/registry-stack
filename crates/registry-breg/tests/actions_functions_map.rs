@@ -7,7 +7,6 @@
 
 use registry_breg::compiler::module_digest_with_assets;
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml, ModuleAssetSource};
-use serde_json::json;
 
 const PROJECT_HEAD: &str = "apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
 kind: BRegProject
@@ -106,26 +105,17 @@ fn retired_action_plan_spellings_name_their_replacements() {
 
 #[test]
 fn a_scripted_action_keeps_the_historical_module_digest() {
-    let project = registry_platform_yaml::Reader::new("registry.yaml")
-        .scan(include_bytes!(
-            "../../../products/coordinator/examples/applications-registry/registry.yaml"
-        ))
-        .unwrap()
-        .unwrap()
-        .to_json_value();
-    let source = json!({
-        "apiVersion": "id.registrystack.org/formats/breg/module/v1alpha1",
-        "kind": "BRegModule",
-        "id": "extension",
-        "version": "0.1.0",
-        "actionPlans": project["actionPlans"],
-        "actions": project["actions"],
-    });
-    let module = parse_module_yaml(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let module = parse_module_yaml(include_bytes!(
+        "fixtures/historical-action-plan-module/module.yaml"
+    ))
+    .unwrap();
     let asset = ModuleAssetSource {
         module: Some("extension".into()),
         path: "scripts/request-information.rhai".into(),
-        bytes: include_bytes!("../../../products/coordinator/examples/applications-registry/scripts/request-information.rhai").to_vec(),
+        bytes: include_bytes!(
+            "fixtures/historical-action-plan-module/scripts/request-information.rhai"
+        )
+        .to_vec(),
     };
     // Recorded by the released v0.49 `bregctl project lock` on the same
     // module and asset with the historical authored spellings.
