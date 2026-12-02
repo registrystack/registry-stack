@@ -589,6 +589,7 @@ impl BaseRegistryClient {
         let restored =
             BRegActionInvocationRequest::new(action, original_inputs.clone(), conditions.as_ref())
                 .map_err(|_| action_recovery_refusal())?;
+        // Recovery requires the exact canonical body, including closed condition objects.
         if restored.body.as_slice() != saved.body.as_bytes() {
             return Err(action_recovery_refusal());
         }
@@ -832,28 +833,11 @@ fn decode_availability(
 ) -> Result<BRegActionAvailability, BRegActionError> {
     let value =
         crate::strict_json::from_slice(bytes).map_err(|_| BRegActionError::InvalidResponse)?;
-    let outer = value
-        .as_object()
-        .filter(|object| object.len() == 1)
-        .ok_or(BRegActionError::InvalidResponse)?;
+    let outer = value.as_object().ok_or(BRegActionError::InvalidResponse)?;
     let availability = outer
         .get("availability")
         .and_then(Value::as_object)
         .ok_or(BRegActionError::InvalidResponse)?;
-    if availability.keys().any(|key| {
-        !matches!(
-            key.as_str(),
-            "available"
-                | "observedRevision"
-                | "reason"
-                | "recovery"
-                | "missingInputs"
-                | "guardReason"
-                | "guardLabel"
-        )
-    }) {
-        return Err(BRegActionError::InvalidResponse);
-    }
     let available = match availability.get("available") {
         Some(Value::Bool(value)) => Some(*value),
         Some(Value::Null) => None,
@@ -944,10 +928,7 @@ fn decode_conditions(
 ) -> Result<BRegActionTargetConditions, BRegActionError> {
     let value =
         crate::strict_json::from_slice(bytes).map_err(|_| BRegActionError::InvalidResponse)?;
-    let object = value
-        .as_object()
-        .filter(|object| object.len() == 1)
-        .ok_or(BRegActionError::InvalidResponse)?;
+    let object = value.as_object().ok_or(BRegActionError::InvalidResponse)?;
     let conditions = object
         .get("preconditions")
         .and_then(Value::as_object)
@@ -962,10 +943,7 @@ fn decode_conditions(
     let preconditions = conditions
         .iter()
         .map(|(name, value)| {
-            let condition = value
-                .as_object()
-                .filter(|condition| condition.len() == 1)
-                .ok_or(BRegActionError::InvalidResponse)?;
+            let condition = value.as_object().ok_or(BRegActionError::InvalidResponse)?;
             let if_match = condition
                 .get("ifMatch")
                 .and_then(Value::as_str)
@@ -992,10 +970,7 @@ fn decode_receipt(
 ) -> Result<BRegActionReceipt, BRegActionError> {
     let value =
         crate::strict_json::from_slice(bytes).map_err(|_| BRegActionError::InvalidResponse)?;
-    let object = value
-        .as_object()
-        .filter(|object| object.len() == 3)
-        .ok_or(BRegActionError::InvalidResponse)?;
+    let object = value.as_object().ok_or(BRegActionError::InvalidResponse)?;
     if object.get("action").and_then(Value::as_str) != Some(action.action_identifier()) {
         return Err(BRegActionError::InvalidResponse);
     }
@@ -1020,10 +995,7 @@ fn decode_receipt(
     let results = values
         .iter()
         .map(|(effect, value)| {
-            let result = value
-                .as_object()
-                .filter(|result| result.len() == 3)
-                .ok_or(BRegActionError::InvalidResponse)?;
+            let result = value.as_object().ok_or(BRegActionError::InvalidResponse)?;
             let entity = result
                 .get("recordType")
                 .and_then(Value::as_str)
