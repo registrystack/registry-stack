@@ -149,7 +149,7 @@ def main() -> None:
     print(f"CI selection: {selection.reason}; changed paths: {len(selection.paths)}")
     if (change := selection_lock_change(workspace, selection)) is not None:
         routed = "complete matrix" if change.members is None else "affected packages"
-        print(f"Cargo.lock selection: {routed}; {change.reason}")
+        print(f"Cargo.lock selection: {routed}; {change.reason!r}")
     print(json.dumps(outputs, indent=2, sort_keys=True))
 
 

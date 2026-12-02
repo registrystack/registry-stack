@@ -11,6 +11,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from typing import Any
 import yaml
 
 from ci_changes import (
+    RSTACK_DEV_HOST_PACKAGES,
     BREG_CONTRACTS_LANES,
     BREG_TUTORIAL_INPUTS,
     CASEWORK_TUTORIAL_INPUTS,
@@ -410,6 +412,17 @@ class CiChangesTest(unittest.TestCase):
         cls.workspace = Workspace(cls.metadata)
         workflow = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())
         cls.workflow_jobs = workflow["jobs"]
+        cls.routing_flags = workflow["env"]["CI_ROUTING_FLAGS"]
+
+    def routing_outputs(self, **outputs: str) -> dict[str, str]:
+        """A complete, well-formed routing output set, with overrides."""
+        complete = {name: "false" for name in self.routing_flags.split()}
+        complete.update(rust_matrix='{"include":[]}', rust_packages="[]", breg_contracts_lanes="[]")
+        complete.update(outputs)
+        return complete
+
+    def aggregate_env(self, variable: str, results: dict[str, Any]) -> dict[str, str]:
+        return {variable: json.dumps(results), "CI_ROUTING_FLAGS": self.routing_flags}
 
     @staticmethod
     def normalized_needs(job: dict[str, Any]) -> tuple[str, ...]:
@@ -628,6 +641,7 @@ class CiChangesTest(unittest.TestCase):
     ) -> None:
         expected_jobs = {
             "changes",
+            "repository-checks",
             "secrets",
             "platform-quality",
             "platform-coverage",
@@ -720,6 +734,7 @@ class CiChangesTest(unittest.TestCase):
             "docs-required": ("changes", "docs", "docs-archives"),
             "ci-result": (
                 "changes",
+                "repository-checks",
                 "secrets",
                 "platform-quality",
                 "platform-hygiene",
@@ -788,6 +803,7 @@ class CiChangesTest(unittest.TestCase):
         self.assertNotIn("rust-result", final_needs)
         previous_final_needs = {
             "changes",
+            "repository-checks",
             "secrets",
             "platform-quality",
             "platform-hygiene",
@@ -816,7 +832,7 @@ class CiChangesTest(unittest.TestCase):
             final_needs,
             previous_final_needs.difference({"rust-result"}).union(rust_needs),
         )
-        self.assertEqual(48, len(final_needs))
+        self.assertEqual(49, len(final_needs))
         # Platform line coverage publishes from main and the nightly sweep;
         # it does not hold the merge queue.
         self.assertNotIn("platform-coverage", final_needs)
@@ -832,13 +848,11 @@ class CiChangesTest(unittest.TestCase):
         final_script = embedded_python(final_job)
 
         def run_aggregate(script: str, variable: str, results: dict[str, str]) -> int:
+            jobs: dict[str, Any] = {name: {"result": result} for name, result in results.items()}
+            jobs["changes"]["outputs"] = self.routing_outputs()
             completed = subprocess.run(
                 (sys.executable, "-c", script),
-                env={
-                    variable: json.dumps(
-                        {name: {"result": result} for name, result in results.items()}
-                    )
-                },
+                env=self.aggregate_env(variable, jobs),
                 check=False,
                 capture_output=True,
                 text=True,
@@ -872,6 +886,21 @@ class CiChangesTest(unittest.TestCase):
                     self.assertEqual(expected_status, rust_status)
                     self.assertEqual(rust_status, final_status)
 
+    def test_ci_result_requires_the_repository_checks_to_succeed(self) -> None:
+        final_job = self.workflow_jobs["ci-result"]
+        script = final_job["steps"][0]["run"].removeprefix("python3 - <<'PY'\n").rsplit("\nPY", 1)[0]
+        for result, expected in (("success", 0), ("skipped", 1), ("failure", 1), ("cancelled", 1)):
+            with self.subTest(result=result):
+                results = {name: {"result": "success"} for name in self.normalized_needs(final_job)}
+                results["changes"]["outputs"] = self.routing_outputs()
+                results["repository-checks"]["result"] = result
+                completed = subprocess.run(
+                    (sys.executable, "-c", script),
+                    env=self.aggregate_env("CI_JOB_RESULTS", results),
+                    check=False, capture_output=True, text=True,
+                )
+                self.assertEqual(expected, completed.returncode, completed.stderr)
+
     def test_aggregates_require_rust_tests_when_they_cover_bregctl_wasm(
         self,
     ) -> None:
@@ -889,14 +918,14 @@ class CiChangesTest(unittest.TestCase):
                     name: {"result": "success"}
                     for name in self.normalized_needs(job)
                 }
-                results["changes"]["outputs"] = {
-                    "bregctl_wasm_in_rust": "true"
-                }
+                results["changes"]["outputs"] = self.routing_outputs(
+                    bregctl_wasm_in_rust="true"
+                )
                 results["rust-tests"]["result"] = "skipped"
 
                 completed = subprocess.run(
                     (sys.executable, "-c", script),
-                    env={variable: json.dumps(results)},
+                    env=self.aggregate_env(variable, results),
                     check=False,
                     capture_output=True,
                     text=True,
@@ -1176,11 +1205,11 @@ class CiChangesTest(unittest.TestCase):
 
         def status(job: str, selected: str, result: str) -> int:
             results = {name: {"result": "success"} for name in needs}
-            results["changes"]["outputs"] = {heavy[job]: selected}
+            results["changes"]["outputs"] = self.routing_outputs(**{heavy[job]: selected})
             results[job]["result"] = result
             return subprocess.run(
                 (sys.executable, "-c", script),
-                env={"CI_JOB_RESULTS": json.dumps(results)},
+                env=self.aggregate_env("CI_JOB_RESULTS", results),
                 check=False,
                 capture_output=True,
                 text=True,
@@ -4558,7 +4587,7 @@ on:
         )
 
     def test_changes_job_checks_the_journey_tables_on_every_pull_request(self) -> None:
-        steps = self.workflow_jobs["changes"]["steps"]
+        steps = self.workflow_jobs["repository-checks"]["steps"]
         names = [step.get("name") for step in steps]
         tables = steps[names.index("Test the acceptance journey tables")]
         self.assertEqual(
@@ -4567,7 +4596,7 @@ on:
             tables["run"],
         )
         self.assertNotIn("if", tables)
-        self.assertNotIn("if", self.workflow_jobs["changes"])
+        self.assertNotIn("if", self.workflow_jobs["repository-checks"])
         self.assertLess(names.index("Install uv"), names.index("Test the acceptance journey tables"))
 
     def test_token_fixture_packages_are_every_crate_that_characterises_tokens(
@@ -5545,6 +5574,33 @@ class PinnedYamlGateStepTest(unittest.TestCase):
                         "Install uv must come before this gate",
                     )
 
+
+class ClassificationInputsTest(unittest.TestCase):
+    """Path classification reads the workspace with the repository's own toolchain."""
+
+    ROOT = Path(__file__).resolve().parents[2]
+
+    def test_the_routing_toolchain_matches_rust_toolchain_toml(self) -> None:
+        workflow = yaml.safe_load((self.ROOT / ".github/workflows/ci.yml").read_text())
+        step = next(
+            step
+            for step in workflow["jobs"]["changes"]["steps"]
+            if step.get("id") == "filter"
+        )
+        pinned = step["env"]["RUSTUP_TOOLCHAIN"]
+        self.assertRegex(pinned, r"^[0-9]+\.[0-9]+\.[0-9]+$")
+        channel = tomllib.loads(
+            (self.ROOT / "rust-toolchain.toml").read_text(encoding="utf-8")
+        )["toolchain"]["channel"]
+        self.assertEqual(channel, pinned)
+
+    def test_the_host_list_matches_the_gate_module(self) -> None:
+        import runpy
+
+        gate = runpy.run_path(
+            str(self.ROOT / "products/platform/scripts/check_dev_runner_reach.py")
+        )
+        self.assertEqual(gate["DEV_RUNNER_HOSTS"], RSTACK_DEV_HOST_PACKAGES)
 
 if __name__ == "__main__":
     unittest.main()

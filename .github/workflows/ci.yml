@@ -30,6 +30,53 @@ permissions:
   contents: read
 
 env:
+  # The boolean routing outputs both CI verdicts require.
+  CI_ROUTING_FLAGS: >-
+    archive_comparison_required
+    full_sweep
+    rust
+    platform
+    platform_assurance
+    platform_coverage
+    platform_hygiene
+    deployment
+    config_conformance
+    discovery_contracts
+    breg_contracts
+    breg_integration
+    bregctl_wasm_in_rust
+    casework_postgres
+    scheduling_postgres
+    evidence_doctor
+    evidence_contracts
+    evidence_assurance
+    evidence_postgres
+    scheduling_contracts
+    messaging_contracts
+    messaging_postgres
+    documents_contracts
+    documents_postgres
+    adapter_contracts
+    adapter_openbao
+    coordinator
+    release_tool
+    release_source_proof
+    docs
+    docs_archives
+    client_bindings
+    typescript_clients
+    service_previews
+    release_linux_node_clients
+    evidence_tutorial
+    breg_tutorial
+    casework_tutorial
+    messaging_tutorial
+    documents_tutorial
+    render_tutorial
+    scheduling_tutorial
+    breg_evidence_composition
+    acceptance_journeys
+    identifiers
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
@@ -112,14 +159,45 @@ jobs:
       - name: Classify changed paths
         id: filter
         shell: bash
+        # Keep this toolchain equal to rust-toolchain.toml. test_ci_changes.py
+        # checks it. Cargo runs from an empty directory with a fresh cargo home.
+        env:
+          RUSTUP_TOOLCHAIN: "1.95.0"
         run: |
           set -euo pipefail
+          token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+          printf '::stop-commands::%s\n' "${token}"
+          trap 'printf "::%s::\n" "${token}"' EXIT
           metadata="${RUNNER_TEMP}/registry-stack-cargo-metadata.json"
-          # Routing uses declared workspace dependencies without registry downloads.
-          cargo metadata --locked --no-deps --format-version 1 > "${metadata}"
-          python3 .github/scripts/ci_event_routing.py \
+          isolated="$(mktemp -d "${RUNNER_TEMP}/classify.XXXXXX")"
+          if [[ "${isolated}" == "${GITHUB_WORKSPACE}"/* ]]; then
+            printf 'The classification directory must be outside the checkout.\n' >&2
+            exit 1
+          fi
+          (
+            cd "${isolated}"
+            rustup toolchain install "${RUSTUP_TOOLCHAIN}" --profile minimal
+            # Routing uses declared workspace dependencies without registry downloads.
+            CARGO_HOME="${isolated}/cargo-home" cargo metadata --locked --no-deps --format-version 1 \
+              --manifest-path "${GITHUB_WORKSPACE}/Cargo.toml" > "${metadata}"
+          )
+          PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX="${isolated}/pycache" \
+            python3 .github/scripts/ci_event_routing.py \
             --metadata "${metadata}" \
             --github-output "${GITHUB_OUTPUT}"
+
+  repository-checks:
+    name: Repository checks
+    runs-on: ubuntu-24.04
+    # The routing job only checks out and classifies. The repository's own
+    # tooling tests run here.
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          submodules: false
 
       - name: Check repository identifier reference closure
         run: products/identifiers/scripts/generate.py --check-references
@@ -2588,6 +2666,22 @@ jobs:
           import sys
 
           jobs = json.loads(os.environ["RUST_JOB_RESULTS"])
+          # Every routing output must be present and well formed.
+          routing = jobs["changes"].get("outputs", {})
+          malformed = [
+              name
+              for name in os.environ["CI_ROUTING_FLAGS"].split()
+              if routing.get(name) not in {"true", "false"}
+          ]
+          for name in ("rust_matrix", "rust_packages", "breg_contracts_lanes"):
+              try:
+                  if not isinstance(json.loads(routing.get(name) or ""), (dict, list)):
+                      malformed.append(name)
+              except json.JSONDecodeError:
+                  malformed.append(name)
+          if malformed:
+              print(f"Routing outputs are missing or malformed: {sorted(malformed)}", file=sys.stderr)
+              raise SystemExit(1)
           failed = {
               name: details["result"]
               for name, details in jobs.items()
@@ -4242,6 +4336,7 @@ jobs:
     if: always()
     needs:
       - changes
+      - repository-checks
       - secrets
       - platform-quality
       - platform-hygiene
@@ -4302,6 +4397,22 @@ jobs:
           import sys
 
           jobs = json.loads(os.environ["CI_JOB_RESULTS"])
+          # Every routing output must be present and well formed.
+          routing = jobs["changes"].get("outputs", {})
+          malformed = [
+              name
+              for name in os.environ["CI_ROUTING_FLAGS"].split()
+              if routing.get(name) not in {"true", "false"}
+          ]
+          for name in ("rust_matrix", "rust_packages", "breg_contracts_lanes"):
+              try:
+                  if not isinstance(json.loads(routing.get(name) or ""), (dict, list)):
+                      malformed.append(name)
+              except json.JSONDecodeError:
+                  malformed.append(name)
+          if malformed:
+              print(f"Routing outputs are missing or malformed: {sorted(malformed)}", file=sys.stderr)
+              raise SystemExit(1)
           failed = {
               name: details["result"]
               for name, details in jobs.items()
@@ -4328,6 +4439,9 @@ jobs:
           for name, output in selected_by.items():
               if selection.get(output) == "true" and jobs[name]["result"] != "success":
                   failed[name] = jobs[name]["result"]
+          # The repository's own tooling tests always run, so a skip fails.
+          if jobs["repository-checks"]["result"] != "success":
+              failed["repository-checks"] = jobs["repository-checks"]["result"]
           if failed:
               print(f"CI jobs did not pass: {failed}", file=sys.stderr)
               raise SystemExit(1)

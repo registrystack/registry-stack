@@ -4,9 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import fnmatch
 import json
-import runpy
 import re
 import tomllib
 from collections import defaultdict, deque
@@ -169,11 +169,64 @@ STACK_CLIENT_PACKAGES = frozenset(SHARDS["stack-client"])
 # The BReg harnesses and the Adapter GovStack journey start their services with
 # `rstack dev`, so a change to it runs them.
 RSTACK_DEV_HARNESS_PACKAGES = frozenset({"registry-rstack", "registry-rstack-dev"})
-# The shared dependency gate owns the list of development runner hosts.
-_dev_runner_gate = runpy.run_path(str(
+
+
+def literal_assignments(path: Path) -> dict[str, Any]:
+    """Read a module's top-level literal assignments.
+
+    Values are constants, names already read, dicts, lists, tuples, sets and
+    frozenset() of those. Other assignments are left out; a caller that needs
+    one gets a KeyError.
+    """
+
+    values: dict[str, Any] = {}
+
+    def literal(node: ast.expr | None) -> Any:
+        if isinstance(node, ast.Constant):
+            return node.value
+        if isinstance(node, ast.Name) and node.id in values:
+            return values[node.id]
+        if isinstance(node, ast.Dict):
+            return {literal(key): literal(value) for key, value in zip(node.keys, node.values)}
+        if isinstance(node, ast.Set):
+            return {literal(item) for item in node.elts}
+        if isinstance(node, ast.List):
+            return [literal(item) for item in node.elts]
+        if isinstance(node, ast.Tuple):
+            return tuple(literal(item) for item in node.elts)
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "frozenset"
+            and len(node.args) == 1
+            and not node.keywords
+        ):
+            return frozenset(literal(node.args[0]))
+        raise ValueError("not a literal")
+
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for statement in tree.body:
+        if (
+            isinstance(statement, ast.Assign)
+            and len(statement.targets) == 1
+            and isinstance(statement.targets[0], ast.Name)
+        ):
+            try:
+                values[statement.targets[0].id] = literal(statement.value)
+            except (ValueError, TypeError):
+                continue
+    return values
+
+
+# The shared dependency gate owns the list of development runner hosts; it
+# is read as data, and test_ci_changes.py holds it equal to the gate's own.
+_dev_runner_gate = literal_assignments(
     Path(__file__).resolve().parents[2] / "products/platform/scripts/check_dev_runner_reach.py"
-))
-RSTACK_DEV_HOST_PACKAGES = frozenset(_dev_runner_gate["DEV_RUNNER_HOSTS"])
+)
+RSTACK_DEV_HOST_PACKAGES = (
+    frozenset(_dev_runner_gate["ALLOWLIST"][_dev_runner_gate["DEV_RUNNER"]])
+    - _dev_runner_gate["COMMAND_TREE_READERS"]
+)
 
 # The acceptance journeys start every runtime and `*ctl` tool in their product
 # column (products/platform/journeys/products.yaml; test_ci_changes.py checks
@@ -1168,10 +1221,10 @@ class LockGraph:
             if not isinstance(dependencies, list) or not all(
                 isinstance(dependency, str) for dependency in dependencies
             ):
-                raise ValueError(f"{name} {version} has invalid dependencies")
+                raise ValueError(f"{name!r} {version!r} has invalid dependencies")
             key = (name, version, source)
             if key in self.entries:
-                raise ValueError(f"it repeats {name} {version}")
+                raise ValueError(f"it repeats {name!r} {version!r}")
             self.entries[key] = (package.get("checksum"), tuple(dependencies))
 
         by_name: dict[str, list[LockKey]] = defaultdict(list)
@@ -1193,7 +1246,7 @@ class LockGraph:
                         if f"({candidate[2]})" == parts[2]
                     ]
                 if len(parts) > 3 or len(candidates) != 1:
-                    raise ValueError(f"{key[0]} {key[1]} names unresolved {dependency!r}")
+                    raise ValueError(f"{key[0]!r} {key[1]!r} names unresolved {dependency!r}")
                 self.dependents[candidates[0]].add(key)
 
     def members_reaching(
@@ -1256,10 +1309,10 @@ def lock_change(
         }
     )
     if native:
-        return LockChange(None, True, f"native locked package changed: {', '.join(native)}")
+        return LockChange(None, True, f"native locked package changed: {', '.join(map(repr, native))}")
     git = sorted({key[0] for key in changed if key[2].startswith("git+")})
     if git:
-        return LockChange(None, True, f"git-sourced locked package changed: {', '.join(git)}")
+        return LockChange(None, True, f"git-sourced locked package changed: {', '.join(map(repr, git))}")
 
     members = workspace.package_names
     reached = base.members_reaching(changed & base.entries.keys(), members)
