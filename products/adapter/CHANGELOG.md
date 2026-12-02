@@ -8,6 +8,10 @@
   the URL to keep the configured plaintext transport.
   This applies to both the facade and the job store, which uses `store.transport`.
 
+- Adapter job check and startup identify signed Coordinator destination origin,
+  private range and TLS transport refusals with a configuration path and a fix.
+  The diagnostics omit configured URL, CIDR, trust profile and key values.
+
 - BREAKING: Native `breg-records` v1 contracts publish `recordId` as the
   record path argument. Replace `record_id` in generated client and MCP path
   arguments. Refresh the Live Effective Contract and its pinned digest

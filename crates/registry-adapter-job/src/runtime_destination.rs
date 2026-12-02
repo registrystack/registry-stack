@@ -25,8 +25,8 @@ use registry_platform_crypto::delivery_signature::DeliveryKeys;
 use registry_platform_crypto::delivery_signature::{distinct_delivery_keys, DeliveryKey};
 #[cfg(feature = "signed-coordinator-event")]
 use registry_platform_httputil::{
-    destination::EventDestinationPolicy,
-    select::{select_destination, TransportClass},
+    destination::{DestinationPolicyError, EventDestinationPolicy},
+    select::{select_destination, DestinationSelectionError, TransportClass},
 };
 #[cfg(feature = "signed-coordinator-event")]
 use registry_platform_yaml::ExternalId;
@@ -265,9 +265,63 @@ fn parse_runtime_bindings(
         if text.starts_with("missing field ") {
             format!("the runtime destinations block was refused: {text}")
         } else {
-            "the runtime destinations block was refused".to_string()
+            signed_destination_url_refusal(bindings)
+                .unwrap_or_else(|| "the runtime destinations block was refused".to_string())
         }
     })
+}
+
+// The shared URL type rejects invalid URLs before transport selection can
+// explain the rule. Diagnose only refused signed-event URLs here.
+fn signed_destination_url_refusal(bindings: &serde_json::Value) -> Option<String> {
+    bindings.as_object()?.iter().find_map(|(id, entry)| {
+        if entry.get("type")?.as_str()? != "signed-coordinator-event" {
+            return None;
+        }
+        let binding = LocalId::new(id).ok()?;
+        let url = entry.get("baseUrl")?.as_str()?;
+        if Url::new(url).is_ok() {
+            return None;
+        }
+        if url.split_once(':').is_some_and(|(scheme, _)| {
+            scheme.starts_with(|character: char| character.is_ascii_alphabetic())
+                && scheme.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')
+                })
+                && !scheme.eq_ignore_ascii_case("https")
+                && !scheme.eq_ignore_ascii_case("http")
+        }) {
+            return Some(signed_origin_scheme_refusal(&binding));
+        }
+        Some(signed_destination_refusal(
+            "origin",
+            &format!("/destinations/{binding}/baseUrl"),
+            "the signed-event destination URL is invalid",
+            "Use an HTTPS origin or an explicit loopback HTTP origin with a valid host and port. Remove any user information.",
+        ))
+    })
+}
+
+fn signed_destination_refusal(rule: &str, pointer: &str, reason: &str, remedy: &str) -> String {
+    registry_platform_yaml::Diagnostic::error(
+        format!("adapter.job.destination-{rule}"),
+        pointer,
+        format!(
+            "{}: {reason}",
+            registry_adapter_core::ADAPTER_JOB_RUNTIME_KIND
+        ),
+        remedy,
+    )
+    .render_human()
+}
+
+fn signed_origin_scheme_refusal(binding: &LocalId) -> String {
+    signed_destination_refusal(
+        "origin-scheme",
+        &format!("/destinations/{binding}/baseUrl"),
+        "signed-event destinations require HTTPS or explicit loopback HTTP",
+        "Use HTTPS for the destination or use HTTP with an explicit loopback host.",
+    )
 }
 
 fn missing_binding(binding: &LocalId) -> String {
@@ -585,11 +639,22 @@ fn signed_destination_policy(
     core: &AdapterEndpointBindings,
     configured_tls: bool,
 ) -> Result<EventDestinationPolicy, String> {
-    let refused = "the signed-event destination policy was refused";
+    let pointer = format!("/destinations/{binding}/baseUrl");
     // Transport inference admits HTTPS and loopback HTTP. Source CIDRs keep
     // their existing role in the fixed event policy's address checks.
     let selected =
-        select_destination(&base_url.to_url(), None, &[]).map_err(|_| refused.to_owned())?;
+        select_destination(&base_url.to_url(), None, &[]).map_err(|error| match error {
+            DestinationSelectionError::UnsupportedScheme
+            | DestinationSelectionError::PrivateNetworkNotDeclared => {
+                signed_origin_scheme_refusal(binding)
+            }
+            _ => signed_destination_refusal(
+                "origin",
+                &pointer,
+                &error.to_string(),
+                "Use an HTTPS origin or an explicit loopback HTTP origin without user information.",
+            ),
+        })?;
     let private_cidrs = core
         .allowed_private_cidrs
         .iter()
@@ -603,9 +668,58 @@ fn signed_destination_policy(
         selected.profile(),
         &private_cidrs,
     )
-    .map_err(|_| refused.to_owned())?;
+    .map_err(|error| {
+        if error == DestinationPolicyError::InvalidOriginId {
+            return signed_destination_refusal(
+                "origin-id",
+                &format!("/destinations/{binding}"),
+                &error.to_string(),
+                "Use a binding key ending in a letter or digit and update destination.binding in the job.",
+            );
+        }
+        let (rule, path, remedy) = match error {
+            DestinationPolicyError::OriginHasResourceComponents => (
+                "origin-path",
+                pointer.as_str(),
+                "Drop the path, query and fragment. Keep only the origin.",
+            ),
+            DestinationPolicyError::PrivateCidrDenied
+            | DestinationPolicyError::PrivateCidrNotCanonical
+            | DestinationPolicyError::TooManyPrivateCidrs => (
+                "private-range",
+                "/allowedPrivateCidrs",
+                "Remove ineligible ranges and use only eligible, canonical private networks, with at most 16 entries.",
+            ),
+            DestinationPolicyError::LocalhostNamespaceDenied => (
+                "private-range",
+                pointer.as_str(),
+                "Use a public or explicitly allowed private HTTPS origin. Use HTTP for an explicit loopback host.",
+            ),
+            DestinationPolicyError::ProductionRequiresHttps
+            | DestinationPolicyError::DevelopmentRequiresHttp
+            | DestinationPolicyError::DevelopmentRequiresLoopbackHost => {
+                return signed_origin_scheme_refusal(binding);
+            }
+            DestinationPolicyError::OriginUrlTooLong => (
+                "origin",
+                pointer.as_str(),
+                "Shorten the origin URL to at most 2048 bytes.",
+            ),
+            _ => (
+                "origin",
+                pointer.as_str(),
+                "Use an HTTPS origin or an explicit loopback HTTP origin with a valid host and nonzero port.",
+            ),
+        };
+        signed_destination_refusal(rule, path, &error.to_string(), remedy)
+    })?;
     if configured_tls && selected.transport() != TransportClass::VerifiedTls {
-        return Err("the signed-event destination TLS material was refused".to_owned());
+        return Err(signed_destination_refusal(
+            "tls-transport",
+            &format!("/destinations/{binding}/tlsTrustProfile"),
+            "a signed-event TLS trust profile requires verified HTTPS",
+            "Use HTTPS for the destination. For a loopback HTTP receiver, remove tlsTrustProfile.",
+        ));
     }
     Ok(policy)
 }
@@ -1012,6 +1126,54 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn signed_destination_url_parse_refusals_are_value_free() {
+        for (url, rule, remedy) in [
+            ("ftp://origin-canary.invalid", "origin-scheme", "Use HTTPS"),
+            (
+                "https://userinfo-canary@origin-canary.invalid",
+                "origin",
+                "Remove any user information",
+            ),
+        ] {
+            let bindings = serde_json::json!({
+                "coordinator-test": {
+                    "type": "signed-coordinator-event",
+                    "baseUrl": url,
+                    "hmacSha256KeyRef": "secret:file/key-canary",
+                    "attemptTimeoutMilliseconds": 1000,
+                }
+            });
+            let refusal = parse_runtime_bindings(&bindings).unwrap_err();
+            assert!(refusal.contains(&format!("error[adapter.job.destination-{rule}]")));
+            assert!(refusal.contains("/destinations/coordinator-test/baseUrl"));
+            assert!(refusal.contains("AdapterJobRuntimeConfig"));
+            assert!(refusal.contains(remedy));
+            for canary in ["origin-canary", "userinfo-canary", "key-canary"] {
+                assert!(!refusal.contains(canary));
+            }
+        }
+    }
+
+    #[cfg(feature = "signed-coordinator-event")]
+    #[test]
+    fn signed_destination_origin_id_refusal_names_the_binding_key() {
+        let binding = LocalId::new("coordinator-").unwrap();
+        let base_url = Url::new("https://origin-canary.invalid").unwrap();
+        let core = serde_json::from_value(serde_json::json!({
+            "id": "test-runtime",
+            "endpoints": [],
+        }))
+        .unwrap();
+        let refusal = signed_destination_policy(&binding, &base_url, &core, false)
+            .err()
+            .expect("the origin id policy refuses a trailing separator");
+        assert!(refusal.contains("error[adapter.job.destination-origin-id]"));
+        assert!(refusal.contains("/destinations/coordinator-"));
+        assert!(refusal.contains("update destination.binding"));
+        assert!(!refusal.contains("origin-canary"));
     }
 
     #[cfg(feature = "signed-coordinator-event")]
