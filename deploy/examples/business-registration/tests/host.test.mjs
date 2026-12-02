@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { request as httpRequest } from 'node:http'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { bundleDigest, startHost } from '../host.mjs'
@@ -246,6 +247,19 @@ test('refuses changed bundles before importing function code', async t => {
   const expected = await bundleDigest(root)
   await writeFile(join(root, 'functions/register-business.mjs'), 'throw new Error("never import this")')
   await assert.rejects(startHost(root, expected, { client: generatedClient().client }), /bundle digest differs/)
+})
+
+test('pins the digest rstack dev export-preview prints for the same bundle', async () => {
+  // crates/registry-rstack-dev/src/preview_export.rs pins the same value for this fixture.
+  const fixture = fileURLToPath(new URL('./bundle', import.meta.url))
+  assert.equal(await bundleDigest(fixture), '84078d93c94ffcefa03fa1dff5efae3bc8cb1c35167bd439c24ddcbf4cc6e7c9')
+})
+
+test('covers every file in the bundle, not only the files the host serves', async t => {
+  const root = await fixture(t)
+  const expected = await bundleDigest(root)
+  await writeFile(join(root, 'project/web/dist/extra.txt'), 'unserved')
+  assert.notEqual(await bundleDigest(root), expected)
 })
 
 test('refuses files that resolve outside the bundle', async t => {
