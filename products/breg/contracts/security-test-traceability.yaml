@@ -312,3 +312,7 @@ traceability:
   - {"id": "BREG-SEC-252", "state": "enforced", "negativeId": "BREG-NEG-252", "negativeTest": {"path": "crates/registry-breg/tests/support/membership_write_journeys.rs", "name": "a_membership_refusal_leaves_s3_staging_unchanged"}}
   - {"id": "BREG-SEC-253", "state": "enforced", "negativeId": "BREG-NEG-253", "negativeTest": {"path": "crates/registry-breg/src/mutation/action.rs", "name": "hooks_refuse_claim_and_membership_boundaries_on_the_same_path"}}
   - {"id": "BREG-SEC-254", "state": "planned", "negativeId": "BREG-NEG-254"}
+  - {"id": "BREG-SEC-255", "state": "enforced", "negativeId": "BREG-NEG-255", "negativeTest": {"path": "crates/registry-breg/tests/steward_authoring.rs", "name": "a_chain_through_an_action_target_stays_refused"}}
+  - {"id": "BREG-SEC-256", "state": "enforced", "negativeId": "BREG-NEG-256", "negativeTest": {"path": "crates/registry-breg/tests/steward_authoring.rs", "name": "the_identifier_field_bounds_reads_and_referenced_targets_only"}}
+  - {"id": "BREG-SEC-257", "state": "enforced", "negativeId": "BREG-NEG-257", "negativeTest": {"path": "crates/registry-breg/tests/support/membership_write_journeys.rs", "name": "a_removed_member_gets_a_strangers_answer_on_every_membership_path"}}
+  - {"id": "BREG-SEC-258", "state": "enforced", "negativeId": "BREG-NEG-258", "negativeTest": {"path": "crates/registry-breg/tests/support/membership_write_journeys.rs", "name": "a_steward_cannot_reactivate_or_change_any_stewardship_or_membership_directly"}}

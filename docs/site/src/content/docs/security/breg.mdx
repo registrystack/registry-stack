@@ -264,6 +264,12 @@ If the write has already locked the membership, removal waits.
 Submitting a Proposal does not reserve membership for later caller Apply.
 Automatic Apply uses its own pinned system grant.
 
+A membership source can itself be bounded by membership only one level deep, over a different source that is bounded by nothing and has no incoming read paths.
+This is how a steward reaches an organisation's members through a separate stewardship source.
+Grant stewards no write on either source: a membership entry narrows the operations a grant lists and adds none, so a steward cannot appoint a steward or restore their own stewardship.
+A boundary on the protected Record's own identifier bounds reads and referenced Action targets only.
+A deactivated membership grants nothing on any path, including inside another source's probe.
+
 {/* Evidence: crates/registry-breg/src/mutation/membership.rs,
     MembershipLocks, RecordMembership;
     crates/registry-breg/src/mutation/proposal.rs,
@@ -284,7 +290,12 @@ Automatic Apply uses its own pinned system grant.
     action_write_first_makes_the_removal_wait, action_removal_first_refuses_the_write,
     proposal_write_first_makes_the_removal_wait, proposal_removal_first_refuses_the_write,
     proposal_apply_refuses_a_key_move_when_only_the_old_key_is_admitted,
-    automatic_worker_keeps_system_authority_and_human_apply_has_a_source_lock. */}
+    automatic_worker_keeps_system_authority_and_human_apply_has_a_source_lock,
+    a_removed_member_gets_a_strangers_answer_on_every_membership_path,
+    a_steward_cannot_reactivate_or_change_any_stewardship_or_membership_directly;
+    crates/registry-breg/tests/steward_authoring.rs,
+    a_chain_of_two_membership_levels_stays_refused,
+    the_identifier_field_bounds_reads_and_referenced_targets_only. */}
 
 ### Membership-bound writes
 

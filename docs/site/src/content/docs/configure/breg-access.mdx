@@ -420,8 +420,10 @@ needs a membership boundary or a claim boundary on its `principalClaim`.
 The grant's profile must satisfy the membership Record type's mandatory scopes and purposes.
 Membership inputs remain private unless a separate field grant exposes them.
 The compiler refuses membership entries in mandatory access requirements and refuses a
-membership source with mandatory row predicates, membership boundaries, or incoming
-relationship read paths.
+membership source with mandatory row predicates or incoming relationship read paths.
+A membership source's own grants and Action targets can carry membership entries only over a
+different membership source that has none of its own and no incoming read paths. A source bounded
+by itself, or a chain of two levels, is refused with `breg.access.membership-source-recursive`.
 
 {/* Evidence: crates/registry-breg/src/contract.rs, MembershipDeclarationSource, MembershipRowBoundarySource;
     crates/registry-breg/src/membership.rs, validate_declaration, validate_entries, validate_write_admission, source_predicate;
@@ -452,6 +454,50 @@ Use a direct read of that Record type.
     production_admits_a_membership_bound_immediate_action_target,
     production_admits_membership_on_proposal_start_and_lifecycle_targets,
     a_hook_cannot_use_an_action_grant_with_membership, a_timer_cannot_use_an_action_grant_with_membership. */}
+
+### Steward an organisation
+
+A steward manages who belongs to an organisation. Keep the job and the organisation apart.
+The job is a role whose profile the issuer grants. Which organisation a person stewards is a
+second membership source, `stewardship`, with the same declaration as `membership` and written
+only by a registrar's profile. A steward therefore cannot appoint a steward, themselves included.
+
+The steward's grants use two entries:
+
+- `{field: id, membership: stewardship}` on `organization` reads the organisation itself.
+  `field: id` names the protected Record's own identifier. The compiler admits it only when the
+  source's key references that Record type, and only on reads and on Action or Proposal targets
+  the plan does not write. A write bounded by `id` is refused with
+  `breg.access.membership-key-type`.
+- `{field: organization, membership: stewardship}` on `membership` reads the organisation's
+  members and bounds the steward's Actions. This is one level of membership over a different
+  source.
+
+Grant the steward no direct write on `membership` or `stewardship`. Change members through
+two immediate Actions: one creates an active membership for an organisation the steward
+reaches, and one sets `active` to `false` under a commit guard that the row is still active,
+with `concurrency: current-revision`. Action effects create or patch, so removal deactivates
+rather than tombstones. A unique constraint on `organization` and `principal`, with a `when`
+of `active` equal to `true` and an active lifecycle, allows one active appointment per person,
+and appointing the same person again creates a new row. A removed member gets the same answer
+as a caller who never had a membership.
+
+The [organisation stewardship example](https://github.com/registrystack/registry-stack/tree/main/products/breg/examples/organisation-stewardship)
+has the three roles, the two Actions, and a journey that `rstack dev start` runs.
+
+{/* Evidence: crates/registry-breg/src/membership.rs, validate_declaration, validate_entries, is_leaf_over, CANONICAL_ID;
+    crates/registry-breg/src/mutation/membership.rs, boundary_key;
+    crates/registry-breg/tests/steward_authoring.rs,
+    a_membership_boundary_may_name_the_protected_record_types_own_identifier,
+    the_identifier_field_bounds_reads_and_referenced_targets_only,
+    one_level_of_membership_over_a_different_leaf_compiles, a_chain_of_two_membership_levels_stays_refused,
+    a_chain_through_an_action_target_stays_refused;
+    crates/registry-breg/tests/support/membership_write_journeys.rs,
+    a_steward_appoints_and_removes_members_only_in_their_organisation,
+    a_removed_member_gets_a_strangers_answer_on_every_membership_path,
+    a_steward_cannot_reactivate_or_change_any_stewardship_or_membership_directly,
+    one_live_appointment_per_person_and_reappointment_creates_a_new_row;
+    products/breg/examples/organisation-stewardship/registry.yaml. */}
 
 ### Revocation and history
 

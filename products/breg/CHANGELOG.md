@@ -8,6 +8,10 @@
 - BREAKING: Declare membership fields once on the membership Record type and use membership entries in `rowBoundaries`. Migration: Add `membership: {key, principal, active}` to the membership Record type and replace each authored `membershipBoundaries` entry with `{field, membership}` in `rowBoundaries`. The AccessExplanation schema accepts an empty claim array only when membership boundaries are present.
 - Check membership and open-profile write admission with `breg.access.membership-import-unsupported`, `breg.access.membership-access-requirement-unsupported`, `breg.access.membership-hook-unsupported`, `breg.access.membership-timer-unsupported`, `breg.access.open-write-without-principal-boundary`, `breg.access.scopeless-membership-source-write`, and `breg.access.open-membership-principal-not-sub`.
 - Proposal Start and lifecycle target grants accept membership entries in `rowBoundaries`. Caller Apply holds shared membership locks through the write. Proposal reads and lifecycle operations check current membership for the targets they authorize.
+- A membership entry may name the protected Record type's own `id` when the membership key references that Record type. It bounds reads and Action or Proposal targets the plan only references. A write bounded by `id` is refused with `breg.access.membership-key-type`.
+- A Record type that declares membership may carry membership entries over a different membership source that has none of its own and no incoming read paths. Self-reference and longer chains stay refused with `breg.access.membership-source-recursive`.
+- Add the organisation stewardship example: stewards manage an organisation's members through two Actions, bounded by a stewardship record only a registrar writes.
+- `tests/journeys.yaml` steps invoke a `concurrency: current-revision` Action without `preconditions`, as its HTTP contract requires.
 - Observed membership refusals count under `membership` in `breg_request_refusals_total{check}` and in the refusal log. Generic precondition responses retain their existing body in both postures.
 
 ## 0.49.0 - 2026-12-01
