@@ -1127,6 +1127,7 @@ mod tests {
             "https://issuer.example.test",
             None,
             &BTreeSet::new(),
+            None,
             &AtomicBool::new(false),
             true,
         )
