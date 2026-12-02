@@ -323,6 +323,23 @@ enum DevCommand {
         #[arg(long, value_name = "DURATION")]
         ttl: Option<String>,
     },
+    /// Build a project's service preview and export the bundle a host serves outside rstack dev.
+    ///
+    /// Writes exactly the preview manifest, each compiled function and every file of the
+    /// manifest's static output into a new directory, and prints the bundle digest a
+    /// deployment pins with the declaration digest of the checked service.yaml. Starts
+    /// no service.
+    #[command(
+        after_help = "Example:\n  rstack dev export-preview ./my-service --output ./preview-bundle"
+    )]
+    ExportPreview {
+        /// Project directory containing dev.yaml with preview and its service.yaml.
+        #[arg(value_name = "PROJECT")]
+        project: PathBuf,
+        /// New directory for the bundle. An existing path is refused.
+        #[arg(long, value_name = "DIRECTORY")]
+        output: PathBuf,
+    },
     /// Report the state of a development environment.
     #[command(after_help = "Example:\n  rstack dev status 0123456789abcdef0123456789abcdef")]
     Status {
@@ -1980,6 +1997,15 @@ impl DevNeeds {
         }
     }
 
+    /// `export-preview` checks and builds with every product's tool, and
+    /// starts no service.
+    fn export_preview(project: &std::path::Path) -> Self {
+        Self {
+            products: plan_dev_products(project),
+            services: false,
+        }
+    }
+
     /// The source binary overrides the action needs, the host's tool first.
     fn variables(&self) -> Vec<&'static str> {
         self.products
@@ -2095,6 +2121,7 @@ fn admit_dev(action: &DevCommand, format: ReportFormat) -> Result<(), CliFailure
             ..
         } | DevCommand::Start { .. }
             | DevCommand::Issuer { .. }
+            | DevCommand::ExportPreview { .. }
     ) {
         return Ok(());
     }
@@ -2116,7 +2143,10 @@ fn admit_dev(action: &DevCommand, format: ReportFormat) -> Result<(), CliFailure
         Ok(_) => return Ok(()),
     };
 
-    if matches!(action, DevCommand::Start { .. } | DevCommand::Issuer { .. }) {
+    if matches!(
+        action,
+        DevCommand::Start { .. } | DevCommand::Issuer { .. } | DevCommand::ExportPreview { .. }
+    ) {
         return Err(format!("{code}: {message}. {fix}").into());
     }
 
@@ -2215,6 +2245,13 @@ fn dispatch_dev(cli: &Cli, action: &DevCommand, format: ReportFormat) -> Result<
             project.as_os_str(),
             None,
             DevNeeds::check(project),
+        ),
+        DevCommand::ExportPreview { project, output } => (
+            "export-preview",
+            vec![option("output", output.as_os_str())],
+            project.as_os_str(),
+            None,
+            DevNeeds::export_preview(project),
         ),
         DevCommand::Status { run_id } => (
             "status",

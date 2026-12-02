@@ -454,6 +454,56 @@ fn source_start_passes_a_built_application_root_to_the_runner() {
 }
 
 #[test]
+fn export_preview_passes_its_output_and_needs_only_the_product_tools() {
+    let tools = SourceTools::new();
+    write_plan(&tools.project, &["breg"]);
+    let output_dir = tools.project.join("bundle");
+    for (format, options) in [
+        (&[][..], vec![format!("--output={}", output_dir.display())]),
+        (
+            &["--format", "json"][..],
+            vec![
+                format!("--output={}", output_dir.display()),
+                "--json".to_owned(),
+            ],
+        ),
+    ] {
+        let output = tools
+            .empty_command()
+            .args(format)
+            .args(["dev", "export-preview"])
+            .arg(&tools.project)
+            .arg("--output")
+            .arg(&output_dir)
+            .env("RSTACK_BREGCTL_BIN", &tools.bregctl)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let options: Vec<&str> = options.iter().map(String::as_str).collect();
+        assert_eq!(
+            hosted(&output),
+            (
+                "bregctl".to_owned(),
+                runner_arguments("export-preview", &options, &tools.project)
+            )
+        );
+        // No runtime is resolved: the export starts no service.
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.contains("breg:\n"), "{stdout}");
+    }
+
+    let missing = tools
+        .empty_command()
+        .args(["dev", "export-preview"])
+        .arg(&tools.project)
+        .env("RSTACK_BREGCTL_BIN", &tools.bregctl)
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(2), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("--output"));
+}
+
+#[test]
 fn dev_actions_encode_the_public_contract_and_launcher_json_format() {
     let tools = SourceTools::new();
     let run = |id: &str| PathBuf::from(id);

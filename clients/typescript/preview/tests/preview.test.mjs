@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { functionHostAuthorizer, startFunctionHost } from '../host.mjs'
 import { actorGatewayOptions, collectStaticFiles, compileRoutes, previewPolicy, startPreviewGateway } from '../gateway.mjs'
 import { configEnvironment, configure, healthPath, prepareRuntimeConfig, readHostKey } from '../config.mjs'
-import { buildPreview, generationError, generatorArguments } from '../build.mjs'
+import { buildPreview, generationError, generatorArguments, previewManifest } from '../build.mjs'
 import { createHash } from 'node:crypto'
 
 test('preview policy matches both Record revision parameters without expanding methods or routes', () => {
@@ -29,6 +29,19 @@ test('preview policy matches both Record revision parameters without expanding m
   for (const path of [root + '{anything}', root + '{recordId}/{record_id}', root + '{recordId}/revisions/{revision}/{revision}']) {
     assert.throws(() => previewPolicy({ page: '/', functions: [], breg: { get: [path] } }), /preview route/u)
   }
+})
+
+test('the preview manifest leaves out the BReg project path', () => {
+  const product = { id: 'businesses', member: 'businesses', project: '/home/builder/service/project', audience: 'urn:example:businesses', profile: 'registrar' }
+  const plan = { declarationDigest: 'a'.repeat(64), product, preview: { page: '/', functions: ['register'] } }
+  const manifest = JSON.parse(previewManifest(plan, ['register'], 'project/web/dist'))
+  assert.deepEqual(manifest.product, { id: 'businesses', member: 'businesses', audience: 'urn:example:businesses', profile: 'registrar' })
+  assert.ok(!JSON.stringify(manifest).includes('/home/builder'))
+  assert.deepEqual(manifest.functions, ['register'])
+  assert.equal(manifest.staticOutput, 'project/web/dist')
+  assert.equal(manifest.declarationDigest, plan.declarationDigest)
+  assert.deepEqual(manifest.routeProducts, [])
+  assert.equal(plan.product.project, '/home/builder/service/project', 'the checked plan keeps its path')
 })
 
 test('preview build forwards the generator diagnostic', async (t) => {
