@@ -597,7 +597,7 @@ fn proposal_enforcement() -> Vec<EnforcementLayer> {
         EnforcementLayer {
             id: "plan-preparation",
             events: &["submit"],
-            description: "Submission validates the typed Action input and runs the shared bounded plan evaluator. Function execution and external Evidence acquisition hold no database transaction or row lock. The controller rechecks the observed revision before freezing the submission.",
+            description: "Submission validates the typed Action input and runs the shared bounded plan evaluator. Action Plan execution and external Evidence acquisition hold no database transaction or row lock. The controller rechecks the observed revision before freezing the submission.",
         },
         EnforcementLayer {
             id: "explicit-contract-rebase",

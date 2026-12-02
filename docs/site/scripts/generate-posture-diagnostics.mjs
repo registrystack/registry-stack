@@ -7,7 +7,11 @@ import { publishJson } from './configuration-reference.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const output = 'docs/site/src/data/posture-diagnostics.json';
-const fields = ['code', 'key', 'summary', 'production'];
+// Each declaration type and the fields its struct literal must give.
+const declarations = {
+  DevelopmentSetting: ['code', 'key', 'summary', 'production'],
+  ExplicitProductionSetting: ['code', 'key', 'summary'],
+};
 const identifier = /^[A-Za-z_]\w*$/u;
 
 // Keep literal strings intact and ignore comments so neither can introduce
@@ -51,19 +55,22 @@ function skipTestItem(tokens, start) {
   return tokens.length;
 }
 
-function afterSettingType(tokens, index) {
+// The declaration type named at `index`, after any path qualifier.
+function settingType(tokens, index) {
   while (tokens[index + 1] === '::' && identifier.test(tokens[index] ?? '')) {
     index += 2;
   }
-  return tokens[index] === 'DevelopmentSetting' ? index + 1 : -1;
+  return Object.hasOwn(declarations, tokens[index]) ? { type: tokens[index], end: index + 1 } : null;
 }
 
-function readSetting(tokens, start, file, name) {
+function readSetting(tokens, start, file, name, type) {
   const fail = (message) => {
     throw new Error(file + ' (' + name + '): ' + message);
   };
-  const open = afterSettingType(tokens, start);
-  if (tokens[open] !== '{') fail('expected a DevelopmentSetting struct literal');
+  const fields = declarations[type];
+  const literal = settingType(tokens, start);
+  const open = literal?.type === type ? literal.end : -1;
+  if (tokens[open] !== '{') fail('expected a ' + type + ' struct literal');
 
   const values = {};
   let index = open + 1;
@@ -85,17 +92,17 @@ function readSetting(tokens, start, file, name) {
     else if (tokens[index] !== '}') fail(field + ' must use a single string literal');
   }
   if (fields.some((field) => !Object.hasOwn(values, field))) fail('missing required field');
-  return {
-    code: values.code,
-    key: values.key,
-    condition: values.summary,
-    remedy: values.production,
-  };
+  // The runtime appends to the summary, so a final period breaks its message.
+  if (values.summary.endsWith('.')) fail('summary is a message fragment and must not end with a period');
+  const crate = file.split('/')[1];
+  return type === 'DevelopmentSetting'
+    ? { code: values.code, key: values.key, condition: values.summary, remedy: values.production, crate }
+    : { code: values.code, key: values.key, condition: values.summary, crate };
 }
 
 function readDeclarations(source, file) {
   const tokens = rustTokens(source);
-  const rows = [];
+  const rows = { DevelopmentSetting: [], ExplicitProductionSetting: [] };
   for (let index = 0; index < tokens.length; index++) {
     if (tokens.slice(index, index + 7).join('') === '#[cfg(test)]') {
       index = skipTestItem(tokens, index + 7);
@@ -104,9 +111,9 @@ function readDeclarations(source, file) {
     if (tokens[index] !== 'static' && tokens[index] !== 'const') continue;
     const name = tokens[index + 1];
     if (!identifier.test(name ?? '') || tokens[index + 2] !== ':') continue;
-    const end = afterSettingType(tokens, index + 3);
-    if (tokens[end] !== '=') continue;
-    rows.push(readSetting(tokens, end + 1, file, name));
+    const declared = settingType(tokens, index + 3);
+    if (!declared || tokens[declared.end] !== '=') continue;
+    rows[declared.type].push(readSetting(tokens, declared.end + 1, file, name, declared.type));
   }
   return rows;
 }
@@ -122,7 +129,7 @@ async function* rustFiles(directory, base) {
 }
 
 export async function generatePostureDiagnostics(directory) {
-  const byKey = new Map();
+  const byKey = { DevelopmentSetting: new Map(), ExplicitProductionSetting: new Map() };
   const sources = [];
   const crates = await readdir(join(directory, 'crates'), { withFileTypes: true });
   for (const crate of crates.filter((entry) => entry.isDirectory())) {
@@ -131,22 +138,35 @@ export async function generatePostureDiagnostics(directory) {
     if (!entries.some((entry) => entry.name === 'src' && entry.isDirectory())) continue;
     for await (const file of rustFiles(directory, cratePath + '/src')) {
       const source = await readFile(join(directory, file), 'utf8');
-      if (!source.includes('DevelopmentSetting')) continue;
-      const rows = readDeclarations(source, file);
-      if (rows.length) sources.push(file);
-      for (const row of rows) {
-        const id = JSON.stringify([row.code, row.key]);
-        const previous = byKey.get(id);
-        if (previous && JSON.stringify(previous.row) !== JSON.stringify(row)) {
-          throw new Error(file + ' and ' + previous.file + ': conflicting metadata for ' + row.code + ' (' + row.key + ')');
+      if (!Object.keys(declarations).some((type) => source.includes(type))) continue;
+      const found = readDeclarations(source, file);
+      if (Object.values(found).some((rows) => rows.length)) sources.push(file);
+      for (const [type, rows] of Object.entries(found)) {
+        for (const row of rows) {
+          // Every declaration of a code and key carries the same metadata;
+          // the row lists each crate that declares it.
+          const { crate, ...metadata } = row;
+          const id = JSON.stringify([row.code, row.key]);
+          const previous = byKey[type].get(id);
+          if (previous && JSON.stringify(previous.metadata) !== JSON.stringify(metadata)) {
+            throw new Error(file + ' and ' + previous.file + ': conflicting metadata for ' + row.code + ' (' + row.key + ')');
+          }
+          const crates = new Set(previous?.crates).add(crate);
+          byKey[type].set(id, { file: previous?.file ?? file, metadata, crates });
         }
-        byKey.set(id, { file, row });
       }
     }
   }
-  if (!byKey.size) throw new Error('no DevelopmentSetting declarations found');
-  const diagnostics = [...byKey.keys()].sort().map((id) => byKey.get(id).row);
-  return { sources: sources.sort(), diagnostics };
+  if (!byKey.DevelopmentSetting.size) throw new Error('no DevelopmentSetting declarations found');
+  const sorted = (rows) => [...rows.keys()].sort().map((id) => {
+    const { metadata, crates } = rows.get(id);
+    return { ...metadata, crates: [...crates].sort() };
+  });
+  return {
+    sources: sources.sort(),
+    diagnostics: sorted(byKey.DevelopmentSetting),
+    explicit: sorted(byKey.ExplicitProductionSetting),
+  };
 }
 
 async function main() {
