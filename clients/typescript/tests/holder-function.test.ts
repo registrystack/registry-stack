@@ -10,7 +10,7 @@ const reviewedExpiresOn = '2027-06-30'
 const newExpiresOn = '2028-06-30'
 const ifMatch = '"reviewed-revision"'
 const otherIfMatch = '"other-reviewed-revision"'
-const idempotencyKey = '08114403-75d2-48d3-961a-5d4fb8b19687'
+const attemptId = '08114403-75d2-48d3-961a-5d4fb8b19687'
 const holderAuthorization = 'Bearer synthetic-holder'
 const submission = { licenceId, reviewedExpiresOn, preconditions: { licenceId: { ifMatch } } }
 const holder = { subject: 'person-a', holderRef: 'holder-a', actor: 'human', client: 'licence-holder',
@@ -57,7 +57,7 @@ function parsePreparation(value: unknown) {
 }
 
 function request(options: { path?: string; authorization?: string | null; body?: unknown; key?: string } = {}) {
-  const { path = route, authorization = holderAuthorization, body = submission, key = idempotencyKey } = options
+  const { path = route, authorization = holderAuthorization, body = submission, key = attemptId } = options
   const headers = new Headers({
     'Content-Type': 'application/json', 'Idempotency-Key': key,
     'Registry-Client': 'page', Cookie: 'synthetic-cookie', 'X-Actor': 'synthetic-spoofed-actor',
@@ -140,7 +140,7 @@ test('preparation receives one projected value and the checked Action receives t
   assert.equal(call.url, 'https://licences.test/v1/actions/renew?accessProfile=licence-holder')
   assert.equal(call.method, 'POST')
   assert.equal(call.headers.authorization, holderAuthorization)
-  assert.equal(call.headers['idempotency-key'], idempotencyKey)
+  assert.equal(call.headers['idempotency-key'], attemptId)
   for (const header of ['cookie', 'registry-client', 'x-actor']) assert.equal(call.headers[header], undefined)
   assert.deepEqual(call.body, { input: { licenceId, newExpiresOn }, preconditions: { licenceId: { ifMatch } } })
   assert.deepEqual(writes, [licenceId])
