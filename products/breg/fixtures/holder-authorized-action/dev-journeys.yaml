@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+kind: RStackJourneys
+journeys:
+  - id: holder-profile
+    steps:
+      - id: holder-lists-licences
+        product: breg
+        as: holder
+        method: GET
+        path: /v1/records/licences
+        expect: {status: 200}
