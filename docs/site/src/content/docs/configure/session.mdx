@@ -276,6 +276,34 @@ on other hosts.
 {/* Evidence: crates/registry-session/src/gateway/verify.rs, write_standalone;
     crates/registry-session/tests/binary.rs, envoy_validates_the_generated_standalone_configuration. */}
 
+### Export the checked BReg browser route
+
+Use the dedicated loopback HTTPS assembly for checked route export. Set `publicOrigin` to
+`https://127.0.0.1:8443` and give each configured upstream a distinct numeric IPv4 loopback
+socket. Session's public and check binds must match the two sockets declared in `gateway.service`.
+Keep the issuer endpoints on HTTPS. Configure the BReg route to rewrite its disjoint prefix to `/`.
+
+Provide absolute certificate and key filenames as Envoy will see them. The generator records
+the paths. The browser verifies the live TLS certificate for the numeric origin.
+
+```bash
+registry-session --runtime-config /etc/registry-session/runtime.yaml gateway envoy \
+  --standalone-out /etc/envoy/envoy.json --listen 127.0.0.1:8443 \
+  --upstream registry=127.0.0.1:8100 --upstream pages=127.0.0.1:8200 \
+  --tls-certificate /run/tls/app.crt --tls-key /run/tls/app.key
+registry-session --runtime-config /etc/registry-session/runtime.yaml gateway envoy \
+  --verify-assembled /etc/envoy/envoy.json --route-inventory-out /tmp/session-routes.json \
+  --checked-route breg
+```
+
+The export checks the standalone Envoy JSON and records the selected BReg product route,
+its admitted sign-in kinds and the page bindings. Use it with the assembly that produced it.
+Envoy and Session check live requests, and the product authorizes the operation.
+
+{/* Evidence: crates/registry-session/src/gateway/verify.rs, validate_checked_transport,
+    verify_checked_transport, write_verified_route_inventory;
+    crates/registry-session/tests/binary.rs, gateway_inventory_requires_the_exact_verified_assembly. */}
+
 ### Integrate with an existing gateway
 
 Generate into a directory you reserve for these files.

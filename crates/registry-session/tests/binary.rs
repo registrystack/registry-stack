@@ -274,6 +274,139 @@ fn gateway_writes_a_deterministic_checked_standalone_configuration() {
 }
 
 #[test]
+fn gateway_inventory_requires_the_exact_verified_assembly() {
+    let root = tempfile::tempdir().expect("directory");
+    let runtime = root.path().join("runtime.yaml");
+    std::fs::write(
+        &runtime,
+        standalone_runtime().replace("https://app.example", "https://127.0.0.1:8080"),
+    )
+    .expect("runtime");
+    let assembly = root.path().join("envoy.json");
+    let routes = root.path().join("routes.json");
+    let certificate = root.path().join("cert.pem");
+    let key = root.path().join("key.pem");
+    std::fs::write(&key, "synthetic key placeholder").expect("key placeholder");
+    let export = |output: &std::path::Path| {
+        run_command(
+            runtime_command(&runtime)
+                .args(["gateway", "envoy", "--verify-assembled"])
+                .arg(&assembly)
+                .arg("--route-inventory-out")
+                .arg(output)
+                .args(["--checked-route", "breg"]),
+        )
+    };
+    let verify = || export(&routes);
+    generate_standalone(&runtime, &assembly);
+    assert_eq!(verify().0, 1, "ordinary plaintext assembly must not export");
+    assert!(!routes.exists());
+
+    let (exit, _, stderr) = run_command(
+        runtime_command(&runtime)
+            .args(["gateway", "envoy", "--standalone-out"])
+            .arg(&assembly)
+            .args([
+                "--listen",
+                "127.0.0.1:8080",
+                "--upstream",
+                "registry=127.0.0.1:8100",
+                "--upstream",
+                "pages=127.0.0.1:8200",
+            ])
+            .arg("--tls-certificate")
+            .arg(&certificate)
+            .arg("--tls-key")
+            .arg(&key),
+    );
+    assert_eq!(exit, 0, "{stderr}");
+    let (exit, _, stderr) = verify();
+    assert_eq!(exit, 0, "{stderr}");
+    let first = std::fs::read(&routes).expect("route inventory");
+    let inventory: serde_json::Value = serde_json::from_slice(&first).expect("JSON inventory");
+    assert_eq!(inventory["kind"], "PlatformSessionRouteInventory");
+    assert_eq!(inventory["publicOrigin"], "https://127.0.0.1:8080");
+    assert_eq!(
+        inventory["modules"],
+        json!([{
+            "id": "breg",
+            "product": "breg",
+            "prefix": "/api/registry/",
+            "prefixRewrite": "/",
+            "signIns": ["citizen"]
+        }])
+    );
+    assert_eq!(
+        inventory["pages"],
+        json!([{"prefix": "/apply/", "signIn": "citizen"}])
+    );
+    let output = String::from_utf8_lossy(&first);
+    for private in [
+        ":8100",
+        ":8121",
+        "secret:",
+        "https://id.example",
+        "clientId",
+        "key.pem",
+    ] {
+        assert!(!output.contains(private), "{output}");
+    }
+
+    let (exit, _, stderr) = verify();
+    assert_eq!(exit, 0, "{stderr}");
+    assert_eq!(std::fs::read(&routes).expect("regenerated routes"), first);
+
+    assert_eq!(export(&key).0, 1, "refuse to overwrite the gateway TLS key");
+    assert_eq!(
+        std::fs::read_to_string(&key).expect("original key placeholder"),
+        "synthetic key placeholder"
+    );
+    assert_eq!(
+        export(&certificate).0,
+        1,
+        "refuse to create output at the declared certificate filename"
+    );
+    let child = root.path().join("child");
+    std::fs::create_dir(&child).expect("nested directory");
+    assert_eq!(
+        export(&child.join("../cert.pem")).0,
+        1,
+        "refuse an alternate spelling of the declared certificate filename"
+    );
+    assert!(!certificate.exists());
+
+    let contents = std::fs::read_to_string(&assembly).expect("Envoy configuration");
+    std::fs::write(
+        &assembly,
+        contents.replacen("\"static_resources\"", "static_resources", 1),
+    )
+    .expect("convert assembly to flow YAML");
+    assert_eq!(verify().0, 1, "the checked exporter requires JSON");
+    assert_eq!(std::fs::read(&routes).expect("retained inventory"), first);
+
+    assert!(contents.contains("/api/registry/"));
+    std::fs::write(&assembly, contents.replace("/api/registry/", "/api/other/"))
+        .expect("mutate assembled route");
+    let (exit, _, _) = verify();
+    assert_eq!(exit, 1);
+    assert_eq!(std::fs::read(&routes).expect("retained inventory"), first);
+
+    let mut remote: serde_json::Value = serde_json::from_str(&contents).expect("assembly JSON");
+    let clusters = remote["static_resources"]["clusters"]
+        .as_array_mut()
+        .expect("clusters");
+    let registry = clusters
+        .iter_mut()
+        .find(|cluster| cluster["name"] == "registry")
+        .expect("BReg cluster");
+    registry["load_assignment"]["endpoints"][0]["lb_endpoints"][0]["endpoint"]["address"]
+        ["socket_address"]["address"] = json!("192.0.2.1");
+    std::fs::write(&assembly, remote.to_string()).expect("mutate upstream address");
+    assert_eq!(verify().0, 1);
+    assert_eq!(std::fs::read(&routes).expect("retained inventory"), first);
+}
+
+#[test]
 #[ignore = "requires Docker and the pinned Envoy image"]
 fn envoy_validates_the_generated_standalone_configuration() {
     let root = tempfile::tempdir().expect("directory");

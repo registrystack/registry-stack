@@ -193,6 +193,14 @@ fn load_for_gateway(
     runtime_config: &Path,
     posture: DeclaredPosture,
 ) -> Result<LoadedRuntimeConfig<RuntimeConfig>, GatewayError> {
+    load_gateway_config(runtime_config, posture, false)
+}
+
+fn load_gateway_config(
+    runtime_config: &Path,
+    posture: DeclaredPosture,
+    checked_routes: bool,
+) -> Result<LoadedRuntimeConfig<RuntimeConfig>, GatewayError> {
     let (mut file, check) = read_runtime_file(runtime_config, false, posture);
     let Some(loaded) = file.loaded.take() else {
         return Err(GatewayError::Config(RuntimeConfigError {
@@ -214,6 +222,11 @@ fn load_for_gateway(
     };
     require("/publicOrigin", file.defers("/publicOrigin"));
     require("/gateway", file.defers_within("/gateway"));
+    if checked_routes {
+        for pointer in ["/listener", "/checkListener", "/issuer", "/signIns"] {
+            require(pointer, file.defers_within(pointer));
+        }
+    }
     for (list, count) in [
         ("modules", loaded.config.modules.len()),
         ("pages", loaded.config.pages.len()),
@@ -813,7 +826,9 @@ fn array<'a>(value: &'a Value, key: &str) -> &'a [Value] {
 }
 
 mod verify;
-pub use verify::{verify_assembled, write_standalone};
+pub use verify::{
+    verify_assembled, write_standalone, write_verified_route_inventory, StandaloneTls,
+};
 
 #[cfg(test)]
 mod tests {
