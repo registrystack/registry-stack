@@ -89,8 +89,9 @@ and it answers only the page: a request without `Registry-Client: page`, or with
 The generated client names no Proposal author in an actors preview, because each actor's
 origin pins its own BReg profile. A register with Proposals therefore needs the single-actor
 form, and the build refuses it in an actors preview.
-A path may hold one `{recordId}`, `{taskId}` or `{runId}` segment, each matching only a UUID,
-for any product. The name documents the path and does not restrict where it may appear.
+A path may hold one `{recordId}`, `{record_id}`, `{taskId}` or `{runId}` segment, each
+matching only a UUID, and one `{revision}` segment, matching only a Record revision number, for
+any product. The name documents the path and does not restrict where it may appear.
 
 ```yaml
 preview:
