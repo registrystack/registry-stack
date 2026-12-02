@@ -25,6 +25,7 @@ mod journey;
 mod owner_report;
 pub(crate) mod plan;
 mod preview;
+mod preview_export;
 mod products;
 mod recovery;
 mod roles;
@@ -144,6 +145,13 @@ enum Entry {
     Issuer {
         #[arg(long)]
         ttl: Option<String>,
+        #[arg(long)]
+        json: bool,
+        project: PathBuf,
+    },
+    ExportPreview {
+        #[arg(long)]
+        output: PathBuf,
         #[arg(long)]
         json: bool,
         project: PathBuf,
@@ -667,6 +675,18 @@ pub fn run(args: Args, stdout: &mut dyn Write, stderr: &mut dyn Write) -> ExitCo
                 .and_then(|()| issuer_start(&project, ttl.as_deref()));
             (json, outcome.map(|value| (value, 0)))
         }
+        Entry::ExportPreview {
+            output,
+            project,
+            json,
+        } => {
+            let outcome = require_development(declared(None))
+                .map_err(|(code, message, action)| {
+                    Usage(format!("{code}: {message}. {action}")).into()
+                })
+                .and_then(|()| export_preview(&project, &output));
+            (json, outcome.map(|value| (value, 0)))
+        }
         Entry::Status { run_id, json } => (json, status(&run_id).map(|value| (value, 0))),
         Entry::Token {
             run_id,
@@ -772,6 +792,27 @@ fn add_preview_actors(report: &mut Value, actors: &BTreeMap<String, String>) {
 fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Result<()> {
     if machine {
         return writeln!(output, "{report}");
+    }
+    if report["status"] == "exported" {
+        writeln!(
+            output,
+            "Preview bundle exported to {}",
+            report["output"].as_str().unwrap_or("?")
+        )?;
+        writeln!(
+            output,
+            "  bundle digest {}",
+            report["bundleDigest"].as_str().unwrap_or("?")
+        )?;
+        writeln!(
+            output,
+            "  declaration digest {}",
+            report["declarationDigest"].as_str().unwrap_or("?")
+        )?;
+        for file in report["files"].as_array().into_iter().flatten() {
+            writeln!(output, "  {}", file.as_str().unwrap_or("?"))?;
+        }
+        return Ok(());
     }
     let run = report["run_id"].as_str().expect("run report");
     let status = report["status"].as_str().expect("run status");
@@ -1207,6 +1248,111 @@ fn start(
         issuer_only: false,
     };
     spawn_supervisor(&base, &root, &input, &signals)
+}
+
+/// Builds the project's service preview and copies the bundle a host serves
+/// outside `rstack dev` into `output`, a new directory. It runs the checks and
+/// the build `start` runs, in a private directory under the state directory,
+/// and starts no service.
+fn export_preview(project: &Path, output: &Path) -> Result<Value> {
+    preview_export::require_new_output(output)?;
+    let output = env::current_dir()?.join(output);
+    let project = project.canonicalize().with_context(|| {
+        format!(
+            "cannot open the development project directory {}",
+            project.display()
+        )
+    })?;
+    let loaded = plan::load(&project)?;
+    let plan = loaded.plan;
+    let build = loaded
+        .preview
+        .context("dev.yaml declares no preview; add preview to export a preview bundle")?;
+    products::require_canonical_review_pair(&project, &plan)?;
+    let preview = preview::Build {
+        helper: preview::helper(&project)?,
+        plan: build,
+    };
+    let application_node = Some(products::preflight_preview()?);
+    let signals = signals()?;
+    let inspection = products::inspect(&project, &plan, &signals);
+    loaded
+        .authored_digests
+        .verify_preview_native(&preview.plan.product.project)?;
+    let inspection = inspection?;
+    plan::validate_application_authority(&plan, &inspection)?;
+    // An export runs only each product's tool; no runtime is started.
+    let binaries = plan
+        .products
+        .iter()
+        .map(|entry| {
+            let tool = product_tool(entry.product)?;
+            Ok((
+                entry.product,
+                Binaries {
+                    runtime: tool.clone(),
+                    tool,
+                },
+            ))
+        })
+        .collect::<Result<_>>()?;
+    let base = state_dir()?;
+    if let Some(parent) = base.parent().filter(|path| !path.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    ensure_private(&base, true)?;
+    let run_id = Uuid::new_v4().simple().to_string();
+    let root = base
+        .canonicalize()?
+        .join(format!("preview-export-{run_id}"));
+    private_directory(&root)?;
+    let input = Arc::new(RunInput {
+        authored_digests: Some(loaded.authored_digests),
+        run_id,
+        project,
+        application_root: None,
+        application_node,
+        preview: Some(preview),
+        plan,
+        scenarios: Vec::new(),
+        scenario_digest: loaded.scenario_digest,
+        ttl_seconds: 0,
+        schema_people: Vec::new(),
+        breg_authority: inspection.breg_authority,
+        casework_principals: inspection.casework_principals,
+        binaries,
+        managed_database: false,
+        project_key: None,
+        clean: false,
+        issuer_only: false,
+    });
+    let built = root.join("application-preview");
+    let exported = (|| {
+        let mut runner = products::ProductRunner::new(input, &root, &signals)?;
+        runner.capture_preview_project()?;
+        runner.check()?;
+        runner.build_preview(&built)?;
+        preview_export::export_bundle(&built, &output)
+    })()
+    .with_context(|| {
+        format!(
+            "the preview export failed; its owner-only logs are kept in {}",
+            root.display()
+        )
+    })?;
+    fs::remove_dir_all(&root).with_context(|| {
+        format!(
+            "cannot remove the export build directory {}",
+            root.display()
+        )
+    })?;
+    Ok(json!({
+        "status": "exported",
+        "output": output,
+        "bundleDigest": exported.digest,
+        "declarationDigest": exported.declaration_digest,
+        "files": exported.files,
+    }))
 }
 
 fn prepare_issuer_input(
@@ -4607,5 +4753,21 @@ EOF
             decode_aud(src_auth, "Registry-Source-Authorization: Bearer "),
             json!("urn:dev:breg")
         );
+    }
+
+    /// The output is refused before the plan is read or any tool runs. The
+    /// service preview end-to-end test covers a project without a preview,
+    /// which needs the BReg tool to load its plan.
+    #[test]
+    fn export_preview_refuses_an_existing_output_before_reading_the_project() {
+        let scratch = tempfile::tempdir().unwrap();
+        let output = scratch.path().join("bundle");
+        fs::create_dir(&output).unwrap();
+        let refused = format!(
+            "{:#}",
+            export_preview(&scratch.path().join("missing-project"), &output).unwrap_err()
+        );
+        assert!(refused.contains("already exists"), "{refused}");
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
     }
 }

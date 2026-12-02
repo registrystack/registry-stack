@@ -149,24 +149,17 @@ per host: the host ports 8443 and 9443 are fixed.
 | `BUSINESS_BUNDLE_SHA256` | Runtime file digest of the reviewed preview build |
 | `REFERENCE_HOST_CLIENT` | Generated `host-client.mjs` and its `host-client.json` record |
 
-Build the preview bundle by starting the preview with `rstack dev`. Set
-`PREVIEW` to the `products/platform/examples/service-previews/business-registration`
-directory of the release source and `BUSINESS_BUNDLE` to a new empty directory.
-The run writes its compiled preview into an `application-preview` directory
-under its state directory. Copy the files before you stop the run.
+Export the preview bundle with `rstack dev export-preview`. Set `PREVIEW` to the
+`products/platform/examples/service-previews/business-registration` directory
+of the release source, with its locked dependencies installed (`npm ci`), and
+`BUSINESS_BUNDLE` to a path that does not exist yet. The command checks and
+builds the preview without starting a service, and refuses an existing
+output path.
 
 ```bash
-RSTACK_DEV_STATE_DIR=$(mktemp -d)
-export RSTACK_DEV_STATE_DIR
-(cd "$PREVIEW" && rstack dev start . --ttl 30m) | tee "$RSTACK_DEV_STATE_DIR/run.txt"
-run=$(awk '$1 == "Run" {print $2}' "$RSTACK_DEV_STATE_DIR/run.txt")
-built=$(find "$RSTACK_DEV_STATE_DIR" -type d -path "*$run*" -name application-preview)
-static=$(jq -r .staticOutput "$built/manifest.json")
-install -d "$BUSINESS_BUNDLE/functions" "$BUSINESS_BUNDLE/$static"
-install -m 0644 "$built/manifest.json" "$BUSINESS_BUNDLE/"
-install -m 0644 "$built/functions/register-business.mjs" "$BUSINESS_BUNDLE/functions/"
-install -m 0644 "$built/$static/"{index.html,app.js,service.css} "$BUSINESS_BUNDLE/$static/"
-rstack dev stop --clean "$run"
+rstack --format json dev export-preview "$PREVIEW" --output "$BUSINESS_BUNDLE" \
+  | tee export.json
+BUSINESS_BUNDLE_SHA256=$(jq -r .bundleDigest export.json)
 ```
 
 Generate the host's `register-business` client. The host image copies it in,
@@ -197,12 +190,16 @@ compares the image's copy with the record. Run the check again immediately
 before every image build. Compose passes the directory to the image build as
 the `host-client` build context.
 
-The recipe uses the bundle's `manifest.json`, `functions/register-business.mjs`, and the three files in
-the manifest's `staticOutput` directory, `index.html`, `app.js` and
-`service.css`. The page loads its assets by relative URL, so the same page
-runs at `/` under `rstack dev` and at `/apply/` here. The digest covers each of
-these five files and its relative path. Derive it once from the reviewed build,
-then include that value in the instance's input file.
+The bundle holds exactly the preview's `manifest.json`, the compiled
+`functions/register-business.mjs` and every file of the manifest's
+`staticOutput` directory, including `index.html`, `app.js` and `service.css`.
+The page loads its assets by relative URL, so the same page runs at `/` under
+`rstack dev` and at `/apply/` here. Two exports of the same source give the same
+bytes. The bundle digest covers every bundle file and its relative path, and
+the manifest carries the `declarationDigest` of the checked `service.yaml`.
+Derive the digest once from the reviewed export, then include that value in
+the instance's input file. The host recomputes the same digest and refuses a
+bundle that differs from it:
 
 ```bash
 bundle_host=$(docker build --quiet --build-context host-client="$REFERENCE_HOST_CLIENT" "$RECIPE")
@@ -458,8 +455,7 @@ under `breg/audit/` and `session/audit/`, relay sockets under `relay/`, the
 checked `gateway-checked/envoy.json`, and the staged `postgres/schema/` files.
 Keep the audit files if you need them, then delete `REFERENCE_CONFIG` with root,
 because some files belong to UIDs 999 and 10001. Also delete `REFERENCE_CA`,
-`BUSINESS_BUNDLE`, the identity work directory and the preview run's
-`RSTACK_DEV_STATE_DIR`.
+`BUSINESS_BUNDLE` and the identity work directory.
 
 Release-candidate smoke wiring and published Session and Coordinator images are
 tracked separately.

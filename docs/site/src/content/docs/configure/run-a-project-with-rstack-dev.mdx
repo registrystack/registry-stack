@@ -140,8 +140,26 @@ The reserved port is released a moment before the function listener
 binds it, as the other reserved ports are, so another local process could take it in that
 window and receive the key.
 
+To serve the compiled page and functions outside `rstack dev`, export the bundle into a new
+directory. The command checks and builds the preview as `start` does, starts no service, and
+refuses an existing output path or a project without `preview`.
+
+```sh
+rstack dev export-preview . --output ../preview-bundle
+```
+
+The bundle holds the preview's `manifest.json`, each compiled function under `functions/`, and
+every file of the manifest's `staticOutput` directory. The report gives the bundle digest, a
+SHA-256 over each file's relative path and SHA-256 in path order, and the manifest's
+`declarationDigest` of the checked `service.yaml`. Two exports of the same source give the same
+bytes, so a deployment can pin the bundle digest. The
+[business registration reference host](https://github.com/registrystack/registry-stack/tree/main/deploy/examples/business-registration)
+serves an exported bundle under that pin.
+
 {/* Evidence: crates/registry-rstack/src/cli.rs;
     crates/registry-rstack-dev/src/preview.rs;
+    crates/registry-rstack-dev/src/preview_export.rs;
+    deploy/examples/business-registration/host.mjs, bundleDigest;
     crates/registry-platform-config/src/service_roles.rs, roles_from_document();
     crates/registry-rstack-dev/src/products.rs;
     clients/typescript/preview/build.mjs;

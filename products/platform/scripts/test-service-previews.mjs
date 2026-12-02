@@ -13,6 +13,7 @@ import { editAfterBuild, editBeforeCapture, failedStart } from './service-previe
 
 const execute = promisify(execFile)
 const sourceExamples = fileURLToPath(new URL('../examples/service-previews/', import.meta.url))
+const referenceHost = fileURLToPath(new URL('../../../deploy/examples/business-registration/', import.meta.url))
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu
 
 async function command(program, args, env = process.env) {
@@ -572,6 +573,62 @@ async function exercise(browser, url, journey) {
   }
 }
 
+// Export the business-registration preview twice, from two state directories,
+// and require identical bytes, one digest, no build path in the manifest, a
+// refused existing output, and a reference host that serves the bundle as
+// exported under the digest rstack printed.
+export async function exportPreview({ rstack, devArgs, env, project, scratch }) {
+  const before = await treeDigest(project)
+  const exports = []
+  for (const name of ['first', 'second']) {
+    const state = join(scratch, `export-${name}-state`)
+    await mkdir(state, { mode: 0o700 })
+    const output = join(scratch, `export-${name}`)
+    const report = JSON.parse(await command(rstack, devArgs('export-preview', project, '--output', output),
+      { ...env, RSTACK_DEV_STATE_DIR: state }))
+    assert.equal(report.status, 'exported')
+    assert.equal(report.output, output)
+    assert.match(report.bundleDigest, /^[0-9a-f]{64}$/u)
+    assert.deepEqual(await readdir(state), [], 'The export left its build directory behind.')
+    exports.push({ output, report })
+  }
+  const [first, second] = exports
+  assert.equal(first.report.bundleDigest, second.report.bundleDigest)
+  assert.deepEqual(first.report.files, second.report.files)
+  for (const file of first.report.files) {
+    assert.ok((await readFile(join(first.output, file))).equals(await readFile(join(second.output, file))), file)
+  }
+  const manifest = await readFile(join(first.output, 'manifest.json'), 'utf8')
+  assert.equal(JSON.parse(manifest).declarationDigest, first.report.declarationDigest)
+  assert.ok(!manifest.includes(scratch), 'The manifest names a build path.')
+  await assert.rejects(command(rstack, devArgs('export-preview', project, '--output', first.output), env))
+  const withoutPreview = fileURLToPath(new URL('../../breg/examples/minimal/', import.meta.url))
+  const refusal = join(scratch, 'export-without-preview')
+  await assert.rejects(execute(rstack, devArgs('export-preview', withoutPreview, '--output', refusal), { env }),
+    error => JSON.parse(error.stdout).error.message.includes('declares no preview'))
+  await assert.rejects(stat(refusal), { code: 'ENOENT' })
+  assert.equal(await treeDigest(project), before, 'The export modified the authored project.')
+
+  const host = join(scratch, 'reference-host')
+  await mkdir(host)
+  for (const name of ['package.json', 'package-lock.json', 'host.mjs']) {
+    await cp(join(referenceHost, name), join(host, name))
+  }
+  await command('npm', ['ci', '--prefix', host, '--ignore-scripts', '--no-audit', '--no-fund'])
+  const { bundleDigest, startHost } = await import(pathToFileURL(join(host, 'host.mjs')).href)
+  assert.equal(await bundleDigest(first.output), first.report.bundleDigest)
+  const served = await startHost(first.output, first.report.bundleDigest, { functionsPort: 0, pagesPort: 0 })
+  try {
+    const page = await fetch(served.pagesOrigin, { signal: AbortSignal.timeout(2_000) })
+    assert.equal(page.status, 200)
+    const staticOutput = JSON.parse(manifest).staticOutput
+    assert.ok(Buffer.from(await page.arrayBuffer()).equals(await readFile(join(first.output, staticOutput, 'index.html'))))
+  } finally {
+    await served.close()
+  }
+  return { name: 'business-registration', exported: true, bundleDigest: first.report.bundleDigest }
+}
+
 async function main() {
   const inputs = process.argv.slice(2)
   assert.ok(inputs.length === 3 && inputs.every(isAbsolute),
@@ -686,6 +743,7 @@ async function main() {
     }
     const medicalProject = await installProject('medical-renewal')
     const businessProject = await installProject('business-registration')
+    const exported = await exportPreview({ rstack, devArgs, env, project: businessProject, scratch })
     const medical = await runProject(medicalProject, 'renew', renewal)
     const registered = await runProject(businessProject, 'register-business', business)
     assert.notEqual(medical.volume, registered.volume)
@@ -722,6 +780,7 @@ async function main() {
       permit
         ? { name: 'permit-review', ...permit.result, directAnonymousStatus: 401, wrongOriginStatus: 403 }
         : { name: 'permit-review', skipped: 'This release ships no Coordinator.' },
+      exported,
     ]
 
     if (pageOnlyRun) results.push({ name: 'function-free-business-registration', ...pageOnlyRun.result })
@@ -769,7 +828,9 @@ async function main() {
   }
 }
 
-main().catch(error => {
-  console.error(error.message)
-  process.exitCode = 1
-})
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(error => {
+    console.error(error.message)
+    process.exitCode = 1
+  })
+}

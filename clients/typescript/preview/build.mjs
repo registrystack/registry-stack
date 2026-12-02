@@ -165,6 +165,21 @@ async function stagePreview(plan, directory) {
   }
 }
 
+// The bundle manifest. It leaves out the BReg project's absolute path, so the
+// bytes do not depend on where the project was built.
+export function previewManifest(plan, functions, staticOutput) {
+  const { project: _project, ...product } = plan.product
+  return JSON.stringify({
+    version: versionLine,
+    declarationDigest: plan.declarationDigest,
+    product,
+    routeProducts: plan.routeProducts ?? [],
+    preview: plan.preview,
+    functions,
+    staticOutput,
+  }) + '\n'
+}
+
 export async function buildPreview(plan, directory) {
   if (!isAbsolute(directory) || !localId.test(plan.product?.id) || typeof plan.product.profile !== 'string') {
     throw new Error('The preview build needs a checked plan and absolute artifact directory.')
@@ -201,6 +216,9 @@ export async function buildPreview(plan, directory) {
     throw new Error('The preview output is missing the configured HTML page.')
   }
   await bundle({
+    // Resolve paths from the staged project, as the page does, so the module
+    // comments are the same wherever the run directory is.
+    absWorkingDir: staged,
     entryPoints: {
       run: join(artifactDirectory, 'run.mjs'),
       configure: join(artifactDirectory, 'configure.mjs'),
@@ -212,13 +230,7 @@ export async function buildPreview(plan, directory) {
     platform: 'node',
     target: 'node24',
   })
-  await writeFile(join(directory, 'manifest.json'), JSON.stringify({
-    version: versionLine,
-    declarationDigest: plan.declarationDigest,
-    product: plan.product,
-    routeProducts: plan.routeProducts ?? [],
-    preview: plan.preview,
-    functions: entries.map(([name]) => name),
-    staticOutput: relative(directory, staticOutput),
-  }) + '\n', { flag: 'wx', mode: 0o600 })
+  await writeFile(join(directory, 'manifest.json'),
+    previewManifest(plan, entries.map(([name]) => name), relative(directory, staticOutput)),
+    { flag: 'wx', mode: 0o600 })
 }
