@@ -803,8 +803,19 @@ impl<'a> ProductRunner<'a> {
                 "productId": build.product.id,
                 "profile": build.product.profile,
                 "declarationDigest": build.declaration_digest,
-                "functionHost": self.function_host_input()?,
             });
+            if self
+                .input
+                .plan
+                .preview
+                .as_ref()
+                .context("missing preview routes")?
+                .function_names()
+                .next()
+                .is_some()
+            {
+                run_preview["functionHost"] = self.function_host_input()?;
+            }
             if let Some(file) = &authorization.single {
                 run_preview["authorizationFile"] = json!(file);
             } else {
@@ -1968,7 +1979,14 @@ impl<'a> ProductRunner<'a> {
     /// kept with the Coordinator state, like its issuer, because a live
     /// workflow binds the function host address.
     fn reserve_function_host(&mut self) -> Result<()> {
-        if self.input.plan.preview.is_none() || self.function_host.is_some() {
+        if self
+            .input
+            .plan
+            .preview
+            .as_ref()
+            .is_none_or(|preview| preview.function_names().next().is_none())
+            || self.function_host.is_some()
+        {
             return Ok(());
         }
         let state = self
@@ -6460,6 +6478,52 @@ mod tests {
         );
         // The port stays reserved until the preview host starts.
         assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err());
+    }
+
+    #[test]
+    fn a_coordinator_only_preview_reserves_the_host_and_binds_the_connection() {
+        let root = tempfile::tempdir().unwrap();
+        let package = function_project(root.path());
+        let terminate = AtomicBool::new(false);
+        let mut input = function_runner_input(Some(&[]));
+        input.plan.preview = Some(
+            serde_json::from_value(json!({
+                "actor": "tester", "page": "/", "breg": {}, "functions": [],
+                "coordinatorFunctions": ["draft-notice"]
+            }))
+            .unwrap(),
+        );
+        let mut runner = ProductRunner::new(Arc::new(input), root.path(), &terminate).unwrap();
+        runner.reserve_function_host().unwrap();
+        let host = runner.function_host.as_ref().unwrap();
+        let config = coordinator_config(&runner, root.path(), &package).unwrap();
+        let drafts = &config["connections"]["drafts"];
+        assert_eq!(
+            drafts["baseUrl"],
+            format!("http://127.0.0.1:{}/", host.port)
+        );
+        assert_eq!(drafts["hostKeyRef"], secret_ref(FUNCTION_HOST_KEY));
+        assert!(drafts.get("authorization").is_none());
+    }
+
+    #[test]
+    fn a_function_free_preview_skips_host_reservation_and_refuses_a_coordinator_binding() {
+        let root = tempfile::tempdir().unwrap();
+        let package = function_project(root.path());
+        let terminate = AtomicBool::new(false);
+        let mut runner = ProductRunner::new(
+            Arc::new(function_runner_input(Some(&[]))),
+            root.path(),
+            &terminate,
+        )
+        .unwrap();
+        runner.reserve_function_host().unwrap();
+        assert!(runner.function_host.is_none());
+        assert!(!root.path().join(FUNCTION_HOST_KEY).exists());
+        let error = coordinator_config(&runner, root.path(), &package)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("preview.functions"), "{error}");
     }
 
     #[test]

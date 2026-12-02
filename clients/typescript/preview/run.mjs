@@ -15,38 +15,42 @@ async function run() {
     : actors.flatMap(actor => Object.values(actor.products).map(product => product.authorizationFile))) {
     await readAuthorization(file)
   }
-  const connection = Object.freeze({ ...config.breg })
-  const products = Object.freeze({ [artifact.product.id]: connection })
-  const handlers = new Map()
-  for (const name of artifact.functions) {
-    try {
-      const { default: createHandler } = await import(new URL('./functions/' + name + '.mjs', import.meta.url))
-      const handler = await createHandler({ products })
-      if (typeof handler !== 'function') throw new TypeError('Expected a request handler.')
-      handlers.set(name, handler)
-    } catch {
-      throw new Error('Cannot initialize preview function ' + name + '. Export the generated defineFunction binding.')
-    }
-  }
-
-  const functionKey = await readHostKey(config.preview.functionHost.keyFile)
-  const privateHost = await startFunctionHost(handlers, {
-    authorize: functionHostAuthorizer(functionKey),
-    coordinatorOnly: coordinatorFunctions,
-    port: config.preview.functionHost.port,
-  })
-  const gateways = []
+  const listeners = []
+  const closeListeners = () => Promise.all(listeners.map(listener => listener.close()))
   try {
-    await writeFile(join(dirname(configFile), 'application-preview-function-origin'),
-      privateHost.origin + '\n', { flag: 'wx', mode: 0o600 })
     const shared = {
-      application: privateHost.origin,
       publicDirectory: join(artifactDirectory, artifact.staticOutput),
       preview: artifact.preview,
-      functionKey,
+    }
+    const host = config.preview.functionHost
+    if (host) {
+      const connection = Object.freeze({ ...config.breg })
+      const products = Object.freeze({ [artifact.product.id]: connection })
+      const handlers = new Map()
+      for (const name of artifact.functions) {
+        try {
+          const { default: createHandler } = await import(new URL('./functions/' + name + '.mjs', import.meta.url))
+          const handler = await createHandler({ products })
+          if (typeof handler !== 'function') throw new TypeError('Expected a request handler.')
+          handlers.set(name, handler)
+        } catch {
+          throw new Error('Cannot initialize preview function ' + name + '. Export the generated defineFunction binding.')
+        }
+      }
+      const functionKey = await readHostKey(host.keyFile)
+      const privateHost = await startFunctionHost(handlers, {
+        authorize: functionHostAuthorizer(functionKey),
+        coordinatorOnly: coordinatorFunctions,
+        port: host.port,
+      })
+      listeners.push(privateHost)
+      await writeFile(join(dirname(configFile), 'application-preview-function-origin'),
+        privateHost.origin + '\n', { flag: 'wx', mode: 0o600 })
+      shared.application = privateHost.origin
+      shared.functionKey = functionKey
     }
     if (actors === undefined) {
-      gateways.push(await startPreviewGateway({
+      listeners.push(await startPreviewGateway({
         ...shared,
         origin: config.origin,
         port: config.port,
@@ -61,17 +65,17 @@ async function run() {
       // The run checks readiness on the first actor's origin, so that
       // gateway starts last, once every other actor's gateway listens.
       for (const options of actorGatewayOptions(artifact, actors).reverse()) {
-        gateways.push(await startPreviewGateway({ ...shared, ...options }))
+        listeners.push(await startPreviewGateway({ ...shared, ...options }))
       }
     }
   } catch (error) {
-    await Promise.all([...gateways.map(gateway => gateway.close()), privateHost.close()])
+    await closeListeners()
     throw error
   }
 
   let closing
   function close() {
-    closing ??= Promise.all([...gateways.map(gateway => gateway.close()), privateHost.close()]).catch(() => {
+    closing ??= closeListeners().catch(() => {
       console.error('Cannot close the preview listeners cleanly.')
       process.exitCode = 1
     })
