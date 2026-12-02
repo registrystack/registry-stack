@@ -1888,7 +1888,10 @@ mod tests {
         for file in RESPONSE_SCHEMA_FILES {
             let schema: Value = serde_json::from_str(&documents[file]).expect("schema JSON");
             let comment = schema["$comment"].as_str().unwrap_or_default();
-            assert!(comment.ends_with(RESPONSE_EMISSION_NOTE), "{file}: {comment}");
+            assert!(
+                comment.ends_with(RESPONSE_EMISSION_NOTE),
+                "{file}: {comment}"
+            );
         }
         // Requests, the signed and credential formats, the experimental public
         // check, and the OpenAPI document, which embeds the schemas, carry no
