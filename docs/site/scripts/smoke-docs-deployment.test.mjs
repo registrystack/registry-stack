@@ -154,3 +154,32 @@ test('live smoke prints the elapsed time to first success', async (t) => {
   const { stdout } = await promisify(execFile)(process.execPath, [script, ...deployment.args]);
   assert.match(stdout, /First success after [0-9]+\.[0-9] seconds/);
 });
+
+test('live smoke aborts a stalled response at the propagation deadline', { timeout: 5_000 }, async (t) => {
+  const read = fixture();
+  let stalledResponses = 0;
+  const server = createServer(async (request, response) => {
+    if (request.url === '/v/1.2.3/') {
+      stalledResponses += 1;
+      response.writeHead(200).write('<html>');
+      return;
+    }
+    const { status, body } = await read(request.url);
+    response.writeHead(status).end(body);
+  });
+  server.listen(0, '127.0.0.1');
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise((close) => server.close(close));
+  });
+  await once(server, 'listening');
+
+  const args = ['--url', `http://127.0.0.1:${server.address().port}`, '--released-tag', releasedTag];
+  // Keep the real fetch timer and simulate entering the last second of the window.
+  const times = [0, 599_000];
+  await assert.rejects(runSmokeDeployment(args, {
+    now: () => times.shift() ?? 600_000,
+    sleep: () => assert.fail('the runner must not wait past the deadline'),
+  }), /\/v\/1\.2\.3\/ is missing: .*timeout/i);
+  assert.equal(stalledResponses, 1);
+});
