@@ -819,7 +819,7 @@ fn file_reference(
             ));
         }
         Some(_) => {}
-        None => providers.file = Some(FileSecretProviderConfig { root }),
+        None => providers.file = Some(FileSecretProviderConfig::new(root)),
     }
     Ok(reference)
 }

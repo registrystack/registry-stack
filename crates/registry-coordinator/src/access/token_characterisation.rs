@@ -213,7 +213,9 @@ fn static_secrets(root: &std::path::Path, signer: &TokenSigner) -> SecretProvide
             .expect("owner-only key file");
     }
     SecretProvidersConfig {
-        file: Some(registry_platform_config::FileSecretProviderConfig { root: root_path }),
+        file: Some(registry_platform_config::FileSecretProviderConfig::new(
+            root_path,
+        )),
         environment: None,
     }
 }

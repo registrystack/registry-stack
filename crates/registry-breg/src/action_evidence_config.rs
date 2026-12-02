@@ -95,14 +95,14 @@ pub fn activate(
             .as_ref()
             .map(|reference| {
                 secrets
-                    .resolve_reference(reference)
+                    .resolve_public_document_reference(reference)
                     .map(|secret| secret.expose_secret().to_vec())
                     .map_err(|_| Error::Secret)
             })
             .transpose()?;
         let token_provider = token_provider(binding, secrets, ca_bundle.as_deref())?;
         let keys = secrets
-            .resolve_reference(&binding.trusted_jwks_ref)
+            .resolve_public_document_reference(&binding.trusted_jwks_ref)
             .map_err(|_| Error::Secret)?;
         let jwks = registry_platform_crypto::parse_json_strict(keys.expose_secret())
             .map_err(|_| Error::InvalidBinding)?;

@@ -767,13 +767,15 @@ impl RuntimeConfig {
                 network.declared_jwks_fetch_policy(),
             ),
             JwksSource::Static { document_ref } | JwksSource::TestIssuer { document_ref } => {
-                let document = secrets.resolve(document_ref).map_err(|error| {
-                    RuntimeConfigError::OidcJwksSecret(describe_secret_failure(
-                        &document_field,
-                        document_ref,
-                        &error,
-                    ))
-                })?;
+                let document = secrets
+                    .resolve_public_document(document_ref)
+                    .map_err(|error| {
+                        RuntimeConfigError::OidcJwksSecret(describe_secret_failure(
+                            &document_field,
+                            document_ref,
+                            &error,
+                        ))
+                    })?;
                 let jwks = parse_static_key_set(&document_field, document.expose_secret())?;
                 JwksFetcher::new_static(jwks, JwksFetcherConfig::defaults())
             }

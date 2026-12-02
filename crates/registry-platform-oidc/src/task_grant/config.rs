@@ -145,7 +145,7 @@ impl TaskGrantStatusRegistry {
             let ca = config
                 .ca_bundle_ref
                 .as_ref()
-                .map(|reference| secrets.resolve_reference(reference))
+                .map(|reference| secrets.resolve_public_document_reference(reference))
                 .transpose()
                 .map_err(|_| TaskGrantError::Configuration)?;
             let mut token = PrivateKeyJwtConfig::new(

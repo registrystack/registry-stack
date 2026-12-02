@@ -94,9 +94,16 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
     }
     let ca_pem = match &database.ca_bundle_ref {
         Some(reference) => Some(
-            secret_text(&resolver, reference, "/database/caBundleRef")
-                .map_err(|diagnostic| vec![*diagnostic])?
-                .as_bytes()
+            resolver
+                .resolve_public_document(reference)
+                .map_err(|_| {
+                    vec![*refusal(
+                        "/database/caBundleRef",
+                        "the referenced CA bundle could not be read",
+                        "Make the CA bundle the runtime file names available to this command.",
+                    )]
+                })?
+                .expose_secret()
                 .to_vec(),
         ),
         None => None,

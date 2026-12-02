@@ -310,9 +310,15 @@ impl SmtpProviderSettings {
     fn tls_parameters(&self, secrets: &SecretResolver) -> Result<TlsParameters, SmtpSettingsError> {
         let mut builder = TlsParameters::builder(self.host.clone());
         if let Some(reference) = &self.ca_bundle_ref {
-            let pem = secrets.resolve(reference).map_err(|error| {
-                SmtpSettingsError::Secret(describe_secret_failure("caBundleRef", reference, &error))
-            })?;
+            let pem = secrets
+                .resolve_public_document(reference)
+                .map_err(|error| {
+                    SmtpSettingsError::Secret(describe_secret_failure(
+                        "caBundleRef",
+                        reference,
+                        &error,
+                    ))
+                })?;
             let certificates = CertificateDer::pem_slice_iter(pem.expose_secret())
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|_| SmtpSettingsError::InvalidTrustedRootCertificate)?;
