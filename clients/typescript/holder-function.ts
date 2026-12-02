@@ -61,6 +61,42 @@ export interface HolderCreateBinding<Preparation extends object, Input extends o
 export type HolderActionBinding<Preparation extends object, Input extends object> =
   HolderTargetBinding<Preparation, Input> | HolderCreateBinding<Preparation, Input>
 
+/** Why the handler gave the answer it gave. */
+export type HolderOutcomeClass =
+  | 'succeeded'
+  /** No bearer of the expected shape. */
+  | 'unauthenticated'
+  /** A route, method, attempt key, media type, size or submission outside the binding. */
+  | 'request-refused'
+  /** The preparation threw or rejected. */
+  | 'preparation-failed'
+  /** The preparation returned a value the host's preparation parser refused. */
+  | 'preparation-refused'
+  | 'preparation-deadline'
+  /** The caller went away before dispatch; no Action call was made. */
+  | 'cancelled'
+  /** The product's own settled 4xx refusal. */
+  | 'product-refused'
+  /** The product may have acted; reconcile by the attempt key. */
+  | 'unresolved'
+
+/**
+ * One answer, for an operator. It never carries a submitted or prepared value, a product
+ * answer, or the caller's credential.
+ */
+export interface HolderOutcome {
+  class: HolderOutcomeClass
+  /** The lower-case attempt key, once the handler has read a valid one. */
+  attemptKey: string | undefined
+  /** The HTTP status the handler answered with. */
+  status: number
+}
+
+export interface HolderActionOptions {
+  /** Called once per answer. A hook that throws is logged and leaves the answer unchanged. */
+  onOutcome?: (outcome: HolderOutcome) => void
+}
+
 function reply(body: object, status: number): Response {
   return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } })
 }
@@ -117,10 +153,16 @@ async function readSubmission(request: Request): Promise<unknown> {
   }
 }
 
+class PreparationDeadline extends Error {
+  constructor() {
+    super('The preparation deadline expired.')
+  }
+}
+
 async function prepareInTime(run: (signal: AbortSignal) => unknown, signal: AbortSignal, timeoutMs: number): Promise<unknown> {
   signal.throwIfAborted()
   const deadlineAt = performance.now() + timeoutMs
-  const expired = new Error('The preparation deadline expired.')
+  const expired = new PreparationDeadline()
   let stop!: (reason: unknown) => void
   const stopped = new Promise<never>((_resolve, reject) => { stop = reject })
   const abort = () => stop(signal.reason)
@@ -148,15 +190,23 @@ async function prepareInTime(run: (signal: AbortSignal) => unknown, signal: Abor
   }
 }
 
+/** A product's settled 4xx refusal. */
+function settledRefusal(error: unknown): error is RegistryError & { status: number } {
+  return error instanceof RegistryError && error.kind === 'refused' && !error.outcomeUnknown &&
+    error.status !== undefined && error.status >= 400 && error.status < 500
+}
+
+/** A refusal that says the attempt key was already spent, so the first attempt may have acted. */
+function spentKey(error: RegistryError & { status: number }): boolean {
+  return error.status === 409 && error.code === 'idempotency.key-reused' ||
+    error.status === 410 && error.code === 'idempotency.expired'
+}
+
 /** A product's own refusal, or an unresolved answer for a spent key; undefined for anything else. */
 function productRefusal(error: unknown): Response | undefined {
-  if (error instanceof RegistryError && error.kind === 'refused' && !error.outcomeUnknown &&
-    error.status !== undefined && error.status >= 400 && error.status < 500) {
-    if (error.status === 409 && error.code === 'idempotency.key-reused' ||
-      error.status === 410 && error.code === 'idempotency.expired') return unresolvedOutcome(error.status)
-    return reply({ message: 'BReg refused the request.' }, error.status)
-  }
-  return undefined
+  if (!settledRefusal(error)) return undefined
+  if (spentKey(error)) return unresolvedOutcome(error.status)
+  return reply({ message: 'BReg refused the request.' }, error.status)
 }
 
 /**
@@ -181,6 +231,7 @@ function productRefusal(error: unknown): Response | undefined {
 export function createHolderActionHandler<Preparation extends object, Input extends object>(
   binding: HolderActionBinding<Preparation, Input>,
   prepare: (input: Preparation, options: { signal: AbortSignal }) => unknown | Promise<unknown>,
+  options: HolderActionOptions = {},
 ): (request: Request) => Promise<Response> {
   // Read the binding once: later changes to the object it came from have no effect.
   const { kind, path, preparationTimeoutMs, parsePreparation } = binding
@@ -191,68 +242,95 @@ export function createHolderActionHandler<Preparation extends object, Input exte
   if (!Number.isSafeInteger(preparationTimeoutMs) || preparationTimeoutMs < 1 || preparationTimeoutMs > 2_147_483_647) {
     throw new TypeError('Expected a bounded preparation deadline.')
   }
+  const { onOutcome } = options
+  if (onOutcome !== undefined && typeof onOutcome !== 'function') throw new TypeError('Expected an outcome hook function.')
 
   return async request => {
+    let attemptKey: string | undefined
+    const report = (outcomeClass: HolderOutcomeClass, response: Response): Response => {
+      if (onOutcome) {
+        try {
+          onOutcome({ class: outcomeClass, attemptKey, status: response.status })
+        } catch {
+          console.error('The holder outcome hook failed.')
+        }
+      }
+      return response
+    }
+    // A failed preparation: the deadline, the caller going away, or the function itself.
+    const preparationFailure = (error: unknown): Response => report(
+      error instanceof PreparationDeadline ? 'preparation-deadline'
+        : request.signal.aborted ? 'cancelled' : 'preparation-failed',
+      reply({ message: 'The function could not prepare the request.' }, 502))
+    // No usable input: the caller went away, or the host's parser refused the preparation.
+    const noInput = (): Response => report(request.signal.aborted ? 'cancelled' : 'preparation-refused',
+      reply({ message: 'The function could not prepare the request.' }, 502))
+    const dispatchFailure = (error: unknown): Response => {
+      const refusal = productRefusal(error)
+      if (refusal) return report(settledRefusal(error) && spentKey(error) ? 'unresolved' : 'product-refused', refusal)
+      return report('unresolved', unresolvedOutcome())
+    }
+
     const url = new URL(request.url)
     if (request.method !== 'POST' || url.pathname !== path || url.search || url.hash) {
-      return reply({ message: 'Unknown function route.' }, 404)
+      return report('request-refused', reply({ message: 'Unknown function route.' }, 404))
     }
     const credential = /^Bearer ([A-Za-z0-9._-]+)$/u.exec(request.headers.get('authorization') ?? '')?.[1]
-    if (!credential) return reply({ message: 'Sign in to continue.' }, 401)
+    if (!credential) return report('unauthenticated', reply({ message: 'Sign in to continue.' }, 401))
 
     const idempotencyKey = request.headers.get('idempotency-key')?.toLowerCase()
     const mediaType = request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
     if (!idempotencyKey || !uuid.test(idempotencyKey) || mediaType !== 'application/json') {
-      return reply({ message: 'Send a JSON request with its attempt key.' }, 400)
+      return report('request-refused', reply({ message: 'Send a JSON request with its attempt key.' }, 400))
     }
+    attemptKey = idempotencyKey
     let body: unknown
     try {
       body = await readSubmission(request)
     } catch {
-      return reply({ message: 'Send a valid JSON request.' }, 400)
+      return report('request-refused', reply({ message: 'Send a valid JSON request.' }, 400))
     }
-    if (body === bodyTooLarge) return reply({ message: 'The request is too large.' }, 413)
+    if (body === bodyTooLarge) return report('request-refused', reply({ message: 'The request is too large.' }, 413))
 
     if (create) {
       let created: HolderCreateSubmission<Preparation> | undefined
       try {
         if (body !== undefined) created = create.parseSubmission(body)
       } catch {
-        return reply({ message: 'Send a valid JSON request.' }, 400)
+        return report('request-refused', reply({ message: 'Send a valid JSON request.' }, 400))
       }
-      if (!created) return reply({ message: 'Send the declared request.' }, 400)
+      if (!created) return report('request-refused', reply({ message: 'Send the declared request.' }, 400))
       let input: Input | undefined
       try {
         input = parsePreparation(await prepareInTime(
           signal => prepare(created.preparation, { signal }), request.signal, preparationTimeoutMs))
-      } catch {
-        return reply({ message: 'The function could not prepare the request.' }, 502)
+      } catch (error) {
+        return preparationFailure(error)
       }
-      if (!input || request.signal.aborted) return reply({ message: 'The function could not prepare the request.' }, 502)
+      if (!input || request.signal.aborted) return noInput()
       try {
         const result = await create.invoke(credential, { idempotencyKey, input, signal: request.signal })
         // A receipt at revision 1 names a Record this attempt key inserted: BReg writes revision 1
         // on insert, and a same-key replay returns the stored receipt, revision 1 included, even
         // after later changes. BReg's idempotency per issuer, subject and key gives the single effect.
         if (typeof result.recordId === 'string' && uuid.test(result.recordId) && result.revision === 1) {
-          return reply({ recordId: result.recordId }, 200)
+          return report('succeeded', reply({ recordId: result.recordId }, 200))
         }
       } catch (error) {
-        const refusal = productRefusal(error)
-        if (refusal) return refusal
+        return dispatchFailure(error)
       }
-      return unresolvedOutcome()
+      return report('unresolved', unresolvedOutcome())
     }
 
     let submission: HolderSubmission<Preparation> | undefined
     try {
       if (body !== undefined) submission = target!.parseSubmission(body)
     } catch {
-      return reply({ message: 'Send a valid JSON request.' }, 400)
+      return report('request-refused', reply({ message: 'Send a valid JSON request.' }, 400))
     }
     if (typeof submission?.recordId !== 'string' || typeof submission.ifMatch !== 'string' ||
       !uuid.test(submission.recordId) || !strongTag.test(submission.ifMatch)) {
-      return reply({ message: 'Send a record and its reviewed condition.' }, 400)
+      return report('request-refused', reply({ message: 'Send a record and its reviewed condition.' }, 400))
     }
     const { recordId, ifMatch, preparation } = submission
 
@@ -260,18 +338,17 @@ export function createHolderActionHandler<Preparation extends object, Input exte
     try {
       input = parsePreparation(await prepareInTime(
         signal => prepare(preparation, { signal }), request.signal, preparationTimeoutMs))
-    } catch {
-      return reply({ message: 'The function could not prepare the request.' }, 502)
+    } catch (error) {
+      return preparationFailure(error)
     }
-    if (!input || request.signal.aborted) return reply({ message: 'The function could not prepare the request.' }, 502)
+    if (!input || request.signal.aborted) return noInput()
 
     try {
       const result = await target!.invoke(credential, { recordId, ifMatch, idempotencyKey, input, signal: request.signal })
-      if (result.recordId === recordId) return reply({ recordId }, 200)
+      if (result.recordId === recordId) return report('succeeded', reply({ recordId }, 200))
     } catch (error) {
-      const refusal = productRefusal(error)
-      if (refusal) return refusal
+      return dispatchFailure(error)
     }
-    return unresolvedOutcome()
+    return report('unresolved', unresolvedOutcome())
   }
 }
