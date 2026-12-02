@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `preview.coordinatorFunctions` selects functions callable only by Coordinator.
+  The generated `defineFunction` binding passes the caller kind as its third
+  argument. Coordinator calls receive a client that refuses registry operations
+  and a request without the `Authorization` header.
+
 - In `dev.yaml`, `preview.coordinatorFunctions` selects preview functions callable only by Coordinator. Generated preview bindings expose the authenticated caller kind and provide Coordinator calls with a credential-free registry client that refuses operations before dispatch.
 
 - Add `@registrystack/client/holder-function`, a pre-1.0 subpath export of the existing `@registrystack/client` package with no new package name. A trusted host uses `createHolderActionHandler` to invoke one generated BReg Action for a signed-in person, with a declared function that only prepares the input. The function receives one projected value and a signal, never the Request, the bearer or a product client, and runs in the host's process, so the binding minimises arguments for trusted, reviewed code and does not isolate it.

@@ -121,7 +121,10 @@ These protections apply to the binding's handler arguments. A custom handler
 that bypasses `defineFunction` receives the page actor's bearer, and the raw
 Node request can still contain the run host key.
 The Coordinator caller's client has no credential and refuses registry operations
-before network dispatch.
+before network dispatch. If the handler lets that error escape, the binding
+returns HTTP 403 with code `preview.coordinator-registry-authority-denied`.
+Let the operation's response schema accept that status and JSON body, and
+handle the refusal in its interpretation Transform.
 
 List functions in `preview.functions` to make them callable by both the page
 and Coordinator. Use `preview.coordinatorFunctions` for functions that only
@@ -130,8 +133,9 @@ Each name can appear in one list. Use `functions: []` when you only need
 Coordinator functions. The gateway omits Coordinator-only routes from the page,
 and the function host refuses a gateway handoff for those routes.
 
-The function runs at the trust level of the function host process.
-The run key admits Coordinator to every selected preview function.
+The function runs with the function host process's permissions. Its code can read
+the run host key and the actor credential files. The run key admits Coordinator
+to every selected preview function.
 The reserved port is released a moment before the function listener
 binds it, as the other reserved ports are, so another local process could take it in that
 window and receive the key.
