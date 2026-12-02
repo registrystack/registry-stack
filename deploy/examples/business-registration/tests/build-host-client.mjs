@@ -8,7 +8,7 @@
 // RSTACK_BREGCTL_BIN names the bregctl that compiles the project, the same one the stack runs.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -56,7 +56,17 @@ export async function buildHostClient(preview, output) {
   }
 }
 
+// The version line of the bregctl that compiles the project, recorded beside the client.
+function bregctlVersion() {
+  const bregctl = process.env.RSTACK_BREGCTL_BIN || 'bregctl'
+  const result = spawnSync(bregctl, ['--version'], { encoding: 'utf8' })
+  if (result.error) throw new Error('Cannot run the bregctl named by RSTACK_BREGCTL_BIN.', { cause: result.error })
+  return result.stdout.trim()
+}
+
 async function generateInto(preview, output, { project, clientRoot, clientPackage, locked, work }) {
+  // The generator and esbuild both resolve the client from the scratch directory.
+  await symlink(join(preview, 'node_modules'), join(work, 'node_modules'), 'dir')
   const generator = spawnSync(process.execPath, [
     join(clientRoot, 'registry-generate.js'),
     '--register', member + '=' + project,
@@ -74,20 +84,30 @@ async function generateInto(preview, output, { project, clientRoot, clientPackag
   ].join('\n'))
   const { build } = await import(pathToFileURL(join(preview, 'node_modules', 'esbuild', 'lib', 'main.js')).href)
   const bundled = await build({
-    // Paths in the output are relative to the scratch directory, so a regeneration is byte-identical.
-    absWorkingDir: work,
+    // Paths in the output stay relative to the scratch directory, through the node_modules
+    // link, so a regeneration is byte-identical.
+    absWorkingDir: work, preserveSymlinks: true,
     entryPoints: [entry], bundle: true, write: false, format: 'esm', platform: 'node', target: 'node24',
-    nodePaths: [join(preview, 'node_modules')], logLevel: 'silent', legalComments: 'none',
+    logLevel: 'silent', legalComments: 'none',
   })
   const bytes = bundled.outputFiles[0].contents
+  // The lock's source and integrity name the package npm installed. The installed tree digest
+  // covers the files that actually ran, so a later edit to node_modules makes the check fail.
   const provenance = {
-    client: { name: clientPackage.name, version: clientPackage.version, resolved: locked.resolved, integrity: locked.integrity },
-    project: { path: 'products/platform/examples/service-previews/business-registration/project', treeSha256: await treeDigest(project) },
+    client: {
+      name: clientPackage.name, version: clientPackage.version, resolved: locked.resolved, integrity: locked.integrity,
+      installedTreeSha256: await treeDigest(clientRoot),
+    },
+    project: { treeSha256: await treeDigest(project) },
+    bregctl: bregctlVersion(),
     output: { file: outputFile, sha256: sha256(bytes) },
   }
   await mkdir(output, { recursive: true, mode: 0o700 })
-  await writeFile(join(output, outputFile), bytes, { mode: 0o644 })
-  await writeFile(join(output, provenanceFile), JSON.stringify(provenance, null, 2) + '\n', { mode: 0o644 })
+  // The image runs as a nonroot user and Docker keeps these modes, so set them past the umask.
+  for (const [name, content] of [[outputFile, bytes], [provenanceFile, JSON.stringify(provenance, null, 2) + '\n']]) {
+    await writeFile(join(output, name), content)
+    await chmod(join(output, name), 0o644)
+  }
   return provenance
 }
 

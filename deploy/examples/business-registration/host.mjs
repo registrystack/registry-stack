@@ -56,16 +56,20 @@ export async function bundleDigest(directory) {
 }
 
 // Exactly the two register-business fields as nonblank strings within their limits, or
-// undefined. A value naming anything else, such as an owner or an applicant, is refused: BReg
-// derives those from the caller's verified credential.
+// undefined. A value naming anything else, such as an owner or an applicant, is refused: the
+// Action declares only these two inputs. Each field is read once, so the value checked is the
+// value returned.
 function registration(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
   const names = Object.keys(value)
   if (names.length !== 2 || !names.every(name => Object.hasOwn(registrationLimits, name))) return undefined
+  const checked = {}
   for (const [name, limit] of Object.entries(registrationLimits)) {
-    if (typeof value[name] !== 'string' || !value[name].trim() || value[name].length > limit) return undefined
+    const field = value[name]
+    if (typeof field !== 'string' || !field.trim() || field.length > limit) return undefined
+    checked[name] = field
   }
-  return { legalName: value.legalName, registrationNumber: value.registrationNumber }
+  return checked
 }
 
 // The host owns the binding: what the page may submit, what the function may return, and the
@@ -99,11 +103,30 @@ function logOutcome(outcome) {
   console.log(JSON.stringify({ event: 'holder-outcome', ...outcome }))
 }
 
-function requestFunction(request, handle, report) {
+// The host's own answers report like the binding's: a hook that throws or rejects is logged and
+// leaves the answer unchanged.
+function hostReporter(report) {
+  const failed = () => { console.error('The holder outcome hook failed.') }
+  return (status, outcomeClass = 'request-refused') => {
+    try {
+      const returned = report({ class: outcomeClass, attemptKey: undefined, status })
+      if (typeof returned?.then === 'function') Promise.resolve(returned).catch(failed)
+    } catch {
+      failed()
+    }
+  }
+}
+
+function requestFunction(request, handle, reportHost) {
   const url = new URL(request.url)
   if (url.pathname !== relayedPath || url.search) {
-    report({ class: 'request-refused', attemptKey: undefined, status: 404 })
+    reportHost(404)
     return new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } })
+  }
+  // Before a Request is built: the Fetch constructor refuses methods such as TRACE.
+  if (request.method !== 'POST') {
+    reportHost(405)
+    return new Response(null, { status: 405, headers: { allow: 'POST', 'cache-control': 'no-store' } })
   }
   // This listener is private loopback inside the upstream namespace. Only Session's Envoy
   // reaches it, through the owner-only relay socket, and the gateway supplies the caller's
@@ -147,6 +170,7 @@ export async function startHost(directory, expectedDigest, {
   // The client generated from the sealed project at the recipe step, never from the bundle.
   const { createRegistryServerClient, createHolderActionHandler } = client ?? await import('./host-client.mjs')
   const handle = createHolderActionHandler(registrationBinding(createRegistryServerClient), prepare, { onOutcome: report })
+  const reportHost = hostReporter(report)
 
   const options = { hostname: '127.0.0.1', silent: true, gracefulShutdown: false }
   const functions = serve({
@@ -154,10 +178,14 @@ export async function startHost(directory, expectedDigest, {
     port: functionsPort,
     // An outer bound only: the binding answers 413 itself past 32 KiB.
     maxRequestBodySize: 65_536,
-    fetch: request => requestFunction(request, handle, report),
+    fetch: request => requestFunction(request, handle, reportHost),
     error(error) {
-      if (error?.code === 'ERR_BODY_TOO_LARGE') return new Response(null, { status: 413 })
+      if (error?.code === 'ERR_BODY_TOO_LARGE') {
+        reportHost(413)
+        return new Response(null, { status: 413 })
+      }
       console.error('The registration function could not complete its request.')
+      reportHost(500, 'unresolved')
       return new Response(null, { status: 500 })
     },
   })

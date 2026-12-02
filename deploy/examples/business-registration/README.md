@@ -17,13 +17,16 @@ calls the existing `register-business` Action with the registrar's token,
 through a client generated from the sealed project. The function never
 receives the token, the Request or a product client, and its result may name
 only the two fields, so it cannot choose another Action or target, or name
-who registers the business. The Action declares only those two inputs. BReg
-takes the registering office from the verified token's `registry_office`
-claim and applies its own access profile, issuer, scope and row rules. The
-Node host has read-only bundle files and no database or issuer credentials.
+who registers the business. The Action declares only those two inputs. Its
+plan writes the registering office, `central`, and BReg refuses a registrar
+whose verified `registry_office` claim names another office. BReg also applies
+its own access profile, issuer and scope rules. The Node host has read-only
+bundle files and no database or issuer credentials.
 
 The binding minimises the function's arguments. It does not isolate the
-function: `prepare` runs in the host's process. Serve only reviewed function
+function: `prepare` runs in the host's process, and the bundle's top-level
+code runs when the host imports it, before the host loads its client. Such
+code could read the token on its way to BReg. Serve only reviewed function
 code this way.
 
 For each answer the host logs one line with the outcome class, the attempt key
@@ -60,14 +63,17 @@ Other reach is wider than the function needs:
   has outbound internet access.
 - The gateway check for the function route is the network path, not a shared
   secret. The host's function listener binds private loopback inside the
-  upstream namespace, and only Session's Envoy reaches it, through the
-  owner-only relay socket. The host serves only `/functions/register-business`,
-  hands it to the binding as `/api/functions/register-business`, and refuses
-  every other path. It checks only the token's shape: BReg verifies the token
-  when the Action is called, after `prepare` has run. Any host process running
-  as `REFERENCE_UID` can connect to the relay sockets directly and make the
-  host run `prepare`. BReg still verifies every token, so such a caller gains
-  no registry authority. Session cannot yet add a secret header on an upstream
+  upstream namespace. From outside that namespace, only Session's Envoy
+  reaches it, through the owner-only relay socket. The host serves only
+  `POST /functions/register-business`, hands it to the binding as
+  `/api/functions/register-business`, and refuses every other path and method.
+  It checks only the token's shape: BReg verifies the token when the Action is
+  called, after `prepare` has run. Any host process running as `REFERENCE_UID`
+  can connect to the relay sockets directly and make the host run `prepare`.
+  The other members of the upstream namespace, `breg`, `issuer-ready` and,
+  with the Casework overlay, `casework` and `casework-seed`, can call the
+  listener directly too. BReg still verifies every token, so such a caller
+  gains no registry authority. Session cannot yet add a secret header on an upstream
   route, which would let the host tell Envoy's requests from others.
 
 ## Run the browser smoke on a disposable host
@@ -169,9 +175,11 @@ bundle. `tests/build-host-client.mjs` runs `registry-generate` from the
 `@registrystack/client` package the preview's `package-lock.json` pins, over
 the sealed project in `$PREVIEW/project`, with the same `bregctl` the instance
 serves with, and bundles the server client and the holder binding into
-`host-client.mjs`. It writes `host-client.json` beside it, recording the client
-version, lock source and integrity, the project's file-tree digest and the
-output digest. Install the preview's locked dependencies into
+`host-client.mjs`. It writes `host-client.json` beside it. The record holds
+the client version with the lock's source and integrity, a digest of the
+installed client files that ran, the project's file-tree digest, the
+`bregctl --version` line and the output digest. Install the preview's locked
+dependencies into
 `$PREVIEW/node_modules` first. Set `REFERENCE_HOST_CLIENT` to a new private
 directory.
 
@@ -182,9 +190,12 @@ node "$RECIPE/tests/build-host-client.mjs" --check "$PREVIEW" "$REFERENCE_HOST_C
 ```
 
 The `--check` run regenerates into a scratch directory and refuses a missing or
-stale `host-client.mjs` or `host-client.json`. Run it again before every image
-build. Compose passes the directory to the image build as the `host-client`
-build context.
+stale `host-client.mjs` or `host-client.json`. It proves the client is what
+this install, project and `bregctl` generate now. It does not prove where the
+install came from beyond the lock's integrity check at `npm ci`, and nothing
+compares the image's copy with the record. Run the check again immediately
+before every image build. Compose passes the directory to the image build as
+the `host-client` build context.
 
 The recipe uses the bundle's `manifest.json`, `functions/register-business.mjs`, and the three files in
 the manifest's `staticOutput` directory, `index.html`, `app.js` and
