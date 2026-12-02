@@ -59,7 +59,7 @@ export RSTACK_CASEWORKCTL_BIN="$REFERENCE_ARTIFACTS/caseworkctl"
 export RSTACK_DEV_STATE_DIR="$scratch/dev-state"
 unset RSTACK_DEV_DATABASE_URL RSTACK_DEV_DATABASE_CA
 rstack="$REFERENCE_ARTIFACTS/rstack"
-compose_files=("$recipe/compose.yaml")
+compose_files=("$recipe/compose.yaml" "$recipe/compose.local.yaml")
 if [[ "$profile" == casework ]]; then
   compose_files+=("$recipe/casework/compose.yaml")
 fi

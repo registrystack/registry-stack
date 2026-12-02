@@ -101,10 +101,21 @@ needs Node.js 24 with npm, and the two-person browser check needs Playwright.
 Set `RECIPE` to the absolute path of this directory and prepare a fresh private
 directory for `REFERENCE_CONFIG`.
 
-Use Registry Stack v0.51.0 or later. From v0.51.0, numbered releases ship
-`registry-session` as a standalone asset beside the `rstack` installer. Stage
-`breg`, `bregctl` and `registry-session` from the same release in
-`REFERENCE_ARTIFACTS`, and verify each against the release manifest.
+Use Registry Stack v0.52.0 or later. Stage `breg`, `bregctl` and the
+standalone `registry-session` executable from the same release in
+`REFERENCE_ARTIFACTS`, and verify each against the release manifest. The
+standalone Session executable generates and checks the Envoy configuration.
+
+Compose defaults to `ghcr.io/registrystack/registry-session:v0.52.0` for the
+running service. Set `REFERENCE_SESSION_IMAGE` to
+`ghcr.io/registrystack/registry-session@sha256:<digest>` using the digest from
+the same verified release manifest. Registry Coordinator also ships as
+`ghcr.io/registrystack/coordinator` for operators. This reference host does
+not run Coordinator yet.
+
+For development with a locally built Session executable, add
+`--file "$RECIPE/compose.local.yaml"` after `compose.yaml` in the Compose
+command below. The local browser test driver selects this overlay automatically.
 
 Set these inputs in your shell and in a Compose environment file. Use absolute
 paths. Set `REFERENCE_UID` and `REFERENCE_GID` if the nonroot owner of these
@@ -115,6 +126,7 @@ per host: the host ports 8443 and 9443 are fixed.
 | --- | --- |
 | `REFERENCE_CONFIG` | Private directory with the layout below |
 | `REFERENCE_ARTIFACTS` | Directory with the verified executables |
+| `REFERENCE_SESSION_IMAGE` | Session image pinned to the digest from the verified release manifest |
 | `BUSINESS_BUNDLE` | Build output of the business-registration preview |
 | `BUSINESS_BUNDLE_SHA256` | Runtime file digest of the reviewed preview build |
 
