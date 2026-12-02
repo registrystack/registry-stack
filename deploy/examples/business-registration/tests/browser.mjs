@@ -7,7 +7,7 @@ import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { assertReceipt } from './receipt.mjs'
 
-const [playwright, config, passwords, bundle, profile = 'breg', ...seed] = process.argv.slice(2)
+const [playwright, config, passwords, bundle, profile = 'breg', ...compose] = process.argv.slice(2)
 if (![playwright, config, passwords, bundle].every(path => path && isAbsolute(path))) {
   throw new Error('Pass absolute paths to the Playwright module, reference inputs, test passwords, and frozen bundle.')
 }
@@ -259,9 +259,7 @@ async function checkCasework() {
   assert.deepEqual(team.members.map(({ issuer, subject }) => ({ issuer, subject })), [{ issuer, subject: reviewerSubject }])
 
   stage = 'seed one review request with the independent machine producer'
-  const [project, ...composeFiles] = seed
-  const args = ['compose', '--project-name', project, ...composeFiles.flatMap(file => ['--file', file]),
-    'run', '-T', '--rm', '--no-deps', 'casework-seed']
+  const args = [...compose, 'run', '-T', '--rm', '--no-deps', '--pull', 'never', 'casework-seed']
   const { stdout } = await promisify(execFile)('docker', args, { timeout: 60_000 })
   const { requestId } = JSON.parse(stdout)
   assert.match(requestId, /^[0-9a-f-]{36}$/iu)

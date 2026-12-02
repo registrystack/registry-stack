@@ -2718,13 +2718,17 @@ jobs:
             candidate/${{ needs.validate.outputs.prefix }}-${{ needs.validate.outputs.asset_tag }}-candidate.tar.gz
 
   reference-host:
-    name: Prove the sealed candidate on the Compose reference host
+    name: Prove the sealed candidate on the Compose reference host (${{ matrix.profile }})
     needs: [validate, attest]
     if: >-
       needs.validate.outputs.unit == 'stack' &&
       contains(format(' {0} ', needs.validate.outputs.image_names), ' registry-session ')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [breg, casework]
     permissions:
       actions: read
       attestations: read
@@ -2752,11 +2756,13 @@ jobs:
           CANDIDATE_RELEASE_ID: ${{ needs.validate.outputs.release_id }}
           CANDIDATE_SOURCE: ${{ needs.validate.outputs.source_sha }}
           CANDIDATE_VERSION: ${{ needs.validate.outputs.version }}
+          REFERENCE_PROFILE: ${{ matrix.profile }}
         shell: bash
         run: |
           set -euo pipefail
           artifact="${RUNNER_TEMP}/reference-candidate"
           python3 release/scripts/candidate_host_inputs.py verify --current-run \
+            --profile "${REFERENCE_PROFILE}" \
             --manifest "${artifact}/release-candidate-manifest.json" \
             --bundle "${artifact}/${CANDIDATE_BUNDLE}" \
             --source-sha "${CANDIDATE_SOURCE}" --version "${CANDIDATE_VERSION}" \
@@ -2797,7 +2803,7 @@ jobs:
       - name: Retain the checked reference host receipt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: candidate-host-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          name: candidate-host-receipt-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.profile }}
           path: ${{ runner.temp }}/candidate-host-receipt.json
           if-no-files-found: error
           retention-days: 2

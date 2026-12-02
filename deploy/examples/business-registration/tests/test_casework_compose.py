@@ -13,14 +13,19 @@ RECIPE = Path(__file__).resolve().parents[1]
 class CaseworkOverlay(unittest.TestCase):
     def test_only_edge_publishes_and_provisioning_is_separate(self):
         rendered = subprocess.run(
-            ["docker", "compose", "-f", str(RECIPE / "compose.yaml"), "-f",
-             str(RECIPE / "casework/compose.yaml"), "--profile", "setup", "config", "--format", "json"],
+            ["docker", "compose", "--env-file", "/dev/null", "-f", str(RECIPE / "compose.yaml"),
+             "-f", str(RECIPE / "compose.local.yaml"), "-f", str(RECIPE / "casework/compose.yaml"),
+             "--profile", "setup", "config", "--format", "json"],
             env=dict(os.environ, REFERENCE_CONFIG="/reference/config", REFERENCE_ARTIFACTS="/reference/bin",
+                     REFERENCE_SESSION_DIGEST="sha256:" + "0" * 64,
                      BUSINESS_BUNDLE="/reference/bundle", BUSINESS_BUNDLE_SHA256="0" * 64,
                      REFERENCE_HOST_CLIENT="/reference/host-client"),
             capture_output=True, check=True, text=True,
         )
         services = json.loads(rendered.stdout)["services"]
+        self.assertEqual(services["session"]["entrypoint"], ["/opt/native/registry-session"])
+        self.assertIn("/opt/native/registry-session",
+                      [mount["target"] for mount in services["session"]["volumes"]])
         self.assertEqual([name for name, service in services.items() if service.get("ports")], ["edge"])
         self.assertEqual(services["casework"]["network_mode"], "service:upstreams")
         self.assertEqual(services["casework-admin"]["profiles"], ["setup"])
