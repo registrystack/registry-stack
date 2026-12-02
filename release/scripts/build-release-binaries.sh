@@ -86,13 +86,15 @@ if [[ "${discoveryctl_in_release}" == true ]]; then
   include_discoveryctl=1
 fi
 include_rstack=0
-if [[ "$(python3 "${script_dir}/release_roster.py" \
-  rstack-in-release "${version}")" == true ]]; then
+rstack_in_release="$(python3 "${script_dir}/release_roster.py" \
+  rstack-in-release "${version}")"
+if [[ "${rstack_in_release}" == true ]]; then
   include_rstack=1
 fi
 include_language_server=0
-if [[ "$(python3 "${script_dir}/release_roster.py" \
-  language-server-in-release "${version}")" == true ]]; then
+language_server_in_release="$(python3 "${script_dir}/release_roster.py" \
+  language-server-in-release "${version}")"
+if [[ "${language_server_in_release}" == true ]]; then
   include_language_server=1
 fi
 include_breg=0
@@ -162,7 +164,9 @@ if [[ "${coordinator_in_release}" == true ]]; then
   include_coordinator=1
 fi
 include_coordinator_image=0
-if [[ "$(python3 "${script_dir}/release_roster.py" coordinator-in-release "${version}")" == true ]]; then
+coordinator_image_in_release="$(python3 "${script_dir}/release_roster.py" \
+  coordinator-in-release "${version}")"
+if [[ "${coordinator_image_in_release}" == true ]]; then
   include_coordinator_image=1
 fi
 include_session=0
@@ -177,7 +181,9 @@ if [[ "${adapter_in_release}" == true ]]; then
   include_adapter=1
 fi
 include_adapter_image=0
-if [[ "$(python3 "${script_dir}/release_roster.py" adapter-image-in-release "${version}")" == true ]]; then
+adapter_image_in_release="$(python3 "${script_dir}/release_roster.py" \
+  adapter-image-in-release "${version}")"
+if [[ "${adapter_image_in_release}" == true ]]; then
   include_adapter_image=1
 fi
 

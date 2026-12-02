@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- BREAKING: Render reaches a seal's timestamp authority only at the
+  destination the shared outbound selector chooses for its URL. Render
+  resolves only the authority's host and refuses an answer that is
+  loopback for a host name, link-local, multicast, unspecified or a
+  cloud metadata address. A private address, the name `localhost` and a
+  loopback address literal stay accepted. An address literal Render
+  refuses fails `registry-render check` and stops `serve` at startup
+  with `render.runtime.timestamp-address-refused`. A refused answer for
+  a host name fails each seal as `timestamp-failed` with reason
+  `destination-refused`. A `caBundleRef` on an `http` URL is reported as
+  `render.runtime.seal-timestamp-ca-bundle-requires-https`. Migration:
+  point `timestampAuthority.url` at a name that does not resolve to
+  loopback, or use `localhost`, `127.0.0.1` or `[::1]` for a test
+  authority on the same machine, and use https with `caBundleRef`.
 - BREAKING: Generated Render clients use `documentType` in `path` arguments
   for rendering and sealing. Replace `type` when calling those operations.
   Operation names and concrete HTTP URLs stay the same.

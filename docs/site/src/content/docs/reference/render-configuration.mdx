@@ -94,6 +94,13 @@ rules are not in the tables.
   `withoutTimestamp: seal-stops-validating-when-certificate-expires` (B-B).
 - `timestampAuthority.url` is `https`; `http` is accepted only for `localhost`, `127.0.0.0/8`, and
   `[::1]`. `attemptTimeoutMilliseconds` is 1000 to 60000 and defaults to 10000.
+- Render resolves only the authority's host. It refuses an answer that is loopback for a host name,
+  link-local, multicast, unspecified, or a cloud metadata address, and accepts a private address.
+  The name `localhost` and a loopback address literal stay accepted. A refused address literal
+  stops `check` and `serve` with `render.runtime.timestamp-address-refused`, and a refused answer
+  for a host name fails each seal with reason `destination-refused`.
+- `caBundleRef` needs an `https` URL; on `http` it is refused with
+  `render.runtime.seal-timestamp-ca-bundle-requires-https`.
 - `timestampAuthority.caBundleRef` is a secret reference to a PEM CA bundle that verifies the
   authority's TLS certificate in place of the platform's trusted roots. Omitted, the platform's
   trusted roots verify it.
@@ -288,6 +295,7 @@ A `timestamp-failed` response entry adds `reason`, the failing check, and the lo
 | `reason` | Piece |
 |---|---|
 | `connection-failed`, `timed-out` | The authority could not be reached within the attempt timeout. |
+| `destination-refused` | The authority's host name resolved to an address Render does not dial. Retrying does not help. |
 | `response-headers` | The reply exceeds the header limits or declares development to a production caller. |
 | `http-status`, `not-granted` | The authority answered with an HTTP error, or a status that grants no token. |
 | `not-a-timestamp-reply`, `malformed-response`, `missing-token`, `not-tst-info`, `malformed-tst-info` | The answer is not a DER timestamp reply carrying a token. |
