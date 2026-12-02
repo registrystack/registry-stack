@@ -581,6 +581,27 @@ fn action_integrity(
         add_collisions(document, errors, "breg.action-effect.id-collision", &values);
     }
     if let ActionExecutionSource::Proposal { proposal } = &action.execution {
+        let forms = format!("{base}/execution/proposal/additionalForms");
+        let form_ids: Vec<_> = proposal
+            .additional_forms
+            .keys()
+            .map(|id| (id.clone(), keyed_pointer(&forms, id)))
+            .collect();
+        add_key_collisions(
+            document,
+            errors,
+            "breg.additional-form.id-collision",
+            &form_ids,
+        );
+        for (id, form) in &proposal.additional_forms {
+            let inputs = format!("{}/inputs", keyed_pointer(&forms, id));
+            add_collisions(
+                document,
+                errors,
+                "breg.additional-form-input.id-collision",
+                &indexed_ids(&inputs, &form.inputs, |input| &input.id),
+            );
+        }
         for (code, values) in [
             (
                 "breg.attachment.id-lookalike",

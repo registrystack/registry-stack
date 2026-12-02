@@ -408,6 +408,8 @@ pub struct BRegProposalReviewContext {
     pub fields: Option<BTreeMap<String, Value>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<BRegProposalReviewAsk>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub additional_forms: BTreeMap<String, String>,
 }
 /// Exact local interface exported by the governed producer, independent of a review policy pin.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -616,6 +618,10 @@ pub struct BRegProposal {
     attachments: BTreeMap<String, BRegProposalAttachment>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     additions: BTreeMap<String, BRegProposalAdditionSlot>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    additional_forms: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    form_entry_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     asks: Vec<BRegProposalAsk>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

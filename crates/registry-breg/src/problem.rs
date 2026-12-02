@@ -30,6 +30,8 @@ pub enum ProblemCode {
     AttachmentContentType,
     AttachmentDigestMismatch,
     AttachmentLimitReached,
+    ProposalFormUndeclared,
+    ProposalFormLimitReached,
     AttachmentRequired,
     AttachmentSlotWriteOnce,
     AttachmentTooLarge,
@@ -85,6 +87,8 @@ impl ProblemCode {
         Self::AttachmentContentType,
         Self::AttachmentDigestMismatch,
         Self::AttachmentLimitReached,
+        Self::ProposalFormUndeclared,
+        Self::ProposalFormLimitReached,
         Self::AttachmentRequired,
         Self::AttachmentSlotWriteOnce,
         Self::AttachmentTooLarge,
@@ -145,6 +149,8 @@ impl ProblemCode {
         Self::AttachmentContentType,
         Self::AttachmentDigestMismatch,
         Self::AttachmentLimitReached,
+        Self::ProposalFormUndeclared,
+        Self::ProposalFormLimitReached,
         Self::AttachmentRequired,
         Self::AttachmentSlotWriteOnce,
         Self::AttachmentTooLarge,
@@ -197,6 +203,8 @@ impl ProblemCode {
             Self::AttachmentContentType => "attachment.content-type",
             Self::AttachmentDigestMismatch => "attachment.digest-mismatch",
             Self::AttachmentLimitReached => "attachment.limit-reached",
+            Self::ProposalFormUndeclared => "proposal.form-undeclared",
+            Self::ProposalFormLimitReached => "proposal.form-limit-reached",
             Self::AttachmentRequired => "attachment.required",
             Self::AttachmentVerificationPending => "attachment.verification-pending",
             Self::AttachmentVerificationRejected => "attachment.verification-rejected",
@@ -257,9 +265,10 @@ impl ProblemCode {
             | Self::ProfileNotAuthorized
             | Self::ProposalSubjectNotCaller
             | Self::WriteOutsideBoundary => 403,
-            Self::LookupUnresolved | Self::ResourceNotFound => 404,
+            Self::LookupUnresolved | Self::ResourceNotFound | Self::ProposalFormUndeclared => 404,
             Self::AttachmentSlotWriteOnce
             | Self::AttachmentLimitReached
+            | Self::ProposalFormLimitReached
             | Self::AttachmentVerificationPending
             | Self::IdempotencyConflict
             | Self::IngestionChunkMismatch
@@ -345,6 +354,8 @@ impl ProblemCode {
             }
             Self::AttachmentTooLarge => "The file is larger than the attachment slot accepts.",
             Self::AttachmentLimitReached => "The supporting document slot has reached its file limit.",
+            Self::ProposalFormUndeclared => "The Action does not declare this additional form.",
+            Self::ProposalFormLimitReached => "The submission has reached the entry limit for this form.",
             Self::AttachmentRequired => "The required attachment slot is empty.",
             Self::AttachmentVerificationPending => "The attachment is awaiting verification. Refresh the Proposal before submitting.",
             Self::AttachmentVerificationRejected => "The attachment was rejected by verification. Replace or remove the file before submitting.",

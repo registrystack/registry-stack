@@ -66,6 +66,40 @@ pub(super) async fn install(client: &impl GenericClient) -> Result<(), MutationE
         CREATE INDEX IF NOT EXISTS registry_proposal_review_ask_answer_jobs
             ON registry_internal.registry_proposal_review_ask_answers(next_attempt_at,answered_at)
             WHERE delivery_state='pending';
+        CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_form_entries (
+            action_id text NOT NULL,
+            proposal_id uuid NOT NULL,
+            submission_version bigint NOT NULL,
+            form_id text NOT NULL,
+            entry_id uuid NOT NULL,
+            input jsonb CHECK (jsonb_typeof(input)='object'),
+            contract_digest text NOT NULL,
+            added_by text,
+            added_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+            detail_erased_at timestamptz,
+            PRIMARY KEY (action_id,proposal_id,submission_version,entry_id),
+            FOREIGN KEY (action_id,proposal_id,submission_version)
+                REFERENCES registry_internal.registry_proposal_review_submissions,
+            CHECK ((detail_erased_at IS NULL) = (input IS NOT NULL))
+        );
+        CREATE INDEX IF NOT EXISTS registry_proposal_form_entries_form
+            ON registry_internal.registry_proposal_form_entries
+                (action_id,proposal_id,submission_version,form_id);
+        CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_review_ask_form_entries (
+            authority text NOT NULL,
+            review_request_id uuid NOT NULL,
+            ask_id uuid NOT NULL,
+            action_id text NOT NULL,
+            proposal_id uuid NOT NULL,
+            submission_version bigint NOT NULL,
+            entry_id uuid NOT NULL,
+            PRIMARY KEY (action_id,proposal_id,submission_version,entry_id),
+            FOREIGN KEY (authority,review_request_id,ask_id,action_id,proposal_id,submission_version)
+                REFERENCES registry_internal.registry_proposal_review_ask_answers
+                    (authority,review_request_id,ask_id,action_id,proposal_id,submission_version),
+            FOREIGN KEY (action_id,proposal_id,submission_version,entry_id)
+                REFERENCES registry_internal.registry_proposal_form_entries
+        );
         CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_review_ask_files (
             authority text NOT NULL,
             review_request_id uuid NOT NULL,
@@ -129,6 +163,8 @@ pub(crate) struct AnswerBody {
     pub(crate) text: Option<String>,
     #[serde(default)]
     pub(crate) additions: Vec<Uuid>,
+    #[serde(default, rename = "formEntries", skip_serializing_if = "Vec::is_empty")]
+    pub(crate) form_entries: Vec<Uuid>,
 }
 
 #[derive(serde::Serialize)]
@@ -168,7 +204,21 @@ impl AnswerBody {
         {
             return Err("additions");
         }
-        if self.text.is_none() && self.additions.is_empty() {
+        let distinct = self
+            .form_entries
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        if self.form_entries.len() > 32
+            || distinct.len() != self.form_entries.len()
+            || self.form_entries.iter().any(Uuid::is_nil)
+            || (self.form_entries.is_empty()
+                && wants
+                    .iter()
+                    .any(|want| matches!(want, registry_review_client::ReviewAskWant::Form { .. })))
+        {
+            return Err("formEntries");
+        }
+        if self.text.is_none() && self.additions.is_empty() && self.form_entries.is_empty() {
             return Err("text");
         }
         Ok(())
@@ -216,12 +266,14 @@ mod tests {
             let body = AnswerBody {
                 text,
                 additions: vec![],
+                form_entries: Vec::new(),
             };
             assert_eq!(body.validate(&wants), Err("text"));
         }
         let body = AnswerBody {
             text: Some("A multiline\nanswer".to_owned()),
             additions: vec![],
+            form_entries: Vec::new(),
         };
         assert_eq!(body.validate(&wants), Ok(()));
         assert!(serde_json::from_value::<AnswerBody>(json!({"other":"private"})).is_err());

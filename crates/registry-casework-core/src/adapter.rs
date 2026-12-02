@@ -116,6 +116,8 @@ pub struct HumanDisplayObservation {
     /// Read live for task-context disclosure, never part of authored display fields.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub answers: BTreeMap<uuid::Uuid, crate::ReviewContextAnswer>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub additional_forms: BTreeMap<String, String>,
 }
 
 /// Status deliberately contains no business fields or display reference.

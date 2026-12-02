@@ -842,6 +842,59 @@
       ],
       "type": "object"
     },
+    "AdditionalFormSource": {
+      "additionalProperties": false,
+      "properties": {
+        "inputs": {
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/ActionInputSource"
+              },
+              {
+                "not": {
+                  "required": [
+                    "pattern"
+                  ]
+                },
+                "properties": {
+                  "type": {
+                    "not": {
+                      "enum": [
+                        "reference",
+                        "crs84-point",
+                        "crs84-polygon",
+                        "structured",
+                        "vocabulary-code"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "type"
+                ],
+                "type": "object"
+              }
+            ],
+            "unevaluatedProperties": false
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array"
+        },
+        "maximumCount": {
+          "default": 8,
+          "format": "uint8",
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "inputs"
+      ],
+      "type": "object"
+    },
     "AttachmentSlotSource": {
       "additionalProperties": false,
       "properties": {
@@ -3100,6 +3153,23 @@
         {
           "additionalProperties": false,
           "properties": {
+            "form": {
+              "$ref": "#/$defs/LocalId"
+            },
+            "type": {
+              "const": "additional-form",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "form"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "slot": {
               "$ref": "#/$defs/LocalId"
             },
@@ -3244,6 +3314,17 @@
     "ProposalPolicySource": {
       "additionalProperties": false,
       "properties": {
+        "additionalForms": {
+          "additionalProperties": {
+            "$ref": "#/$defs/AdditionalFormSource"
+          },
+          "description": "Typed information a reviewed Proposal can declare separately from its Action inputs.",
+          "maxProperties": 8,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
         "additions": {
           "$ref": "#/$defs/AdditionSlotSource"
         },

@@ -454,6 +454,7 @@ impl BregContextProvider {
         }
         let display_reference = Some(document.context.reference);
         Ok(HumanDisplayObservation {
+            additional_forms: document.context.additional_forms,
             answers,
             identity: identity.clone(),
             reviewable: document.reviewable,

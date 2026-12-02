@@ -625,6 +625,20 @@ pub struct ProposalPolicySource {
     pub attachments: Vec<AttachmentSlotSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub additions: Option<AdditionSlotSource>,
+    /// Typed information a reviewed Proposal can declare separately from its Action inputs.
+    #[serde(
+        default,
+        deserialize_with = "local_id_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            schema_with = "local_id_map_schema::<AdditionalFormSource>",
+            extend("maxProperties" = MAXIMUM_ADDITIONAL_FORMS)
+        )
+    )]
+    pub additional_forms: BTreeMap<String, AdditionalFormSource>,
     #[serde(default)]
     pub review_context: Option<ProposalReviewContextSource>,
     /// The person the Proposal is about, frozen at its first Submit.
@@ -637,6 +651,56 @@ pub struct ProposalPolicySource {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub hooks: Vec<ProposalHookSource>,
+}
+
+pub(crate) const MAXIMUM_ADDITIONAL_FORMS: usize = 8;
+pub(crate) const MAXIMUM_ADDITIONAL_FORM_INPUTS: usize = 16;
+#[cfg(feature = "schema")]
+const UNSUPPORTED_ADDITIONAL_FORM_TYPES: [&str; 5] = [
+    "reference",
+    "crs84-point",
+    "crs84-polygon",
+    "structured",
+    "vocabulary-code",
+];
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AdditionalFormSource {
+    #[serde(default = "default_additional_form_count")]
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 32)))]
+    pub maximum_count: u8,
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "additional_form_inputs_schema")
+    )]
+    pub inputs: Vec<ActionInputSource>,
+}
+
+fn default_additional_form_count() -> u8 {
+    8
+}
+
+#[cfg(feature = "schema")]
+fn additional_form_inputs_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": MAXIMUM_ADDITIONAL_FORM_INPUTS,
+        "items": {
+            "unevaluatedProperties": false,
+            "allOf": [
+                generator.subschema_for::<ActionInputSource>(),
+                {
+                    "type": "object",
+                    "required": ["type"],
+                    "properties": {"type": {"not": {"enum": UNSUPPORTED_ADDITIONAL_FORM_TYPES}}},
+                    "not": {"required": ["pattern"]}
+                }
+            ]
+        }
+    })
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -796,6 +860,11 @@ pub struct ProposalReviewContextSource {
 )]
 #[cfg_attr(feature = "schema", schemars(!remote, tag = "type"))]
 pub enum ProposalContextValueSource {
+    AdditionalForm {
+        #[serde(deserialize_with = "local_id")]
+        #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
+        form: String,
+    },
     Additions {
         #[serde(deserialize_with = "local_id")]
         #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
@@ -923,6 +992,10 @@ pub struct ProposalPermissionSource {
     pub readable_attachments: UniqueSet<String>,
     #[serde(default)]
     pub writable_attachments: UniqueSet<String>,
+    #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
+    pub readable_forms: UniqueSet<String>,
+    #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
+    pub writable_forms: UniqueSet<String>,
     /// Action inputs this grant may set. Absent leaves every declared input writable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writable_inputs: Option<UniqueSet<String>>,
@@ -7024,6 +7097,21 @@ fn field_option_diagnostics(
                         field,
                         format!("/{collection}/{item_key}/{fields}/{field_index}"),
                     );
+                }
+            }
+            if collection == "actions" {
+                if let Some(forms) = item
+                    .pointer("/execution/proposal/additionalForms")
+                    .and_then(Value::as_object)
+                {
+                    for (id, form) in forms {
+                        if let Some(inputs) = form.get("inputs").and_then(Value::as_array) {
+                            let id = registry_platform_yaml::escape_pointer_segment(id);
+                            for (index, input) in inputs.iter().enumerate() {
+                                check(input, format!("/actions/{item_key}/execution/proposal/additionalForms/{id}/inputs/{index}"));
+                            }
+                        }
+                    }
                 }
             }
         }

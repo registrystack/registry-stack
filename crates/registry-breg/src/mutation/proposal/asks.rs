@@ -42,10 +42,10 @@ impl MutationTransaction {
         let wants: Vec<registry_review_client::ReviewAskWant> =
             serde_json::from_value(row.get(2)).map_err(|_| MutationError::Unavailable)?;
         answer.body.validate(&wants).map_err(|field| {
-            MutationError::InvalidRequestAt(if field == "text" {
-                RequestLocation::proposal_answer_text()
-            } else {
-                RequestLocation::proposal_answer_additions()
+            MutationError::InvalidRequestAt(match field {
+                "text" => RequestLocation::proposal_answer_text(),
+                "formEntries" => RequestLocation::proposal_answer_form_entries(),
+                _ => RequestLocation::proposal_answer_additions(),
             })
         })?;
         let asked: DateTime<Utc> = row
@@ -76,6 +76,32 @@ impl MutationTransaction {
                 RequestLocation::proposal_answer_additions(),
             ));
         }
+        let requested_forms = wants
+            .iter()
+            .filter_map(|want| match want {
+                registry_review_client::ReviewAskWant::Form { form } => Some(form.as_str()),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        let cited = tx.query(
+            "SELECT f.form_id
+             FROM registry_internal.registry_proposal_form_entries f
+             WHERE f.action_id=$1 AND f.proposal_id=$2 AND f.submission_version=$3
+               AND f.entry_id=ANY($4) AND f.detail_erased_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM registry_internal.registry_proposal_review_ask_form_entries c
+                 WHERE c.action_id=f.action_id AND c.proposal_id=f.proposal_id
+                   AND c.submission_version=f.submission_version AND c.entry_id=f.entry_id)",
+            &[&document.action_id,&document.proposal_id,&document.header.submission_version,&answer.body.form_entries],
+        ).await.map_err(map_database_error)?;
+        let cited_forms = cited
+            .iter()
+            .map(|row| row.get::<_, &str>(0))
+            .collect::<BTreeSet<_>>();
+        if cited.len() != answer.body.form_entries.len() || cited_forms != requested_forms {
+            return Err(MutationError::InvalidRequestAt(
+                RequestLocation::proposal_answer_form_entries(),
+            ));
+        }
         let key_material = canonicalize_json(
             &json!({"authority":authority,"requestId":request,"askId":answer.ask_id}),
         )
@@ -87,6 +113,15 @@ impl MutationTransaction {
         tx.execute("INSERT INTO registry_internal.registry_proposal_review_ask_answers (authority,review_request_id,ask_id,action_id,proposal_id,submission_version,text,answered_by,answered_at,delivery_key,delivery_state,delivery_deadline) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',$11)",&[&authority,&request,&answer.ask_id,&document.action_id,&document.proposal_id,&document.header.submission_version,&answer.body.text,&actor,&answered_at,&key,&deadline]).await.map_err(map_database_error)?;
         for addition in &answer.body.additions {
             tx.execute("INSERT INTO registry_internal.registry_proposal_review_ask_files(authority,review_request_id,ask_id,action_id,proposal_id,submission_version,addition_id) VALUES($1,$2,$3,$4,$5,$6,$7)",&[&authority,&request,&answer.ask_id,&document.action_id,&document.proposal_id,&document.header.submission_version,addition]).await.map_err(map_database_error)?;
+        }
+        for entry in &answer.body.form_entries {
+            tx.execute(
+                "INSERT INTO registry_internal.registry_proposal_review_ask_form_entries
+                    (authority,review_request_id,ask_id,action_id,proposal_id,submission_version,entry_id)
+                 VALUES($1,$2,$3,$4,$5,$6,$7)",
+                &[&authority,&request,&answer.ask_id,&document.action_id,&document.proposal_id,
+                  &document.header.submission_version,entry],
+            ).await.map_err(map_database_error)?;
         }
         // The mirror keeps the provider's state. The local answer row makes
         // the applicant document answered and ends the party's turn immediately.
@@ -362,6 +397,26 @@ impl MutationTransaction {
                     documents.push(descriptor);
                 }
                 answer.insert("documents".into(), json!(documents));
+                let entries: Vec<Uuid> = tx.query(
+                    "SELECT entry_id FROM registry_internal.registry_proposal_review_ask_form_entries
+                     WHERE authority=$1 AND review_request_id=$2 AND ask_id=$3",
+                    &[&review_authority, &binding.request_id, &id],
+                ).await.map_err(map_database_error)?.iter().map(|row|row.get(0)).collect();
+                if !entries.is_empty() {
+                    let action = proposal_action(registry, &document.action_id)?;
+                    let CompiledActionExecution::Proposal { proposal } = &action.execution else {
+                        return Err(MutationError::Unavailable);
+                    };
+                    let entries = super::forms::items(
+                        tx,
+                        document,
+                        None,
+                        Some(&entries),
+                        &proposal.additional_forms,
+                    )
+                    .await?;
+                    answer.insert("formEntries".into(), json!(entries));
+                }
             }
             asks.push(ask);
         }

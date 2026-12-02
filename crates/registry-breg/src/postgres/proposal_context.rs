@@ -44,6 +44,7 @@ pub(crate) struct ProposalAuthority {
     /// else and under no task grant. Only such a caller is matched as a
     /// subject. Review reads clear the answers flag, never this one.
     pub(crate) person: bool,
+    pub(crate) receives_form_values: bool,
     system: Option<SystemApplyAuthority>,
 }
 
@@ -165,6 +166,7 @@ impl ProposalAuthority {
             proposal_scope: None,
             receives_review_answers: false,
             person: false,
+            receives_form_values: false,
             system: None,
         })
     }
@@ -293,6 +295,7 @@ impl ProposalAuthority {
             proposal_scope: Some(BTreeSet::from([proposal_id])),
             receives_review_answers: false,
             person: false,
+            receives_form_values: false,
             system: Some(SystemApplyAuthority {
                 grant: grant.clone(),
                 proposal_id,

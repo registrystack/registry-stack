@@ -274,6 +274,7 @@ fn additional_form_grants_require_a_declared_form_and_the_matching_operation() {
         grant["operations"] = json!([operation]);
         grant.as_object_mut().unwrap().remove("readableAttachments");
         grant.as_object_mut().unwrap().remove("writableAttachments");
+        grant.as_object_mut().unwrap().remove("readableInputs");
         grant[key] = json!([name]);
         if valid {
             compile(&source).expect("a declared form with its matching operation must compile");

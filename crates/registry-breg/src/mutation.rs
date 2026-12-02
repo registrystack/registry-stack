@@ -2574,6 +2574,10 @@ pub enum MutationError {
     AttachmentSlotWriteOnce,
     #[error("the supporting document slot has reached its file limit")]
     AttachmentLimitReached,
+    #[error("the Action does not declare this additional form")]
+    FormUndeclared,
+    #[error("the submission has reached the entry limit for this form")]
+    FormLimitReached,
     #[error("the required attachment slot is empty")]
     AttachmentRequired { slot: String },
     #[error("the attachment is awaiting verification")]
@@ -2673,6 +2677,8 @@ impl MutationError {
             | Self::AttachmentSlotWriteOnce
             | Self::AttachmentTooLarge
             | Self::AttachmentLimitReached
+            | Self::FormUndeclared
+            | Self::FormLimitReached
             | Self::AttachmentRequired { .. }
             | Self::AttachmentVerificationPending { .. }
             | Self::AttachmentVerificationRejected { .. }

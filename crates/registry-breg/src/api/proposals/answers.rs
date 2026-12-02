@@ -113,6 +113,7 @@ pub(in crate::api) async fn answer(
             executor_lease: None,
             rebase_start_authority: None,
             attachment: None,
+            form: None,
             answer: Some(AnswerMutation { ask_id, body }),
             correlation: &correlation,
             human_identity: claims.human_identity(),

@@ -11,6 +11,9 @@ use crate::model::{
 };
 use crate::postgres::{ProposalAuthority, ProposalAuthorityOperation, RowBoundaryContext};
 pub(super) use answers::answer;
+mod forms;
+pub(super) use forms::add_form;
+pub(crate) use forms::FormMutation;
 
 pub(super) fn proposal_problem(error: MutationError) -> Response {
     match error {
@@ -47,6 +50,7 @@ pub(crate) struct ProposalMutationInput<'a> {
     pub executor_lease: Option<ExecutorLease>,
     pub rebase_start_authority: Option<&'a ProposalAuthority>,
     pub attachment: Option<crate::attachment::AttachmentMutation>,
+    pub form: Option<FormMutation<'a>>,
     pub answer: Option<crate::review_store::asks::AnswerMutation>,
     pub correlation: &'a RequestCorrelation,
     pub human_identity: Option<&'a registry_review_client::HumanIdentity>,
@@ -732,6 +736,7 @@ fn authorize_checked_profile(
             profile_kind,
             None | Some(crate::contract::ActorKindSource::Human)
         );
+    authority.receives_form_values = authority.receives_review_answers;
     // Answering is the applicant's own act and takes the same human test.
     // The Proposal document's `asks` member follows this admission.
     if operation == ProposalAuthorityOperation::Lifecycle(ProposalOperation::Answer)
@@ -1342,6 +1347,7 @@ pub(super) async fn start(
             executor_lease: None,
             rebase_start_authority: None,
             attachment: None,
+            form: None,
             answer: None,
             correlation: &correlation,
             human_identity: claims.human_identity(),
@@ -1684,6 +1690,7 @@ pub(super) async fn transition(
             executor_lease: None,
             rebase_start_authority: rebase_start_authority.as_ref(),
             attachment: None,
+            form: None,
             answer: None,
             correlation: &correlation,
             human_identity: claims.human_identity(),
@@ -2176,6 +2183,7 @@ pub(crate) fn review_record_authorities(
             use crate::contract::ProposalContextValueSource;
             let target = match source {
                 ProposalContextValueSource::Input { .. }
+                | ProposalContextValueSource::AdditionalForm { .. }
                 | ProposalContextValueSource::Additions { .. }
                 | ProposalContextValueSource::Document { .. } => continue,
                 ProposalContextValueSource::Record { input, .. } => {

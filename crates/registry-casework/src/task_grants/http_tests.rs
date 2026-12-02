@@ -51,6 +51,7 @@ impl ReviewContextProvider for Source {
             _ => {}
         }
         Ok(HumanDisplayObservation {
+            additional_forms: Default::default(),
             answers: Default::default(),
             identity: request.identity.clone(),
             reviewable: true,

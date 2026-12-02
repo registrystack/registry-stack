@@ -125,6 +125,13 @@ impl RequestLocation {
         }
     }
 
+    pub fn proposal_answer_form_entries() -> Self {
+        Self {
+            pointer: "/formEntries".into(),
+            scope: Scope::Input,
+        }
+    }
+
     /// The `data` member of a create body.
     #[must_use]
     pub fn data() -> Self {

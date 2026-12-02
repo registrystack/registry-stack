@@ -4,6 +4,7 @@
 use super::*;
 mod additions;
 mod asks;
+mod forms;
 pub(crate) use asks::ProposalReadDisclosure;
 mod context_projection;
 use crate::api::proposals::ProposalMutationInput;
@@ -845,6 +846,18 @@ impl MutationTransaction {
                 if !permission.readable_inputs.is_empty() {
                     contract["readableInputs"]=json!(permission.readable_inputs);
                 }
+                for (key, forms) in [
+                    ("readableForms", &permission.readable_forms),
+                    ("writableForms", &permission.writable_forms),
+                ] {
+                    if !forms.is_empty() {
+                        contract[key] = json!(forms.iter().filter_map(|id| {
+                            policy.additional_forms.get(id).map(|form| {
+                                (id, crate::artifacts::additional_form_contract(&action.id, id, &form.inputs))
+                            })
+                        }).collect::<BTreeMap<_, _>>());
+                    }
+                }
                 contract
             });
         let mut canonical_request = json!({
@@ -856,6 +869,14 @@ impl MutationTransaction {
                 "contentType":attachment.content_type,"sha256":attachment.sha256(),
                 "byteSize":attachment.bytes.as_ref().map(Vec::len)})),
         });
+        if let Some(form) = &input.form {
+            route = format!(
+                "/v1/proposals/{}/additional-forms/{}",
+                input.proposal_id.ok_or(MutationError::InvalidRequest)?,
+                form.id
+            );
+            canonical_request["form"] = json!({"id":form.id,"input":form.values});
+        }
         if let Some(answer) = &input.answer {
             canonical_request["answer"] = json!(answer);
         }
@@ -1327,6 +1348,7 @@ impl MutationTransaction {
                 &[],
                 replayed_public_reason(stored.response.body())?,
                 None,
+                None,
             )?;
             check_current_proposal_grant(input.authority)?;
             guarded
@@ -1565,6 +1587,7 @@ impl MutationTransaction {
                 &[],
                 replayed_public_reason(stored.response.body())?,
                 None,
+                None,
             )?;
             check_current_proposal_grant(input.authority)?;
             guarded
@@ -1584,6 +1607,7 @@ impl MutationTransaction {
         let actor = self.proposal_actor_of(&input.authority.common)?;
         let mut result_count = 0u16;
         let mut changed_inputs = Vec::new();
+        let mut added_form_entry = None;
         let mut terminal_error = None;
         let mut bound_subject = None;
         let (id, from_state, transition) = match input.operation {
@@ -1712,6 +1736,20 @@ impl MutationTransaction {
                             .into_workflow();
                         proposal_store::save(tx, &action.id, id, previous, &workflow).await?;
                         (workflow, "answered")
+                    }
+                    ProposalOperation::Add if input.form.is_some() => {
+                        ensure_additions_open(tx, document, &workflow).await?;
+                        let form = input.form.as_ref().ok_or(MutationError::InvalidRequest)?;
+                        added_form_entry = Some(
+                            forms::insert(tx, action, document, input.authority, form, &actor)
+                                .await?,
+                        );
+                        let workflow = workflow
+                            .record_addition(context)
+                            .map_err(workflow_error)?
+                            .into_workflow();
+                        proposal_store::save(tx, &action.id, id, previous, &workflow).await?;
+                        (workflow, "added")
                     }
                     ProposalOperation::Add => {
                         ensure_additions_open(tx, document, &workflow).await?;
@@ -2416,6 +2454,7 @@ impl MutationTransaction {
                 &[],
                 ProposalReadDisclosure::default(),
                 None,
+                None,
             )?;
             if tokio::time::Instant::now() >= deadline {
                 return Err(MutationError::Unavailable);
@@ -2472,9 +2511,12 @@ impl MutationTransaction {
             },
         )
         .await?;
-        let value = self
+        let mut value = self
             .proposal_public_value(tx, registry, &document, input.claims, input.authority)
             .await?;
+        if let Some((entry, _)) = &added_form_entry {
+            value["formEntryId"] = json!(entry);
+        }
         let mut headers = BTreeMap::from([
             (
                 PermittedResponseHeader::ContentType,
@@ -2530,6 +2572,7 @@ impl MutationTransaction {
             &changed_inputs,
             ProposalReadDisclosure::for_value(&value),
             bound_subject.as_deref(),
+            added_form_entry,
         )?;
         if tokio::time::Instant::now() >= deadline {
             return Err(MutationError::Unavailable);
@@ -2615,6 +2658,7 @@ impl MutationTransaction {
         changed_inputs: &[String],
         disclosure: ProposalReadDisclosure,
         bound_subject: Option<&str>,
+        added_form_entry: Option<(Uuid, Vec<String>)>,
     ) -> Result<AuditEntry, MutationError> {
         let terminal = TerminalAudit {
             context: input.authority.common.audit_context().cloned(),
@@ -2659,6 +2703,11 @@ impl MutationTransaction {
             )
         {
             record["changedInputs"] = json!(changed_inputs);
+        }
+        if let (Some((entry, ids)), Some(form)) = (added_form_entry, &input.form) {
+            record["additionalFormId"] = json!(form.id);
+            record["formEntryId"] = json!(entry);
+            record["formInputIds"] = json!(ids);
         }
         if let Some(answer) = &input.answer {
             record["reviewAskId"] = json!(answer.ask_id);
@@ -4055,6 +4104,20 @@ impl MutationTransaction {
                     )
                     .await?,
                 );
+                if authority.operation
+                    == ProposalAuthorityOperation::Lifecycle(ProposalOperation::GetReviewContext)
+                    && authority.receives_form_values
+                {
+                    if let CompiledActionExecution::Proposal { proposal } = &action.execution {
+                        if !proposal.additional_forms.is_empty() {
+                            value["context"]["additionalForms"] = json!(proposal
+                                .additional_forms
+                                .keys()
+                                .map(|id| (id, id))
+                                .collect::<BTreeMap<_, _>>());
+                        }
+                    }
+                }
                 // Answers are served to human reviewers of the current
                 // binding only; see `receives_review_answers`.
                 if authority.operation
@@ -4562,6 +4625,10 @@ impl MutationTransaction {
             if !slots.is_empty() {
                 value["attachments"] = Value::Object(slots);
             }
+            self.append_forms(
+                tx, registry, action, document, current, claims, permission, read, &mut value,
+            )
+            .await?;
             self.append_additions(
                 tx, registry, action, document, current, claims, permission, read, &mut value,
             )

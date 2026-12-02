@@ -2201,6 +2201,8 @@ impl PostgresRecordMutationService {
                     | MutationError::AttachmentSlotWriteOnce
                     | MutationError::AttachmentTooLarge
                     | MutationError::AttachmentLimitReached
+                    | MutationError::FormUndeclared
+                    | MutationError::FormLimitReached
                     | MutationError::AttachmentRequired { .. }
                     | MutationError::AttachmentVerificationPending { .. }
                     | MutationError::AttachmentVerificationRejected { .. }

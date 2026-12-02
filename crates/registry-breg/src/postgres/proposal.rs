@@ -310,6 +310,7 @@ impl PostgresRecordMutationService {
                     }),
                     rebase_start_authority: None,
                     attachment: None,
+                    form: None,
                     answer: None,
                     correlation: &correlation,
                     human_identity: None,

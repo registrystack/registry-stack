@@ -51,6 +51,27 @@ pub fn compile_schema_from_parts(
     let mut bindings = Map::new();
     for (name, projection) in &context.fields {
         let (schema, classification, binding) = match projection {
+            ProposalContextValueSource::AdditionalForm { form } => {
+                let declared = proposal.additional_forms.get(form).ok_or_else(&invalid)?;
+                let contract =
+                    crate::artifacts::additional_form_contract(&action.id, form, &declared.inputs);
+                let classification = declared
+                    .inputs
+                    .iter()
+                    .map(|input| input.classification)
+                    .max()
+                    .ok_or_else(&invalid)?;
+                (
+                    json!({"type":"array","maxItems":32,"items":{
+                        "type":"object","additionalProperties":false,
+                        "required":["id","addedAt","input"],
+                        "properties":{"id":{"type":"string","format":"uuid"},"addedAt":{"type":"string","format":"date-time"},
+                                      "input":contract["schema"]}
+                    }}),
+                    classification,
+                    json!({"kind":"additional-form","form":form,"contractDigest":contract["digest"]}),
+                )
+            }
             ProposalContextValueSource::Additions { slot } => {
                 let declared = proposal
                     .additions

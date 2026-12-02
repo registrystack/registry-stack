@@ -516,6 +516,13 @@ impl CompiledActionExecution {
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct CompiledAdditionalForm {
+    pub maximum_count: u8,
+    pub inputs: Vec<CompiledActionInput>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledProposalPolicy {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -527,6 +534,8 @@ pub struct CompiledProposalPolicy {
     pub attachments: BTreeMap<String, CompiledAttachmentSlot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub additions: Option<crate::contract::AdditionSlotSource>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub additional_forms: BTreeMap<String, CompiledAdditionalForm>,
     /// Proposal files that applied effects reference from record slots, in
     /// effect order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -645,6 +654,10 @@ pub struct CompiledProposalPermission {
     pub readable_inputs: BTreeSet<String>,
     pub readable_attachments: BTreeSet<String>,
     pub writable_attachments: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub readable_forms: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub writable_forms: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writable_inputs: Option<BTreeSet<String>>,
 }

@@ -126,6 +126,8 @@ pub enum ReviewRuntimeError {
     ReviewAskLimitReached,
     #[error("the answer time precedes the ask or lies in the future")]
     ReviewAskAnswerTimeInvalid,
+    #[error("the source does not declare the requested form")]
+    ReviewAskFormUnknown,
     #[error("the stage of this task does not offer asks")]
     ReviewAskNotOffered,
     #[error("the ask is not open")]
@@ -1677,11 +1679,31 @@ impl CaseworkService {
         source_profile_id: Option<&str>,
         token: &str,
     ) -> Result<(), ReviewRuntimeError> {
+        self.preflight_review_disclosure_with_forms(
+            record,
+            disclosure,
+            source_profile_id,
+            token,
+            &[],
+        )
+        .await
+    }
+
+    async fn preflight_review_disclosure_with_forms(
+        &self,
+        record: &ReviewRequestRecord,
+        disclosure: SourceDisclosure,
+        source_profile_id: Option<&str>,
+        token: &str,
+        requested_forms: &[&str],
+    ) -> Result<(), ReviewRuntimeError> {
         let require_reviewable = disclosure == SourceDisclosure::Reviewable;
         match &record.policy.context {
             ReviewContextPolicy::Submitted => {
                 if source_profile_id.is_some() && self.pending_source.is_none() {
                     Err(ReviewRuntimeError::SourceProfileNotApplicable)
+                } else if !requested_forms.is_empty() {
+                    Err(ReviewRuntimeError::ReviewAskFormUnknown)
                 } else {
                     Ok(())
                 }
@@ -1722,6 +1744,12 @@ impl CaseworkService {
                     .map_err(map_review_source_error)?;
                 if status.identity != identity || (require_reviewable && !status.reviewable) {
                     return Err(ReviewRuntimeError::NotFound);
+                }
+                if requested_forms
+                    .iter()
+                    .any(|id| !view.additional_forms.contains_key(*id))
+                {
+                    return Err(ReviewRuntimeError::ReviewAskFormUnknown);
                 }
                 Ok(())
             }

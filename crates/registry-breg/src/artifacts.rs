@@ -15,10 +15,10 @@ use crate::diagnostics::Diagnostic;
 use crate::generated_ddl::DdlInventory;
 use crate::manifest_adapter::project_manifest_artifacts;
 use crate::model::{
-    ActionRouteKind, CompiledAccessInventory, CompiledAction, CompiledActionInput,
-    CompiledActionInventory, CompiledActionRoute, CompiledEntity, CompiledEventDeliveryInventory,
-    CompiledManifestProjection, CompiledMetadataInventory, CompiledModuleIdentity,
-    CompiledQueryInventory, CompiledQueryKind, CompiledQueryOperation,
+    ActionRouteKind, CompiledAccessInventory, CompiledAction, CompiledActionExecution,
+    CompiledActionInput, CompiledActionInventory, CompiledActionRoute, CompiledEntity,
+    CompiledEventDeliveryInventory, CompiledManifestProjection, CompiledMetadataInventory,
+    CompiledModuleIdentity, CompiledQueryInventory, CompiledQueryKind, CompiledQueryOperation,
     CompiledQueryTemporalBinding, CompiledQueryTemporalSemantics, CompiledQueryTemporalValueKind,
     CompiledRecipients, CompiledRevisionKind, CompiledRoute, CompiledRouteInventory,
     CompiledStatisticalDataset, DisclosureWithhold, HttpMethod,
@@ -648,7 +648,7 @@ pub fn inspect_action(action: &CompiledAction) -> Value {
             value
         })
         .collect::<Vec<_>>();
-    json!({
+    let mut inspection = json!({
         "id": action.id, "apiName": action.api_name,
         "revision": action.definition_revision, "display": action.display,
         "migrationReviewRevision": crate::immediate_actions::migration_review_revision(action),
@@ -661,7 +661,49 @@ pub fn inspect_action(action: &CompiledAction) -> Value {
         "bounds": {"maximumTargets": action.maximum_targets,
             "maximumFieldMutations": action.maximum_field_mutations,
             "maximumSnapshotBytes": action.maximum_snapshot_bytes},
-    })
+    });
+    if let CompiledActionExecution::Proposal { proposal } = &action.execution {
+        if !proposal.additional_forms.is_empty() {
+            let contracts: Map<_, _> = proposal
+                .additional_forms
+                .iter()
+                .map(|(id, form)| {
+                    (
+                        id.clone(),
+                        additional_form_contract(&action.id, id, &form.inputs),
+                    )
+                })
+                .collect();
+            inspection["additionalFormContracts"] = Value::Object(contracts);
+        }
+    }
+    inspection
+}
+
+pub(crate) fn additional_form_contract(
+    action_id: &str,
+    form_id: &str,
+    inputs: &[CompiledActionInput],
+) -> Value {
+    let mut inputs: Vec<_> = inputs.iter().collect();
+    inputs.sort_by(|left, right| left.api_name.cmp(&right.api_name));
+    let mut schema = action_input_properties_schema(inputs.iter().copied(), &[], false);
+    schema["minProperties"] = json!(1);
+    let fields = inputs
+        .iter()
+        .map(|input| {
+            json!({
+                "id": input.id,
+                "apiName": input.api_name,
+                "fieldType": input.field_type,
+                "classification": input.classification,
+            })
+        })
+        .collect::<Vec<_>>();
+    let contract = json!({"actionId":action_id,"formId":form_id,"fields":fields,"schema":schema});
+    let canonical = canonicalize_json(&contract).expect("compiled additional form canonicalizes");
+    let digest = registry_review_protocol::ContentDigest::for_bytes(&canonical);
+    json!({"digest":digest,"schema":schema})
 }
 
 fn inspect_plan_function(function: &crate::model::CompiledPlanFunction) -> Value {
@@ -1509,6 +1551,21 @@ pub(crate) fn public_action_metadata_entry(
             .expect("route object")
             .remove("invoke");
         metadata["routes"]["start"] = start;
+    }
+    if let (Some(profile), CompiledActionExecution::Proposal { proposal }) =
+        (selected_profile, &action.execution)
+    {
+        let forms = proposal.additional_forms.iter().filter(|(id, _)| {
+            proposal.permissions.iter().any(|grant| {
+                grant.profile_id == profile
+                    && (grant.readable_forms.contains(*id) || grant.writable_forms.contains(*id))
+            })
+        }).map(|(id, form)| {
+            (id.clone(), json!({"inputs":form.inputs.iter().map(|input|action_input_metadata(input,false)).collect::<Vec<_>>()}))
+        }).collect::<Map<_,_>>();
+        if !forms.is_empty() {
+            metadata["additionalForms"] = Value::Object(forms);
+        }
     }
     metadata
 }

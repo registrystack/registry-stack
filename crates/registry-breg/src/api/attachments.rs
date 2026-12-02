@@ -388,6 +388,7 @@ async fn mutate(
         reason: None,
         executor_lease: None,
         rebase_start_authority: None,
+        form: None,
         answer: None,
         attachment: Some(crate::attachment::AttachmentMutation {
             slot_id: slot,

@@ -12,9 +12,9 @@ use registry_platform_httputil::{
 use registry_review_protocol::{
     review_ask_answer_path, review_ask_path, review_cancel_path, review_request_path,
     review_result_path, ReviewAsk, ReviewAskAnswer, ReviewAskFeedPage, ReviewAskState,
-    ReviewCancelRequest, ReviewCancelResponse, ReviewCreateRequest, ReviewProgressCode,
-    ReviewRequestAccepted, ReviewRequestLifecycle, ReviewRequestView, ReviewResult,
-    ReviewResultFeedPage, ReviewResultStatus, SubjectBinding, SubmissionDigest,
+    ReviewAskWant, ReviewCancelRequest, ReviewCancelResponse, ReviewCreateRequest,
+    ReviewProgressCode, ReviewRequestAccepted, ReviewRequestLifecycle, ReviewRequestView,
+    ReviewResult, ReviewResultFeedPage, ReviewResultStatus, SubjectBinding, SubmissionDigest,
     ACCESS_PROFILE_QUERY_PARAM, REVIEW_ASKS_FEED_PATH, REVIEW_ASK_NOT_OPEN_PROBLEM,
     REVIEW_PRODUCER_HEADER, REVIEW_REQUESTS_PATH, REVIEW_RESULTS_FEED_PATH,
     REVIEW_VALIDATION_PATH_HEADER, REVIEW_VALIDATION_REASON_HEADER,
@@ -198,20 +198,13 @@ impl ClientResponse for ReviewResultFeedPage {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-enum ReviewAskWantWire {
-    Answer {},
-    Document {},
-}
-
-#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReviewAskWire {
     ask_id: Uuid,
     request_id: Uuid,
     subject: SubjectBindingWire,
     text: String,
-    wants: Vec<ReviewAskWantWire>,
+    wants: Vec<ReviewAskWant>,
     asked_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     due_at: Option<String>,
