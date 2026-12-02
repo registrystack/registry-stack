@@ -29,6 +29,9 @@ use registry_platform_httputil::destination::{
     is_script_visible_response_header_name, is_script_writable_request_header_name,
     MAX_DESTINATION_OPERATION_TIMEOUT, MAX_DESTINATION_PRIVATE_CIDRS,
 };
+use registry_platform_httputil::select::{
+    select_destination, DestinationSelectionError, TransportClass,
+};
 use registry_platform_yaml::{
     ApiVersion, Decoded, EnvelopeRule, Expect, FormatSpec, Invalid, Reader, RemovedKey, Report,
     UniqueList,
@@ -1287,23 +1290,16 @@ fn split_base_url(
             "must not carry credentials, a query, or a fragment",
         ));
     }
-    let development = match parsed.scheme() {
-        "https" => false,
-        "http" => {
-            let loopback = parsed
-                .host_str()
-                .and_then(registry_platform_httputil::loopback::loopback_host)
-                .is_some();
-            if !loopback {
-                return Err(invalid(
-                    field,
-                    "http is allowed only to a loopback host; use https",
-                ));
+    let selected = select_destination(&parsed, None, &[]).map_err(|error| {
+        let message = match error {
+            DestinationSelectionError::PrivateNetworkNotDeclared => {
+                "http is allowed only to a loopback host; use https"
             }
-            true
-        }
-        _ => return Err(invalid(field, "must use https, or http to a loopback host")),
-    };
+            _ => "must use https, or http to a loopback host",
+        };
+        invalid(field, message)
+    })?;
+    let development = selected.transport() == TransportClass::LoopbackPlaintext;
     // The URL parser resolves dot segments and their escapes, so the
     // configured text is checked too: the path sent is the path written.
     let path = parsed.path().to_owned();
@@ -1413,6 +1409,27 @@ fn token_form_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_and_token_paths_keep_the_configured_https_origin() {
+        let expected_origin = "https://provider.example.test:8443/".to_owned();
+        let (origin, path, development) =
+            split_base_url("baseUrl", "https://provider.example.test:8443/v1/", true).unwrap();
+        assert_eq!(
+            (origin, path, development),
+            (expected_origin.clone(), "/v1/".to_owned(), false)
+        );
+        let (origin, path, development) = split_base_url(
+            "authentication.tokenEndpoint",
+            "https://provider.example.test:8443/issuer/token",
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            (origin, path, development),
+            (expected_origin, "/issuer/token".to_owned(), false)
+        );
+    }
 
     #[test]
     fn plain_http_is_allowed_only_to_a_loopback_host() {
