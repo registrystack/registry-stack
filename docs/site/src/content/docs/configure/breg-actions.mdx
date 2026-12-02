@@ -585,13 +585,17 @@ A safely disclosed field guard that fails at commit answers `412 action.guard-fa
 The code confirms that blocker; effect application, proposed-value authorisation, and database constraints run only after guards pass.
 An earlier refusal retains its normal response.
 Stale conditions and guard failures that cannot be disclosed remain `412 precondition.failed`.
+A Create whose new row falls outside the caller's target row boundary answers
+`403 write.outside-boundary` before any of these checks, because BReg can decide it from the request alone.
+The answer does not depend on the guards or on the Records the Action names.
 Invoke rechecks the guard during commit.
 If it fails, BReg rolls back and re-observes disclosure before returning `guardReason`; advisory `guardReason` is neither authority nor a reservation.
 
 {/* Evidence: crates/registry-breg/src/api/actions/availability.rs guard-not-satisfied;
     crates/registry-breg/src/api/actions/availability.rs not-disclosed;
     crates/registry-breg/tests/postgres_immediate_action_requirements.rs input-required;
-    crates/registry-breg/tests/postgres_immediate_action_requirements.rs guardReason. */}
+    crates/registry-breg/tests/postgres_immediate_action_requirements.rs guardReason;
+    crates/registry-breg/tests/postgres_immediate_actions.rs an_action_create_outside_the_boundary_is_refused_before_targets_and_guards. */}
 
 ## Test a scripted Action Plan offline
 
