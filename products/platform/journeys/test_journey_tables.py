@@ -153,6 +153,7 @@ field() {
 recipe() { :; }
 journey_workdir() { WORK=/unused; }
 journey_cell_begin() { :; }
+journey_read_recipe() { :; }
 journey_cell_end() { printf '%s\n' 'cell ended'; }
 journey_harness_failure() { printf '%s\n' "$1" >&2; exit 3; }
 journey_unreached() { printf '%s\n' "$1 unreached"; }
@@ -404,6 +405,44 @@ class JourneyFiles(unittest.TestCase):
                 code = line.split("#", 1)[0]
                 self.assertIsNone(FORBIDDEN_IN_SCRIPTS.search(code), f"{script.name}:{number}: {line.strip()}")
                 self.assertIsNone(FORBIDDEN_DOCKER.search(code), f"{script.name}:{number}: {line.strip()}")
+
+    def test_first_hour_recipe_reading_covers_every_supported_product(self):
+        recipe = (TABLES / "first-hour-reading.md").read_text(encoding="utf-8")
+        sections = re.findall(r"^## ([a-z0-9-]+)\n+([^#]+?)(?=^## |\Z)", recipe, re.M | re.S)
+        by_id = dict(sections)
+        self.assertEqual(len(sections), len(by_id))
+        expected = {
+            "rstack-dev", "own-provider", "keycloak", "thunderid",
+            "breg-keep", "coordinator-keep", "documents-keep", "messaging-keep",
+        } | {
+            row["id"] for row in load("products.yaml")["products"] if row["tier"] == "primary"
+        }
+        self.assertEqual(set(by_id), expected)
+        for key, prose in sections:
+            self.assertGreater(len(prose.split()), 5, key)
+        for driver, function in [
+            ("rstack-dev.sh", "documents_ready_hook"),
+            ("own-provider.sh", "documents_hook"),
+        ]:
+            script = (TABLES / driver).read_text(encoding="utf-8")
+            self.assertIn("journey_read_recipe", script)
+            hook = script.split(f"{function}() {{", 1)[1].split("\n}", 1)[0]
+            self.assertNotIn("journey_write_file", hook, driver)
+
+    def test_audience_remedy_requires_the_rejected_requests_trace(self):
+        script = (TABLES / "lib.sh").read_text(encoding="utf-8")
+        function = "journey_audience_remedy_at_trace"
+        definition = function + "() {" + script.split(function + "() {", 1)[1].split("\n}", 1)[0] + "\n}"
+        remedy = "The token's aud claim does not name the audience this issuer entry declares."
+        trace = "a" * 32
+        good = {"trace_id": trace, "decision": "refused", "failed_check": "token-audience", "remedy": remedy}
+        for change in ({}, {"trace_id": "b" * 32}, {"remedy": ""}, {"failed_check": "token-time"}):
+            log = json.dumps({"fields": good | change}) + "\n"
+            result = subprocess.run(
+                ["bash", "-c", definition + '\n' + function + ' "$1" /dev/stdin', "test", trace],
+                input=log, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(result.returncode, int(bool(change)), change)
 
     def test_realm_import_has_no_protocol_mappers(self):
         realm = TABLES / "keycloak" / "realm.json"
@@ -1129,7 +1168,7 @@ class CaseworkProducerFixture(unittest.TestCase):
 STATE_DIR=$1
 JOURNEY_STEP_STDOUT=$1/response.json
 issue_token() { :; }
-journey_http() { [[ "$*" == "call --expect-status 403 --bearer control GET http://localhost/read" ]]; }
+journey_http() { [[ "$1" == call && "$2" == --typed && -z "$3" && "$4" == --expect-status && "$5" == 403 && "$6" == --bearer && "$7" == control && "$8" == GET && "$9" == http://localhost/read ]]; }
 journey_harness_failure() { printf '%s\n' "$1" >&2; exit 3; }
 journey_poll() { shift 2; "$@"; }
 journey_count() { printf '%s\n' "${2:-1}"; }

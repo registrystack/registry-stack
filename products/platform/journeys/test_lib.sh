@@ -768,12 +768,18 @@ driver_files() {
 	decisions)
 		printf '%s\n' '# starter guidance' 'audience: old' 'scopeClaim: scope' >"$dir/alpha.yaml"
 		journey_count documentation-words 40
+		journey_step start --typed '' -- printf 'generated fixture'
 		journey_edit_file "$dir/alpha.yaml" \
 			$'# starter guidance\naudience: old\nscopeClaim: scope' \
 			$'# starter guidance\naudience: chosen\nscopeClaim: scope' --concepts audience
 		journey_edit_file "$dir/alpha.yaml" 'scopeClaim: scope' 'scopeClaim: scope'
 		journey_reached t1
 		journey_write_file "$dir/alpha.yaml" --append < <(printf 'hook: sink\n')
+		;;
+	recipe)
+		journey_read_recipe rstack-dev rstack-dev breg
+		journey_reached t1
+		journey_read_recipe breg-keep
 		;;
 	outside)
 		journey_write_file "$JOURNEY_OUT/alpha.yaml" </dev/null
@@ -2032,6 +2038,7 @@ case_files() {
 	begin_case reader-decisions
 	drive 0 SCENARIO=files FILES_MODE=decisions -- --product alpha
 	cell="$out/alpha/cell.json"
+	check_equal "an automated step records output without charging a command" 0 "$(json '.toT1.steps' "$cell")"
 	check_equal "unchanged starter lines are free and the changed line counts" 1 "$(json '.toT1.linesWritten' "$cell")"
 	check_equal "only the newly authored line contributes typing" 17 "$(json '.toT1.charactersTyped' "$cell")"
 	check_equal "the audience choice counts" audience "$(json '.total.concepts | join(" ")' "$cell")"
@@ -2041,6 +2048,14 @@ case_files() {
 	check_equal "append stays in the already touched file" 1 "$(json '.total.filesTouched' "$cell")"
 	check_equal "new and existing text both remain in the file" \
 		$'# starter guidance\naudience: chosen\nscopeClaim: scope\nhook: sink' "$(contents "$out/work/alpha/alpha.yaml")"
+
+	begin_case recipe-reading
+	drive 0 SCENARIO=files FILES_MODE=recipe -- --product alpha
+	cell="$out/alpha/cell.json"
+	check_equal "read sections are recorded once at the measured endpoint" 'rstack-dev breg' "$(json '.toT1.readingSections | join(" ")' "$cell")"
+	check_equal "the next endpoint adds only its own reading" 'rstack-dev breg breg-keep' "$(json '.toT2.readingSections | join(" ")' "$cell")"
+	check "maintained prose contributes measured input" test "$(json '.toT1.documentationWords' "$cell")" -gt 0
+	check "T2 reading adds words beyond T1" test "$(json '.toT2.documentationWords' "$cell")" -gt "$(json '.toT1.documentationWords' "$cell")"
 
 	begin_case file-refusals
 	drive 3 SCENARIO=files FILES_MODE=outside -- --product alpha
