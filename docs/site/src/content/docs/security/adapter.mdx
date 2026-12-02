@@ -90,6 +90,13 @@ Configured hook ingress increments it for credential and rate-limit refusals. Th
     crates/registry-adapter-job/src/hook_ingress.rs, validate_hook_runtime, refused_hook_requests_are_counted_by_reason,
     each_refused_credential_is_counted_under_its_check_with_an_unchanged_answer. */}
 
+Secret files follow the [hardening checklist](../hardening-checklist/#secret-files). The
+explicit `secretProviders.file.mountPolicy: compose-native` setting lets every user in the
+container read root-owned `0444` secret mounts. Write it only for a container that runs this
+service alone under one runtime identity.
+
+{/* Evidence: crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}
+
 ## Next
 
 - [Configure caller and source access](../../configure/adapter/#authorisation-and-secrets)

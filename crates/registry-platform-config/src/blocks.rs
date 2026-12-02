@@ -285,11 +285,11 @@ impl SecretProvidersConfig {
     }
 }
 
-/// The secret providers of an operator-local file read outside any runtime,
-/// such as a saved CLI connection or a task connection. It enables the same
-/// providers as a runtime's `secretProviders` without the Compose mount
-/// policy: nothing reports an explicit production setting for these files,
-/// so the strict file rule always applies.
+/// The secret providers without the Compose mount policy, so the strict file
+/// rule always applies. An operator-local file read outside any runtime, such
+/// as a saved CLI connection or a task connection, uses it because nothing
+/// reports an explicit production setting for that file. A runtime whose keys
+/// keep the strict rule publishes it as the shape of its `secretProviders`.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(
     feature = "schema",
@@ -312,7 +312,7 @@ pub struct StrictSecretProvidersConfig {
     pub environment: Option<EnvironmentSecretProviderConfig>,
 }
 
-/// The file secret provider of an operator-local file.
+/// The file secret provider without the Compose mount policy.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -320,10 +320,11 @@ pub struct StrictFileSecretProviderConfig {
     /// Absolute directory holding one file per secret. A name may be a
     /// relative link that stays below this directory, through at most 8 links.
     /// The file it reaches must be a regular file with one hard link, owned by
-    /// the user running the tool with mode 0400 or 0600, or owned by root with
-    /// no access beyond group read (0440 or 0640) when that user is not root.
-    /// A command that declared development loads a file with looser read or
-    /// mode bits and logs a warning.
+    /// the user running the process with mode 0400 or 0600, or owned by root
+    /// with no access beyond group read (0440 or 0640) when that user is not
+    /// root. A process that declared development loads a file with looser read
+    /// or mode bits and logs a warning. A public document, such as a static
+    /// JWKS or a CA bundle, may also be readable by group and others.
     #[cfg_attr(feature = "schema", schemars(extend("pattern" = "^/")))]
     pub root: PathBuf,
 }

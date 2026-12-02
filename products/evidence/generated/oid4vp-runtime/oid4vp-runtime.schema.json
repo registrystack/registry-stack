@@ -305,28 +305,6 @@
       "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
       "type": "string"
     },
-    "FileSecretProviderConfig": {
-      "additionalProperties": false,
-      "description": "The file secret provider.",
-      "properties": {
-        "mountPolicy": {
-          "$ref": "#/$defs/SecretMountPolicy",
-          "description": "`compose-native` also accepts a root-owned regular file with one hard\nlink and mode exactly 0444, the shape of a Docker Compose secret mount.\nEvery user in the container can read such a file. Startup and `check`\nreport this explicit production setting. Without it, only the file\nshapes `root` describes are accepted.",
-          "x-registry-explicit-production": [
-            "platform.posture.compose-native-secret-mount"
-          ]
-        },
-        "root": {
-          "description": "Absolute directory holding one file per secret. A name may be a\nrelative link that stays below this directory, through at most 8 links.\nThe file it reaches must be a regular file with one hard link, owned by\nthe runtime user with mode 0400 or 0600, or owned by root with no\naccess beyond group read (0440 or 0640) when the runtime is not root.\nA process that declared development loads a file with looser read or\nmode bits and logs a warning. A public document, such as a static JWKS\nor a CA bundle, may also be readable by group and others.",
-          "pattern": "^/",
-          "type": "string"
-        }
-      },
-      "required": [
-        "root"
-      ],
-      "type": "object"
-    },
     "IssuerActorKind": {
       "$ref": "#/$defs/DeclaredActorKind",
       "description": "The kind every token from one issuer is treated as."
@@ -620,49 +598,6 @@
       "$ref": "#/$defs/ExternalId",
       "description": "The name of the claim that carries scopes."
     },
-    "SecretMountPolicy": {
-      "enum": [
-        "compose-native"
-      ],
-      "type": "string"
-    },
-    "SecretProvidersConfig": {
-      "additionalProperties": false,
-      "anyOf": [
-        {
-          "properties": {
-            "file": {
-              "$ref": "#/$defs/FileSecretProviderConfig"
-            }
-          },
-          "required": [
-            "file"
-          ]
-        },
-        {
-          "properties": {
-            "environment": {
-              "$ref": "#/$defs/EnvironmentSecretProviderConfig"
-            }
-          },
-          "required": [
-            "environment"
-          ]
-        }
-      ],
-      "description": "The secret providers a runtime enables. A reference is resolved only by a\nprovider declared here: `secret:file/name` under `file.root`, and\n`secret:env/NAME` only when `environment: {}` is present.",
-      "properties": {
-        "environment": {
-          "$ref": "#/$defs/EnvironmentSecretProviderConfig",
-          "description": "Enables `secret:env/NAME` references, read from the process\nenvironment. Declared as an empty mapping: `environment: {}`."
-        },
-        "file": {
-          "$ref": "#/$defs/FileSecretProviderConfig",
-          "description": "Enables `secret:file/name` references, read from files under `root`."
-        }
-      },
-      "type": "object"
-    },
     "SecretReference": {
       "description": "An exact secret reference: secret:file/name, resolved under secretProviders.file.root, or secret:env/NAME, resolved only when secretProviders.environment is declared.",
       "pattern": "^(?:secret:env/[A-Z][A-Z0-9_]{0,127}|secret:file/[a-z][a-z0-9._-]{0,127})$",
@@ -716,6 +651,58 @@
       "minItems": 1,
       "type": "array",
       "uniqueItems": true
+    },
+    "StrictFileSecretProviderConfig": {
+      "additionalProperties": false,
+      "description": "The file secret provider without the Compose mount policy.",
+      "properties": {
+        "root": {
+          "description": "Absolute directory holding one file per secret. A name may be a\nrelative link that stays below this directory, through at most 8 links.\nThe file it reaches must be a regular file with one hard link, owned by\nthe user running the process with mode 0400 or 0600, or owned by root\nwith no access beyond group read (0440 or 0640) when that user is not\nroot. A process that declared development loads a file with looser read\nor mode bits and logs a warning. A public document, such as a static\nJWKS or a CA bundle, may also be readable by group and others.",
+          "pattern": "^/",
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ],
+      "type": "object"
+    },
+    "StrictSecretProvidersConfig": {
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "properties": {
+            "file": {
+              "$ref": "#/$defs/StrictFileSecretProviderConfig"
+            }
+          },
+          "required": [
+            "file"
+          ]
+        },
+        {
+          "properties": {
+            "environment": {
+              "$ref": "#/$defs/EnvironmentSecretProviderConfig"
+            }
+          },
+          "required": [
+            "environment"
+          ]
+        }
+      ],
+      "description": "The secret providers without the Compose mount policy, so the strict file\nrule always applies. An operator-local file read outside any runtime, such\nas a saved CLI connection or a task connection, uses it because nothing\nreports an explicit production setting for that file. A runtime whose keys\nkeep the strict rule publishes it as the shape of its `secretProviders`.",
+      "properties": {
+        "environment": {
+          "$ref": "#/$defs/EnvironmentSecretProviderConfig",
+          "description": "Enables `secret:env/NAME` references, read from the process\nenvironment. Declared as an empty mapping: `environment: {}`."
+        },
+        "file": {
+          "$ref": "#/$defs/StrictFileSecretProviderConfig",
+          "description": "Enables `secret:file/name` references, read from files under `root`."
+        }
+      },
+      "type": "object"
     },
     "TokenIssuer": {
       "additionalProperties": false,
@@ -1092,8 +1079,8 @@
       "description": "Request-rate limits."
     },
     "secretProviders": {
-      "$ref": "#/$defs/SecretProvidersConfig",
-      "description": "The secret providers the `*Ref` members may name."
+      "$ref": "#/$defs/StrictSecretProvidersConfig",
+      "description": "The secret providers the `*Ref` members may name. The file provider takes no\n`mountPolicy`: these keys keep the strict file rule."
     },
     "sessions": {
       "$ref": "#/$defs/SessionsDocument",

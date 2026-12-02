@@ -6325,11 +6325,11 @@
       "description": "Evidence OID4VCI delivery runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-evidence-oid4vci/src/schema.rs",
-        "sha256": "4765ede33c3ad60e6defd1fd4f7fb59180dd0f9ab04280e8d83a0e5f25081a5d"
+        "sha256": "c5961b898a660417c39ce3a0552c53bfc397fe269588a3971f51214264e2ff0d"
       },
       "artifact": {
         "path": "products/evidence/generated/oid4vci-runtime/oid4vci-runtime.schema.json",
-        "sha256": "39cf28ae80e6eee04ace9474c6652d52659167d847073d54ff01e72a322150ab",
+        "sha256": "026c2168ecd30d5333c4d8e4fbea7831c6ea65ead80f5d95846634ee88c2a076",
         "mediaType": "application/schema+json"
       }
     },
@@ -6343,11 +6343,11 @@
       "description": "Evidence OpenID4VP verifier runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-evidence-oid4vp/src/schema.rs",
-        "sha256": "dce7ef9451a6324883cc24cab52f6107603fd4089976abe56d0952d14f0d2bf2"
+        "sha256": "b1129ebae14366ae175246d9da6223e957ee19a4ebb57e69706621b982378031"
       },
       "artifact": {
         "path": "products/evidence/generated/oid4vp-runtime/oid4vp-runtime.schema.json",
-        "sha256": "b228e4e511c6c6afc2b5ac12edd322a9ee1f977f59f7907586bd81fde567a01b",
+        "sha256": "4a8784546a9c990eece05f794e1cfd9d87691c310c39d637a1aae9e3bddebf02",
         "mediaType": "application/schema+json"
       }
     },
@@ -6419,7 +6419,7 @@
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/store-provision.schema.json",
-        "sha256": "c89de9234b9e92ef6c92f88a32fa3e91dfaa07dee510f7a2cb03aef1f69f917b",
+        "sha256": "6421b53f8cbe33174ed88cb0daa83951754a4fc7f98385274d8782a1b960741c",
         "mediaType": "application/schema+json"
       }
     },
@@ -6653,7 +6653,7 @@
       },
       "artifact": {
         "path": "crates/registry-cli-api/schema/connections.schema.json",
-        "sha256": "d826fdedf9db4049195664fc483db6749180dcd0335863ab56d548fddfbd1a45",
+        "sha256": "46eedf1ea8f63a1b6397244234ea690f0ebce68d45527cb28d216db9470c819c",
         "mediaType": "application/schema+json"
       }
     },
@@ -6667,7 +6667,7 @@
       "description": "Report of the shared `provision` command that creates a product's PostgreSQL roles, database, schemas and extensions.",
       "source": {
         "path": "crates/registry-platform-provision/src/cli.rs",
-        "sha256": "d5c59e2cdb955f33a5806c825ae9be6204a11797adf0afb05865e807827293c2"
+        "sha256": "69249d1cd4b43379aa5f4a7c15bddfe443650f49bdb7477c9f068a5468f4f22f"
       },
       "artifact": {
         "path": "crates/registry-platform-provision/schema/provision-report.schema.json",
@@ -6797,7 +6797,7 @@
       },
       "artifact": {
         "path": "products/platform/schemas/task-connection.schema.json",
-        "sha256": "f579e5d0289e8d7ead2b442f29c346ff7cece9bb245197cb38616c271562f484",
+        "sha256": "0d65d121798aadf8f321d2ccac71ccdd05808d269de79be5157277a56c191b25",
         "mediaType": "application/schema+json"
       }
     },
