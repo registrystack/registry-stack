@@ -4,7 +4,8 @@
 The lint reads three files:
 
 - products/platform/CONFIG-CONVENTIONS.md, for the CFG-NAME-5 table of
-  refused spellings and the Enforcement summary;
+  refused spellings, the Retired spellings and Not refused tables, and the
+  Enforcement summary;
 - products/platform/config-formats.yaml, the format registry (CFG-SCHEMA-1);
 - products/platform/config-conventions-exceptions.yaml, the exceptions
   register.
@@ -19,7 +20,12 @@ envelope, schema, check, and reader rules; the schema rules, over every
 registered schema and the shared runtime blocks; and a source lint over each
 reader type's closure (CFG-SCHEMA-8, CFG-CHANGE-1, CFG-ID-6). A deviation
 recorded in the exceptions register passes; an unrecorded one fails, and so
-does a recorded one that no longer deviates. Pending entries are counted per
+does a recorded one that no longer deviates. The retired-spelling sweep
+(CFG-CHANGE-2) refuses each spelling of the Retired spellings table in the
+YAML and JSON files under `products/`: as a key outright, and in a string
+value outside a migration note. A hit is an error, never exceptable through
+the register.
+Pending entries are counted per
 product and work package, and `--strict` refuses them. CFG-CHANGE-5 compares
 the register, entry by entry (rule, format, location), with the merge base of
 `origin/main` (or `--base`): an entry may be added only in the
@@ -411,10 +417,19 @@ class Name5Row:
 
 
 @dataclass
+class RetiredSpelling:
+    spelling: str
+    replacements: list[str]
+    pattern: re.Pattern[str]
+
+
+@dataclass
 class Convention:
     rules: dict[str, str]
     name5: list[Name5Row]
     summary: list[tuple[str, list[str], str]]
+    retired: list[RetiredSpelling] = field(default_factory=list)
+    not_refused: list[str] = field(default_factory=list)
 
 
 RULE_DECLARATION = re.compile(r"\*\*(CFG-[A-Z]+-[0-9]+) \((MUST|SHOULD)\)")
@@ -471,6 +486,70 @@ def parse_name5(text: str) -> list[Name5Row] | None:
     return rows if header is not None else None
 
 
+# Text is a migration note for a retired spelling when one of these words
+# comes before the spelling, or when it names the replacement in code marks.
+# The docs check (docs/site/scripts/check-stale-config-vocabulary.sh) uses the
+# same alternation, and a lint test holds the two equal.
+MIGRATION_WORDS = "renamed|removed|retired|replac"
+MIGRATION_NOTE = re.compile(MIGRATION_WORDS, re.IGNORECASE)
+RETIRED_FILE_SUFFIXES = (".yaml", ".yml", ".json")
+
+
+def markdown_table(text: str, marker: str, first_header: str) -> list[list[str]] | None:
+    """The body rows of the first table after `marker` whose first header is `first_header`."""
+    start = text.find(marker)
+    if start == -1:
+        return None
+    rows: list[list[str]] = []
+    header = None
+    for line in text[start:].splitlines()[1:]:
+        if not line.startswith("|"):
+            if header is not None:
+                break
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if header is None:
+            if cells[0] != first_header:
+                return None
+            header = cells
+            continue
+        if set(line.replace("|", "").strip()) <= {"-", " "}:
+            continue
+        rows.append(cells)
+    return rows if header is not None else None
+
+
+def spelling_pattern(spelling: str) -> re.Pattern[str]:
+    return re.compile(r"(?<![A-Za-z0-9_-])" + re.escape(spelling) + r"(?![A-Za-z0-9_-])")
+
+
+def code_marked(spelling: str) -> re.Pattern[str]:
+    return re.compile(r"`[^`]*?(?<![A-Za-z0-9_-])" + re.escape(spelling) + r"(?![A-Za-z0-9_-])[^`]*`")
+
+
+def teaches(text: str, item: RetiredSpelling) -> bool:
+    """True when `text` uses the retired spelling outside a migration note."""
+    if any(code_marked(replacement).search(text) for replacement in item.replacements):
+        return False
+    note = MIGRATION_NOTE.search(text)
+    return any(note is None or note.start() > match.start() for match in item.pattern.finditer(text))
+
+
+def parse_retired(text: str) -> tuple[list[RetiredSpelling], list[str]] | None:
+    retired_rows = markdown_table(text, "**Retired spellings.**", "Retired spelling")
+    kept_rows = markdown_table(text, "**Not refused.**", "Spelling")
+    if retired_rows is None or kept_rows is None:
+        return None
+    retired = []
+    for cells in retired_rows:
+        spelling = re.findall(r"`([^`]+)`", cells[0])
+        if len(spelling) != 1 or len(cells) < 2:
+            return None
+        retired.append(RetiredSpelling(spelling[0], re.findall(r"`([^`]+)`", cells[1]), spelling_pattern(spelling[0])))
+    kept = [token for cells in kept_rows for token in re.findall(r"`([^`]+)`", cells[0])[:1]]
+    return retired, kept
+
+
 def expand_rules(cell: str) -> list[str]:
     rules: list[str] = []
     for group in cell.replace("(SHOULD)", "").split(";"):
@@ -524,7 +603,13 @@ def load_convention(root: Path, report: Report) -> Convention | None:
     if summary is None:
         report.errors.append(f"{CONVENTION}: the Enforcement summary is missing")
         summary = []
-    return Convention(rules, name5, summary)
+    retired = parse_retired(text)
+    if retired is None:
+        report.errors.append(
+            f"{CONVENTION}: the Retired spellings and Not refused tables under CFG-CHANGE-2 are missing or malformed"
+        )
+        retired = ([], [])
+    return Convention(rules, name5, summary, retired[0], retired[1])
 
 
 # --------------------------------------------------------------------------
@@ -2126,6 +2211,78 @@ class Lint:
                 self.find("CFG-EMPTY-2", entry["id"], path, at, f"the restricting member {member} accepts {problem}",
                           "Refuse empty: declare minItems: 1 (or minProperties: 1) and no empty default")
 
+    def retired_spellings(self) -> None:
+        """CFG-CHANGE-2: no format file under products/ teaches a retired spelling."""
+        convention = self.convention
+        if convention is None:
+            return
+        retired = {item.spelling for item in convention.retired}
+        kept = set(convention.not_refused)
+        for spelling in sorted(retired & kept):
+            self.report.errors.append(f"{CONVENTION}: {spelling} is both retired and not refused")
+        for row in convention.name5:
+            for item in row.refused:
+                if item.context is not None or "<" in item.text:
+                    continue
+                spelling = f"{item.parent}.{item.text}" if item.parent else item.text
+                if spelling not in retired and spelling not in kept:
+                    self.report.errors.append(
+                        f"{CONVENTION}: the CFG-NAME-5 refused key {spelling} is in neither the Retired spellings "
+                        "nor the Not refused table"
+                    )
+        for path in sorted(self.root.glob("products/**/*")):
+            relative = path.relative_to(self.root).as_posix()
+            if (
+                not path.is_file()
+                or not relative.endswith(RETIRED_FILE_SUFFIXES)
+                or relative.endswith(".schema.json")
+                or "openapi" in path.name
+                or relative in (REGISTRY, REGISTER)
+                or "/node_modules/" in relative
+            ):
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            # A dotted spelling is a key path, so look for its last key.
+            if not any(item.spelling.rsplit(".", 1)[-1] in text for item in convention.retired):
+                continue
+            try:
+                documents = list(yaml.safe_load_all(text))
+            except yaml.YAMLError:
+                # A deliberately malformed fixture still may not teach a
+                # retired spelling: scan its lines instead.
+                for number, line in enumerate(text.splitlines(), 1):
+                    for item in convention.retired:
+                        if teaches(line, item):
+                            self.retired_spelling(f"{relative}:{number}", item)
+                continue
+            for index, document in enumerate(documents):
+                prefix = (str(index),) if len(documents) > 1 else ()
+                self.retired_in(relative, document, prefix, convention.retired)
+
+    def retired_in(self, file: str, node: object, tokens: tuple[str, ...], retired: list[RetiredSpelling]) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                path = (*tokens, str(key))
+                for item in retired:
+                    segments = tuple(item.spelling.split("."))
+                    if path[-len(segments):] == segments:
+                        self.retired_spelling(f"{file}#{pointer(path)}", item)
+                self.retired_in(file, value, path, retired)
+        elif isinstance(node, list):
+            for index, value in enumerate(node):
+                self.retired_in(file, value, (*tokens, str(index)), retired)
+        elif isinstance(node, str):
+            for item in retired:
+                if teaches(node, item):
+                    self.retired_spelling(f"{file}#{pointer(tokens)}", item)
+
+    def retired_spelling(self, where: str, item: RetiredSpelling) -> None:
+        replacement = ", ".join(item.replacements) or "the replacement"
+        self.report.errors.append(
+            f"{where}: retired spelling {item.spelling}; write {replacement} "
+            f"(CFG-CHANGE-2, Retired spellings in {CONVENTION})"
+        )
+
     def quantity_units(self) -> None:
         stems: dict[str, list[tuple[str, str, str, str]]] = defaultdict(list)
         seen = set()
@@ -2603,6 +2760,7 @@ def run(root: Path, base: str | None = None, strict: bool = False) -> Report:
         if isinstance(document, dict):
             lint.schema_rules(str(item.get("id")), None, str(item.get("path")), document)
     lint.quantity_units()
+    lint.retired_spellings()
     lint.source_rules()
     entries = lint.load_register()
     lint.reconcile(entries, strict)

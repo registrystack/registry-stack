@@ -271,7 +271,7 @@ impl Callers {
                 .get(client)
                 .is_none_or(|owner| owner.as_str() == &*caller.issuer_id)
         });
-        // Correlate the exact verified credential, as in legacy API-key mode.
+        // Correlate the exact verified credential, as in shared API-key mode.
         // Issuer, subject, and client claims are never written into the audit event.
         Ok(Authenticated {
             caller_fingerprint,
@@ -281,7 +281,7 @@ impl Callers {
 }
 
 /// The callers of a runtime that configures OIDC authentication. `None` for
-/// the legacy API key.
+/// the shared API key.
 pub(crate) async fn callers(
     runtime: &RenderRuntime,
     witness: Option<&registry_platform_config::DevelopmentWitness>,
