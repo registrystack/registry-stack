@@ -5965,7 +5965,7 @@
       "description": "Registry Coordinator deterministic fixture authoring JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/scenarios.rs",
-        "sha256": "8ef5c37541be5c83c60fa82c20d615b79287df941b33c34b8d6a12ed83d562d9"
+        "sha256": "fb76ce54849cf3beff2614c77dc222d541de45c0d1137339eeacc214ab1729b7"
       },
       "artifact": {
         "path": "products/coordinator/generated/fixture/fixture.schema.json",
@@ -5983,11 +5983,11 @@
       "description": "Registry Coordinator portable project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/authoring.rs",
-        "sha256": "5a69b78d0bd226766a8acaa1d25620309f3294b05aeef34250ea2cea6c6db267"
+        "sha256": "7861faa7e6967c1780fea4fc224578c9410f58d5ba9038ee38d8fc2e9dc51355"
       },
       "artifact": {
         "path": "products/coordinator/generated/project/project.schema.json",
-        "sha256": "4e6aec4ae96ea5a85738802f64e30cb7a4af439ec43fdf0c5b9d8cbe6d96e7ad",
+        "sha256": "de2670ab3661e52afdb9bfb9be0c491ebb60cf9cc2725c15428f225cd10d9b70",
         "mediaType": "application/schema+json"
       }
     },
@@ -6001,11 +6001,11 @@
       "description": "Registry Coordinator runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/runtime.rs",
-        "sha256": "c0d0267ec81eac40b0f73dcc331f174d526ae32658a2be1609682f1d136e30cf"
+        "sha256": "083365a7bbb3eeb12293cd7c665e52d5bef7444d54e4a5eca9e2ea378c5884c3"
       },
       "artifact": {
         "path": "products/coordinator/generated/runtime/runtime.schema.json",
-        "sha256": "e13ad43e7b12338611fc69a0e2c9c0def7dbe42ff7655cdb7180f0c4d719d3c5",
+        "sha256": "874e8f61db468dc1bcbed3d5ca363f8f4c2cac8eef31a2038a4cb7248610e0d3",
         "mediaType": "application/schema+json"
       }
     },
@@ -6329,7 +6329,7 @@
       },
       "artifact": {
         "path": "products/evidence/generated/oid4vci-runtime/oid4vci-runtime.schema.json",
-        "sha256": "026c2168ecd30d5333c4d8e4fbea7831c6ea65ead80f5d95846634ee88c2a076",
+        "sha256": "9648aced227106dbfddecbc2acf7fc43d538948f4a9c002b72840cf284f33b43",
         "mediaType": "application/schema+json"
       }
     },
@@ -6347,7 +6347,7 @@
       },
       "artifact": {
         "path": "products/evidence/generated/oid4vp-runtime/oid4vp-runtime.schema.json",
-        "sha256": "4a8784546a9c990eece05f794e1cfd9d87691c310c39d637a1aae9e3bddebf02",
+        "sha256": "bdb0e2b0ab0b4a23b7df12d643da1d7269049076c01986b317639f92b8be78eb",
         "mediaType": "application/schema+json"
       }
     },
@@ -6419,7 +6419,7 @@
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/store-provision.schema.json",
-        "sha256": "6421b53f8cbe33174ed88cb0daa83951754a4fc7f98385274d8782a1b960741c",
+        "sha256": "961639d976875967842004e6e98a0b3e41a7ebd4612f4f7b55aed602ba2a4fe7",
         "mediaType": "application/schema+json"
       }
     },
@@ -6653,7 +6653,7 @@
       },
       "artifact": {
         "path": "crates/registry-cli-api/schema/connections.schema.json",
-        "sha256": "46eedf1ea8f63a1b6397244234ea690f0ebce68d45527cb28d216db9470c819c",
+        "sha256": "35c0369ec35cf11b3cab6a861b60eb59cff838e328098497f47f627aaadd22cc",
         "mediaType": "application/schema+json"
       }
     },
@@ -6797,7 +6797,7 @@
       },
       "artifact": {
         "path": "products/platform/schemas/task-connection.schema.json",
-        "sha256": "0d65d121798aadf8f321d2ccac71ccdd05808d269de79be5157277a56c191b25",
+        "sha256": "cc596239277be2a97b9027e6cd3b4501c8e6e2759a67cd34dad4931c0d2997d0",
         "mediaType": "application/schema+json"
       }
     },
@@ -6887,7 +6887,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/dev.v1alpha1.schema.json",
-        "sha256": "f4d72b0fbb16c1f1205cca3f80ae81a6bb46da44962ec74a5872a37589c50761",
+        "sha256": "a7d8da1e475b8e5ef80e4879a4144bb5b247912ec5315d475d80c3b726953114",
         "mediaType": "application/schema+json"
       }
     },
