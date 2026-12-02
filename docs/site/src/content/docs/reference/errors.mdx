@@ -202,6 +202,28 @@ states what each check accepts.
 | `platform.secret-file.group-access` | The secret file's group has access the rule does not allow. | Use mode `0400` or `0600` for a file the runtime user owns. Group read is accepted only on a root-owned file (`0440` or `0640`) read by a non-root runtime. |
 | `platform.secret-file.mode-bits` | The secret file has an execute, setuid, setgid or sticky bit, or its owner cannot read it. | Set mode `0400` or `0600`. |
 
+## Provision secret codes
+
+When a `provision` tool cannot read a database member's secret or public document, it reports
+one of these `platform.provision.*` codes at the member's pointer: `/database/runtimeUrlRef`,
+`/database/migrationUrlRef` or `/database/caBundleRef`, or under `/store` for
+`adapterctl job-provision`. A refusal to set up the secret providers carries the same code at
+`/secretProviders`. Every provision tool uses the same code for the same refusal. The message names
+the member and the reason, never a reference or a value, and `suggestedAction` names the fix once.
+
+| Code | Meaning |
+| --- | --- |
+| `platform.provision.secret-reference-invalid` | The member is not an exact `secret:env/NAME` or `secret:file/name` reference. |
+| `platform.provision.secret-provider-disabled` | The reference names a provider the runtime file does not enable. |
+| `platform.provision.secret-providers-invalid` | The secret provider configuration is invalid. |
+| `platform.provision.secret-unavailable` | No readable secret of that name exists under the configured provider. |
+| `platform.provision.secret-file-unsafe` | The secret file fails a [secret file check](#secret-file-codes); the message names its `platform.secret-file.*` code. |
+| `platform.provision.public-document-unsafe` | The CA bundle's file fails a public-document check; the message names its `platform.secret-file.*` code. |
+| `platform.provision.public-document-private-key` | The CA bundle holds a PEM private key block. |
+| `platform.provision.public-document-not-text` | The CA bundle is not UTF-8 text. |
+| `platform.provision.secret-unreadable` | The secret could not be read. |
+| `platform.provision.secret-value-invalid` | The secret is empty, too large, holds a NUL byte, or is a URL that is not UTF-8 text. |
+
 ## Retired Relay codes
 
 Registry Relay and its problem-code catalogue were retired in Registry Stack 0.39.0. Existing

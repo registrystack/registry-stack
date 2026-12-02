@@ -355,7 +355,10 @@ fn a_missing_runtime_url_secret_is_refused_at_its_member() {
     let (code, report) = refusal(&runtime);
     assert_eq!(code, Some(1), "{report:#}");
     let diagnostic = first_diagnostic(&report);
-    assert_eq!(diagnostic["code"], "config.refused", "{report:#}");
+    assert_eq!(
+        diagnostic["code"], "platform.provision.secret-unavailable",
+        "{report:#}"
+    );
     assert_eq!(diagnostic["path"], "/database/runtimeUrlRef", "{report:#}");
 }
 
@@ -376,7 +379,10 @@ fn a_ca_bundle_that_is_not_text_is_refused_at_its_member() {
     let (code, report) = refusal(&runtime);
     assert_eq!(code, Some(1), "{report:#}");
     let diagnostic = first_diagnostic(&report);
-    assert_eq!(diagnostic["code"], "config.refused", "{report:#}");
+    assert_eq!(
+        diagnostic["code"], "platform.provision.public-document-not-text",
+        "{report:#}"
+    );
     assert_eq!(diagnostic["path"], "/database/caBundleRef", "{report:#}");
     assert!(
         diagnostic["message"]
@@ -396,7 +402,10 @@ fn a_migration_url_secret_that_is_not_text_is_refused_at_its_member() {
     let (code, report) = refusal(&runtime);
     assert_eq!(code, Some(1), "{report:#}");
     let diagnostic = first_diagnostic(&report);
-    assert_eq!(diagnostic["code"], "config.refused", "{report:#}");
+    assert_eq!(
+        diagnostic["code"], "platform.provision.secret-value-invalid",
+        "{report:#}"
+    );
     assert_eq!(
         diagnostic["path"], "/database/migrationUrlRef",
         "{report:#}"
@@ -405,7 +414,7 @@ fn a_migration_url_secret_that_is_not_text_is_refused_at_its_member() {
         diagnostic["message"]
             .as_str()
             .unwrap()
-            .contains("not UTF-8"),
+            .contains("must be non-empty text"),
         "{report:#}"
     );
 }

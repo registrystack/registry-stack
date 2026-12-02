@@ -36,6 +36,28 @@
   parses the PEM and refuses a bundle without a certificate. Every provision
   tool now words a secret or public-document refusal with its reason and the
   fix the error names.
+- BREAKING: every `provision` tool reports a database member's secret or
+  public-document refusal with one shared code per refusal kind, at the
+  member's pointer: `platform.provision.secret-reference-invalid`,
+  `secret-provider-disabled`, `secret-providers-invalid`,
+  `secret-unavailable`, `secret-file-unsafe`, `public-document-unsafe`,
+  `public-document-private-key`, `public-document-not-text`,
+  `secret-unreadable` and `secret-value-invalid`, all under
+  `platform.provision.`. A URL secret that is not UTF-8 text is
+  `secret-value-invalid`, and a secret provider refusal carries the same code
+  at `/secretProviders`. Migration: scripts that match these refusals by code
+  replace `config.refused` (`bregctl`, `documentsctl`, `messagingctl`,
+  `schedulingctl`, `adapterctl provision` and `adapterctl job-provision`),
+  `coordinator.runtime-config.refused` (`coordinatorctl`),
+  `casework.runtime.secret-unavailable` (`caseworkctl`), and
+  `evidence.store-provision.secret-unavailable`,
+  `evidence.store-provision.url-invalid` and
+  `evidence.store-provision.secret-provider` (`evidencectl store-provision`)
+  with the new codes. `bregctl provision` reports an unreadable database URL
+  or CA bundle at its member rather than as `breg.runtime.secret` with an
+  empty path, and `caseworkctl provision` writes the plain member pointer
+  rather than prefixing it with `runtime.yaml:`. The codes are listed in the
+  errors reference.
 - A `provision` tool's human output names the fix for a refused secret file
   or public document once, on its `next:` line. The JSON `message` no longer
   repeats the `suggestedAction`. Runtime refusals keep the fix in their one

@@ -118,6 +118,7 @@ fn print_sql_refuses_an_unsafe_store_secret_at_its_member() {
     assert!(report.contains("/store/migrationUrlRef"), "{report}");
     let report: serde_json::Value = serde_json::from_str(&report).unwrap();
     let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "platform.provision.secret-file-unsafe");
     assert_eq!(diagnostic["source"]["file"], runtime);
     assert!(
         diagnostic["suggestedAction"]

@@ -16,15 +16,22 @@ use registry_breg::runtime_config::{
     load_runtime_config_without_package_root, RuntimeConfig, RuntimeConfigError,
     RUNTIME_CONFIG_KIND,
 };
-use registry_platform_config::DatabaseMember;
+use registry_platform_config::{DatabaseMember, SecretError};
 use registry_platform_provision::{
-    provision_transport, ProductDatabase, ProvisionInput, SchemaLayout, Spatial,
+    provision_transport, secret_refusal, ProductDatabase, ProvisionInput, SchemaLayout, Spatial,
 };
 use registry_platform_yaml::Diagnostic;
 use zeroize::Zeroizing;
 
 fn refused(code: &str, path: &str, message: String, action: &str) -> Vec<Diagnostic> {
     let mut diagnostic = Diagnostic::error(code, path, message, action);
+    diagnostic.artifact = Some(RUNTIME_CONFIG_KIND.to_owned());
+    vec![diagnostic]
+}
+
+/// The shared refusal of a database member's secret or public document.
+fn secret_refused(member: DatabaseMember, error: &SecretError) -> Vec<Diagnostic> {
+    let mut diagnostic = secret_refusal("database", member, error);
     diagnostic.artifact = Some(RUNTIME_CONFIG_KIND.to_owned());
     vec![diagnostic]
 }
@@ -84,41 +91,21 @@ pub(crate) fn load(
     })?;
     let config = load_runtime_config_without_package_root(&absolute, posture)
         .map_err(|error| runtime_file_refused(&absolute, &error))?;
-    // The same checks `apply` makes: each URL parses and logs in as the role
-    // the file names for it.
-    config
-        .migration_database_connection_config()
-        .and_then(|_| config.runtime_database_connection_config())
-        .map_err(|error| runtime_file_refused(&absolute, &error))?;
     let secrets = config
         .secret_resolver()
         .map_err(|error| runtime_file_refused(&absolute, &error))?;
+    // Each member is read first, so a refused secret is reported at its member
+    // with the shared code rather than by the connection check below.
     let resolve = |member: DatabaseMember, reference| {
-        let read = member.read_reference(&secrets, reference);
-        read.map_err(|error| {
-            refused(
-                "config.refused",
-                &format!("/database/{member}"),
-                registry_platform_config::describe_secret_reason(
-                    &format!("database.{member}"),
-                    &error,
-                ),
-                error.suggested_action(),
-            )
-        })
+        member
+            .read_reference(&secrets, reference)
+            .map_err(|error| secret_refused(member, &error))
     };
     let url = |member: DatabaseMember, reference| {
         let secret = resolve(member, reference)?;
         std::str::from_utf8(secret.expose_secret())
             .map(|text| Zeroizing::new(text.trim().to_owned()))
-            .map_err(|_| {
-                refused(
-                    "config.refused",
-                    &format!("/database/{member}"),
-                    format!("database.{member} is not UTF-8 text"),
-                    "Put a PostgreSQL URL in the secret, then run provision again.",
-                )
-            })
+            .map_err(|_| secret_refused(member, &SecretError::InvalidValue))
     };
     let database = config.database();
     let migration_url = url(DatabaseMember::MigrationUrl, database.migration_url_ref())?;
@@ -128,6 +115,12 @@ pub(crate) fn load(
         .map(|reference| resolve(DatabaseMember::CaBundle, reference))
         .transpose()?
         .map(|secret| secret.expose_secret().to_vec());
+    // The same checks `apply` makes: each URL parses and logs in as the role
+    // the file names for it.
+    config
+        .migration_database_connection_config()
+        .and_then(|_| config.runtime_database_connection_config())
+        .map_err(|error| runtime_file_refused(&absolute, &error))?;
     let spatial = package
         .map(|package| spatial(&config, package))
         .transpose()?

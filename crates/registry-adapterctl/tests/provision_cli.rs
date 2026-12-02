@@ -166,6 +166,32 @@ fn a_runtime_file_the_loader_refuses_is_reported_without_connecting() {
 }
 
 #[test]
+fn a_missing_database_secret_is_refused_at_its_member() {
+    let directory = scratch();
+    let runtime = write_runtime(directory.path());
+    std::fs::remove_file(directory.path().join("secrets/runtime-database-url")).unwrap();
+    let output = ctl(&[
+        "--format",
+        "json",
+        "provision",
+        "--runtime-config",
+        &runtime,
+        "--print-sql",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(
+        diagnostic["code"], "platform.provision.secret-unavailable",
+        "{diagnostic}"
+    );
+    assert_eq!(
+        diagnostic["path"], "/database/runtimeUrlRef",
+        "{diagnostic}"
+    );
+}
+
+#[test]
 fn both_administrator_flags_are_refused() {
     let directory = scratch();
     let runtime = write_runtime(directory.path());
