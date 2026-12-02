@@ -2,12 +2,10 @@
 
 ## Unreleased
 
-- `preview.coordinatorFunctions` selects functions callable only by Coordinator.
-  The generated `defineFunction` binding passes the caller kind as its third
-  argument. Coordinator calls receive a client that refuses registry operations
-  and a request without the `Authorization` header.
-
-- In `dev.yaml`, `preview.coordinatorFunctions` selects preview functions callable only by Coordinator. Generated preview bindings expose the authenticated caller kind and provide Coordinator calls with a credential-free registry client that refuses operations before dispatch.
+- In `dev.yaml`, `preview.coordinatorFunctions` selects functions callable only by Coordinator.
+  The generated `defineFunction` binding passes the authenticated caller kind as its third
+  argument. Coordinator calls receive a request without the `Authorization` header and a
+  credential-free client that refuses registry operations before dispatch.
 
 - BREAKING: Runtime and migration PostgreSQL URLs with `sslmode=require` or
   `sslmode=verify-full` are refused under a plaintext transport. Set
