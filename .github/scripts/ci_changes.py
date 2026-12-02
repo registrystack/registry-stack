@@ -1992,6 +1992,19 @@ def classify(
             path.startswith("deploy/") or path == "crates/registry-bregctl/src/apply_lifecycle.rs"
             for path in paths
         ),
+        "reference_host_smoke": complete
+        or bool(affected & (RSTACK_DEV_HARNESS_PACKAGES | {
+            "registry-session", "registry-breg", "registry-bregctl",
+            "registry-casework", "registry-caseworkctl",
+        }))
+        or any(matches(
+            path,
+            "deploy/examples/business-registration/**",
+            "products/casework/examples/standalone-decision/**",
+            "products/platform/scripts/prepare-service-preview-locks.mjs",
+            ".github/workflows/ci.yml",
+            *SERVICE_PREVIEW_INPUTS,
+        ) for path in paths),
         "rust": bool(affected),
         "rust_matrix": {"include": matrix},
         "rust_packages": sorted(rust_packages),
