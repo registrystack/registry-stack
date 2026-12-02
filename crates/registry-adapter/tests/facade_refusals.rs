@@ -350,6 +350,21 @@ async fn every_refusal_keeps_its_answer_and_is_counted_and_logged_under_its_chec
     let mut wanted: Vec<String> = cases.iter().map(|case| case.check.to_owned()).collect();
     wanted.sort();
     assert_eq!(logged, wanted, "one value-free line per refusal");
+    for (check, claim) in [("token-audience", "aud claim"), ("token-time", "exp claim")] {
+        assert!(
+            stderr
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .any(|event| {
+                    event["fields"]["message"] == "request refused"
+                        && event["fields"]["failed_check"] == check
+                        && event["fields"]["remedy"]
+                            .as_str()
+                            .is_some_and(|remedy| remedy.contains(claim))
+                }),
+            "the isolated {check} control names {claim}"
+        );
+    }
     for secret in tokens.iter().map(|(_, value)| value.as_str()).chain([
         reader.as_str(),
         "stranger",

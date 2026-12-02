@@ -3741,6 +3741,18 @@ pub(crate) mod tests {
             assert_eq!(fields["decision"], "refused", "{name}");
             assert_eq!(fields["failed_check"], check, "{name}");
             assert_eq!(fields["trace_id"], trace.as_str(), "{name}");
+            if let Some(claim) = match name {
+                "token-audience" => Some("aud claim"),
+                "token-expired" => Some("exp claim"),
+                _ => None,
+            } {
+                assert!(
+                    fields["remedy"]
+                        .as_str()
+                        .is_some_and(|remedy| remedy.contains(claim)),
+                    "{name}: the operator diagnostic names the token claim"
+                );
+            }
             // A scope refusal names the values the operator declared. Every
             // other check names none.
             if check == "scope" {
