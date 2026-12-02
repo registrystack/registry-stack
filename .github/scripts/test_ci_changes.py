@@ -3882,6 +3882,10 @@ on:
             "clients/typescript/preview/host.mjs",
             "products/platform/examples/service-previews/medical-renewal/dev.yaml",
             "products/platform/scripts/test-service-previews.mjs",
+            # permit-review starts Casework and the Coordinator.
+            "crates/registry-casework/src/lib.rs",
+            "crates/registry-caseworkctl/src/main.rs",
+            "crates/registry-coordinator/src/lib.rs",
         ):
             with self.subTest(path=path):
                 outputs = classify(self.workspace, (path,))
@@ -3892,6 +3896,32 @@ on:
         browser = next(step for step in steps if step.get("name") == "Run installed service previews in Chromium")
         self.assertIn("needs.changes.outputs.service_previews", browser["if"])
         self.assertIn("test-service-previews.mjs", browser["run"])
+        build = next(step for step in steps if step.get("name") == "Build the preview launcher and product tools")
+        for package in ("registry-casework", "registry-caseworkctl", "registry-coordinator"):
+            self.assertIn(f"-p {package}", build["run"])
+        for name in ("CASEWORK", "CASEWORKCTL", "COORDINATOR", "COORDINATORCTL"):
+            self.assertIn(f"RSTACK_{name}_BIN", browser["env"])
+        # A candidate whose release ships the Coordinator installs it and must
+        # pass permit-review; only one without it may skip, through the roster.
+        candidate = yaml.safe_load(Path(".github/workflows/release-candidate.yml").read_text())
+        runs = [
+            step.get("run", "")
+            for job in candidate["jobs"].values()
+            for step in job.get("steps", [])
+        ]
+        install = next(run for run in runs if "rstack-${tag}-install.sh" in run)
+        self.assertIn("coordinator-binaries-in-release", install)
+        self.assertIn("components+=(casework coordinator)", install)
+        smoke = next(run for run in runs if "test-service-previews.mjs" in run)
+        self.assertIn("coordinator-binaries-in-release", smoke)
+        self.assertIn("RSTACK_PREVIEW_SKIP_PERMIT_REVIEW=no-coordinator-in-release", smoke)
+        # A roster failure fails the step: its output is assigned first, never
+        # read inside [[ ]], where set -e does not stop a failed substitution.
+        for run in (install, smoke):
+            self.assertIn('coordinator_in_release="$(python3 release/scripts/release_roster.py', run)
+            self.assertNotRegex(run, r'\$\(python3 release/scripts/release_roster\.py\s*\\?\s*coordinator-binaries-in-release[^)]*\)"\s*[!=]=')
+        self.assertIn('for component in casework coordinator; do', install)
+        self.assertIn('"${component}ctl ${version}"', install)
 
     def test_development_schema_drift_runs_in_the_conformance_job(self) -> None:
         for path in (
