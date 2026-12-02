@@ -41,7 +41,7 @@ pub(crate) struct SourceImportArgs {
     /// Evidence project directory; defaults to the current directory.
     ///
     /// This command needs an editable project containing evidence.yaml and its
-    /// named Function assets.
+    /// named Derivation assets.
     #[arg(long, default_value = ".")]
     pub(crate) project: PathBuf,
     /// Closed versioned file choosing keep, adopt, or an explicitly resolved file.
@@ -62,7 +62,7 @@ pub(crate) struct SourceDetachArgs {
     /// Evidence project directory; defaults to the current directory.
     ///
     /// This command needs an editable project containing evidence.yaml and its
-    /// named Function assets.
+    /// named Derivation assets.
     #[arg(value_name = "PROJECT", default_value = ".")]
     pub(crate) project: PathBuf,
 }
@@ -457,7 +457,7 @@ lookups:
   baseline-reference:
     maximumAggregateBytes: 64
     fields: {value: {type: string, minimumBytes: 1, maximumBytes: 64}}
-functions:
+derivations:
   baseline-derive: {interface: assertion-derive/v1, source: functions/baseline-derive.rhai}
 sources:
   baseline:
@@ -475,7 +475,7 @@ assertionDefinitions:
     grantCeiling: {authorities: [organizational], actorKinds: [service], valueOrigins: [request], audiences: ["urn:test:audience"]}
     subjects: [{role: subject, selectors: [baseline-reference]}]
     acquisition: {source: baseline}
-    derive: {function: baseline-derive}
+    derive: {derivation: baseline-derive}
     outputs: {matched: {concept: "urn:test:concept:matched", type: boolean}}
     validitySeconds: 60
     subjectBinding: audience-scoped
@@ -604,7 +604,7 @@ assertionDefinitions:
             .expect("scan EvidenceProject")
             .expect("EvidenceProject document")
             .to_json_value();
-        project["functions"]["record-active-derive"] = json!({"interface":"assertion-derive/v1","source":"functions/record-active-derive.rhai"});
+        project["derivations"]["record-active-derive"] = json!({"interface":"assertion-derive/v1","source":"functions/record-active-derive.rhai"});
         project["assertionDefinitions"]["record-active"] = json!({
             "question":"Is the record active?",
             "semantics":{"requirement":"urn:test:record-active","kind":"criterion","evidenceType":"urn:test:evidence:record-active","referenceFrameworks":["urn:test:framework"]},
@@ -612,7 +612,7 @@ assertionDefinitions:
             "grantCeiling":{"authorities":["organizational"],"actorKinds":["service"],"valueOrigins":["request"],"audiences":["urn:test:audience"]},
             "subjects":[{"role":"subject","selectors":["record-code"]}],
             "acquisition":{"source":"lookup"},
-            "derive":{"function":"record-active-derive"},
+            "derive":{"derivation":"record-active-derive"},
             "outputs":{"active":{"concept":"urn:test:concept:active","type":"boolean"}},
             "validitySeconds":60,
             "subjectBinding":"audience-scoped",

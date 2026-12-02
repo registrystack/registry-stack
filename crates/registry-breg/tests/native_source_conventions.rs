@@ -271,7 +271,7 @@ fn locally_defined_ids_and_type_keys_are_refused_at_their_source() {
         "/actions/correct-address/execution/proposal/reviewContext/id",
         "config.invalid-value",
     );
-    for collection in ["functions", "actions", "datasets", "reviewAuthorities"] {
+    for collection in ["actionPlans", "actions", "datasets", "reviewAuthorities"] {
         let mut source = facility();
         let entries = source[collection].as_object_mut().unwrap();
         let (_, entry) = entries
@@ -1036,7 +1036,7 @@ fn compiler_refuses_lookalike_ids_across_project_and_module_files() {
 fn compiler_warns_for_duplicate_labels_across_modules_and_extensions() {
     let mut project_source = facility();
     project_source["modules"] = json!({"local-module": {"version":"0.1.0"}});
-    project_source["functions"] = json!({});
+    project_source["actionPlans"] = json!({});
     project_source["actions"] = json!({});
     {
         let profiles = project_source["accessProfiles"].as_object_mut().unwrap();
@@ -1137,9 +1137,9 @@ fn compiler_scopes_refusal_labels_by_action_across_project_and_module() {
         .unwrap()
         .value;
 
-    let function = project_source["functions"]["correct-address-plan"].clone();
+    let function = project_source["actionPlans"]["correct-address-plan"].clone();
     let mut action = project_source["actions"]["correct-address"].clone();
-    action["plan"]["function"] = json!("module-address-plan");
+    action["plan"]["actionPlan"] = json!("module-address-plan");
     action["display"]["label"] = json!("Module address correction");
     let module_source = json!({
         "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
@@ -1147,7 +1147,7 @@ fn compiler_scopes_refusal_labels_by_action_across_project_and_module() {
         "id":"local-module",
         "version":"0.1.0",
         "valueTypes":project_source["valueTypes"].clone(),
-        "functions":{"module-address-plan": function},
+        "actionPlans":{"module-address-plan": function},
         "actions":{"module-correct-address": action}
     });
     let module = read_module_yaml("module.yaml", &bytes(&module_source))
@@ -1181,9 +1181,9 @@ fn compiler_scopes_refusal_labels_by_action_across_project_and_module() {
 
 #[test]
 fn function_capability_duplicates_are_not_collapsed() {
-    let path = "/functions/correct-address-plan/capabilities";
+    let path = "/actionPlans/correct-address-plan/capabilities";
     let mut source = facility();
-    source["functions"]["correct-address-plan"]["capabilities"] = json!(["evidence", "evidence"]);
+    source["actionPlans"]["correct-address-plan"]["capabilities"] = json!(["evidence", "evidence"]);
     refusal(&source, &format!("{path}/1"), "config.duplicate-item");
     let yaml = bytes(&source);
     let text = std::str::from_utf8(&yaml).unwrap();
@@ -1214,7 +1214,7 @@ fn function_capability_duplicates_are_not_collapsed() {
 #[test]
 fn nested_union_refusals_keep_the_member_path_line_and_column() {
     for path in [
-        "/functions/correct-address-plan",
+        "/actionPlans/correct-address-plan",
         "/actions/register-facility/execution",
         "/actions/correct-address/plan",
         "/actions/deactivate-facility/execution/proposal/review",
@@ -1262,10 +1262,10 @@ fn resource_bounds_and_signed_comparison_thresholds_have_distinct_semantics() {
     ] {
         for value in values {
             let mut source = facility();
-            source["functions"]["correct-address-plan"]["limits"] = json!({key:value});
+            source["actionPlans"]["correct-address-plan"]["limits"] = json!({key:value});
             refusal(
                 &source,
-                &format!("/functions/correct-address-plan/limits/{key}"),
+                &format!("/actionPlans/correct-address-plan/limits/{key}"),
                 "config.out-of-range",
             );
         }
@@ -1329,12 +1329,12 @@ fn schema_and_reader_agree_on_bounds_native_tags_and_public_context_names() {
         ("maximumOutputBytes", 2_097_152),
     ] {
         for value in [1, maximum] {
-            source["functions"]["correct-address-plan"]["limits"] = json!({key:value});
+            source["actionPlans"]["correct-address-plan"]["limits"] = json!({key:value});
             assert!(schema.is_valid(&source));
             read_project_yaml("registry.yaml", &bytes(&source)).unwrap();
         }
         for value in [0, maximum + 1] {
-            source["functions"]["correct-address-plan"]["limits"] = json!({key:value});
+            source["actionPlans"]["correct-address-plan"]["limits"] = json!({key:value});
             assert!(!schema.is_valid(&source));
         }
     }

@@ -45,7 +45,7 @@ fn project_document() -> Value {
                 }
             }
         },
-        "functions": {
+        "derivations": {
             "derive-values": {"interface": "assertion-derive/v1", "source": "functions/derive.rhai"}
         },
         "sources": {
@@ -83,7 +83,7 @@ fn project_document() -> Value {
                 },
                 "subjects": [{"role": "subject", "selectors": ["record-by-code"]}],
                 "acquisition": {"source": "records"},
-                "derive": {"function": "derive-values"},
+                "derive": {"derivation": "derive-values"},
                 "outputs": {
                     "boolean": {"concept": "urn:example:concept:boolean", "type": "boolean"},
                     "controlled-code": {"concept": "urn:example:concept:controlled-code", "type": "controlled-code", "codelist": "codelists/codes.yaml", "codelistVersion": "1", "maximumBytes": 8},

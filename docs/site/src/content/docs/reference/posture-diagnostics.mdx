@@ -1,0 +1,26 @@
+---
+title: Posture diagnostic codes
+description: Look up a development-only configuration diagnostic by code and find the change to make for production.
+status: draft
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: unreviewed
+doc_type: reference
+locale: en
+standards_referenced: []
+wide: true
+---
+
+import PostureDiagnosticsTable from '../../../components/PostureDiagnosticsTable.astro';
+
+Search for the code in your diagnostic. If it appears twice, match the configuration key named in
+the diagnostic's JSON pointer. Apply the production remedy to that setting before deploying.
+
+The table covers development-only settings declared by the products and shared configuration
+readers in this source tree. See [Deployment posture](../../operate/deployment-posture/) for the
+rules that choose a posture and the settings that require an explicit production choice.
+
+{/* Evidence: crates/registry-platform-config/src/posture.rs, DevelopmentSetting, FoundSetting. */}
+
+<PostureDiagnosticsTable />

@@ -330,21 +330,21 @@ fn function_ceilings_fixed_clears_and_literal_null_remain_distinct() {
     let registry = compile(&source);
     let model = inspect_registry(&registry);
     let function = definition(&model["actions"], "correct-address");
-    assert_eq!(function["plan"]["type"], "function");
+    assert_eq!(function["plan"]["type"], "scripted");
     assert!(function["plan"].get("effects").is_none());
     assert!(function["plan"].get("order").is_none());
     assert_eq!(
-        function["plan"]["function"]["source"],
+        function["plan"]["actionPlan"]["source"],
         "plans/correct-address.rhai"
     );
-    assert!(function["plan"]["function"]["sourceModule"].is_null());
+    assert!(function["plan"]["actionPlan"]["sourceModule"].is_null());
     assert_eq!(
-        function["plan"]["function"]["writes"][0]["fields"],
+        function["plan"]["actionPlan"]["writes"][0]["fields"],
         json!(["address-line", "city", "postal-code"])
     );
     let fixed = definition(&model["actions"], "deactivate-facility");
     assert_eq!(fixed["plan"]["type"], "fixed");
-    assert!(fixed["plan"].get("function").is_none());
+    assert!(fixed["plan"].get("actionPlan").is_none());
     assert_eq!(
         fixed["plan"]["effects"][0]["mutations"][0],
         json!({"kind":"clear", "field":"city"})
@@ -409,7 +409,7 @@ fn function_ceilings_fixed_clears_and_literal_null_remain_distinct() {
 fn function_capability_vocabulary_keeps_action_explanations_schema_valid() {
     let mut source = source();
     let canary = "private-capability-canary";
-    source["functions"]["correct-address-plan"]["capabilities"] = json!([canary]);
+    source["actionPlans"]["correct-address-plan"]["capabilities"] = json!([canary]);
     action_mut(&mut source, "correct-address")["plan"]["capabilities"] = json!([canary]);
     let bytes = serde_json::to_vec(&source).unwrap();
     match read_project_yaml("registry.json", &bytes) {
@@ -445,12 +445,12 @@ fn function_inspection_retains_relative_asset_and_module_identity() {
     let module = parse_module_json(
         &serde_json::to_vec(&json!({
             "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1", "kind":"BRegModule",
-            "id":"address-functions", "version":"1", "functions":source["functions"]
+            "id":"address-functions", "version":"1", "actionPlans":source["actionPlans"]
         }))
         .unwrap(),
     )
     .unwrap();
-    source["functions"] = json!({});
+    source["actionPlans"] = json!({});
     let assets = [ModuleAssetSource {
         module: Some("address-functions".into()),
         path: "plans/correct-address.rhai".into(),
@@ -470,7 +470,7 @@ fn function_inspection_retains_relative_asset_and_module_identity() {
         .iter()
         .find(|action| action.id == "correct-address")
         .unwrap();
-    let function = &inspect_action(action)["plan"]["function"];
+    let function = &inspect_action(action)["plan"]["actionPlan"];
     assert_eq!(function["source"], "plans/correct-address.rhai");
     assert_eq!(function["sourceModule"], "address-functions");
 }

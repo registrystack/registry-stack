@@ -71,8 +71,8 @@ fn production_compiler_refuses_forward_and_cyclic_references_and_after() {
 #[test]
 fn production_function_evaluator_preserves_order_and_refuses_forward_refs() {
     let mut value = project();
-    value["functions"] = json!({"pair-plan": {"runtime":"rhai","source":"plans/plan.rhai","entrypoint":"plan","abi":"registry.action-plan/v1","capabilities":[]}});
-    value["actions"]["create-pair"]["plan"] = json!({"type":"function","function":"pair-plan","inputs":["name"],"writes":[
+    value["actionPlans"] = json!({"pair-plan": {"runtime":"rhai","source":"plans/plan.rhai","entrypoint":"plan","abi":"registry.action-plan/v1","capabilities":[]}});
+    value["actions"]["create-pair"]["plan"] = json!({"type":"scripted","actionPlan":"pair-plan","inputs":["name"],"writes":[
  {"id":"z-result","target":{"recordType":"entry"},"operation":"create","fields":["name","parent"]},
  {"id":"a-result","target":{"recordType":"entry"},"operation":"create","fields":["name","parent"]}]});
     let script = r#"fn plan(ctx) { #{effects:[#{id:"z-result",set:#{name:ctx.inputs.name}},#{id:"a-result",set:#{name:ctx.inputs.name}}]} }"#;
@@ -108,7 +108,7 @@ fn modules_share_native_record_types_value_types_and_function_asset_provenance()
     let mut value = project();
     value["recordTypes"] = json!({});
     value["modules"] = json!({"records": {"version":"1"}, "extensions": {"version":"1"}});
-    value["actions"]["create-pair"]["plan"] = json!({"type":"function","function":"module-plan","inputs":["name"],"writes":[
+    value["actions"]["create-pair"]["plan"] = json!({"type":"scripted","actionPlan":"module-plan","inputs":["name"],"writes":[
         {"id":"z-result","target":{"recordType":"entry"},"operation":"create","fields":["name"]},
         {"id":"a-result","target":{"recordType":"entry"},"operation":"create","fields":["name"]}
     ]});
@@ -124,7 +124,7 @@ fn modules_share_native_record_types_value_types_and_function_asset_provenance()
         "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"records","version":"1",
         "valueTypes":{"name":{"type":"string","maximumLength":32}},
         "recordTypes":{"entry": {"route":"entries","primaryDataset":"records","mutationMode":"mutable","fields":[{"id":"name","typeRef":"name","required":true,"classification":"internal"}]}},
-        "functions":{"module-plan": {"runtime":"rhai","source":"plans/plan.rhai","entrypoint":"plan","abi":"registry.action-plan/v1","capabilities":["evidence"]}}
+        "actionPlans":{"module-plan": {"runtime":"rhai","source":"plans/plan.rhai","entrypoint":"plan","abi":"registry.action-plan/v1","capabilities":["evidence"]}}
     })).unwrap()).unwrap();
     let extensions = parse_module_json(&serde_json::to_vec(&json!({
         "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"extensions","version":"1","dependencies":["records"],

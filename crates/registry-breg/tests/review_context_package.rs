@@ -125,7 +125,7 @@ fn sealed_review_context_export_is_exact_and_cannot_be_omitted_or_rebound() {
     reseal(&missing);
     assert_eq!(
         inspect_package_integrity(&missing).err(),
-        Some(PackageError::Derivation)
+        Some(PackageError::GeneratedArtifactsMismatch)
     );
 
     let rebound = temporary.path().join("rebound");
@@ -150,6 +150,6 @@ fn sealed_review_context_export_is_exact_and_cannot_be_omitted_or_rebound() {
     reseal(&rebound);
     assert_eq!(
         inspect_package_integrity(&rebound).err(),
-        Some(PackageError::Derivation)
+        Some(PackageError::GeneratedArtifactsMismatch)
     );
 }

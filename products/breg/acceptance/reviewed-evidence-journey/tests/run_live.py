@@ -479,16 +479,15 @@ def activate_evidence(h, source_project, source, origin):
     h.ctl("evidencectl", "source-import", "source", "import", exported, "--project", project)
     model = yaml.safe_load((project / "evidence.yaml").read_text())
     fragment = yaml.safe_load((ROOT / "products/breg/evidence/starter/definitions.yaml.fragment").read_text())
-    # Import starts from a valid standalone project. Only the imported HTTP
-    # Source and its Functions remain in this composition's final model.
+    # Keep the imported HTTP Source and the teaching fragment's Derivation.
     model["sources"].pop("record-status")
     model["lookups"].pop("record-by-code-v1")
-    model["functions"] = {
-        id: function
-        for id, function in model["functions"].items()
+    model["derivations"] = {
+        id: derivation
+        for id, derivation in model["derivations"].items()
         if id not in ("record-status-extract", "extract-record-active")
     }
-    model["functions"]["record-active"] = fragment["functions"]["record-active"]
+    model["derivations"]["record-active"] = fragment["derivations"]["record-active"]
     model["assertionDefinitions"] = {"record-active": fragment["assertionDefinitions"]["record-active"]}
     yaml_write(project / "evidence.yaml", model)
     for directory, name in [("functions", "record-active.rhai"), ("fixtures", "record-active.yaml")]:

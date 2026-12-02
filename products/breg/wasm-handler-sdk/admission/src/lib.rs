@@ -24,10 +24,10 @@
 
 use std::path::PathBuf;
 
-use registry_breg::compiler::{CompileProfile, compile_project_with_assets};
-use registry_breg::contract::{ModuleAssetSource, parse_project_json};
+use registry_breg::compiler::{compile_project_with_assets, CompileProfile};
+use registry_breg::contract::{parse_project_json, ModuleAssetSource};
 use registry_platform_script::wasm::{Backend, Budgets, Executor};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 /// Every module produced by `scripts/build.sh`, as `(file name, bytes)`.
 /// Fails with instructions when no artifact exists.
@@ -109,14 +109,14 @@ pub fn phone_project() -> Value {
               {"id":"phone","apiName":"phone","type":"string","maximumLength":32,"required":true,"classification":"restricted"}
             ]
           }},
-          "functions":{"phone-plan": {"runtime":"wasm","source":"wasm/handler.wasm","entrypoint":"handle","abi":"registry.action-plan/v1"}},
+          "actionPlans":{"phone-plan": {"runtime":"wasm","source":"wasm/handler.wasm","entrypoint":"handle","abi":"registry.action-plan/v1"}},
           "actions":{"normalize-phone": {"execution":{"mode":"immediate"},
             "inputs":[
               {"id":"raw-phone","apiName":"rawPhone","type":"string","maximumLength":64,"required":true,"classification":"restricted"},
               {"id":"default-region","apiName":"defaultRegion","type":"string","maximumLength":64,"required":true,"classification":"restricted"}
             ],
             "plan":{
-              "type":"function","function":"phone-plan","inputs":["raw-phone","default-region"],
+              "type":"scripted","actionPlan":"phone-plan","inputs":["raw-phone","default-region"],
               "refusals":[
                 {"code":"invalid-phone","label":"The phone number is not a valid phone number."},
                 {"code":"invalid-region","label":"The region is not a usable phone region."}

@@ -36,7 +36,7 @@ fn assert_compiles(source: &str) {
 fn assert_depth_refused(source: &str) {
     let findings = validate_function(source, FunctionInterface::AssertionDerive);
     assert_eq!(findings.len(), 1);
-    assert_eq!(findings[0].code, "function-compile");
+    assert_eq!(findings[0].code, "derivation-compile");
 }
 
 #[test]

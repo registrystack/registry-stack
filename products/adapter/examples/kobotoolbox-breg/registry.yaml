@@ -44,7 +44,7 @@ recordTypes:
     lookups:
       - {id: by-source-submission, fields: [source-submission-id]}
 
-functions:
+actionPlans:
   register-household-plan:
     runtime: rhai
     source: scripts/register-household.rhai
@@ -70,8 +70,8 @@ actions:
       - {id: respondent-name, apiName: respondentName, type: string, required: true, minimumLength: 1, maximumLength: 256, classification: internal}
       - {id: household-size, apiName: householdSize, type: int64, required: true, classification: internal}
     plan:
-      type: function
-      function: register-household-plan
+      type: scripted
+      actionPlan: register-household-plan
       inputs: [source-submission-id, respondent-name, household-size]
       writes:
         - {id: household, target: {recordType: household}, operation: create, fields: [owner, source-submission-id, respondent-name, household-size]}

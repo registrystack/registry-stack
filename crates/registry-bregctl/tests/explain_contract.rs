@@ -1083,7 +1083,7 @@ fn native_proposal_inspection_pins_review_and_system_apply_scope_without_sources
         .unwrap();
     assert_eq!(correction["display"]["label"], "Correct facility address");
     assert_eq!(
-        correction["plan"]["function"]["abi"],
+        correction["plan"]["actionPlan"]["abi"],
         "registry.action-plan/v1"
     );
     let policy = &correction["execution"]["proposal"];
@@ -1198,6 +1198,19 @@ fn format_registry(root: &Path) -> Value {
         .expect("format registry parses")
         .expect("format registry is not empty")
         .to_json_value()
+}
+
+#[test]
+fn human_actions_explanation_names_the_action_plan_and_write_ceiling() {
+    let project = fixture_path("products/breg/examples/facility");
+    let output = bregctl(&["explain", "actions", project.to_str().unwrap()]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).expect("bregctl writes UTF-8");
+    assert!(
+        stdout.contains("Action Plan  plans/correct-address.rhai"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("write ceiling: patch facility"), "{stdout}");
 }
 
 #[test]

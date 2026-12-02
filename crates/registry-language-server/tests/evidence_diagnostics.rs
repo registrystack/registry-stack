@@ -57,7 +57,7 @@ fn named_function_interface_fault_is_reported_without_executing_code() {
         .diagnostics()
         .iter()
         .any(|x| x.path == p.path(DERIVE)
-            && x.code.as_ref().unwrap().starts_with("evidence.function.")));
+            && x.code.as_ref().unwrap().starts_with("evidence.derivation.")));
 }
 #[test]
 fn authority_diagnostics_use_the_shared_grant_reader() {

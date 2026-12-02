@@ -96,7 +96,7 @@ async fn an_unchanged_successor_replaces_an_older_derived_wrapper() {
     });
     assert_eq!(
         load_package(legacy_root.path(), &local_context()).err(),
-        Some(PackageError::Derivation),
+        Some(PackageError::GeneratedArtifactsMismatch),
         "the new runtime refuses an old package whose generated view no longer rederives"
     );
     let predecessor = load_predecessor_package(legacy_root.path(), &local_context())
@@ -142,7 +142,9 @@ async fn an_unchanged_successor_replaces_an_older_derived_wrapper() {
         )
         .await
         .err(),
-        Some(StartupError::PackageRefused(PackageError::Derivation)),
+        Some(StartupError::PackageRefused(
+            PackageError::GeneratedArtifactsMismatch
+        )),
         "the runtime refuses the old package before consulting or changing the database"
     );
     drop(runtime);

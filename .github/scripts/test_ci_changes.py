@@ -17,6 +17,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path, PurePosixPath
 from typing import Any
+from unittest.mock import patch
 
 import yaml
 
@@ -3544,15 +3545,15 @@ class CiChangesTest(unittest.TestCase):
         for name in ("BREG_BIN", "BREGCTL_BIN", "CASEWORK_BIN", "CASEWORKCTL_BIN", "REGISTRY_STACK_FIXTURES_ROOT"):
             self.assertIn(name, step["env"])
 
-    def test_review_page_command_change_runs_the_catalog_test(self) -> None:
+    def test_review_page_source_runs_catalog_and_posture_docs(self) -> None:
         # `breg-review`'s Clap tree is built in its lib.rs, which the
-        # registry-cli-docs snapshot test holds to the committed catalog, so a
-        # change there runs that test rather than rebuilding the docs.
+        # registry-cli-docs snapshot test holds to the committed catalog. The
+        # same file owns a DevelopmentSetting used in the posture reference.
         outputs = classify(
             self.workspace,
             ("crates/registry-breg-review/src/lib.rs",),
         )
-        self.assertFalse(outputs["docs"])
+        self.assertTrue(outputs["docs"])
         self.assertIn("registry-breg-review", outputs["rust_packages"])
         self.assertIn("registry-cli-docs", outputs["rust_packages"])
         self.assertFalse(
@@ -4294,6 +4295,46 @@ on:
         path = "products/platform/config-formats.yaml"
         self.assertTrue(Path(path).is_file())
         self.assertTrue(classify(self.workspace, (path,))["docs"])
+
+    def test_posture_diagnostic_sources_run_docs(self) -> None:
+        data = Path("docs/site/src/data/posture-diagnostics.json")
+        sources = json.loads(data.read_text(encoding="utf-8"))["sources"]
+        self.assertIn("crates/registry-platform-config/src/blocks.rs", sources)
+        for path in sources:
+            with self.subTest(path=path):
+                self.assertTrue(Path(path).is_file())
+                selected = classify(self.workspace, (path,), pull_request=True)
+                self.assertTrue(selected["docs"])
+                self.assertTrue(selected["rust"])
+
+    def test_unrelated_rust_source_does_not_run_posture_diagnostic_drift(self) -> None:
+        path = "crates/registry-breg/src/compiler/timezone.rs"
+        self.assertTrue(Path(path).is_file())
+        selected = classify(self.workspace, (path,), pull_request=True)
+        self.assertFalse(selected["docs"])
+        self.assertTrue(selected["rust"])
+
+    def test_new_posture_declaration_routes_to_docs_before_lookup_changes(self) -> None:
+        lookup = Path("docs/site/src/data/posture-diagnostics.json")
+        source = "crates/registry-breg/src/compiler/posture_example.rs"
+        self.assertNotIn(source, json.loads(lookup.read_text(encoding="utf-8"))["sources"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / lookup).parent.mkdir(parents=True)
+            (root / lookup).write_bytes(lookup.read_bytes())
+            for path, expected in (
+                (source, True),
+                ("crates/registry-breg/src/compiler/tests/posture_example.rs", False),
+                ("crates/registry-breg/src/compiler/posture_example_tests.rs", False),
+            ):
+                with self.subTest(path=path):
+                    file = root / path
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_text("const NEW_SETTING: DevelopmentSetting = example();\n", encoding="utf-8")
+                    with patch("ci_changes.REPO_ROOT", root):
+                        selected = classify(self.workspace, (path,), pull_request=True)
+                    self.assertIs(selected["docs"], expected)
+                    self.assertTrue(selected["rust"])
 
     def test_every_published_openapi_description_runs_docs(self) -> None:
         """Whatever description the site fetches, a change to it rebuilds the docs."""

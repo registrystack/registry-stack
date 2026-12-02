@@ -603,13 +603,14 @@ fn current_artifact(
     else {
         return Ok(None);
     };
+    // Virtual fragments in import state retain their existing key.
     let function_ids = template["functions"]
         .as_array()
-        .context("normalized Functions")?
+        .context("normalized Derivations")?
         .iter()
         .filter_map(|function| function["id"].as_str())
         .collect::<BTreeSet<_>>();
-    // A Source fragment lists its Functions as declarations that carry their
+    // A Source fragment lists its Derivations as declarations that carry their
     // id; the project keys the same declarations by that id.
     let functions = decoded
         .value
@@ -620,7 +621,7 @@ fn current_artifact(
             let mut value = serde_json::to_value(function)?;
             value
                 .as_object_mut()
-                .context("a Function declaration is an object")?
+                .context("a Derivation declaration is an object")?
                 .insert("id".to_owned(), json!(id));
             Ok(value)
         })
@@ -658,9 +659,9 @@ fn merge_normalized_fragments(
         .and_then(|value| value.as_object().cloned())
         .context("EvidenceProject lookups")?;
     let mut functions = object
-        .remove("functions")
+        .remove("derivations")
         .and_then(|value| value.as_object().cloned())
-        .context("EvidenceProject Functions")?;
+        .context("EvidenceProject derivations")?;
     let mut sources = object
         .remove("sources")
         .and_then(|value| value.as_object().cloned())
@@ -719,21 +720,21 @@ fn merge_normalized_fragments(
                 .context("normalized sourceId")?;
             for function in fragment["functions"]
                 .as_array()
-                .context("normalized Functions")?
+                .context("normalized Derivations")?
             {
                 let mut function = function
                     .as_object()
-                    .context("a fragment Function is an object")?
+                    .context("a fragment Derivation is an object")?
                     .clone();
                 let id = function
                     .remove("id")
                     .and_then(|id| id.as_str().map(str::to_owned))
-                    .context("a fragment Function names its id")?;
-                // `functions` holds the project's own Functions and those of
+                    .context("a fragment Derivation names its id")?;
+                // `derivations` holds the project's own Derivations and those of
                 // the fragments merged so far; a repeated id would replace one.
                 if functions.contains_key(&id) {
                     bail!(
-                        "source `{source_id}` declares Function `{id}`, which the project or another imported source already declares; give each Function a distinct id"
+                        "source `{source_id}` declares Derivation `{id}`, which the project or another imported source already declares; give each Derivation a distinct id"
                     );
                 }
                 functions.insert(id, Value::Object(function));
@@ -742,7 +743,7 @@ fn merge_normalized_fragments(
         }
     }
     object.insert("lookups".to_owned(), Value::Object(selectors));
-    object.insert("functions".to_owned(), Value::Object(functions));
+    object.insert("derivations".to_owned(), Value::Object(functions));
     object.insert("sources".to_owned(), Value::Object(sources));
     object.insert(
         "apiVersion".to_owned(),
@@ -757,7 +758,7 @@ fn merge_normalized_fragments(
         &document,
         [
             ("/lookups", &value["lookups"]),
-            ("/functions", &value["functions"]),
+            ("/derivations", &value["derivations"]),
             ("/sources", &value["sources"]),
         ],
     )?;

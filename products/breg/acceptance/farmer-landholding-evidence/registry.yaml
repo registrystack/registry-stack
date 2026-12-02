@@ -127,8 +127,8 @@
         "mode": "immediate"
       },
       "plan": {
-        "type": "function",
-        "function": "register-landholding-plan",
+        "type": "scripted",
+        "actionPlan": "register-landholding-plan",
         "inputs": [
           "farmer-prefix",
           "farmer-number",
@@ -229,8 +229,8 @@
         "mode": "immediate"
       },
       "plan": {
-        "type": "function",
-        "function": "check-procedure-plan",
+        "type": "scripted",
+        "actionPlan": "check-procedure-plan",
         "inputs": [
           "farmer-prefix",
           "farmer-number",
@@ -404,7 +404,7 @@
       ]
     }
   },
-  "functions": {
+  "actionPlans": {
     "register-landholding-plan": {
       "runtime": "rhai",
       "source": "scripts/register-landholding.rhai",

@@ -62,6 +62,9 @@ fn typescript_and_python_outputs_navigate_to_the_same_normalized_model() {
             registry_evidence_authoring::project::python(&project, &compiled),
         ),
     ] {
+        assert!(source.contains("DerivationBindings"));
+        assert!(source.contains("evidence-derivation: derive-status"));
+        assert!(!source.contains("evidence-function: "));
         p.write(file, &source);
         let index = p.index();
         assert!(index.diagnostics().is_empty(), "{:?}", index.diagnostics());
@@ -105,6 +108,25 @@ fn typescript_and_python_outputs_navigate_to_the_same_normalized_model() {
         );
     }
 }
+
+#[test]
+fn legacy_generated_markers_still_navigate_to_the_authored_derivation() {
+    let p = Project::new(SOURCE);
+    for (file, comment) in [("types/legacy.ts", "//"), ("types/legacy.py", "#")] {
+        let source = format!(
+            "{comment} Generated from the normalized EvidenceProject.\n{comment} evidence-function: derive-status\n\"derive-status\": unknown,\n"
+        );
+        p.write(file, &source);
+        let index = p.index();
+        assert_eq!(
+            index.definitions_at(&p.path(file), after(&source, "\""))[0]
+                .range
+                .start,
+            at(SOURCE, "derive-status: {interface:")
+        );
+    }
+}
+
 #[test]
 fn ordinary_code_files_are_not_indexed_as_generated_types() {
     let p = Project::new(SOURCE);

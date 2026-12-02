@@ -7382,11 +7382,11 @@ journeys:
             "datasets":{"people": {}},
             "recordTypes":{"person": {"primaryDataset":"people","route":"people","mutationMode":"mutable",
                 "fields":[{"id":"name","type":"string","maximumLength":80,"required":true,"classification":"internal"}]}},
-            "functions":{"person-plan": {"runtime":"rhai","source":"scripts/person-name-change.rhai","entrypoint":"plan","abi":"registry.action-plan/v1"}},
+            "actionPlans":{"person-plan": {"runtime":"rhai","source":"scripts/person-name-change.rhai","entrypoint":"plan","abi":"registry.action-plan/v1"}},
             "actions":{"rename-person": {"execution":{"mode":"immediate"},
                 "inputs":[{"id":"person","type":"reference","target":"person","required":true,"classification":"internal"},
                     {"id":"name","type":"string","maximumLength":80,"required":true,"classification":"internal"}],
-                "plan":{"type":"function","function":"person-plan","inputs":["person","name"],
+                "plan":{"type":"scripted","actionPlan":"person-plan","inputs":["person","name"],
                     "writes":[{"id":"person","target":{"fromInput":"person"},"operation":"patch","fields":["name"]}]}}},
             "accessProfiles":{"person-operator": {"principalClaim":"principal","requiredScopes":"unrestricted","requiredPurposes":["person-maintenance"],
                 "permissions":{"records":[{"recordType":"person","operations":["get","list"],"readableFields":["name"],"rowBoundaries":"unrestricted"}],
@@ -7629,7 +7629,7 @@ journeys:
             "id": "person-module",
             "version": "0.1.0",
             "recordTypes": entities,
-            "functions": project_value.as_object_mut().unwrap().remove("functions").unwrap(),
+            "actionPlans": project_value.as_object_mut().unwrap().remove("actionPlans").unwrap(),
         });
         let module_bytes = serde_json::to_vec(&module_value).expect("module serializes");
         let module = parse_module_yaml(&module_bytes).expect("planner module parses");

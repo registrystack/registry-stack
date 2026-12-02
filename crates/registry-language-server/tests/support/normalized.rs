@@ -14,7 +14,7 @@ project:
   version: "1"
 lookups:
   person-by-id: {maximumAggregateBytes: 64, fields: {person-id: {type: string, minimumBytes: 1, maximumBytes: 64}}}
-functions:
+derivations:
   derive-status: {interface: assertion-derive/v1, source: functions/derive.rhai}
 sources:
   person:
@@ -32,7 +32,7 @@ assertionDefinitions:
     grantCeiling: {authorities: [organizational], actorKinds: [service], valueOrigins: [request], audiences: ['urn:example:audience:consumer']}
     subjects: [{role: person, selectors: [person-by-id]}]
     acquisition: {source: person}
-    derive: {function: derive-status}
+    derive: {derivation: derive-status}
     outputs:
       active: {concept: 'urn:example:concept:active', type: boolean}
     validitySeconds: 300

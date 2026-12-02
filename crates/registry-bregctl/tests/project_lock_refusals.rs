@@ -87,7 +87,7 @@ recordTypes:
         type: string
         maximumLength: 16
         classification: internal
-functions:
+actionPlans:
   update-record-plan:
     runtime: rhai
     source: plans/update-record.rhai
@@ -100,8 +100,8 @@ actions:
       - {id: record, type: reference, target: record, required: true, classification: internal}
       - {id: code, type: string, maximumLength: 16, required: true, classification: internal}
     plan:
-      type: function
-      function: update-record-plan
+      type: scripted
+      actionPlan: update-record-plan
       inputs: [record, code]
       writes:
         - id: record

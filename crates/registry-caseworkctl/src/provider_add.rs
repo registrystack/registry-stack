@@ -604,7 +604,7 @@ fn used_inputs(action: &Value) -> Vec<String> {
         .filter_map(|input| input["id"].as_str())
         .map(str::to_owned)
         .collect::<BTreeSet<_>>();
-    let mut found = strings(&action["plan"]["function"]["boundInputs"]);
+    let mut found = strings(&action["plan"]["actionPlan"]["boundInputs"]);
     // Only compiler-owned reference positions name inputs. Literal JSON values
     // may contain an unrelated member named `input` and must remain opaque.
     if action["plan"]["type"].as_str() == Some("fixed") {
@@ -637,8 +637,8 @@ fn used_inputs(action: &Value) -> Vec<String> {
 
 fn write_shapes(action: &Value) -> Vec<WriteShape> {
     let mut writes = BTreeMap::<(String, String), BTreeSet<String>>::new();
-    if let Some(function_writes) = action["plan"]["function"]["writes"].as_array() {
-        for write in function_writes {
+    if let Some(scripted_writes) = action["plan"]["actionPlan"]["writes"].as_array() {
+        for write in scripted_writes {
             let Some(record_type) = write["targetRecordType"].as_str() else {
                 continue;
             };
@@ -2276,15 +2276,24 @@ exit 1
             used_inputs(&fixed),
             ["expected", "guard-target", "replacement", "target"]
         );
-        let function = json!({
+        let scripted = json!({
             "inputs":declared,
             "commitGuards":guards,
-            "plan":{"type":"function","function":{
+            "plan":{"type":"scripted","actionPlan":{
                 "boundInputs":["target","replacement","unknown"],
+                "writes":[{"targetRecordType":"facility","operation":"patch","fields":["address-line"]}],
                 "display":{"input":"unused-literal"}
             }}
         });
-        assert_eq!(used_inputs(&function), used_inputs(&fixed));
+        assert_eq!(used_inputs(&scripted), used_inputs(&fixed));
+        let writes = write_shapes(&scripted);
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].record_type, "facility");
+        assert_eq!(writes[0].operation, "patch");
+        assert_eq!(
+            writes[0].fields,
+            BTreeSet::from(["address-line".to_owned()])
+        );
     }
 
     #[test]
@@ -2386,7 +2395,7 @@ exit 1
                 {"id":"second-change","apiName":"changes"},
                 {"id":"generated-collision","apiName":"permitRecordChanges"}
             ],
-            "plan":{"function":{"boundInputs":[
+            "plan":{"type":"scripted","actionPlan":{"boundInputs":[
                 "address-line",
                 "first-change",
                 "generated-collision",

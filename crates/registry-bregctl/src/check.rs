@@ -58,6 +58,7 @@ const ADD_READABLE_OR_REMOVE_PROCESSING: &str =
 const REVIEW_RELATED_DISCLOSURE: &str = "Remove fields that these readers should not see from this read path's readableFields, or remove the read path; use a direct permission on the related record type when its own row boundaries should apply.";
 const FIND_PROJECT: &str = "Point bregctl check at a readable project directory that holds registry.yaml, or create one with bregctl init.";
 const REBUILD_PACKAGE: &str = "Rebuild the package with bregctl package PROJECT --test-receipt RECEIPT --output BUILD; a package is checked as the build wrote it, unmodified.";
+const REBUILD_SUCCESSOR: &str = "Keep the sealed package intact and verify its provenance. For an active registry, run this release's bregctl test and bregctl package with --baseline-package ACTIVE, then plan and apply the checked successor. For a new registry, build and check a package with this release.";
 const REDUCE_MIGRATION_STATEMENTS: &str = "For an initial activation, reduce the generated schema or policy inventory below the supported package migration bound, for example by consolidating equivalent access profiles. A baseline-derived successor is checked against its actual migration when the package is prepared.";
 
 /// What `bregctl check` was asked to check.
@@ -1364,6 +1365,7 @@ fn package_code(error: &PackageError) -> &'static str {
         | PackageError::Derivation
         | PackageError::MigrationPlan
         | PackageError::ReviewedMigration(_) => "breg.package.integrity-refused",
+        PackageError::GeneratedArtifactsMismatch => "breg.package.generated-artifacts-refused",
         PackageError::PreviousReleaseSources(_) => "breg.package.predecessor-sources-refused",
         PackageError::EntityIdMember => "breg.package.entity-id-refused",
         PackageError::EngineFeatureUpgradeRequired => "breg.package.engine-upgrade-required",
@@ -1397,6 +1399,7 @@ fn package_action(error: &PackageError) -> &'static str {
         PackageError::EngineFeatureUpgradeRequired
         | PackageError::PreviousReleaseSources(_)
         | PackageError::EntityIdMember => PREVIOUS_RELEASE_ACTION,
+        PackageError::GeneratedArtifactsMismatch => REBUILD_SUCCESSOR,
         _ => REBUILD_PACKAGE,
     }
 }

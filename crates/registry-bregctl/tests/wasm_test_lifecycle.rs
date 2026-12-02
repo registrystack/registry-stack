@@ -16,6 +16,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use registry_breg::postgres::{provision_managed_schemas, SqlIdentifier};
+use registry_platform_canonical_json::canonicalize_json;
+use registry_platform_config::{
+    package::{write_sum_file, PackageLimits},
+    sha256_uri,
+};
 use registry_platform_crypto::PrivateJwk;
 use registry_platform_testing::{fixtures, jwks_from_private_jwk, MockIdp};
 use serde_json::{json, Value};
@@ -95,22 +100,7 @@ fn public_bregctl_test_fingerprint_only_measures_the_schema_the_full_run_binds()
     let receipt_after_measure = project.receipt.exists();
     // The full run installs on the same database, so it also proves the
     // measurement left nothing behind.
-    let full = Command::new(env!("CARGO_BIN_EXE_bregctl"))
-        .env_remove("REGISTRY_STACK_POSTURE")
-        .args([
-            "--format",
-            "json",
-            "test",
-            path(&project.project_root),
-            "--runtime-config",
-            path(&project.runtime_config),
-            "--credentials",
-            path(&project.credentials),
-            "--output",
-            path(&project.receipt),
-        ])
-        .output()
-        .expect("bregctl test starts in a fresh process");
+    let full = project.schema_test(None);
     runtime.block_on(idp.stop());
     runtime.block_on(database.cleanup());
 
@@ -128,6 +118,101 @@ fn public_bregctl_test_fingerprint_only_measures_the_schema_the_full_run_binds()
     assert_eq!(measured["registryRevision"], full["registryRevision"]);
 }
 
+#[test]
+#[ignore = "requires BREG_TEST_DATABASE_URL and a PostgreSQL administrator"]
+fn public_bregctl_rehearses_and_packages_a_successor_over_historical_action_plans() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime builds");
+    let idp = runtime.block_on(MockIdp::start());
+    let mut initial_db = runtime.block_on(TestDatabase::create());
+    let initial = ProjectFixture::write(&initial_db, &idp, FixtureAudit::File);
+    let initial_test = initial.schema_test(None);
+    runtime.block_on(initial_db.cleanup());
+    assert_command_succeeded(&initial_test);
+    let initial_build = initial.project_root.join("initial-build");
+    assert_command_succeeded(&initial.package(&initial_build, None));
+
+    let check_package = |package: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_bregctl"))
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .args(["--format", "json", "check", "--package", path(package)])
+            .output()
+            .expect("strict check starts")
+    };
+    let predecessor = initial_build.join("package");
+    assert_command_succeeded(&check_package(&predecessor));
+    let openapi = predecessor.join("openapi/openapi.json");
+    let current_openapi = fs::read(&openapi).unwrap();
+    seal_historical_vocabulary(&predecessor);
+    assert_eq!(fs::read(openapi).unwrap(), current_openapi);
+    let strict = check_package(&predecessor);
+    assert_eq!(strict.status.code(), Some(1), "{strict:?}");
+    let refusal: Value = serde_json::from_slice(&strict.stdout).unwrap();
+    let diagnostic = &refusal["diagnostics"][0];
+    assert_eq!(
+        diagnostic["code"],
+        "breg.package.generated-artifacts-refused"
+    );
+    assert!(diagnostic["suggestedAction"]
+        .as_str()
+        .unwrap()
+        .contains("bregctl test and bregctl package with --baseline-package ACTIVE"));
+
+    let mut successor_db = runtime.block_on(TestDatabase::create());
+    let successor = ProjectFixture::write(&successor_db, &idp, FixtureAudit::File);
+    let rehearsal = successor.schema_test(Some(&predecessor));
+    runtime.block_on(idp.stop());
+    runtime.block_on(successor_db.cleanup());
+    assert_command_succeeded(&rehearsal);
+    let successor_build = successor.project_root.join("successor-build");
+    assert_command_succeeded(&successor.package(&successor_build, Some(&predecessor)));
+    assert_command_succeeded(&check_package(&successor_build.join("package")));
+}
+
+fn seal_historical_vocabulary(root: &Path) {
+    let manifest = root.join("package.json");
+    let mut envelope: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    let relative = "source/registry.yaml";
+    let file = root.join(relative);
+    let mut text = fs::read_to_string(&file).unwrap();
+    for (current, historical) in [
+        ("actionPlans:", "functions:"),
+        ("type: scripted", "type: function"),
+        ("actionPlan:", "function:"),
+    ] {
+        assert!(text.contains(current), "{relative} lacks {current}");
+        text = text.replace(current, historical);
+    }
+    set_private(&file);
+    fs::write(file, &text).unwrap();
+    let entry = envelope["manifest"]["files"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|entry| entry["path"] == relative)
+        .unwrap();
+    entry["sha256"] = json!(sha256_uri(text.as_bytes()));
+    entry["size"] = json!(text.len());
+    set_private(&manifest);
+    fs::write(manifest, canonicalize_json(&envelope).unwrap()).unwrap();
+    fs::remove_file(root.join("SHA256SUMS")).unwrap();
+    write_sum_file(
+        root,
+        None,
+        &PackageLimits {
+            max_files: 4096,
+            max_file_bytes: 64 * 1024 * 1024,
+            max_total_bytes: 256 * 1024 * 1024,
+            max_depth: 16,
+            max_path_bytes: 512,
+        },
+        "test package",
+    )
+    .unwrap();
+}
+
 #[derive(Clone, Copy)]
 enum FixtureAudit {
     File,
@@ -143,22 +228,7 @@ fn run_schema_test(audit: FixtureAudit) -> (Output, Option<Value>) {
     let idp = runtime.block_on(MockIdp::start());
     let project = ProjectFixture::write(&database, &idp, audit);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_bregctl"))
-        .env_remove("REGISTRY_STACK_POSTURE")
-        .args([
-            "--format",
-            "json",
-            "test",
-            path(&project.project_root),
-            "--runtime-config",
-            path(&project.runtime_config),
-            "--credentials",
-            path(&project.credentials),
-            "--output",
-            path(&project.receipt),
-        ])
-        .output()
-        .expect("bregctl test starts in a fresh process");
+    let output = project.schema_test(None);
 
     let receipt = fs::read(&project.receipt)
         .ok()
@@ -172,7 +242,7 @@ fn run_schema_test(audit: FixtureAudit) -> (Output, Option<Value>) {
 fn assert_command_succeeded(output: &Output) {
     assert!(
         output.status.success(),
-        "bregctl test failed\nstdout: {}\nstderr: {}",
+        "bregctl failed\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
@@ -187,6 +257,44 @@ struct ProjectFixture {
 }
 
 impl ProjectFixture {
+    fn schema_test(&self, baseline: Option<&Path>) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bregctl"));
+        command.env_remove("REGISTRY_STACK_POSTURE").args([
+            "--format",
+            "json",
+            "test",
+            path(&self.project_root),
+            "--runtime-config",
+            path(&self.runtime_config),
+            "--credentials",
+            path(&self.credentials),
+            "--output",
+            path(&self.receipt),
+        ]);
+        if let Some(baseline) = baseline {
+            command.args(["--baseline-package", path(baseline)]);
+        }
+        command.output().expect("bregctl test starts")
+    }
+
+    fn package(&self, build: &Path, baseline: Option<&Path>) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_bregctl"));
+        command.env_remove("REGISTRY_STACK_POSTURE").args([
+            "--format",
+            "json",
+            "package",
+            path(&self.project_root),
+            "--test-receipt",
+            path(&self.receipt),
+            "--output",
+            path(build),
+        ]);
+        if let Some(baseline) = baseline {
+            command.args(["--baseline-package", path(baseline)]);
+        }
+        command.output().expect("bregctl package starts")
+    }
+
     fn write(database: &TestDatabase, idp: &MockIdp, audit: FixtureAudit) -> Self {
         let root = tempfile::tempdir().expect("fixture directory creates");
         let root_path = root.path().canonicalize().expect("fixture path resolves");
@@ -317,7 +425,7 @@ recordTypes:
     classification: public
     fields:
       - {id: code, type: string, required: true, maximumLength: 32, classification: public}
-functions:
+actionPlans:
   fixed-output-plan:
     runtime: wasm
     source: handlers/fixed-output.wasm
@@ -329,8 +437,8 @@ actions:
     inputs:
       - {id: request, type: string, required: true, maximumLength: 32, classification: public}
     plan:
-      type: function
-      function: fixed-output-plan
+      type: scripted
+      actionPlan: fixed-output-plan
       inputs: [request]
       writes:
         - id: record

@@ -1442,7 +1442,7 @@ fn missing_action_script_identifies_action_and_safe_relative_path() {
         .find(|diagnostic| diagnostic["code"] == "breg.source.planner-asset-missing")
         .unwrap_or_else(|| panic!("the missing planner asset is reported: {report}"));
     assert_eq!(diagnostic["code"], "breg.source.planner-asset-missing");
-    assert_eq!(diagnostic["path"], "/functions/register-person-plan/source");
+    assert_eq!(diagnostic["path"], "/actionPlans/register-person-plan/source");
     assert_eq!(
         diagnostic["source"]["file"],
         project.path().join("registry.yaml").display().to_string()
@@ -1517,7 +1517,7 @@ fn capture_failure_shares_the_registry_warning_budget() {
     assert!(capture < 100, "{report}");
     assert_eq!(
         diagnostics[capture]["path"],
-        "/functions/register-person-plan/source"
+        "/actionPlans/register-person-plan/source"
     );
     let stopped = report["diagnostics"]
         .as_array()
@@ -7050,8 +7050,8 @@ fn explain_actions_reports_reference_acceptance_conditions() {
     assert_eq!(requirement["recordType"], "register");
     assert_eq!(requirement["field"], "active");
     assert_eq!(requirement["equals"], true);
-    assert_eq!(action["plan"]["function"]["kind"], "rhai");
-    assert!(action["plan"]["function"].get("scriptSource").is_none());
+    assert_eq!(action["plan"]["actionPlan"]["kind"], "rhai");
+    assert!(action["plan"]["actionPlan"].get("scriptSource").is_none());
     assert!(!String::from_utf8(output.stdout)
         .expect("explanation is UTF-8")
         .contains("registry_data"));
@@ -7179,7 +7179,7 @@ recordTypes:
     fields:
       - {id: person-code, apiName: personCode, type: string, required: true, maximumLength: 64, classification: restricted}
       - {id: legal-name, apiName: legalName, type: string, required: true, maximumLength: 160, classification: restricted}
-functions:
+actionPlans:
   register-person-plan:
     runtime: wasm
     source: wasm/handler.wasm
@@ -7192,8 +7192,8 @@ actions:
       - {id: legal-name, apiName: legalName, type: string, required: true, maximumLength: 160, classification: restricted}
     execution: {mode: immediate}
     plan:
-      type: function
-      function: register-person-plan
+      type: scripted
+      actionPlan: register-person-plan
       inputs: [person-code, legal-name]
       writes:
         - id: person
@@ -7238,7 +7238,7 @@ fn explain_actions_reports_wasm_handler_server_compatibility() {
 
     assert!(output.status.success(), "{output:?}");
     let report = json_stdout(&output);
-    let function = &report["explanation"]["actions"][0]["plan"]["function"];
+    let function = &report["explanation"]["actions"][0]["plan"]["actionPlan"];
     assert_eq!(function["kind"], "wasm");
     assert_eq!(function["abi"], "registry.action-plan/v1");
     assert_eq!(function["entrypoint"], "handle");

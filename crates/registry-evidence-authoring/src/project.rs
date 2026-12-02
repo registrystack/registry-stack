@@ -38,6 +38,14 @@ pub const PROJECT: FormatSpec<'static> = FormatSpec {
             pointer: "/description",
             replacement: "Move description to project.description.",
         },
+        RemovedKey {
+            pointer: "/functions",
+            replacement: "Rename functions to derivations.",
+        },
+        RemovedKey {
+            pointer: "/assertionDefinitions/*/derive/function",
+            replacement: "Rename derive.function to derive.derivation.",
+        },
     ],
 };
 
@@ -53,6 +61,7 @@ pub struct EvidenceProject {
     pub project: ProjectIdentity,
     #[serde(rename = "lookups")]
     pub selector_profiles: BTreeMap<LocalId, SelectorProfile>,
+    #[serde(rename = "derivations")]
     pub functions: BTreeMap<LocalId, Function>,
     pub sources: BTreeMap<LocalId, Source>,
     pub assertion_definitions: BTreeMap<LocalId, AssertionDefinition>,
@@ -93,6 +102,7 @@ pub struct SelectorProfile {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "Derivation"))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Function {
     /// Optional presentation label. Stable references use the identifier.
@@ -123,6 +133,7 @@ pub struct Function {
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "DerivationInterface"))]
 pub enum FunctionInterface {
     #[serde(rename = "assertion-derive/v1")]
     AssertionDerive,
@@ -159,11 +170,13 @@ pub struct SelectorAlternative {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "DerivationCall"))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FunctionCall {
+    #[serde(rename = "derivation")]
     pub function: LocalId,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    #[cfg_attr(feature = "schema", schemars(extend("x-registry-passthrough" = "Literal reviewed Function parameter bindings, checked at the named Function call site.")))]
+    #[cfg_attr(feature = "schema", schemars(extend("x-registry-passthrough" = "Literal reviewed Derivation parameter bindings, checked at the named Derivation call site.")))]
     pub parameters: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub selector_inputs: Vec<DeriveSelectorInput>,
@@ -622,7 +635,7 @@ pub struct SourceInputSelector {
 }
 
 const RETIRED_ACQUISITION_CODE: &str = "evidence.project.source-acquisition-retired";
-const RETIRED_ACQUISITION_ACTION: &str = "Move preparation and extraction into a reviewed Adapter pack, retain assertion-derive/v1 Functions, and replace the Source with pack, route, connection and inputs. Import current exports with evidencectl source import EXPORT --project PROJECT; it does not convert retired projects. See https://docs.registrystack.org/products/registry-evidence/authoring-form/#migrate-a-retired-source-project.";
+const RETIRED_ACQUISITION_ACTION: &str = "Move preparation and extraction into a reviewed Adapter pack, retain assertion-derive/v1 Derivations, and replace the Source with pack, route, connection and inputs. Import current exports with evidencectl source import EXPORT --project PROJECT; it does not convert retired projects. See https://docs.registrystack.org/products/registry-evidence/authoring-form/#migrate-a-retired-source-project.";
 const RETIRED_ACQUISITION_AGAIN: &str = "Migrate this site with the rest of the project, as the first evidence.project.source-acquisition-retired diagnostic describes.";
 
 /// Project-specific scalar refusals reuse the shared authored-file rules and
@@ -641,7 +654,7 @@ impl ScalarHook for ProjectScalars {
 
     fn value(&mut self, site: &ScalarSite<'_>) -> Result<Option<String>, Refusal> {
         self.authored.value(site)?;
-        let message = if matches!(site.keys, ["functions", _, "interface"])
+        let message = if matches!(site.keys, ["functions" | "derivations", _, "interface"])
             && matches!(site.text, "source-prepare/v1" | "source-extract/v1")
         {
             Some("The source-prepare/v1 and source-extract/v1 interfaces are retired; reviewed Adapter pack routes own source acquisition.")
@@ -735,9 +748,9 @@ fn project_id_namespaces(project: &EvidenceProject) -> Vec<ProjectIdNamespace<'_
             map_ids("assertionDefinitions", &project.assertion_definitions),
         ),
         (
-            "function-id-collision",
+            "derivation-id-collision",
             true,
-            map_ids("functions", &project.functions),
+            map_ids("derivations", &project.functions),
         ),
     ];
     for (profile_id, profile) in &project.selector_profiles {
@@ -896,15 +909,15 @@ fn project_integrity_diagnostics(decoded: &mut Decoded<EvidenceProject>) -> Vec<
                 .collect::<Vec<_>>(),
         ),
         (
-            "evidence.project.duplicate-function-label",
-            "functions",
+            "evidence.project.duplicate-derivation-label",
+            "derivations",
             project
                 .functions
                 .iter()
                 .filter_map(|(id, item)| {
                     item.label.as_ref().map(|label| {
                         let pointer = format!(
-                            "/functions/{}/label",
+                            "/derivations/{}/label",
                             registry_platform_yaml::escape_pointer_segment(id.as_str())
                         );
                         (id.as_str().to_owned(), label.clone(), pointer)
@@ -1035,11 +1048,11 @@ fn validate_project_without_id_collisions(project: &EvidenceProject) -> Vec<Find
         if !valid_asset(&function.source, "rhai") {
             push(
                 FieldPath::root()
-                    .key("functions")
+                    .key("derivations")
                     .map_key(id.to_string())
                     .key("source"),
-                "function-source",
-                "name one project-relative .rhai function asset without traversal",
+                "derivation-source",
+                "name one project-relative .rhai Derivation asset without traversal",
             );
         }
     }
@@ -1259,9 +1272,9 @@ fn validate_project_without_id_collisions(project: &EvidenceProject) -> Vec<Find
             .is_none_or(|f| f.interface != FunctionInterface::AssertionDerive)
         {
             push(
-                at.clone().key("derive").key("function"),
-                "function-interface",
-                "derive must name an assertion-derive/v1 Function",
+                at.clone().key("derive").key("derivation"),
+                "derivation-interface",
+                "derive must name an assertion-derive/v1 Derivation",
             );
         }
         if definition.outputs.is_empty() || definition.outputs.len() > MAX_OUTPUTS_PER_ASSERTION {
@@ -1595,7 +1608,7 @@ fn validate_project_display_text(project: &EvidenceProject) -> Vec<Finding> {
         validate_presentation(
             function.label.as_deref(),
             function.description.as_deref(),
-            &FieldPath::root().key("functions").map_key(id.to_string()),
+            &FieldPath::root().key("derivations").map_key(id.to_string()),
             &mut findings,
         );
     }

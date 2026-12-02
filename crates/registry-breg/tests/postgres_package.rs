@@ -442,7 +442,7 @@ fn projection_free_package_refuses_claimed_manifest_artifacts() {
 
     assert_eq!(
         load_error(root.path(), &local_context(),),
-        PackageError::Derivation
+        PackageError::GeneratedArtifactsMismatch
     );
 }
 
@@ -699,7 +699,7 @@ fn package_rederivation_refuses_rehashed_substituted_caller_safe_metadata() {
 
     assert_eq!(
         load_error(fixture.root.path(), &local_context(),),
-        PackageError::Derivation
+        PackageError::GeneratedArtifactsMismatch
     );
 }
 
@@ -721,7 +721,7 @@ fn package_rederivation_refuses_a_rehashed_substituted_event_inventory() {
 
     assert_eq!(
         load_error(fixture.root.path(), &local_context(),),
-        PackageError::Derivation
+        PackageError::GeneratedArtifactsMismatch
     );
 }
 
@@ -769,7 +769,7 @@ fn local_unsigned_package_rederives_every_artifact_and_refuses_filesystem_tamper
     });
     assert_eq!(
         load_error(fixture.root.path(), &context),
-        PackageError::Derivation
+        PackageError::GeneratedArtifactsMismatch
     );
     fs::write(
         &manifest_projection_path,
