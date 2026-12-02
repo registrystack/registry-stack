@@ -59,10 +59,13 @@ test('BReg reference includes module extensions, hook conditions, and runtime de
 test('BReg covers every committed tool schema, in the order an adopter meets the files', async () => {
   const committed = async (directory) => (await readdir(new URL(`../../../${directory}/`, import.meta.url)))
     .map((name) => `${directory}/${name}`);
+  // Report formats bregctl writes. An adopter reads them and never authors one, so the
+  // configuration reference leaves them out; every other tool schema must be a contract.
+  const reportSchemas = ['products/breg/generated/tools/ctl-report.v1alpha1.schema.json'];
   assert.deepEqual([
     ...await committed('products/breg/generated/tools'),
     ...await committed('products/platform/generated/dev'),
-  ].sort(), TOOL_CONTRACTS.map((entry) => entry.file).sort());
+  ].sort(), [...TOOL_CONTRACTS.map((entry) => entry.file), ...reportSchemas].sort());
   assert.deepEqual(TOOL_CONTRACTS.map((entry) => entry.id), ['rstack-dev', 'rstack-service', 'rstack-journeys', 'example-scenarios',
     'journeys', 'schema-test-credentials', 'migration-descriptor', 'backup-binding', 'model-selection']);
 });

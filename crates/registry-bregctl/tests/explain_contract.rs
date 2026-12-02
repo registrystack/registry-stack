@@ -1321,7 +1321,7 @@ fn authored_display_examples_pin_every_presentation_surface() {
 }
 
 #[test]
-fn registered_ctl_report_example_matches_current_actions_report() {
+fn ctl_report_explain_example_matches_current_actions_report() {
     let root = repo_root();
     let registry = format_registry(&root);
     let registration = registry["formats"]
@@ -1330,7 +1330,9 @@ fn registered_ctl_report_example_matches_current_actions_report() {
         .iter()
         .find(|format| format["id"] == "breg/ctl-report")
         .expect("ctl report is registered");
-    let path = root.join(registration["example"].as_str().unwrap());
+    // The registration's example and schema are the completed identity facts report.
+    // This explain report shares its apiVersion and kind and is held to current output here.
+    let path = root.join("products/breg/examples/formats/ctl-report.json");
     let bytes = std::fs::read(&path).unwrap();
     let example: Value = serde_json::from_slice(&bytes).expect("registered report parses");
     assert_eq!(example["apiVersion"], registration["current"]["apiVersion"]);

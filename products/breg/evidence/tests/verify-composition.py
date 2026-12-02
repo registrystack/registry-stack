@@ -351,6 +351,10 @@ def verify_live_public_check(workspace: Path, binaries: dict[str, Path]) -> dict
     }
     registry = workspace / "licence-registry"
     public_check_registry(registry)
+    # Keep release-specific fixture authoring paired with the checked binaries.
+    version = versions["rstack"]
+    shutil.copyfile(PUBLIC_CHECK / f"dev-v{version}.yaml", registry / "dev.yaml")
+    shutil.copyfile(PUBLIC_CHECK / f"breg-journeys-v{version}.yaml", registry / "tests/journeys.yaml")
     journey_path = registry / "dev-journeys.yaml"
     journey = read(journey_path)
     active, no_code, _ = journey["journeys"][0]["steps"]
