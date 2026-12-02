@@ -4,6 +4,11 @@
 
 - `rstack dev check` refuses incompatible owner reports and mismatched identity facts.
   For Messaging it also checks the staged package, runtime input and tool around facts generation.
+- `rstack dev` can attach to PostgreSQL on an isolated development network
+  when the administrator URL selects `transport=private-network-plaintext`.
+  The runner pins the checked numeric address in the generated product URLs.
+  Verified TLS remains the default. Production and `provision` keep their
+  existing transport rules.
 
 ## 0.50.0 - 2026-12-01
 

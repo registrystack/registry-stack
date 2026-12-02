@@ -65,7 +65,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path('release/scripts').resolve()))
 from release_candidate import _release_payload_inventory
 version, tag, target = sys.argv[1:]
-for asset, kind in _release_payload_inventory(version).items():
+for asset, kind in _release_payload_inventory(version, nightly=True).items():
     if kind != 'binary' or not asset.endswith('-linux-arm64'):
         continue
     binary = asset.split(f'-v{version}-', 1)[0]

@@ -1714,6 +1714,7 @@ formats:
     files: []
     syntax: json
     audience: generated
+    passiveReport: true
     stability: unpromised
     current:
       apiVersion: id.registrystack.org/formats/casework/report/v1alpha2
@@ -1730,12 +1731,16 @@ formats:
       origin: generated
       generator: cargo run -p registry-caseworkctl --features schema --example report-schemas -- --output products/casework/contracts/cli
       driftCheck: crates/registry-caseworkctl/src/schema.rs
-    reader: none
+    reader:
+      crate: registry-rstack-dev
+      file: crates/registry-rstack-dev/src/owner_report.rs
+      function: check_file
+      type: untyped
     emittedBy:
       file: crates/registry-caseworkctl/src/report.rs
       symbol: write
-    check: none
-    example: products/casework/examples/formats/reports/check-report.json
+    check: rstack dev check --owner-report {file} --owner-report-format casework-report
+    example: products/casework/examples/formats/reports/identity-facts-report.json
     conformance: none
     securityMembers: []
     restrictingMembers: []

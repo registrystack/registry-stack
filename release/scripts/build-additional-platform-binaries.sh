@@ -18,7 +18,11 @@ if [[ "$#" == 6 ]]; then
 	exclude_discovery=1
 fi
 repo_root="$(git rev-parse --show-toplevel)"
-builds="$(python3 "${repo_root}/release/scripts/release_roster.py" additional-platform-builds "${version}")"
+roster_flags=()
+if [[ "${tag}" == "v${version}-nightly."* ]]; then
+	roster_flags+=(--nightly)
+fi
+builds="$(python3 "${repo_root}/release/scripts/release_roster.py" additional-platform-builds "${version}" "${roster_flags[@]}")"
 cargo_bin="${CARGO:-cargo}"
 if [[ -z "${builds}" ]]; then
 	exit 0

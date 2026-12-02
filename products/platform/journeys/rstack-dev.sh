@@ -286,6 +286,18 @@ path.write_text(source.replace(marker, hook + marker))
 PYHOOK
 }
 
+# Use the maintained Documents observer policies with the development starter's
+# people, journey, and custody policies.
+add_documents_hooks() {
+	local target=$1/documents.yaml
+	local starter=$JOURNEY_ROOT/products/documents/examples/starter/documents.yaml
+	if ! grep -Fxq 'hooks:' "$target"; then
+		grep -Fxq 'hooks:' "$starter" || journey_harness_failure "the Documents starter has no observer policies"
+		printf '\n' >>"$target"
+		sed -n '/^hooks:$/,$p' "$starter" >>"$target"
+	fi
+}
+
 # The Adapter starter writes two effects to an authored reference endpoint.
 # Speak the documented fixture's two replies over a disposable local socket.
 start_adapter_source() {
@@ -401,11 +413,6 @@ write_keep() {
 		KEEP_EXPECT=retained-counter
 		return
 		;;
-	documents)
-		path=/v1/documents
-		body='{"policyId":"institutional-custody","expectedDigest":"sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","length":1,"mediaType":"application/pdf","label":"Retained document","custodian":{"subject":"starter-citizen"}}'
-		field='.document.id'
-		;;
 	coordinator)
 		path=/v1/runs
 		send_after=$(python3 -c 'from datetime import datetime, timedelta, timezone; print((datetime.now(timezone.utc) + timedelta(days=1)).isoformat(timespec="seconds"))')
@@ -426,7 +433,7 @@ write_keep() {
 	[[ "$product" != casework ]] || write_path="$path?accessProfile=requester"
 	journey_http "$step" "${options[@]}" --data-file "$work/keep-body.json" --capture "$field" saved_id "$method" "$url$write_path" || unexpected_answer "$step"
 	case "$product" in
-	breg | documents | coordinator) KEEP_PATH=$path/$saved_id ;;
+	breg | coordinator) KEEP_PATH=$path/$saved_id ;;
 	casework) KEEP_PATH=$path/$saved_id ;;
 	adapter) KEEP_PATH=$path ;;
 	esac
@@ -481,7 +488,7 @@ unexpected_answer() {
 walk_product() {
 	# shellcheck disable=SC2034 # token and token2 are set by name through issue_token
 	local product=$1 work project tier plan_capable status=0 url message_id='' token='' token2='' workflow_revision='' uses_postgres
-	local first_read=0
+	local first_read=0 documents_receipt=''
 	journey_product_field "$product" tier tier
 	journey_product_field "$product" rstackDevPlan plan_capable
 	journey_product_field "$product" usesPostgres uses_postgres
@@ -526,6 +533,7 @@ walk_product() {
 	# start: one command, after supplying the optional fixture endpoints.
 	case "$product" in
 	breg) add_contact_hook "$project" ;;
+	documents) add_documents_hooks "$project" ;;
 	casework)
 		# Use the generated test person's issuer for the starter's
 		# trusted producer on this disposable project.
@@ -604,8 +612,9 @@ walk_product() {
 		first_read=1
 	fi
 
-	# hook: BReg's keep write also triggers its local sink.
-	if [[ "$product" == breg ]]; then
+	# The BReg and Documents writes also test retention after restart.
+	case "$product" in
+	breg)
 		local sink
 		write_keep "$product" "$work" "$project" "$url" "$run"
 		sink=$(jq -er '.bregHookSink.receivedUrl' "$START_FILE")
@@ -615,12 +624,16 @@ walk_product() {
 		breg_hook_matches "$KEEP_EXPECT" "$JOURNEY_STEP_STDOUT" ||
 			journey_harness_failure "the BReg hook receipt does not contain the retained contact's creation event"
 		journey_pass hook
-	else
-		journey_unexercised hook
-	fi
+		;;
+	documents)
+		documents_ready_hook "$work" "$url" token documents_receipt
+		journey_pass hook
+		;;
+	*) journey_unexercised hook ;;
+	esac
 
 	if [[ "$uses_postgres" == true ]]; then
-		if [[ "$product" != breg ]]; then
+		if [[ "$product" != breg && "$product" != documents ]]; then
 			write_keep "$product" "$work" "$project" "$url" "$run"
 		fi
 		local audit='' first_start_file=$START_FILE
@@ -672,6 +685,10 @@ walk_product() {
 		fi
 		jq -e --arg expected "$KEEP_EXPECT" '[.. | strings] | index($expected) != null' "$JOURNEY_STEP_STDOUT" >/dev/null ||
 			journey_harness_failure "the retained $product response did not contain the written record"
+		if [[ "$product" == documents ]]; then
+			documents_ready_matches "$documents_receipt" "$JOURNEY_STEP_STDOUT" ||
+				journey_harness_failure "the retained document no longer identifies the ready version"
+		fi
 		if [[ "$method" == GET && $first_read -eq 0 ]]; then
 			journey_reached t1
 		fi
@@ -679,9 +696,9 @@ walk_product() {
 			journey_step keep -- audit_was_appended "$work/audit-before-restart.jsonl" "$audit"
 		fi
 		# These paths have written and read back a record across a restart.
-		# BReg also delivered its observer hook before the restart.
+		# BReg and Documents also delivered an observer hook before the restart.
 		case "$product" in
-		breg | coordinator | messaging) journey_reached t2 ;;
+		breg | coordinator | documents | messaging) journey_reached t2 ;;
 		esac
 	else
 		printf '%s\n' "$product has no PostgreSQL state to retain."
@@ -767,6 +784,85 @@ breg_hook_matches() {
 
 hook_received() {
 	curl --silent --fail --max-time 3 "$1" | breg_hook_matches "$2"
+}
+
+# The managed sink authenticates the delivery. Correlate its captured envelope
+# and signing headers to the operation, without accepting forwarded credentials.
+signed_hook_matches() {
+	local expected=$1
+	shift
+	jq -e --argjson expected "$expected" 'any(.[];
+		. as $capture | (.body | fromjson?) as $event |
+		$event.type == $expected.type and $event.data == $expected.data and
+		($expected.source == null or $event.source == $expected.source) and
+		($event.id | type == "string" and length > 0) and
+		any($capture.headers[]; .name == "webhook-id" and .value == $event.id) and
+		any($capture.headers[]; .name == "webhook-timestamp" and (.value | test("^[0-9]+$"))) and
+		any($capture.headers[]; .name == "webhook-signature" and (.value | startswith("v1,"))) and
+		all($capture.headers[]; .name != "authorization" and .name != "cookie" and
+			.name != "registry-source-authorization" and .name != "proxy-authorization"))' "$@" >/dev/null
+}
+
+signed_hook_received() {
+	curl --silent --fail --max-time 3 "$1" | signed_hook_matches "$2"
+}
+
+managed_hook_url() {
+	local product=$1 value
+	value=$(jq -er --arg product "$product" '.hookSinks[$product].receivedUrl | strings | select(length > 0)' "$START_FILE") ||
+		journey_harness_failure "the local $product run did not report its hook sink"
+	printf -v "$2" '%s' "$value"
+}
+
+check_managed_hook() {
+	local product=$1 sink=$2 expected=$3
+	journey_poll 45 -- signed_hook_received "$sink" "$expected" ||
+		journey_harness_failure "the local $product hook sink did not receive the expected event"
+	journey_http hook GET "$sink" || unexpected_answer hook
+	signed_hook_matches "$expected" "$JOURNEY_STEP_STDOUT" ||
+		journey_harness_failure "the local $product hook receipt did not contain the expected event"
+}
+
+documents_ready_matches() {
+	jq -e --argjson event "$1" '
+		.id == $event.data.documentId and .version.id == $event.data.versionId and
+		.version.expectedDigest == $event.data.versionDigest and .version.status == "ready"' "$2" >/dev/null
+}
+
+# Reserve and upload the synthetic PDF, then read the same ready version.
+# Leave its path and ID for the retained read rather than reserving a second document.
+documents_ready_hook() {
+	local work=$1 origin=$2 bearer=$3 result=$4
+	local pdf=$work/retained.pdf reserve=$work/document-reserve.json
+	local digest document='' version='' upload='' ready_event sink
+	managed_hook_url documents sink
+	journey_write_file "$pdf" < <(printf '%%PDF-1.7\n%%%%EOF\n')
+	digest=$(perl -MDigest::SHA -e 'print "sha256:", Digest::SHA->new(256)->addfile($ARGV[0], "b")->hexdigest' "$pdf") ||
+		journey_harness_failure "cannot digest the synthetic document"
+	journey_write_file "$reserve" < <(
+		jq -cn --arg digest "$digest" --argjson length "$(wc -c <"$pdf")" \
+			'{policyId:"institutional-custody", custodian:{subject:"starter-citizen"},
+			 expectedDigest:$digest, length:$length, mediaType:"application/pdf"}'
+	)
+	journey_http hook --expect-status 201 --bearer "$bearer" --header 'Content-Type: application/json' \
+		--header 'Idempotency-Key: journey-document-reservation' --data-file "$reserve" \
+		--capture .uploadPath upload --capture .document.id document --capture .document.version.id version \
+		POST "$origin/v1/documents" || unexpected_answer hook
+	[[ "$upload" =~ ^/v1/uploads/[0-9a-f-]+/content$ ]] ||
+		journey_harness_failure "the document reservation returned an invalid upload path"
+	journey_http hook --expect-status 200 --bearer "$bearer" --header 'Content-Type: application/pdf' \
+		--data-file "$pdf" PUT "$origin$upload" || unexpected_answer hook
+	ready_event=$(jq -cn --arg document "$document" --arg version "$version" --arg digest "$digest" \
+		'{source:"urn:registrystack:documents:civil-registry-documents", type:"document-version-ready",
+		 data:{documentId:$document, versionId:$version, versionDigest:$digest, policyId:"institutional-custody", policyVersion:"1"}}')
+	check_managed_hook documents "$sink" "$ready_event"
+	KEEP_PERSON=$PERSON
+	KEEP_PATH=/v1/documents/$document
+	KEEP_EXPECT=$document
+	journey_http hook --expect-status 200 --bearer "$bearer" GET "$origin$KEEP_PATH" || unexpected_answer hook
+	documents_ready_matches "$ready_event" "$JOURNEY_STEP_STDOUT" ||
+		journey_harness_failure "the document read did not return the exact ready version from the hook"
+	printf -v "$result" '%s' "$ready_event"
 }
 
 # attach_database PROJECT: start PROJECT against a PostgreSQL server the reader
