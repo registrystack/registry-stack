@@ -362,8 +362,9 @@ Envoy gateway. It holds a person's tokens in memory and answers the gateway's
 per-call check. It issues no token and adds no product authority. Among
 workspace crates it depends on `registry-platform-*` only, and no product
 crate depends on it. It runs as one replica, with a check listener private to
-the gateway. It is held out of releases while `SESSION_FIRST_RELEASE` in
-`release/scripts/release_roster.py` is unset.
+the gateway. Numbered releases ship its binary from v0.51.0, as
+`SESSION_FIRST_RELEASE` in `release/scripts/release_roster.py` sets. `rstack`
+does not install it.
 
 The adopter demo is maintained separately in
 [`registrystack/solmara-lab`](https://github.com/registrystack/solmara-lab).

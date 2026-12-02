@@ -115,14 +115,16 @@ class ReleaseRosterTest(TestCase):
             self.assertFalse(release_roster.documents_in_release((0, 43, 99)))
             self.assertTrue(release_roster.documents_in_release((0, 44, 0)))
 
-    def test_session_service_is_held_out_of_every_release(self) -> None:
-        self.assertIsNone(release_roster.SESSION_FIRST_RELEASE)
-        for version in ((0, 48, 0), (0, 49, 0), (1, 0, 0)):
+    def test_session_service_joins_the_numbered_v0_51_0_release(self) -> None:
+        binary = ("registry-session", "registry-session")
+        self.assertEqual((0, 51, 0), release_roster.SESSION_FIRST_RELEASE)
+        for version in ((0, 48, 0), (0, 49, 0), (0, 50, 0)):
             self.assertFalse(release_roster.session_in_release(version))
-            self.assertNotIn(
-                ("registry-session", "registry-session"),
-                release_roster.additional_platform_builds(version),
-            )
+            self.assertNotIn(binary, release_roster.additional_platform_builds(version))
+        for version in ((0, 51, 0), (1, 0, 0)):
+            self.assertTrue(release_roster.session_in_release(version))
+            self.assertIn(binary, release_roster.additional_platform_builds(version))
+            self.assertNotIn(binary, release_roster.additional_platform_builds(version, nightly=True))
 
     def test_session_first_release_adds_its_native_binary_to_the_roster(self) -> None:
         binary = ("registry-session", "registry-session")

@@ -8,8 +8,10 @@ bearer token to attach. The service checks. It never proxies.
 This is not an identity provider or a token issuer. It uses the configured
 identity provider's authorization-code and refresh-token flows. Sessions and
 pending sign-ins live only in memory, in one replica. A restart loses them.
-The binary is source-build only while `SESSION_FIRST_RELEASE` in
-`release/scripts/release_roster.py` is unset.
+Numbered releases ship the binary for Linux amd64, Linux arm64 and macOS arm64
+from v0.51.0, as `SESSION_FIRST_RELEASE` in
+`release/scripts/release_roster.py` sets. It is a standalone release asset:
+`rstack` does not install it, and it has no installer or container image.
 
 ## Configuration and commands
 
