@@ -94,7 +94,7 @@ export interface HolderOutcome {
 
 export interface HolderActionOptions {
   /** Called once per answer. A hook that throws is logged and leaves the answer unchanged. */
-  onOutcome?: (outcome: HolderOutcome) => void
+  onOutcome?: (outcome: HolderOutcome) => void | PromiseLike<void>
 }
 
 function reply(body: object, status: number): Response {
@@ -249,10 +249,15 @@ export function createHolderActionHandler<Preparation extends object, Input exte
     let attemptKey: string | undefined
     const report = (outcomeClass: HolderOutcomeClass, response: Response): Response => {
       if (onOutcome) {
+        const failed = () => { console.error('The holder outcome hook failed.') }
         try {
-          onOutcome({ class: outcomeClass, attemptKey, status: response.status })
+          // A hook may be async: a rejection is logged like a throw, never left unhandled.
+          const returned: unknown = onOutcome({ class: outcomeClass, attemptKey, status: response.status })
+          if (typeof (returned as PromiseLike<unknown> | undefined)?.then === 'function') {
+            Promise.resolve(returned).catch(failed)
+          }
         } catch {
-          console.error('The holder outcome hook failed.')
+          failed()
         }
       }
       return response

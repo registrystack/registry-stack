@@ -147,7 +147,70 @@ test('a failing outcome hook leaves the answer unchanged and is logged', async t
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), { recordId })
   assert.equal(logged.mock.callCount(), 1)
-  assert.deepEqual(logged.mock.calls[0].arguments, ['The holder outcome hook failed.'])
+  assert.deepEqual(logged.mock.calls[0]?.arguments, ['The holder outcome hook failed.'])
+})
+
+test('an async outcome hook that rejects leaves the answer unchanged and is logged', async t => {
+  const logged = t.mock.method(console, 'error', () => {})
+  const unhandled: unknown[] = []
+  const listener = (reason: unknown) => { unhandled.push(reason) }
+  process.on('unhandledRejection', listener)
+  t.after(() => { process.off('unhandledRejection', listener) })
+  const handle = createHolderActionHandler<Input, Input>({
+    kind: 'create',
+    path: route,
+    preparationTimeoutMs: 1000,
+    parseSubmission: value => {
+      const parsed = exact(value)
+      return parsed && { preparation: parsed }
+    },
+    parsePreparation: exact,
+    invoke: async () => ({ recordId, revision: 1 }),
+  }, value => value, { onOutcome: async () => { throw new Error('synthetic async hook failure') } })
+  const response = await handle(request())
+  assert.equal(response.status, 200)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(unhandled, [])
+  assert.equal(logged.mock.callCount(), 1)
+  assert.deepEqual(logged.mock.calls[0]?.arguments, ['The holder outcome hook failed.'])
+})
+
+test('a target binding reports its classes', async () => {
+  const licenceId = '00000000-0000-4000-8000-000000000002'
+  type Renewal = { newExpiresOn: string }
+  const renewal = (value: unknown): Renewal | undefined => {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+    const { newExpiresOn, ...rest } = value as Record<string, unknown>
+    return Object.keys(rest).length || typeof newExpiresOn !== 'string' ? undefined : { newExpiresOn }
+  }
+  const run = async (body: unknown, invoke: () => Promise<{ recordId: string }>) => {
+    const outcomes: HolderOutcome[] = []
+    const handle = createHolderActionHandler<Renewal, Renewal>({
+      kind: 'target',
+      path: route,
+      preparationTimeoutMs: 1000,
+      parseSubmission: value => {
+        if (value === null || typeof value !== 'object') return undefined
+        const { recordId: id, ifMatch, preparation } = value as Record<string, unknown>
+        const parsed = renewal(preparation)
+        return typeof id === 'string' && typeof ifMatch === 'string' && parsed
+          ? { recordId: id, ifMatch, preparation: parsed } : undefined
+      },
+      parsePreparation: renewal,
+      invoke,
+    }, value => value, { onOutcome: outcome => { outcomes.push(outcome) } })
+    const response = await handle(request({ body }))
+    return { status: response.status, outcomes }
+  }
+  const submission = { recordId: licenceId, ifMatch: '"r1"', preparation: { newExpiresOn: '2027-01-01' } }
+  assert.deepEqual(await run(submission, async () => ({ recordId: licenceId })),
+    { status: 200, outcomes: [{ class: 'succeeded', attemptKey: attemptId, status: 200 }] })
+  assert.deepEqual(await run({ ...submission, ifMatch: 'weak' }, async () => ({ recordId: licenceId })),
+    { status: 400, outcomes: [{ class: 'request-refused', attemptKey: attemptId, status: 400 }] })
+  assert.deepEqual(await run(submission, () => Promise.reject(refusal(412, 'precondition.failed'))),
+    { status: 412, outcomes: [{ class: 'product-refused', attemptKey: attemptId, status: 412 }] })
+  assert.deepEqual(await run(submission, async () => ({ recordId })),
+    { status: 502, outcomes: [{ class: 'unresolved', attemptKey: attemptId, status: 502 }] })
 })
 
 test('the outcome option is optional and checked', () => {
