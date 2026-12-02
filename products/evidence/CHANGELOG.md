@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- The Evidence verifier ignores members a JWKS or a trusted JWK does not define, as RFC 7517 requires. Each key still needs `kty`, `kid`, `alg`, `crv`, `x`, and `y`, and a key whose `use` is not `sig` or whose `key_ops` omits `verify` is refused.
+- The Evidence verifier ignores members a trusted JWK does not define, as RFC 7517 requires. Each key still needs `kty`, `kid`, `alg`, `crv`, `x`, and `y`, and a key whose `use` is not `sig` or whose `key_ops` omits `verify` is refused. A pinned key set stays closed at the set level, so a `revokedKeyIds` list nested inside `trustedJwks` is refused. Clients reading a fetched key set still ignore members the set does not define.
+- Because verifiers ignore key members they do not define, Evidence withdraws a key only by removing it from the published key set or by listing it in `revokedKeyIds`, never by adding a member to the key.
+- A signed Evidence source configuration and a client profile's pinned key set file refuse a repeated JSON member.
 
 ## 0.49.0 - 2026-12-01
 

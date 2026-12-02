@@ -50,6 +50,16 @@ pub struct EvidenceSourceConfig {
 }
 
 impl EvidenceSourceConfig {
+    /// Read the governed configuration from its JSON bytes. A repeated member
+    /// is refused rather than resolved by position, so a later `use` cannot
+    /// override an earlier one in a pinned key.
+    pub(crate) fn from_json(bytes: &[u8]) -> Result<Self, ConfigError> {
+        let invalid =
+            || ConfigError::Invalid("the signed Evidence source configuration is invalid");
+        let value = registry_platform_crypto::parse_json_strict(bytes).map_err(|_| invalid())?;
+        serde_json::from_value(value).map_err(|_| invalid())
+    }
+
     pub(crate) fn validate_contract(&self) -> Result<(), ConfigError> {
         let invalid = || ConfigError::Invalid("the signed Evidence source contract is invalid");
         self.contract

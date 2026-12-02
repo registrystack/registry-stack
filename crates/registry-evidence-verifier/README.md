@@ -20,6 +20,10 @@ Portable verification core for signed Evidence Version 1 responses.
   policy is refused as an input, never reported as a verification outcome.
 - `model` wire types: the closed `Evidence` payload, its public value forms,
   the flattened JWS response, the unsigned envelope, and the JWKS document.
+  The JWKS document is pinned trust configuration and stays closed at the set
+  level. Each key in it ignores members it does not define, as RFC 7517
+  requires, while the members the verifier reads are checked, so a key is
+  withdrawn only by removing it or by listing it in `revokedKeyIds`.
 - `contracts::evidence_schema` and `contracts::evidence_contract_accepts`: the
   single source of the published Evidence payload schema and of the payload
   validation every verification performs.

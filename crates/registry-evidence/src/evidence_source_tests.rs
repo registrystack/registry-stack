@@ -1475,6 +1475,50 @@ fn signed_evidence_host_config_closes_contract_request_and_selector_shape() {
     assert!(private_key.validate_contract().is_err());
 }
 
+/// The pinned key set is governed configuration: a revocation list nested
+/// one level too deep is refused, not silently dropped, while a pinned key may
+/// still carry members this release does not define.
+#[test]
+fn signed_evidence_host_config_refuses_a_revocation_list_nested_in_the_key_set() {
+    let protocol = serde_json::to_value(signed_evidence_test_protocol()).unwrap();
+    let kid = protocol["trustedJwks"]["keys"][0]["kid"].clone();
+
+    let mut misnested = protocol.clone();
+    misnested["trustedJwks"]["revokedKeyIds"] = json!([kid]);
+    assert!(crate::source_evidence::EvidenceSourceConfig::from_json(
+        &serde_json::to_vec(&misnested).unwrap()
+    )
+    .is_err());
+
+    let mut revoked = protocol.clone();
+    revoked["revokedKeyIds"] = json!([kid]);
+    let accepted = crate::source_evidence::EvidenceSourceConfig::from_json(
+        &serde_json::to_vec(&revoked).unwrap(),
+    )
+    .expect("the revocation list belongs beside the key set");
+    assert_eq!(
+        accepted.revoked_key_ids,
+        vec![kid.as_str().unwrap().to_owned()]
+    );
+
+    let mut future_key = protocol;
+    future_key["trustedJwks"]["keys"][0]["futureKeyMember"] = json!(true);
+    assert!(crate::source_evidence::EvidenceSourceConfig::from_json(
+        &serde_json::to_vec(&future_key).unwrap()
+    )
+    .is_ok());
+}
+
+#[test]
+fn signed_evidence_host_config_refuses_a_repeated_member() {
+    let protocol = serde_json::to_string(&signed_evidence_test_protocol()).unwrap();
+    let repeated = protocol.replacen(r#""kty":"EC""#, r#""use":"enc","use":"sig","kty":"EC""#, 1);
+    assert_ne!(repeated, protocol, "the fixture key carries kty");
+    assert!(crate::source_evidence::EvidenceSourceConfig::from_json(repeated.as_bytes()).is_err());
+    let single = protocol.replacen(r#""kty":"EC""#, r#""use":"sig","kty":"EC""#, 1);
+    assert!(crate::source_evidence::EvidenceSourceConfig::from_json(single.as_bytes()).is_ok());
+}
+
 #[test]
 fn signed_evidence_host_config_has_no_access_attribution_override_surface() {
     let mut candidate = serde_json::to_value(

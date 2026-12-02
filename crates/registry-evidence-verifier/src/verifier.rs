@@ -4568,19 +4568,18 @@ mod tests {
         }
     }
 
-    /// RFC 7517 sections 4 and 5: members a key set or a key does not define
-    /// are ignored, so a publisher may add them without breaking relying
-    /// parties. The members this verifier does understand still decide.
+    /// RFC 7517 section 4: members a key does not define are ignored, so a
+    /// relying party can pin a copy of a key that carries members added after
+    /// this verifier. The members this verifier does understand still decide.
     #[tokio::test]
-    async fn a_key_set_and_its_keys_ignore_members_they_do_not_define() {
+    async fn a_trusted_key_ignores_members_it_does_not_define() {
         let (jws, usable, policy) = signed_fixture().await;
         let mut key = usable.keys[0].clone();
         key["futureKeyMember"] = json!({"nested": ["value"]});
         key["use"] = json!("sig");
         key["key_ops"] = json!(["verify"]);
-        let published = json!({"keys": [key.clone()], "futureSetMember": true});
-        let tolerant: JwksDocument = serde_json::from_value(published)
-            .expect("a key set member this verifier does not define is ignored");
+        let tolerant: JwksDocument = serde_json::from_value(json!({"keys": [key.clone()]}))
+            .expect("a key member this verifier does not define is ignored");
         assert_eq!(trusted_keys_are_usable(&tolerant), Ok(()));
         assert!(verify_flattened_jws(&jws, &tolerant, &policy).is_ok());
 
@@ -4591,6 +4590,7 @@ mod tests {
             ("use", json!(7)),
             ("key_ops", json!(["encrypt"])),
             ("key_ops", json!("verify")),
+            ("key_ops", json!(["verify", 7])),
         ] {
             let mut marked = key.clone();
             marked[member] = value;
@@ -4603,6 +4603,30 @@ mod tests {
             assert_eq!(
                 verify_flattened_jws(&jws, &refused, &policy),
                 Err(VerificationError::Key)
+            );
+        }
+    }
+
+    /// The pinned key set is trust configuration, so it stays closed at the set
+    /// level: a revocation list nested inside it by mistake is refused rather
+    /// than silently ignored. Fetched key sets are read through the client's
+    /// own tolerant wire type.
+    #[tokio::test]
+    async fn a_pinned_key_set_refuses_a_member_it_does_not_define() {
+        let (_, usable, _) = signed_fixture().await;
+        let kid = usable.keys[0]["kid"].clone();
+        for member in [
+            json!({"revokedKeyIds": [kid]}),
+            json!({"futureSetMember": true}),
+        ] {
+            let mut document = json!({"keys": usable.keys.clone()});
+            document
+                .as_object_mut()
+                .expect("the key set is an object")
+                .extend(member.as_object().expect("the member is an object").clone());
+            assert!(
+                serde_json::from_value::<JwksDocument>(document).is_err(),
+                "a pinned key set must refuse a member it does not define"
             );
         }
     }

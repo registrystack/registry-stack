@@ -206,7 +206,10 @@ impl EvidenceClientProfile {
         file: &Path,
     ) -> Result<JwksDocument, EvidenceClientError> {
         let bytes = read_bounded_file(&self.resolve(file), MAXIMUM_PINNED_JWKS_BYTES)?;
-        serde_json::from_slice(&bytes).map_err(|_| profile_error())
+        // A repeated member is refused rather than resolved by position.
+        let value = registry_platform_canonical_json::parse_json_strict(&bytes)
+            .map_err(|_| profile_error())?;
+        serde_json::from_value(value).map_err(|_| profile_error())
     }
 
     pub(crate) fn load_reviewed_contracts(
@@ -892,6 +895,37 @@ mod tests {
             let file = File::create(&path).expect("bounded fixture");
             file.set_len(maximum + 1).expect("oversized sparse file");
             assert!(read_bounded_file(&path, maximum).is_err(), "{name}");
+        }
+    }
+
+    /// A pinned key set is read once and trusted for the profile's life, so a
+    /// repeated member is refused rather than resolved by position: a later
+    /// `use` must not override an earlier one. The set level stays closed.
+    #[test]
+    fn a_pinned_key_set_file_refuses_repeated_and_misplaced_members() {
+        let json = r#"{"apiVersion":"id.registrystack.org/formats/evidence/client-profile/v1","kind":"EvidenceClientProfile","baseUrl":"https://evidence.example.org","clientId":"client","privateKey":{"type":"environment","variable":"EVIDENCE_KEY"},"trust":{"type":"https-discovery"},"contracts":{"type":"published"},"verification":{},"oauth":{"clientAssertionAudience":"https://issuer.example.org"}}"#;
+        let profile: EvidenceClientProfile = serde_json::from_str(json).expect("profile parses");
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("jwks.json");
+        let key = r#""kty":"EC","crv":"P-256","alg":"ES256","kid":"k","x":"x","y":"y""#;
+        for (document, accepted) in [
+            (format!(r#"{{"keys":[{{{key},"use":"sig"}}]}}"#), true),
+            (
+                format!(r#"{{"keys":[{{{key},"use":"enc","use":"sig"}}]}}"#),
+                false,
+            ),
+            (format!(r#"{{"keys":[{{{key}}}],"keys":[]}}"#), false),
+            (
+                format!(r#"{{"keys":[{{{key}}}],"revokedKeyIds":["k"]}}"#),
+                false,
+            ),
+        ] {
+            fs::write(&path, &document).expect("pinned key set fixture");
+            assert_eq!(
+                profile.load_pinned_jwks(&path).is_ok(),
+                accepted,
+                "{document}"
+            );
         }
     }
 

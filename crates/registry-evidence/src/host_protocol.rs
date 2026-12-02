@@ -71,8 +71,7 @@ impl HostProtocolCompiler for SignedEvidenceCompiler {
         if matches!(&endpoint.authentication, EndpointAuthentication::None {}) {
             return Err(HostProtocolError);
         }
-        let config: EvidenceSourceConfig =
-            serde_json::from_slice(config).map_err(|_| HostProtocolError)?;
+        let config = EvidenceSourceConfig::from_json(config).map_err(|_| HostProtocolError)?;
         config.validate_contract().map_err(|_| HostProtocolError)?;
         Ok(Arc::new(SignedEvidenceProtocol {
             config: Arc::new(config),

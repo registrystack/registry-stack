@@ -594,9 +594,13 @@ pub enum UnsignedEnvelopeWarning {
     NotCryptographicallyVerifiable,
 }
 
-/// A JSON Web Key Set. Members the set does not define are ignored, as
-/// RFC 7517 section 5 requires; each key's members are read by the verifier.
+/// A pinned JSON Web Key Set. It is trust configuration, so the set level
+/// stays closed and a misplaced member such as a nested `revokedKeyIds` is
+/// refused. Each key ignores members it does not define, as RFC 7517 section 4
+/// requires, and the verifier checks the members it reads. A fetched key set
+/// is read through the client's tolerant wire type instead.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct JwksDocument {
     pub keys: Vec<Value>,
 }
