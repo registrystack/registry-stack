@@ -6,8 +6,8 @@ use registry_adapter::engine::job_sources::{job_runtime_diagnostic, JobRuntimeCo
 use registry_adapter_core::ADAPTER_JOB_RUNTIME_KIND;
 use registry_platform_config::{DatabaseMember, DeclaredPosture, SecretError};
 use registry_platform_provision::{
-    provision_transport, secret_refusal, secret_refusal_code, ProductDatabase, ProvisionInput,
-    SchemaLayout,
+    provision_transport, read_ca_bundle, secret_refusal, secret_refusal_code, ProductDatabase,
+    ProvisionInput, SchemaLayout,
 };
 use registry_platform_yaml::{Diagnostic, SecretReference, Source};
 use zeroize::Zeroizing;
@@ -109,9 +109,11 @@ pub(crate) fn load(
         ca_pem: store
             .ca_bundle_ref
             .as_ref()
-            .map(|reference| resolve(DatabaseMember::CaBundle, reference))
-            .transpose()?
-            .map(|secret| secret.expose_secret().to_vec()),
+            .map(|reference| {
+                read_ca_bundle(&resolver, "store", reference.as_str())
+                    .map_err(|refused| in_file(*refused))
+            })
+            .transpose()?,
         transport: provision_transport(&store.database_config()),
         explicit_settings: runtime.posture.explicit_setting_notices(),
     })

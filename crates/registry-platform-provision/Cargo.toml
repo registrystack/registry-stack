@@ -22,7 +22,7 @@ postgres-test = []
 # Test helpers for the provision tests of the products that use this crate:
 # a verified-TLS superuser session and the two PROVISION_TEST_DATABASE_*
 # variables. Dev-dependencies only, never a runtime build.
-test-support = []
+test-support = ["dep:base64", "dep:rcgen"]
 
 # The shared `provision` command: clap arguments, the runner and the report.
 cli = [
@@ -44,8 +44,10 @@ name = "provision-report-schema"
 required-features = ["schema"]
 
 [dependencies]
+base64 = { workspace = true, optional = true }
 clap = { workspace = true, optional = true }
 postgres-protocol.workspace = true
+rcgen = { workspace = true, optional = true }
 registry-cli-report = { workspace = true, optional = true }
 registry-platform-activation.workspace = true
 registry-platform-config.workspace = true

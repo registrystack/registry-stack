@@ -5,6 +5,14 @@
 //! numeric addresses each was checked as. This crate builds the
 //! `tokio_postgres::Config` that dials only those addresses, so the
 //! configuration crate stays free of a PostgreSQL client.
+//!
+//! It also reads a database CA bundle into trust roots ([`pem_roots`]), the
+//! one reading shared by every runtime, `rstack dev` and the `provision`
+//! tools.
+
+mod roots;
+
+pub use roots::{pem_root_store, pem_roots, PemRootsError, MAX_PEM_ROOTS_BYTES};
 
 #[cfg(unix)]
 use std::path::PathBuf;

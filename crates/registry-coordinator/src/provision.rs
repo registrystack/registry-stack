@@ -18,7 +18,7 @@ use registry_platform_provision::cli::{
     provision_transport, run_provision, OutputFormat, ProvisionArgs, ProvisionInput,
 };
 use registry_platform_provision::{
-    secret_refusal, secret_refusal_code, ProductDatabase, SchemaLayout,
+    read_ca_bundle, secret_refusal, secret_refusal_code, ProductDatabase, SchemaLayout,
 };
 use registry_platform_yaml::Diagnostic;
 use zeroize::Zeroizing;
@@ -99,18 +99,13 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
         )
         .map_err(|diagnostic| vec![*diagnostic])?;
     }
-    let ca_pem = match &database.ca_bundle_ref {
-        Some(reference) => Some(
-            DatabaseMember::CaBundle
-                .read(&resolver, reference)
-                .map_err(|error| {
-                    vec![secret_refusal("database", DatabaseMember::CaBundle, &error)]
-                })?
-                .expose_secret()
-                .to_vec(),
-        ),
-        None => None,
-    };
+    let ca_pem = database
+        .ca_bundle_ref
+        .as_deref()
+        .map(|reference| {
+            read_ca_bundle(&resolver, "database", reference).map_err(|refused| vec![*refused])
+        })
+        .transpose()?;
     Ok(ProvisionInput {
         product: ProductDatabase {
             product: "coordinator",

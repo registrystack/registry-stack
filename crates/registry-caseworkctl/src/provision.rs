@@ -10,8 +10,8 @@ use registry_casework::RuntimeConfig;
 use registry_platform_config::{DatabaseMember, DeclaredPosture, SecretError, SecretResolver};
 use registry_platform_provision::cli::OutputFormat;
 use registry_platform_provision::{
-    provision_transport, run_provision, secret_refusal, secret_refusal_code, ProductDatabase,
-    ProvisionArgs, ProvisionInput, SchemaLayout,
+    provision_transport, read_ca_bundle, run_provision, secret_refusal, secret_refusal_code,
+    ProductDatabase, ProvisionArgs, ProvisionInput, SchemaLayout,
 };
 use registry_platform_yaml::Diagnostic;
 use zeroize::Zeroizing;
@@ -74,10 +74,7 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
         .ca_bundle_ref
         .as_deref()
         .map(|reference| {
-            DatabaseMember::CaBundle
-                .read(&secrets, reference)
-                .map(|secret| secret.expose_secret().to_vec())
-                .map_err(|error| vec![secret_refusal("database", DatabaseMember::CaBundle, &error)])
+            read_ca_bundle(&secrets, "database", reference).map_err(|refused| vec![*refused])
         })
         .transpose()?;
     Ok(ProvisionInput {

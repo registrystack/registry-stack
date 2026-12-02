@@ -380,10 +380,10 @@ fn post_load_refusals_name_the_job_store() {
         ),
         (
             "ca",
-            "admin-ca-invalid",
+            "ca-bundle-no-certificate",
             "domain-refusal",
             1,
-            "",
+            "/store/caBundleRef",
             "store.caBundleRef",
         ),
         (

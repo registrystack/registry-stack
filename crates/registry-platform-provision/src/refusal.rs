@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The one diagnostic every `provision` tool reports when it cannot read a
-//! database member's secret or public document.
+//! database member's secret or public document, or the CA bundle holds no
+//! usable trust root.
 //!
-//! The code names the [`SecretError`] kind under `platform.provision.`, the
-//! path is the member's pointer, the message is the value-free reason and the
-//! suggested action is the error's fix, stated once.
+//! The code names the [`SecretError`] or [`PemRootsError`] kind under
+//! `platform.provision.`, the path is the member's pointer, the message is
+//! the value-free reason and the suggested action is the error's fix, stated
+//! once.
 
-use registry_platform_config::{describe_secret_reason, DatabaseMember, SecretError};
+use registry_platform_config::{
+    describe_secret_reason, DatabaseMember, SecretError, SecretResolver,
+};
+use registry_platform_postgres::{pem_roots, PemRootsError};
 use registry_platform_yaml::Diagnostic;
 
 /// The `platform.provision.*` code for a secret or public-document refusal.
@@ -20,7 +25,6 @@ pub fn secret_refusal_code(error: &SecretError) -> &'static str {
         SecretError::UnsafeFile(_) => "platform.provision.secret-file-unsafe",
         SecretError::UnsafePublicDocument(_) => "platform.provision.public-document-unsafe",
         SecretError::PrivateKeyInPublicDocument => "platform.provision.public-document-private-key",
-        SecretError::PublicDocumentNotText => "platform.provision.public-document-not-text",
         SecretError::Read => "platform.provision.secret-unreadable",
         SecretError::InvalidValue => "platform.provision.secret-value-invalid",
     }
@@ -38,13 +42,51 @@ pub fn secret_refusal(block: &str, member: DatabaseMember, error: &SecretError) 
     )
 }
 
+/// The `platform.provision.*` code for a CA bundle with no usable root.
+#[must_use]
+pub fn ca_bundle_refusal_code(error: PemRootsError) -> &'static str {
+    match error {
+        PemRootsError::TooLarge => "platform.provision.ca-bundle-too-large",
+        PemRootsError::InvalidPem => "platform.provision.ca-bundle-invalid-pem",
+        PemRootsError::UnusableCertificate => "platform.provision.ca-bundle-unusable-certificate",
+        PemRootsError::NoCertificate => "platform.provision.ca-bundle-no-certificate",
+    }
+}
+
+/// A refusal of `block.caBundleRef` whose certificates cannot be trusted.
+#[must_use]
+pub fn ca_bundle_refusal(block: &str, error: PemRootsError) -> Diagnostic {
+    let member = DatabaseMember::CaBundle;
+    Diagnostic::error(
+        ca_bundle_refusal_code(error),
+        format!("/{block}/{member}"),
+        format!("{block}.{member}: {}", error.message()),
+        error.suggested_action(),
+    )
+}
+
+/// Read `block.caBundleRef` and its trust roots as the runtime reads them, so
+/// `--print-sql` refuses what apply and the runtime would.
+pub fn read_ca_bundle(
+    secrets: &SecretResolver,
+    block: &str,
+    reference: &str,
+) -> Result<Vec<u8>, Box<Diagnostic>> {
+    let member = DatabaseMember::CaBundle;
+    let bundle = member
+        .read(secrets, reference)
+        .map_err(|error| Box::new(secret_refusal(block, member, &error)))?;
+    pem_roots(bundle.expose_secret()).map_err(|error| Box::new(ca_bundle_refusal(block, error)))?;
+    Ok(bundle.expose_secret().to_vec())
+}
+
 #[cfg(test)]
 mod tests {
     use registry_platform_config::SecretFileCheck;
 
     use super::*;
 
-    const KINDS: [SecretError; 10] = [
+    const KINDS: [SecretError; 9] = [
         SecretError::InvalidReference,
         SecretError::ProviderDisabled,
         SecretError::InvalidProviderConfiguration,
@@ -52,7 +94,6 @@ mod tests {
         SecretError::UnsafeFile(SecretFileCheck::WorldReadable),
         SecretError::UnsafePublicDocument(SecretFileCheck::WorldWritable),
         SecretError::PrivateKeyInPublicDocument,
-        SecretError::PublicDocumentNotText,
         SecretError::Read,
         SecretError::InvalidValue,
     ];
@@ -70,7 +111,6 @@ mod tests {
                 "platform.provision.secret-file-unsafe",
                 "platform.provision.public-document-unsafe",
                 "platform.provision.public-document-private-key",
-                "platform.provision.public-document-not-text",
                 "platform.provision.secret-unreadable",
                 "platform.provision.secret-value-invalid",
             ]
@@ -89,5 +129,62 @@ mod tests {
             assert_eq!(diagnostic.suggested_action, error.suggested_action());
             assert!(!diagnostic.message.contains(error.suggested_action()));
         }
+    }
+
+    #[test]
+    fn a_ca_bundle_without_a_usable_root_is_refused_at_its_member() {
+        for (error, code) in [
+            (
+                PemRootsError::TooLarge,
+                "platform.provision.ca-bundle-too-large",
+            ),
+            (
+                PemRootsError::InvalidPem,
+                "platform.provision.ca-bundle-invalid-pem",
+            ),
+            (
+                PemRootsError::UnusableCertificate,
+                "platform.provision.ca-bundle-unusable-certificate",
+            ),
+            (
+                PemRootsError::NoCertificate,
+                "platform.provision.ca-bundle-no-certificate",
+            ),
+        ] {
+            assert_eq!(ca_bundle_refusal_code(error), code);
+            let diagnostic = ca_bundle_refusal("database", error);
+            assert_eq!(diagnostic.code, code);
+            assert_eq!(diagnostic.path, "/database/caBundleRef");
+            assert!(diagnostic.message.contains("database.caBundleRef"));
+            assert!(diagnostic.message.contains(error.message()));
+            assert_eq!(diagnostic.suggested_action, error.suggested_action());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reading_a_ca_bundle_refuses_a_missing_document_and_one_without_a_root() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempfile::tempdir().unwrap();
+        let canonical = std::fs::canonicalize(root.path()).unwrap();
+        let path = canonical.join("ca");
+        std::fs::write(&path, "no certificate here\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let secrets = registry_platform_config::SecretProvidersConfig {
+            file: Some(registry_platform_config::FileSecretProviderConfig::new(
+                canonical,
+            )),
+            environment: None,
+        }
+        .resolver(None)
+        .unwrap();
+
+        let refused = read_ca_bundle(&secrets, "store", "secret:file/ca").unwrap_err();
+        assert_eq!(refused.code, "platform.provision.ca-bundle-no-certificate");
+        assert_eq!(refused.path, "/store/caBundleRef");
+        let missing = read_ca_bundle(&secrets, "store", "secret:file/absent").unwrap_err();
+        assert_eq!(missing.code, "platform.provision.secret-unavailable");
+        assert_eq!(missing.path, "/store/caBundleRef");
     }
 }
