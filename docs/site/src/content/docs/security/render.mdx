@@ -21,15 +21,18 @@ To deploy and configure Render, see [Deploy Registry Render](../../operate/regis
 
 ### The shared Render key is for loopback development
 
-Production requires OIDC. Both `check` and `serve` refuse `authentication.apiKeyRef`
-in production before resolving the key. Explicit development permits the key on a
-loopback API listener. A shared key is replayable by any holder and gives all calls
+Production requires OIDC. The `render.posture.shared-api-key` posture gate refuses
+`authentication.apiKeyRef` in production before key resolution. Serving can access the
+reference only with the development witness required by `Gated::get`. Explicit
+development permits the key on a loopback API listener. A shared key is replayable by any holder and gives all calls
 one audit fingerprint. OIDC lets operators admit and revoke clients individually.
 Only an authorized OIDC client can seal.
 A same-host proxy, host networking, or a sidecar can expose a loopback listener remotely. The explicit development posture gates shared-key use.
 
-{/* Evidence: crates/registry-render/src/runtime.rs, findings;
-    crates/registry-render/tests/serve.rs, shared_key_requires_explicit_loopback_development;
+{/* Evidence: crates/registry-render/src/runtime.rs, RENDER_SHARED_API_KEY and findings;
+    crates/registry-render/src/server.rs, load_service;
+    crates/registry-render/tests/serve.rs, shared_key_requires_explicit_loopback_development
+    and production_shared_key_refusal_precedes_package_loading;
     crates/registry-render/tests/serve_seal.rs, the_shared_api_key_never_seals. */}
 
 ### A render worker is not a sandbox
