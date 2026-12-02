@@ -390,6 +390,9 @@ mod filesystem {
             ("rsa.pem", "RSA PRIVATE KEY"),
             ("ec.pem", "EC PRIVATE KEY"),
             ("encrypted.pem", "ENCRYPTED PRIVATE KEY"),
+            ("openssh.pem", "OPENSSH PRIVATE KEY"),
+            ("dsa.pem", "DSA PRIVATE KEY"),
+            ("pgp.asc", "PGP PRIVATE KEY BLOCK"),
         ] {
             let path = root.path().join(name);
             fs::write(
@@ -403,7 +406,15 @@ mod filesystem {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("mode");
         }
         let resolver = resolver(root.path());
-        for name in ["pkcs8.pem", "rsa.pem", "ec.pem", "encrypted.pem"] {
+        for name in [
+            "pkcs8.pem",
+            "rsa.pem",
+            "ec.pem",
+            "encrypted.pem",
+            "openssh.pem",
+            "dsa.pem",
+            "pgp.asc",
+        ] {
             assert_eq!(
                 load_public(&resolver, name),
                 Err(SecretError::PrivateKeyInPublicDocument),

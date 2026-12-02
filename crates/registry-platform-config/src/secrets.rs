@@ -745,12 +745,12 @@ fn public_document_error(error: SecretError) -> SecretError {
     }
 }
 
-/// Whether `bytes` hold a PEM private key block of any kind: PKCS #8
-/// (encrypted or not), RSA, EC, DSA or OpenSSH.
+/// Whether `bytes` hold an armored private key block of any kind: PKCS #8
+/// (encrypted or not), RSA, EC, DSA, OpenSSH or OpenPGP.
 fn holds_pem_private_key(bytes: &[u8]) -> bool {
-    bytes
-        .windows(b"PRIVATE KEY-----".len())
-        .any(|window| window == b"PRIVATE KEY-----")
+    [&b"PRIVATE KEY-----"[..], &b"PRIVATE KEY BLOCK-----"[..]]
+        .iter()
+        .any(|label| bytes.windows(label.len()).any(|window| window == *label))
 }
 
 /// Walk `name` from the root by openat steps, following only relative

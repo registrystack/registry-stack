@@ -66,7 +66,7 @@ struct CtlReport {
     diagnostics: serde_json::Value,
     /// Each explicit production setting the file states: a fact for review,
     /// not a diagnostic.
-    explicit_production_settings: Vec<serde_json::Value>,
+    explicit_production_settings: Vec<registry_platform_config::ExplicitSettingLine>,
 }
 
 /// Run `registry-session check` and report every finding (CFG-DIAG-4): exit 0 when
@@ -112,7 +112,12 @@ pub fn run(request: &CheckRequest<'_>, stdout: &mut dyn Write, stderr: &mut dyn 
                 diagnostics: report.to_json_value(),
                 explicit_production_settings: settings
                     .iter()
-                    .map(|found| setting_line(found, request.runtime))
+                    .map(|found| {
+                        registry_platform_config::ExplicitSettingLine::from_found(
+                            found,
+                            Some(&request.runtime.display().to_string()),
+                        )
+                    })
                     .collect(),
             };
             let written = serde_json::to_writer_pretty(&mut *stdout, &document)
@@ -144,27 +149,6 @@ pub fn run(request: &CheckRequest<'_>, stdout: &mut dyn Write, stderr: &mut dyn 
         }
     }
     exit
-}
-
-/// One explicit production setting as the JSON report lists it, with the
-/// members every check report uses for it.
-fn setting_line(
-    found: &registry_platform_config::FoundExplicitSetting,
-    runtime: &Path,
-) -> serde_json::Value {
-    let mut line = serde_json::json!({
-        "code": found.setting.code,
-        "file": runtime.display().to_string(),
-        "summary": found.setting.summary,
-    });
-    if let Some(pointer) = &found.pointer {
-        line["pointer"] = pointer.as_str().into();
-    }
-    if let Some(position) = found.position {
-        line["line"] = position.line.into();
-        line["column"] = position.column.into();
-    }
-    line
 }
 
 /// Check the runtime file at `path` as given: the loader needs an absolute,
