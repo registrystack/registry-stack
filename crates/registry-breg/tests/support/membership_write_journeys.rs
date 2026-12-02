@@ -4486,8 +4486,11 @@ async fn every_membership_helper_restores_the_probe_marker_beside_the_steward_po
         tx.rollback().await.unwrap();
     }
 
-    // A helper that fails hands back the caller's marker too: a lock helper
-    // in a read-only transaction errors inside its own block.
+    // After a helper fails, the caller's marker is in place again: a lock
+    // helper in a read-only transaction errors, and rolling back to the
+    // caller's savepoint discards the failed statement's settings. This shows
+    // what a caller sees after the failure. It cannot tell the helper's own
+    // restore from PostgreSQL's rollback of the failed statement.
     let lock = helpers
         .iter()
         .find(|helper| helper.starts_with("membership_lock_"))
@@ -4679,5 +4682,243 @@ async fn two_concurrent_appointments_of_one_person_leave_one_live_row() {
         .unwrap()
         .get(0);
     assert_eq!(live, 1);
+    fixture.database.cleanup().await;
+}
+
+/// A member's stored tombstone of one facility, and the replay that resends
+/// it with the same key.
+async fn tombstone_with_key(
+    fixture: &Fixture,
+    label: &str,
+    key: &'static str,
+) -> (String, String, Reply) {
+    let member = fixture.member();
+    let created = request(
+        &fixture.app,
+        &member,
+        Method::POST,
+        RECORDS,
+        MEMBER,
+        json!({"data":{"organization":fixture.keys.allowed,"label":label}}),
+        None,
+    )
+    .await
+    .success(StatusCode::CREATED);
+    let path = record(&created.record_id());
+    let first = request_with_key(
+        &fixture.app,
+        &member,
+        Method::DELETE,
+        &path,
+        MEMBER,
+        Value::Null,
+        Some(created.etag()),
+        key,
+    )
+    .await;
+    (path, created.etag().to_owned(), first)
+}
+
+#[tokio::test]
+async fn a_current_member_replays_a_stored_tombstone_and_batch_patch() {
+    let fixture = Fixture::create(Duration::from_secs(2)).await;
+    let member = fixture.member();
+    let (path, etag, first) =
+        tombstone_with_key(&fixture, "replayed-tombstone", "tombstone-key").await;
+    let first = first.success(StatusCode::OK);
+    let replay = request_with_key(
+        &fixture.app,
+        &member,
+        Method::DELETE,
+        &path,
+        MEMBER,
+        Value::Null,
+        Some(&etag),
+        "tombstone-key",
+    )
+    .await
+    .success(StatusCode::OK);
+    assert_eq!(replay.body, first.body);
+
+    // Batch carries creates and patches; a tombstone is not a Batch item.
+    let row = request(
+        &fixture.app,
+        &member,
+        Method::POST,
+        RECORDS,
+        MEMBER,
+        json!({"data":{"organization":fixture.keys.allowed,"label":"batch-patch"}}),
+        None,
+    )
+    .await
+    .success(StatusCode::CREATED);
+    let batch = json!({"items":[{"operation":"patch","recordId":row.record_id(),"ifMatch":row.etag(),
+        "patch":[{"op":"replace","path":"/data/label","value":"batch-patched"}]}]});
+    let stored = request_with_key(
+        &fixture.app,
+        &member,
+        Method::POST,
+        &format!("{RECORDS}:batch"),
+        MEMBER,
+        batch.clone(),
+        None,
+        "batch-tombstone-key",
+    )
+    .await
+    .success(StatusCode::OK);
+    let replay = request_with_key(
+        &fixture.app,
+        &member,
+        Method::POST,
+        &format!("{RECORDS}:batch"),
+        MEMBER,
+        batch,
+        None,
+        "batch-tombstone-key",
+    )
+    .await
+    .success(StatusCode::OK);
+    assert_eq!(replay.body, stored.body);
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_tombstone_replay_rechecks_the_stored_key_and_fails_closed_without_it() {
+    let fixture = Fixture::create(Duration::from_secs(2)).await;
+    let member = fixture.member();
+    let (path, etag, first) =
+        tombstone_with_key(&fixture, "removed-tombstone", "removed-key").await;
+    first.success(StatusCode::OK);
+    let (erased_path, erased_etag, erased) =
+        tombstone_with_key(&fixture, "erased-tombstone", "erased-key").await;
+    erased.success(StatusCode::OK);
+    // Without the stored key, the replay cannot be rechecked and is refused.
+    let erased_id = erased_path.rsplit('/').next().unwrap().to_owned();
+    fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_revisions SET snapshot = NULL, erased_at = now() WHERE record_id = $1::uuid",
+            &[&Uuid::parse_str(&erased_id).unwrap()],
+        )
+        .await
+        .unwrap();
+    request_with_key(
+        &fixture.app,
+        &member,
+        Method::DELETE,
+        &erased_path,
+        MEMBER,
+        Value::Null,
+        Some(&erased_etag),
+        "erased-key",
+    )
+    .await
+    .problem(StatusCode::PRECONDITION_FAILED, "precondition.failed");
+    // A member removed since the tombstone gets the refusal a fresh request
+    // would, not the stored answer.
+    steward_removal(&fixture, &fixture.keys.membership)
+        .await
+        .await
+        .unwrap()
+        .success(StatusCode::OK);
+    request_with_key(
+        &fixture.app,
+        &member,
+        Method::DELETE,
+        &path,
+        MEMBER,
+        Value::Null,
+        Some(&etag),
+        "removed-key",
+    )
+    .await
+    .problem(StatusCode::PRECONDITION_FAILED, "precondition.failed");
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_current_member_replays_a_stored_patch_and_a_create_only_create() {
+    let mut project = membership_write_project::project();
+    // A profile that may only create, so it reads no rows back.
+    project["accessProfiles"]["creator"] = json!({
+        "principalClaim":"sub","actorKind":"human","requiredScopes":"unrestricted",
+        "permissions":{"records":[{
+            "recordType":"facility","operations":["create"],
+            "rowBoundaries":[{"field":"organization","membership":"membership"}],
+            "readableFields":["organization","label"],"writableFields":["organization","label"]
+        }]}
+    });
+    let fixture =
+        Fixture::configured(Duration::from_secs(2), project, vec![], |service| service).await;
+    let member = fixture.member();
+    let row = request(
+        &fixture.app,
+        &member,
+        Method::POST,
+        RECORDS,
+        MEMBER,
+        json!({"data":{"organization":fixture.keys.allowed,"label":"patch-replay"}}),
+        None,
+    )
+    .await
+    .success(StatusCode::CREATED);
+    let path = record(&row.record_id());
+    let send_patch = || {
+        request_with_key(
+            &fixture.app,
+            &member,
+            Method::PATCH,
+            &path,
+            MEMBER,
+            patch("label", "patched-once"),
+            Some(row.etag()),
+            "patch-replay-key",
+        )
+    };
+    let stored = send_patch().await;
+    assert_eq!(
+        stored.status,
+        StatusCode::OK,
+        "first patch: {}",
+        stored.body
+    );
+    let replayed = send_patch().await;
+    assert_eq!(
+        replayed.status,
+        StatusCode::OK,
+        "patch replay: {}",
+        replayed.body
+    );
+    assert_eq!(replayed.body, stored.body);
+
+    let create = json!({"data":{"organization":fixture.keys.allowed,"label":"create-only"}});
+    let send_create = || {
+        request_with_key(
+            &fixture.app,
+            &member,
+            Method::POST,
+            RECORDS,
+            "creator",
+            create.clone(),
+            None,
+            "create-only-key",
+        )
+    };
+    let stored = send_create().await;
+    assert_eq!(
+        stored.status,
+        StatusCode::CREATED,
+        "first create: {}",
+        stored.body
+    );
+    let replayed = send_create().await;
+    assert_eq!(
+        replayed.status,
+        StatusCode::CREATED,
+        "create replay: {}",
+        replayed.body
+    );
+    assert_eq!(replayed.body, stored.body);
     fixture.database.cleanup().await;
 }

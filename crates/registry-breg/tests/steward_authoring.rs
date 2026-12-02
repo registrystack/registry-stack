@@ -768,7 +768,7 @@ fn a_claim_bounded_grant_cannot_set_a_sources_key_or_principal() {
 #[test]
 fn unrestricted_membership_bounded_and_non_key_writes_stay_admitted() {
     for grant in [
-        json!({"operations":["get","patch"],"writableFields":["active","private-note"]}),
+        json!({"operations":["get","patch"],"writableFields":["private-note"]}),
         json!({"operations":["get","tombstone"]}),
         json!({"operations":["get","create","patch"],"rowBoundaries":"unrestricted",
                "writableFields":["organization","principal","active"]}),
@@ -865,6 +865,265 @@ fn a_function_ceiling_cannot_set_a_key_on_a_claim_bounded_target() {
             .diagnostics()
             .iter()
             .any(|diagnostic| diagnostic.code == KEY_WRITE),
+        "{:?}",
+        failure.diagnostics()
+    );
+}
+
+// The rules see every profile a grant can come from, and every grant kind.
+
+/// The fixture with `member` declared only by a module: its bounded
+/// facility grant, and `source_grant` on its own `membership` rows.
+fn module_member(source_grant: Value) -> (Value, registry_breg::contract::RegistryModule) {
+    use registry_breg::compiler::module_digest;
+    use registry_breg::contract::parse_module_yaml;
+    let mut project: Value = serde_json::from_slice(PROJECT).unwrap();
+    let grant = project["accessProfiles"]["member"]["permissions"]["records"][0].clone();
+    let mut profile = grant.as_object().unwrap().clone();
+    profile.remove("recordType");
+    profile.insert(
+        "requiredScopes".into(),
+        json!(["records:read", "membership:use"]),
+    );
+    profile.insert("principalClaim".into(), json!("principal"));
+    profile.insert("default".into(), json!(true));
+    project["accessProfiles"]
+        .as_object_mut()
+        .unwrap()
+        .remove("member");
+    let records = project["recordTypes"].as_object_mut().unwrap();
+    let mut facility = records.remove("facility").unwrap();
+    facility["accessProfiles"] = json!({"member": profile});
+    let mut membership = records.remove("membership").unwrap();
+    let mut own = source_grant.as_object().unwrap().clone();
+    own.insert(
+        "requiredScopes".into(),
+        json!(["records:read", "membership:use"]),
+    );
+    own.insert("principalClaim".into(), json!("principal"));
+    own.insert(
+        "readableFields".into(),
+        json!(["organization", "principal", "active"]),
+    );
+    membership["accessProfiles"] = json!({"member": own});
+    let module = parse_module_yaml(
+        &serde_json::to_vec(&json!({
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule",
+            "id":"membership-core","version":"1",
+            "recordTypes":{"facility":facility,"membership":membership}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    project["modules"] = json!({"membership-core":{"version":"1","digest":module_digest(&module)}});
+    (project, module)
+}
+
+#[test]
+fn a_module_declared_profile_cannot_write_its_own_source() {
+    for (grant, member) in [
+        (
+            json!({"operations":["get","patch"],"writableFields":["active"],
+                   "rowBoundaries":[{"field":"principal","claim":"principal","operator":"equals"}]}),
+            "writableFields",
+        ),
+        (
+            json!({"operations":["get","create"],"rowBoundaries":"unrestricted",
+                   "writableFields":["organization","principal","active"]}),
+            "operations",
+        ),
+    ] {
+        let (project, module) = module_member(grant);
+        let source = parse_project_yaml(&serde_json::to_vec_pretty(&project).unwrap()).unwrap();
+        let failure = compile_project(&source, &[module], CompileProfile::Authoring)
+            .expect_err("a module profile bounded through its source cannot write it");
+        let path = format!("recordTypes[id=membership].accessProfiles[id=member].{member}");
+        assert!(
+            failure
+                .diagnostics()
+                .iter()
+                .any(|diagnostic| { diagnostic.code == PROTECTED && diagnostic.path == path }),
+            "wanted {PROTECTED} at {path}: {:?}",
+            failure.diagnostics()
+        );
+    }
+}
+
+#[test]
+fn a_bounded_member_cannot_apply_a_proposal_that_reactivates_its_source() {
+    // Another profile starts and submits the Proposal. The bounded member
+    // holds only the lifecycle grant that applies it.
+    let mut project: Value = serde_json::from_slice(PROJECT).unwrap();
+    project["actions"] = json!({"reactivate": {
+        "execution":{"mode":"proposal","proposal":{"review":{"type":"none"},
+            "application":{"mode":"manual"},"retention":{"mode":"operator-erase"}}},
+        "inputs":[{"id":"membership","type":"reference","target":"membership","required":true,
+                   "classification":"internal"}],
+        "plan":{"type":"fixed","effects":[{"id":"membership","target":{"fromInput":"membership"},
+            "operation":"patch","set":{"active":{"value":true}}}]}
+    }});
+    let own = json!([{"field":"principal","claim":"principal","operator":"equals"}]);
+    project["accessProfiles"]["applicant"] = json!({
+        "principalClaim":"principal",
+        "requiredScopes":["membership:apply","membership:use"],
+        "permissions":{
+            "actions":[{"action":"reactivate","operations":["start"],
+                "targets":[{"recordType":"membership","rowBoundaries":own.clone()}]}],
+            "proposals":[{"action":"reactivate","operations":["get","submit"],"ownership":"caller",
+                "targets":[{"recordType":"membership","rowBoundaries":own.clone()}]}]
+        }
+    });
+    project["accessProfiles"]["member"]["permissions"]["proposals"] = json!([
+        {"action":"reactivate","operations":["get","apply"],
+         "targets":[{"recordType":"membership","rowBoundaries":own}]}
+    ]);
+    assert_refused_at(
+        &project,
+        PROTECTED,
+        "accessProfiles[id=member].permissions.proposals[action=reactivate].targets[recordType=membership]",
+    );
+}
+
+#[test]
+fn a_separate_self_service_profile_cannot_reactivate_a_membership() {
+    let mut project: Value = serde_json::from_slice(PROJECT).unwrap();
+    project["accessProfiles"]
+        .as_object_mut()
+        .unwrap()
+        .remove("steward");
+    project["accessProfiles"]["self-service"] = json!({
+        "principalClaim":"principal",
+        "requiredScopes":["membership:self","membership:use"],
+        "permissions":{"records":[{"recordType":"membership",
+            "operations":["get","patch"],
+            "readableFields":["organization","principal","active"],
+            "writableFields":["active"],
+            "rowBoundaries":[{"field":"principal","claim":"principal","operator":"equals"}]}]}
+    });
+    assert_refused_at(
+        &project,
+        KEY_WRITE,
+        "recordTypes[id=membership].accessProfiles[id=self-service].writableFields",
+    );
+    // Leaving through a fixed deactivation stays possible.
+    let mut leave = clerk_action(
+        json!({"id":"membership","target":{"fromInput":"membership"},"operation":"patch",
+               "set":{"active":{"value":false}}}),
+        "immediate",
+    );
+    leave["actions"]["change-membership"]["inputs"][1]["required"] = json!(true);
+    assert_compiles(&leave);
+    let reactivate = clerk_action(
+        json!({"id":"membership","target":{"fromInput":"membership"},"operation":"patch",
+               "set":{"active":{"value":true}}}),
+        "immediate",
+    );
+    assert_refused(&reactivate, KEY_WRITE);
+}
+
+/// `membership` gains a second reference, `unit`, and a `unit-lead` source
+/// keyed by it, so a grant on `membership` can carry a membership entry on a
+/// field other than the source's key.
+fn with_unit_lead() -> Value {
+    let mut project = base();
+    project["recordTypes"]["unit"] = json!({
+        "primaryDataset":"test-dataset","route":"units","mutationMode":"mutable",
+        "classification":"internal",
+        "fields":[{"id":"name","type":"string","maximumLength":80,"classification":"internal"}]
+    });
+    project["recordTypes"]["membership"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"unit","type":"reference","target":"unit","classification":"internal"}));
+    let mut lead = project["recordTypes"]["membership"].clone();
+    lead["route"] = json!("unit-leads");
+    lead["indexes"][0]["id"] = json!("unit-lead-principal-key");
+    lead["indexes"][0]["fields"] = json!(["principal", "unit", "active"]);
+    lead["membership"] = json!({"key":"unit","principal":"principal","active":"active"});
+    lead["fields"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|field| field["id"] != "organization");
+    lead["fields"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .filter(|field| field["id"] == "unit")
+        .for_each(|field| field["required"] = json!(true));
+    project["recordTypes"]["unit-lead"] = lead;
+    project
+}
+
+#[test]
+fn a_membership_entry_off_the_key_does_not_check_the_key() {
+    let grant = json!({"recordType":"membership",
+        "rowBoundaries":[{"field":"unit","membership":"unit-lead"}],
+        "operations":["get","create"],
+        "readableFields":["organization","principal","active","unit"],
+        "writableFields":["organization","principal","active","unit"]});
+    // A separate unit-lead clerk names any organisation it likes.
+    let mut project = with_unit_lead();
+    project["accessProfiles"]["unit-lead-clerk"] = json!({
+        "principalClaim":"principal","requiredScopes":["records:manage","membership:use"],
+        "permissions":{"records":[grant.clone()]}
+    });
+    assert_refused_at(
+        &project,
+        KEY_WRITE,
+        "recordTypes[id=membership].accessProfiles[id=unit-lead-clerk].operations",
+    );
+    // And a member bounded through `membership` cannot grant itself one.
+    let mut project = with_unit_lead();
+    project["accessProfiles"]["member"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(grant);
+    assert_refused_at(
+        &project,
+        PROTECTED,
+        "recordTypes[id=membership].accessProfiles[id=member].operations",
+    );
+}
+
+#[test]
+fn a_function_create_ceiling_and_a_function_proposal_are_refused() {
+    // A function ceiling that creates rows of the caller's own source.
+    let mut project = member_with_membership_action(
+        patch_membership(json!({"active":{"value":false}})),
+        "immediate",
+    );
+    project["actions"]["change-membership"]["plan"] = json!({"type":"function",
+        "function":"rename","inputs":["membership"],
+        "writes":[{"id":"membership","target":{"recordType":"membership"},
+                   "operation":"create","fields":["organization","principal","active"]}]});
+    project["functions"] = json!({"rename": {"runtime":"rhai","source":"scripts/rename.rhai",
+        "entrypoint":"handle","abi":"registry.action-plan/v1"}});
+    let failure = compile_with_script(&project, "membership").expect_err("refused");
+    assert!(
+        failure.diagnostics().iter().any(|diagnostic| diagnostic.code == PROTECTED
+            && diagnostic.path
+                == "accessProfiles[id=member].permissions.actions[action=change-membership].targets[recordType=membership]"),
+        "{:?}",
+        failure.diagnostics()
+    );
+    // A Proposal whose function plan may reactivate a claim-bounded target.
+    let mut project = clerk_action(
+        json!({"id":"membership","target":{"fromInput":"membership"},"operation":"patch",
+               "set":{"active":{"value":false}}}),
+        "proposal",
+    );
+    project["actions"]["change-membership"]["inputs"][1]["required"] = json!(true);
+    project["actions"]["change-membership"]["plan"] = json!({"type":"function",
+        "function":"rename","inputs":["membership"],
+        "writes":[{"id":"membership","target":{"fromInput":"membership"},
+                   "operation":"patch","fields":["active"]}]});
+    project["functions"] = json!({"rename": {"runtime":"rhai","source":"scripts/rename.rhai",
+        "entrypoint":"handle","abi":"registry.action-plan/v1"}});
+    let failure = compile_with_script(&project, "membership").expect_err("refused");
+    assert!(
+        failure.diagnostics().iter().any(|diagnostic| diagnostic.code == KEY_WRITE
+            && diagnostic.path
+                == "accessProfiles[id=membership-clerk].permissions.proposals[action=change-membership].targets[recordType=membership]"),
         "{:?}",
         failure.diagnostics()
     );
