@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert'
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer, request } from 'node:http'
@@ -56,6 +56,74 @@ test('preview build forwards the generator diagnostic', async (t) => {
   }
 })
 
+test('build stages a page-only preview without any function sources or bundles', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'registry-preview-page-only-')))
+  t.after(() => rm(root, { recursive: true }))
+  const file = join(root, 'service.yaml')
+  const ui = join(root, 'web')
+  const artifact = join(root, 'artifact')
+  await mkdir(join(ui, 'src'), { recursive: true })
+  await mkdir(join(ui, 'public'))
+  await writeFile(file, 'fixture declaration')
+  await writeFile(join(ui, 'src', 'page.ts'), 'document.title = "Page only"')
+  await writeFile(join(ui, 'public', 'index.html'), '<script src="/app.js"></script>')
+
+  // This page uses no generated bindings. The installed browser journey
+  // separately proves that the real generator and native tools work together.
+  const generator = join(root, 'generator')
+  await writeFile(generator, '#!/usr/bin/env bash\nset -euo pipefail\n', { mode: 0o700 })
+  const execPath = process.execPath
+  process.execPath = generator
+  try {
+    await buildPreview({
+      file, workspaceRoot: root, declarationDigest: createHash('sha256').update('fixture declaration').digest('hex'),
+      product: { id: 'licenses', member: 'licenses', project: root, profile: 'holder' },
+      ui: { project: ui, output: join(ui, 'dist') },
+      functions: {},
+      preview: { page: '/', breg: {}, functions: [] },
+    }, artifact)
+  } finally {
+    process.execPath = execPath
+  }
+  const manifest = JSON.parse(await readFile(join(artifact, 'manifest.json'), 'utf8'))
+  assert.deepEqual(manifest.functions, [])
+  assert.match(await readFile(join(artifact, manifest.staticOutput, 'app.js'), 'utf8'), /Page only/u)
+  await assert.rejects(stat(join(artifact, 'project', 'functions')), { code: 'ENOENT' })
+  await assert.rejects(stat(join(artifact, 'functions')), { code: 'ENOENT' })
+})
+
+test('prepare requires a host for Coordinator-only functions and omits it for function-free previews', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'registry-preview-page-only-'))
+  t.after(() => rm(root, { recursive: true }))
+  const deployment = join(root, 'service.yaml')
+  await writeFile(deployment, 'fixture declaration')
+  const declarationDigest = createHash('sha256').update('fixture declaration').digest('hex')
+  const artifact = {
+    declarationDigest,
+    product: { id: 'licenses', member: 'licenses', audience: 'urn:preview', profile: 'holder' },
+    preview: { page: '/', breg: {}, functions: [] },
+  }
+  const run = {
+    schema: 'registry-stack.local-service-preview/v1',
+    runId: 'fixture-run', origin: 'http://127.0.0.1:23456', port: 23456, insecureLocal: true,
+    breg: { baseUrl: 'http://127.0.0.1:34567', audience: 'urn:preview' },
+    preview: {
+      productId: 'licenses', profile: 'holder', declarationDigest, authorizationFile: join(root, 'authorization'),
+    },
+  }
+  const config = await prepareRuntimeConfig({ artifact, deployment, run })
+  assert.equal(Object.hasOwn(config.preview, 'functionHost'), false)
+  const withHost = { ...run, preview: {
+    ...run.preview, functionHost: { port: 45678, keyFile: join(root, 'key') },
+  } }
+  await assert.rejects(prepareRuntimeConfig({ artifact, deployment, run: withHost }), /without functions/u)
+
+  const coordinatorOnly = { ...artifact, preview: { ...artifact.preview, coordinatorFunctions: ['publish'] } }
+  await assert.rejects(prepareRuntimeConfig({ artifact: coordinatorOnly, deployment, run }), /reserved function host/u)
+  const coordinatorConfig = await prepareRuntimeConfig({ artifact: coordinatorOnly, deployment, run: withHost })
+  assert.deepEqual(coordinatorConfig.preview.functionHost, withHost.preview.functionHost)
+})
+
 test('prepare binds the run to the declaration, product, audience and loopback address', async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'registry-preview-test-'))
   t.after(() => rm(root, { recursive: true }))
@@ -65,7 +133,11 @@ test('prepare binds the run to the declaration, product, audience and loopback a
   await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
   const keyFile = join(root, 'function-host-key')
   const declarationDigest = createHash('sha256').update('service declaration').digest('hex')
-  const artifact = { declarationDigest, product: { id: 'licenses', member: 'licenses', audience: 'urn:preview', profile: 'holder' } }
+  const artifact = {
+    declarationDigest,
+    product: { id: 'licenses', member: 'licenses', audience: 'urn:preview', profile: 'holder' },
+    preview: { page: '/', functions: ['renew'], breg: {} },
+  }
   const run = {
     schema: 'registry-stack.local-service-preview/v1',
     runId: 'fixture-run', origin: 'http://127.0.0.1:23456', port: 23456, insecureLocal: true,
@@ -240,6 +312,14 @@ test('preview build bundles the page and Coordinator-only selections', async t =
   process.execPath = generator
   try {
     await buildPreview(plan, artifact)
+    const coordinatorOnly = { ...plan, preview: { ...plan.preview, functions: [] } }
+    const coordinatorArtifact = join(root, 'coordinator-artifact')
+    await buildPreview(coordinatorOnly, coordinatorArtifact)
+    const coordinatorManifest = JSON.parse(await readFile(join(coordinatorArtifact, 'manifest.json'), 'utf8'))
+    assert.deepEqual(coordinatorManifest.functions, ['publish'])
+    await assert.rejects(buildPreview({
+      ...coordinatorOnly, preview: { ...coordinatorOnly.preview, coordinatorFunctions: ['unlisted'] },
+    }, join(root, 'invalid-artifact')), /Declare each preview function in the service inventory/u)
   } finally {
     process.execPath = execPath
   }
@@ -248,6 +328,24 @@ test('preview build bundles the page and Coordinator-only selections', async t =
   assert.deepEqual((await readdir(join(artifact, 'functions'))).sort(), ['draft.mjs', 'publish.mjs'])
   const args = generatorArguments(plan, join(artifact, 'project'))
   assert.deepEqual(args.filter((_, index) => args[index - 1] === '--preview-function'), ['draft'])
+})
+
+test('preview policy refuses invalid Coordinator-only selections', () => {
+  const preview = { page: '/', functions: ['draft'], breg: {} }
+  for (const coordinatorFunctions of ['publish', [null], ['publish', 'publish'], ['draft']]) {
+    assert.throws(() => previewPolicy({ ...preview, coordinatorFunctions }), /distinct Coordinator-only function IDs/u)
+  }
+})
+
+test('the function host refuses an unrecognized caller kind', async t => {
+  const host = await startFunctionHost(new Map([['renew', () => new Response(null, { status: 204 })]]), {
+    authorize: () => 'unknown', coordinatorOnly: new Set(),
+  })
+  t.after(() => host.close())
+  const response = await fetch(host.origin + '/functions/renew', {
+    method: 'POST', headers: { authorization: 'Bearer synthetic-page' },
+  })
+  assert.equal(response.status, 401)
 })
 
 test('a Coordinator-only function refuses the page gateway and only admits the host key', async t => {
@@ -341,7 +439,11 @@ test('the run host key file must be owner-only, in the run directory, and well f
   const deployment = join(root, 'service.yaml')
   await writeFile(deployment, 'service declaration')
   const declarationDigest = createHash('sha256').update('service declaration').digest('hex')
-  const artifact = { declarationDigest, product: { id: 'licenses', member: 'licenses', audience: 'urn:preview', profile: 'holder' } }
+  const artifact = {
+    declarationDigest,
+    product: { id: 'licenses', member: 'licenses', audience: 'urn:preview', profile: 'holder' },
+    preview: { page: '/', functions: ['renew'], breg: {} },
+  }
   const authorizationFile = join(root, 'authorization')
   await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
   const keyFile = join(root, 'function-host-key')
@@ -552,13 +654,11 @@ test('configure refuses an actor credential file that is not owner-only or is a 
     breg: { baseUrl: 'http://127.0.0.1:34567', audience: 'urn:permits' },
     preview: {
       productId: 'permits', profile: 'permit-applicant', declarationDigest,
-      functionHost: { port: 45678, keyFile: file('key') },
       actors: [{ name: 'applicant', origin: 'http://127.0.0.1:23456', port: 23456, products: {
         permits: { baseUrl: 'http://127.0.0.1:34567', audience: 'urn:permits', profile: 'permit-applicant', authorizationFile: file('a-breg') },
       } }],
     },
   }))
-  await writeFile(file('key'), 'synthetic-function-host-key-0123456789abcdefghij\n', { mode: 0o600 })
   await writeFile(file('a-breg'), 'Authorization: Bearer applicant.permits\n', { mode: 0o600 })
   await configure({ artifact, deployment, runFile })
   await chmod(file('a-breg'), 0o640)

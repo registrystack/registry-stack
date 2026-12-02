@@ -239,8 +239,8 @@ export async function startPreviewGateway({
   functionKey,
 }) {
   const products = gatewayProducts({ productId, profile, breg, authorization, preview, products: declaredProducts })
-  const applicationOrigin = loopbackOrigin(application)
   const policy = previewPolicy(preview)
+  const applicationOrigin = application === undefined && !policy.functions.size ? null : loopbackOrigin(application)
   if (typeof functionAuthorization !== 'function' && functionAuthorization !== null) {
     throw new Error('The preview needs the actor credential for its functions, or null to serve none.')
   }
@@ -320,7 +320,7 @@ export async function startPreviewGateway({
       || (method === 'POST' && headers.origin !== origin)) {
       throw new RequestError(403, 'Open the service page to make this request')
     }
-    if (functionAuthorization && method === 'POST' && rawPath.startsWith('/api/functions/') && !url.search) {
+    if (applicationOrigin && functionAuthorization && method === 'POST' && rawPath.startsWith('/api/functions/') && !url.search) {
       const name = rawPath.slice('/api/functions/'.length)
       if (policy.functions.has(name)) {
         await relay(request, response, applicationOrigin + '/functions/' + name, functionAuthorization, true)
