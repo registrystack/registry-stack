@@ -4379,11 +4379,14 @@ on:
     def test_service_preview_inputs_select_installed_browser_proof(self) -> None:
         for path in (
             "crates/registry-rstack-service/src/lib.rs",
+            "clients/typescript/registry-generate.js",
             "clients/typescript/preview/host.mjs",
             "products/platform/examples/service-previews/medical-renewal/dev.yaml",
             "products/platform/scripts/test-service-previews.mjs",
             # The end-to-end export check serves the bundle with the reference host.
             "deploy/examples/business-registration/host.mjs",
+            "deploy/examples/business-registration/package.json",
+            "deploy/examples/business-registration/package-lock.json",
             "deploy/examples/business-registration/tests/build-host-client.mjs",
             # permit-review starts Casework and the Coordinator.
             "crates/registry-casework/src/lib.rs",

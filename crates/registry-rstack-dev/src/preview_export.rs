@@ -35,15 +35,6 @@ pub(super) fn export_bundle(built: &Path, output: &Path) -> Result<Exported> {
     let manifest = read_file(&built.join(MANIFEST), MAXIMUM_MANIFEST_BYTES)?;
     let (declaration_digest, mut paths) = bundle_paths(built, &manifest)?;
     paths.sort_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
-    let mut files = Vec::with_capacity(paths.len());
-    for path in &paths {
-        let bytes = if path == MANIFEST {
-            manifest.clone()
-        } else {
-            read_file(&built.join(path), u64::MAX).with_context(|| format!("cannot read {path}"))?
-        };
-        files.push((path.clone(), bytes));
-    }
     // Created at its final mode, so no umask leaves it writable by others
     // while the bundle is written.
     fs::DirBuilder::new()
@@ -53,16 +44,16 @@ pub(super) fn export_bundle(built: &Path, output: &Path) -> Result<Exported> {
             std::io::ErrorKind::AlreadyExists => anyhow::anyhow!("{}", already_exists(output)),
             _ => anyhow::Error::new(error).context(format!("cannot create {}", output.display())),
         })?;
-    if let Err(error) = write_bundle(output, &files) {
-        // Leave no partial bundle a deployment could mistake for a complete one.
-        fs::remove_dir_all(output)
-            .with_context(|| format!("cannot remove the partial bundle {}", output.display()))?;
-        return Err(error);
-    }
-    let pairs: Vec<(&str, String)> = files
-        .iter()
-        .map(|(path, bytes)| (path.as_str(), hex(&Sha256::digest(bytes))))
-        .collect();
+    let pairs = match write_bundle(built, output, &paths, &manifest) {
+        Ok(pairs) => pairs,
+        Err(error) => {
+            // Leave no partial bundle a deployment could mistake for a complete one.
+            fs::remove_dir_all(output).with_context(|| {
+                format!("cannot remove the partial bundle {}", output.display())
+            })?;
+            return Err(error);
+        }
+    };
     Ok(Exported {
         digest: hex(&Sha256::digest(serde_json::to_vec(&pairs)?)),
         declaration_digest,
@@ -170,8 +161,8 @@ fn static_files(built: &Path, directory: &Path, paths: &mut Vec<String>) -> Resu
     Ok(())
 }
 
-/// Reads a regular file without following a link.
-fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
+/// Opens a regular file without following a link.
+fn open_file(path: &Path) -> Result<fs::File> {
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
@@ -181,8 +172,14 @@ fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
         file.metadata()?.is_file(),
         "a preview bundle holds only regular files"
     );
+    Ok(file)
+}
+
+fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    open_file(path)?
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
     ensure!(
         bytes.len() as u64 <= limit,
         "{} exceeds {limit} bytes",
@@ -191,9 +188,16 @@ fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn write_bundle(output: &Path, files: &[(String, Vec<u8>)]) -> Result<()> {
+fn write_bundle<'a>(
+    built: &Path,
+    output: &Path,
+    paths: &'a [String],
+    manifest: &[u8],
+) -> Result<Vec<(&'a str, String)>> {
     fs::set_permissions(output, fs::Permissions::from_mode(0o755))?;
-    for (path, bytes) in files {
+    let mut pairs = Vec::with_capacity(paths.len());
+    let mut buffer = [0; 64 * 1024];
+    for path in paths {
         let target = output.join(path);
         let mut directory = PathBuf::from(output);
         for component in Path::new(path)
@@ -218,10 +222,31 @@ fn write_bundle(output: &Path, files: &[(String, Vec<u8>)]) -> Result<()> {
             .mode(0o644)
             .open(&target)
             .with_context(|| format!("cannot write {path}"))?;
-        file.write_all(bytes)?;
+        let mut source;
+        let mut manifest_bytes = manifest;
+        let reader: &mut dyn Read = if path == MANIFEST {
+            &mut manifest_bytes
+        } else {
+            source = open_file(&built.join(path)).with_context(|| format!("cannot read {path}"))?;
+            &mut source
+        };
+        let mut hash = Sha256::new();
+        loop {
+            let count = reader
+                .read(&mut buffer)
+                .with_context(|| format!("cannot read {path}"))?;
+            if count == 0 {
+                break;
+            }
+            let bytes = &buffer[..count];
+            file.write_all(bytes)
+                .with_context(|| format!("cannot write {path}"))?;
+            hash.update(bytes);
+        }
+        pairs.push((path.as_str(), hex(&hash.finalize())));
         file.set_permissions(fs::Permissions::from_mode(0o644))?;
     }
-    Ok(())
+    Ok(pairs)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -362,6 +387,33 @@ mod tests {
                 "{file}"
             );
         }
+    }
+
+    #[test]
+    fn hashes_every_chunk_of_an_auxiliary_file_as_exported() {
+        let scratch = tempfile::tempdir().unwrap();
+        let built = built_preview(scratch.path());
+        let output = scratch.path().join("bundle");
+        let auxiliary = "project/web/dist/large.bin";
+        let bytes = vec![0x61; 256 * 1024 + 1];
+        fs::write(built.join(auxiliary), &bytes).unwrap();
+
+        let exported = export_bundle(&built, &output).unwrap();
+        let pairs: Vec<_> = exported
+            .files
+            .iter()
+            .map(|path| {
+                (
+                    path,
+                    hex(&Sha256::digest(fs::read(output.join(path)).unwrap())),
+                )
+            })
+            .collect();
+        assert_eq!(
+            exported.digest,
+            hex(&Sha256::digest(serde_json::to_vec(&pairs).unwrap()))
+        );
+        assert_eq!(fs::read(output.join(auxiliary)).unwrap(), bytes);
     }
 
     #[test]

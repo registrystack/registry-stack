@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { readdir, readFile, realpath } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { open, readdir, realpath } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { serve } from 'srvx/node'
@@ -18,15 +19,6 @@ const pages = new Map([
   ['/service.css', 'text/css; charset=utf-8'],
 ])
 
-async function readBundleFile(root, path) {
-  const resolved = await realpath(join(root, path))
-  const location = relative(root, resolved)
-  if (location === '..' || location.startsWith('..' + sep) || isAbsolute(location)) {
-    throw new Error('A runtime file leaves the bundle.')
-  }
-  return readFile(resolved)
-}
-
 // Every bundle path below the root, files and links alike, sorted by bytes.
 async function bundlePaths(root, directory = '') {
   const paths = []
@@ -40,10 +32,9 @@ async function bundlePaths(root, directory = '') {
 async function readBundle(directory) {
   if (!isAbsolute(directory ?? '')) throw new Error('Use an absolute preview bundle directory.')
   const root = await realpath(directory)
-  const files = new Map()
-  for (const path of await bundlePaths(root)) files.set(path, await readBundleFile(root, path))
-  // Validate the same manifest bytes the digest covers.
-  const manifestBytes = files.get('manifest.json') ?? await readBundleFile(root, 'manifest.json')
+  const paths = await bundlePaths(root)
+  const manifestPath = 'manifest.json'
+  const manifestBytes = await withBundleFile(root, manifestPath, file => file.readFile())
   const manifest = JSON.parse(manifestBytes)
   if (manifest.product?.id !== 'businesses' || manifest.product.profile !== 'business-registrar'
     || !Array.isArray(manifest.functions) || manifest.functions.length !== 1 || manifest.functions[0] !== functionName
@@ -51,16 +42,50 @@ async function readBundle(directory) {
     throw new Error('Use the business-registration preview bundle.')
   }
   const modulePath = 'functions/' + functionName + '.mjs'
-  for (const path of [modulePath, ...Array.from(pages.keys(), name => join(manifest.staticOutput, name))]) {
-    if (!files.has(path)) await readBundleFile(root, path)
+  const assetPaths = Array.from(pages.keys(), name => [name, join(manifest.staticOutput, name)])
+  const retained = new Map()
+  const required = new Set([modulePath, ...assetPaths.map(([, path]) => path)])
+  // Use only the bytes hashed here for the manifest, module and served assets.
+  const hashes = []
+  for (const path of paths) {
+    const hash = createHash('sha256')
+    if (path === manifestPath) {
+      hash.update(manifestBytes)
+    } else if (required.delete(path)) {
+      const bytes = await withBundleFile(root, path, file => file.readFile())
+      retained.set(path, bytes)
+      hash.update(bytes)
+    } else {
+      await withBundleFile(root, path, async file => {
+        for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk)
+      })
+    }
+    hashes.push([path, hash.digest('hex')])
+  }
+  if (required.size || !paths.includes(manifestPath)) {
+    throw Object.assign(new Error('The preview bundle is missing a required file.'), { code: 'ENOENT' })
   }
   // The digest rstack dev export-preview prints: every bundle file, sorted by path.
-  const hashes = Array.from(files, ([path, bytes]) => [path, createHash('sha256').update(bytes).digest('hex')])
   const digest = createHash('sha256').update(JSON.stringify(hashes)).digest('hex')
   return {
     digest,
-    module: files.get(modulePath),
-    assets: new Map(Array.from(pages.keys(), path => [path, files.get(join(manifest.staticOutput, path))])),
+    module: retained.get(modulePath),
+    assets: new Map(assetPaths.map(([name, path]) => [name, retained.get(path)])),
+  }
+}
+
+async function withBundleFile(root, path, read) {
+  const resolved = await realpath(join(root, path))
+  const location = relative(root, resolved)
+  if (location === '..' || location.startsWith('..' + sep) || isAbsolute(location)) {
+    throw new Error('A runtime file leaves the bundle.')
+  }
+  const file = await open(resolved, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    if (!(await file.stat()).isFile()) throw new Error('A preview bundle holds only regular files.')
+    return await read(file)
+  } finally {
+    await file.close()
   }
 }
 
