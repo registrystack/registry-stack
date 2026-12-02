@@ -2962,7 +2962,7 @@ static SCOPELESS_WITHOUT_SUBJECT_RULE: ExplicitProductionSetting = ExplicitProdu
     code: "breg.posture.scopeless-without-subject-rule",
     key: "accessProfiles",
     summary:
-        "a profile admits declared-kind tokens with no scope and no row rule keyed on the subject",
+        "A profile admits declared-kind tokens with no scope and no row rule keyed on the subject",
 };
 
 impl fmt::Debug for AuthenticationConfig {

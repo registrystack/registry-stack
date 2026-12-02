@@ -166,7 +166,7 @@ Project: adult-status
 Target: deploy-target/target.yaml
 Explicit production setting platform.posture.issuer-loopback-plaintext at /authentication/oidc/issuers/primary/issuer. An issuer endpoint uses plain HTTP on loopback.
 Explicit production setting platform.posture.issuer-loopback-plaintext at /authentication/oidc/issuers/primary/jwksSource/uri. An issuer endpoint uses plain HTTP on loopback.
-Explicit production setting platform.posture.unrestricted-clients at /authentication/oidc/issuers/primary/allowedClients. Admits a token from every client this issuer signs for.
+Explicit production setting platform.posture.unrestricted-clients at /authentication/oidc/issuers/primary/allowedClients. This issuer entry admits a token from every client this issuer signs for.
 error[evidence.target.production-assurance-required] deploy-target/target.yaml:/assuranceProfile
   deployment closure requires production or evidence-grade target assurance
   next: Correct the selected project or target artifact and rerun check.
@@ -181,7 +181,7 @@ rstack evidence package adult-status --target deploy-target/target.yaml --output
 
 ```text test-expect
 warning[evidence.posture.local-assurance] deploy-target/target.yaml:1:1 /assuranceProfile
-  local assurance permits locally held signing keys; production refuses it
+  Local assurance permits locally held signing keys; production refuses it
   next: Build a production or evidence-grade package with a Transit signer.
 0 errors, 1 warning in 1 file
 Package digest: sha256:<digest>
@@ -266,9 +266,9 @@ rstack evidence runtime check --runtime-config candidate/runtime.yaml
 Evidence package sha256:<digest> passed check (4 requirements)
 Explicit production setting platform.posture.issuer-loopback-plaintext at /authentication/oidc/issuers/primary/issuer. An issuer endpoint uses plain HTTP on loopback.
 Explicit production setting platform.posture.issuer-loopback-plaintext at /authentication/oidc/issuers/primary/jwksSource/uri. An issuer endpoint uses plain HTTP on loopback.
-Explicit production setting platform.posture.unrestricted-clients at /authentication/oidc/issuers/primary/allowedClients. Admits a token from every client this issuer signs for.
+Explicit production setting platform.posture.unrestricted-clients at /authentication/oidc/issuers/primary/allowedClients. This issuer entry admits a token from every client this issuer signs for.
 warning[evidence.posture.local-assurance] <package-document> /assuranceProfile
-  local assurance permits locally held signing keys; production refuses it
+  Local assurance permits locally held signing keys; production refuses it
   next: Build a production or evidence-grade package with a Transit signer.
 0 errors, 1 warning in 23 files
 ```

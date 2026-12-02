@@ -266,7 +266,7 @@ pub enum ValidationMode {
 static SUPERVISED_VALIDATION: DevelopmentSetting = DevelopmentSetting {
     code: "evidence.posture.supervised-validation",
     key: "validationMode",
-    summary: "supervised validation permits a published loopback HTTP credential issuer",
+    summary: "Supervised validation permits a published loopback HTTP credential issuer",
     production: "Use validationMode: strict and publish an HTTPS credential issuer.",
 };
 
@@ -993,7 +993,7 @@ shape_union!(IdentifierRestriction { scalar => Unrestricted, list => Listed });
 static UNRESTRICTED_OFFER_GATE: DevelopmentSetting = DevelopmentSetting {
     code: "evidence.posture.unrestricted-offer-gate",
     key: "allowedClients",
-    summary: "an unrestricted offer gate admits all values vouched for by the issuer",
+    summary: "An unrestricted offer gate admits all values vouched for by the issuer",
     production: "List the required clients and scopes explicitly.",
 };
 

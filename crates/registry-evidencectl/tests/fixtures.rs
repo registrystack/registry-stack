@@ -320,7 +320,7 @@ fn failed_development_fixture_reports_failure_before_check_warnings() {
     let warning = registry_platform_yaml::Diagnostic::warning(
         "evidence.posture.local-assurance",
         "/assuranceProfile",
-        "local assurance permits locally held signing keys",
+        "Local assurance permits locally held signing keys",
         "Build a production package.",
     );
     let output = evidencectl()
