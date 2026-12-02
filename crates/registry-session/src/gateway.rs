@@ -813,7 +813,7 @@ fn array<'a>(value: &'a Value, key: &str) -> &'a [Value] {
 }
 
 mod verify;
-pub use verify::verify_assembled;
+pub use verify::{verify_assembled, write_standalone};
 
 #[cfg(test)]
 mod tests {

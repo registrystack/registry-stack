@@ -3530,6 +3530,164 @@ fn breg_alone_runs_end_to_end() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires Docker, its pinned receiver image, and built BReg binaries"]
+fn breg_attaches_to_an_independent_signed_hook_receiver() {
+    let scratch = tempfile::tempdir().unwrap();
+    let state = scratch.path().join("state");
+    let project = scratch.path().join("project");
+    copy_tree(&example_project("breg/examples/minimal"), &project);
+    let fixture = project.join("fixture");
+    fs::create_dir(&fixture).unwrap();
+    let key = fixture.join("event-hmac");
+    use std::io::Write;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&key)
+        .unwrap()
+        .write_all(b"synthetic attach-test signing material")
+        .unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let plan = project.join("dev.yaml");
+    let mut text = fs::read_to_string(&plan).unwrap();
+    text.push_str(&format!(
+        "\nexternalBreg:\n  hooks:\n    contact-sink: {{origin: \"http://127.0.0.1:{port}\", path: /events, keyRef: \"secret:file/event-hmac\"}}\n"
+    ));
+    fs::write(plan, text).unwrap();
+    let registry = project.join("registry.yaml");
+    let text = fs::read_to_string(&registry).unwrap().replacen(
+        "\nactions:\n",
+        "\n    hooks:\n      - id: contact-created\n        phase: after\n        trigger: created\n        projection: [name, jurisdiction]\n        handler: {type: url, destinationId: contact-sink}\n\nactions:\n",
+        1,
+    );
+    fs::write(registry, text).unwrap();
+    let command = |arguments: &[&str]| {
+        rstack_dev(&state, true)
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("RSTACK_BREG_BIN", host("breg"))
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .args(arguments)
+            .output()
+            .unwrap()
+    };
+    let checked = command(&["check", utf8(&project)]);
+    assert!(
+        checked.status.success(),
+        "check refused the hook attachment: {}",
+        String::from_utf8_lossy(&checked.stdout)
+    );
+
+    let receiver = example_project("platform/journeys/projects/hook-receiver.py");
+    let receiver_mount = format!(
+        "type=bind,source={},target=/receiver.py,readonly",
+        receiver.display()
+    );
+    let fixture_mount = format!("type=bind,source={},target=/fixture", fixture.display());
+    let name = format!(
+        "v051-hook-{}",
+        scratch.path().file_name().unwrap().to_string_lossy()
+    );
+    let docker = |args: &[&str]| Command::new("docker").args(args).output().unwrap();
+    let image = "mcr.microsoft.com/playwright:v1.60.0-noble@sha256:9bd26ad900bb5e0f4dee75839e957a89ae89c2b7ab1e76050e559790e946b948";
+    drop(listener);
+    let started = docker(&[
+        "run",
+        "--detach",
+        "--rm",
+        "--pull=never",
+        "--network=host",
+        "--name",
+        &name,
+        "--mount",
+        &receiver_mount,
+        "--mount",
+        &fixture_mount,
+        "--entrypoint",
+        "python3",
+        image,
+        "/receiver.py",
+        &port.to_string(),
+        "/events",
+        "contact-created",
+        "/fixture/event-hmac",
+        "/fixture/event.json",
+    ]);
+    assert!(
+        started.status.success(),
+        "{}",
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let origin = format!("http://127.0.0.1:{port}");
+    let ready = Command::new("curl")
+        .args([
+            "--fail",
+            "--silent",
+            "--noproxy",
+            "*",
+            "--retry",
+            "5",
+            "--retry-connrefused",
+            "--max-time",
+            "2",
+        ])
+        .arg(format!("{origin}/ready"))
+        .output()
+        .unwrap();
+    let run = ready
+        .status
+        .success()
+        .then(|| command(&["start", utf8(&project), "--ttl", "1m"]));
+    let receipt_path = fixture.join("event.json");
+    let receipt = run
+        .as_ref()
+        .filter(|output| output.status.success())
+        .and_then(|_| {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < deadline {
+                if let Some(event) = fs::read(&receipt_path)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                    .filter(|event| event["data"]["values"]["name"] == "Example contact")
+                {
+                    return Some(event);
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            None
+        });
+    let report = run
+        .as_ref()
+        .and_then(|output| serde_json::from_slice::<serde_json::Value>(&output.stdout).ok());
+    let stopped = report
+        .as_ref()
+        .and_then(|report| report["run_id"].as_str())
+        .map(|id| command(&["stop", id, "--clean"]));
+    let receiver_stopped = docker(&["stop", &name]);
+
+    assert!(receiver_stopped.status.success(), "receiver did not stop");
+    assert!(
+        ready.status.success(),
+        "the sibling receiver did not become ready"
+    );
+    let started = run.expect("start was attempted");
+    assert!(
+        started.status.success(),
+        "start refused the hook attachment: {}",
+        String::from_utf8_lossy(&started.stdout)
+    );
+    let run = report.expect("valid start report");
+    assert!(run["bregHookSink"].is_null());
+    assert_eq!(run["scenarios"][0]["result"], "passed");
+    assert!(stopped.expect("BReg stopped and cleaned").status.success());
+    let event = receipt.expect("signed event received");
+    assert_eq!(event["type"], "contact-created");
+    assert_eq!(event["data"]["values"]["name"], "Example contact");
+}
+
+#[test]
 #[ignore = "requires RSTACK_DEV_DATABASE_URL, RSTACK_DEV_DATABASE_CA and built caseworkctl and casework binaries"]
 fn casework_alone_runs_end_to_end() {
     // No BReg binary exists, so any BReg call fails the run.
