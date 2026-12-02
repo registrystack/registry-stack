@@ -2559,11 +2559,21 @@ jobs:
             sha256sum -- * > SHA256SUMS
           )
           destination="${RUNNER_TEMP}/rstack-install-smoke"
+          components=(breg evidence)
+          # The permit-review preview also needs Casework and the Coordinator.
+          # A release that ships them must install and pass it; the preview
+          # smoke skips it only for a release without the Coordinator. The
+          # assignment fails the step when the roster itself fails.
+          coordinator_in_release="$(python3 release/scripts/release_roster.py \
+            coordinator-binaries-in-release "${version}")"
+          if [[ "${coordinator_in_release}" == true ]]; then
+            components+=(casework coordinator)
+          fi
           bash "${assets}/rstack-${tag}-install.sh" \
             --asset-dir "${assets}" \
             --bin-dir "${destination}/bin" \
             --install-root "${destination}/lib" \
-            breg evidence
+            "${components[@]}"
           test -L "${destination}/bin/rstack"
           test "$(find "${destination}/bin" -mindepth 1 -maxdepth 1 | wc -l)" -eq 1
           rstack=("${destination}/bin/rstack"
@@ -2578,6 +2588,15 @@ jobs:
             >/dev/null
           test "$("${rstack[@]}" breg --version)" = "bregctl ${version}"
           test "$("${rstack[@]}" evidence --version)" = "evidencectl ${version}"
+          if [[ "${coordinator_in_release}" == true ]]; then
+            for component in casework coordinator; do
+              "${rstack[@]}" components list --format json \
+                | jq -e --arg name "${component}" \
+                  '.components | any(.name == $name and .installed == true)' \
+                >/dev/null
+              test "$("${rstack[@]}" "${component}" --version)" = "${component}ctl ${version}"
+            done
+          fi
 
       - name: Install Node for the installed service preview smoke
         if: needs.validate.outputs.unit == 'stack'
@@ -2585,7 +2604,7 @@ jobs:
         with:
           node-version: 24.11.0
 
-      - name: Smoke both role-backed previews with installed candidate artifacts
+      - name: Smoke the role-backed previews with installed candidate artifacts
         if: needs.validate.outputs.unit == 'stack'
         shell: bash
         env:
@@ -2603,6 +2622,11 @@ jobs:
           export RSTACK_PREVIEW_INSTALL_ROOT="${destination}/lib"
           export RSTACK_PREVIEW_BIN_DIR="${destination}/bin"
           export RSTACK_PREVIEW_EXAMPLES_DIR="${RUNNER_TEMP}/candidate-service-previews"
+          coordinator_in_release="$(python3 release/scripts/release_roster.py \
+            coordinator-binaries-in-release "${CANDIDATE_PREVIEW_VERSION}")"
+          if [[ "${coordinator_in_release}" != true ]]; then
+            export RSTACK_PREVIEW_SKIP_PERMIT_REVIEW=no-coordinator-in-release
+          fi
           cp -R products/platform/examples/service-previews "${RSTACK_PREVIEW_EXAMPLES_DIR}"
           node "${GITHUB_WORKSPACE}/products/platform/scripts/prepare-service-preview-locks.mjs" \
             "${assets}/${web_package}" "${RSTACK_PREVIEW_EXAMPLES_DIR}"

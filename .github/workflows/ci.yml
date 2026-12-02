@@ -4308,9 +4308,12 @@ jobs:
       - name: Build
         run: npm --prefix clients/typescript run build
 
-      - name: Build the preview launcher and BReg tools
+      - name: Build the preview launcher and product tools
         if: needs.changes.outputs.service_previews == 'true'
-        run: cargo build --locked --bins --features registry-breg/runtime -p registry-rstack -p registry-breg -p registry-bregctl
+        run: >-
+          cargo build --locked --bins --features registry-breg/runtime
+          -p registry-rstack -p registry-breg -p registry-bregctl
+          -p registry-casework -p registry-caseworkctl -p registry-coordinator
 
       - name: Install Chromium for previews
         if: needs.changes.outputs.service_previews == 'true'
@@ -4318,10 +4321,14 @@ jobs:
 
       - name: Run installed service previews in Chromium
         if: needs.changes.outputs.service_previews == 'true'
-        timeout-minutes: 15
+        timeout-minutes: 20
         env:
           RSTACK_BREG_BIN: ${{ github.workspace }}/target/debug/breg
           RSTACK_BREGCTL_BIN: ${{ github.workspace }}/target/debug/bregctl
+          RSTACK_CASEWORK_BIN: ${{ github.workspace }}/target/debug/casework
+          RSTACK_CASEWORKCTL_BIN: ${{ github.workspace }}/target/debug/caseworkctl
+          RSTACK_COORDINATOR_BIN: ${{ github.workspace }}/target/debug/coordinator
+          RSTACK_COORDINATORCTL_BIN: ${{ github.workspace }}/target/debug/coordinatorctl
         run: |
           set -euo pipefail
           client_dir="${GITHUB_WORKSPACE}/clients/typescript"
