@@ -11,10 +11,28 @@ const execFileAsync = promisify(execFile);
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const gate = resolve(scriptDir, 'check-stale-config-vocabulary.sh');
 
-async function runGate(root) {
+// A fixture copy of the Retired spellings table the gate reads from the
+// configuration conventions.
+const conventions = `# Conventions
+
+**Retired spellings.** Both checks refuse these.
+
+| Retired spelling | Replacement | Retired by |
+|---|---|---|
+| \`selectorProfiles\` | \`lookups\` | CFG-NAME-5 |
+| \`bregctl dev\` | \`rstack dev\` | Platform |
+| \`databaseInitializationEnvironment\` | none: delete the key | BReg |
+| \`requestTimeoutSeconds\` | \`requestTimeoutMilliseconds\` | CFG-NAME-5 |
+| \`retainDays\` | \`retentionDays\` | CFG-NAME-5 |
+| \`selectorProfile\` | \`lookup\` | CFG-NAME-5 |
+
+**Not refused.**
+`;
+
+async function runGate(root, conventionsFile = join(root, 'CONFIG-CONVENTIONS.md')) {
   try {
     const { stdout, stderr } = await execFileAsync('bash', [gate], {
-      env: { ...process.env, CONFIG_VOCABULARY_ROOT: root },
+      env: { ...process.env, CONFIG_VOCABULARY_ROOT: root, CONFIG_CONVENTIONS_FILE: conventionsFile },
     });
     return { code: 0, output: `${stdout}${stderr}` };
   } catch (error) {
@@ -31,6 +49,7 @@ async function withFixture({ pages = {}, baseline = [] }, check) {
     await mkdir(join(root, 'src/data'), { recursive: true });
     await mkdir(join(root, 'scripts'), { recursive: true });
     await writeFile(join(root, 'README.md'), '# Fixture\n');
+    await writeFile(join(root, 'CONFIG-CONVENTIONS.md'), conventions);
     await writeFile(
       join(root, 'scripts/check-stale-config-vocabulary.baseline'),
       `# fixture baseline\n${baseline.map((page) => `${page} # PR 2\n`).join('')}`,
@@ -215,4 +234,75 @@ test('the existing stale configuration patterns still fail', async () => {
       assert.match(result.output, /stale config vocabulary found/u);
     },
   );
+});
+
+test('a retired spelling from the conventions table fails on any page', async () => {
+  const page = 'src/content/docs/operate/run.mdx';
+  await withFixture(
+    { pages: { [page]: 'Run `bregctl dev start demo`.\nDeclare `selectorProfiles` in the project.\n' } },
+    async (root) => {
+      const result = await runGate(root);
+      assert.equal(result.code, 1, result.output);
+      assert.match(result.output, /operate\/run\.mdx:1: Run `bregctl dev start demo`\./u);
+      assert.match(result.output, /operate\/run\.mdx:2: Declare `selectorProfiles` in the project\./u);
+    },
+  );
+});
+
+test('a migration note may name a retired spelling', async () => {
+  const page = 'src/content/docs/operate/upgrade.mdx';
+  const text = [
+    'Rename `selectorProfiles` to `lookups`.',
+    'Delete the retired `databaseInitializationEnvironment` key.',
+    'The removed `bregctl dev` command has no flags.',
+    '- `audit.retainDays`, now `audit.retentionDays`',
+    'Use `rstack dev` where you used `bregctl dev`.',
+    'A `bregctl dev-state` file and `selectorProfilesUsed` are other words.',
+    '',
+  ].join('\n');
+  await withFixture({ pages: { [page]: text } }, async (root) => {
+    const result = await runGate(root);
+    assert.equal(result.code, 0, result.output);
+  });
+});
+
+test('a retired spelling on a baselined page is counted, not refused', async () => {
+  const page = 'src/content/docs/operate/old.mdx';
+  await withFixture(
+    { pages: { [page]: 'Declare `selectorProfiles`.\n' }, baseline: [page] },
+    async (root) => {
+      const result = await runGate(root);
+      assert.equal(result.code, 0, result.output);
+      assert.match(result.output, /pending rewrite: src\/content\/docs\/operate\/old\.mdx: 1 line\(s\)/u);
+    },
+  );
+});
+
+test('the gate refuses to run without the conventions table', async () => {
+  await withFixture({}, async (root) => {
+    const missing = await runGate(root, join(root, 'absent.md'));
+    assert.equal(missing.code, 2, missing.output);
+    assert.match(missing.output, /configuration conventions not found/u);
+    await writeFile(join(root, 'CONFIG-CONVENTIONS.md'), '# Conventions\n');
+    const empty = await runGate(root);
+    assert.equal(empty.code, 2, empty.output);
+    assert.match(empty.output, /no Retired spellings table found/u);
+  });
+});
+
+test('teaching prose with a migration word after the spelling still fails', async () => {
+  const page = 'src/content/docs/operate/probe.mdx';
+  const lines = [
+    'Requests that run past `requestTimeoutSeconds` are refused with `504`.',
+    'Declare a `selectorProfile` for each lookup the definition needs.',
+    'Set `retainDays: 30`, older audit files are removed at rotation.',
+    '`bregctl dev start` replaces any running stack.',
+  ];
+  await withFixture({ pages: { [page]: `${lines.join('\n')}\n` } }, async (root) => {
+    const result = await runGate(root);
+    assert.equal(result.code, 1, result.output);
+    for (const [index, line] of lines.entries()) {
+      assert.ok(result.output.includes(`operate/probe.mdx:${index + 1}: ${line}`), result.output);
+    }
+  });
 });

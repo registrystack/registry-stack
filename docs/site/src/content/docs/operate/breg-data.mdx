@@ -357,9 +357,9 @@ and `domainData` containing the fields you named.
 {"domainData":{"operatorCode":"OP-001","status":"active"},"recordId":"00000000-0000-4000-8000-000000000001","revisionId":"1"}
 ```
 
-When upgrading from v0.48.0, update consumers of export files to read `recordId` and
-`revisionId` in place of `recordIdentifier` and `revisionIdentifier`. Finish any
-in-progress export with the matching v0.48.0 `bregctl`, serving runtime, and compiled
+When upgrading from v0.48.0, update consumers of export files to read
+`recordId` and `revisionId` in place of `recordIdentifier` and `revisionIdentifier`.
+Finish any in-progress export with the matching v0.48.0 `bregctl`, serving runtime, and compiled
 package before cutover, or start a fresh output and checkpoint pair after upgrading.
 Keep the original output and checkpoint together. If you convert an archived export
 for downstream use, convert a separate copy to preserve the checkpoint's digest.

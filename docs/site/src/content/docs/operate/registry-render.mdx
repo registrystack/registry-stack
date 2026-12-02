@@ -28,9 +28,9 @@ compatibility promise.
 
 - **One package directory, mounted read-only.** Serve verifies it at startup and in the worker on
   every request, and refuses a package that changes while it runs.
-- **One API key in an owner-only file.** At least 32 bytes of ASCII. Serve trims one trailing line
-  ending and refuses any other whitespace, because a mis-read key would reject every caller while
-  health stays green.
+- **Either OIDC issuer settings or one shared API key in an owner-only file.** A shared API key is
+  at least 32 bytes of ASCII. Serve trims one trailing line ending and refuses any other whitespace,
+  because a mis-read key would reject every caller while health stays green.
 - **A writable audit directory, or a log collector on standard output.** Serve refuses a directory
   that group or others can write.
 - **A TLS proxy in front.** The listener serves plain HTTP, reads no forwarded header, and accepts
@@ -239,8 +239,8 @@ Give each replica its own audit path.
 
 ## Answer callers
 
-Callers POST one JSON body to `/v1/render/<document-type>` with the API key. Keep the key off the
-command line: write the header to a file only the caller reads, as
+Callers POST one JSON body to `/v1/render/<document-type>` with their bearer credential. Keep it
+off the command line: write the header to a file only the caller reads, as
 [the tutorial](../../tutorials/first-render-document/) does, and pass the file.
 
 ```sh
@@ -273,9 +273,9 @@ and `audit-failed` (503).
 
 ### Authenticate callers with OIDC tokens
 
-Choose one non-null authentication mode. Use `authentication.oidc` for OIDC or
-`authentication.apiKeyRef` for shared API key authentication. A shared key must pass the
-secret-provider and entropy checks. Omit the other member. For OIDC, configure this block.
+Choose exactly one non-null authentication mode: `authentication.oidc` or the shared API key in
+`authentication.apiKeyRef`, which keeps its secret-provider and entropy checks. Do not configure both,
+and do not use null as an absent member. For OIDC, the block is:
 
 ```yaml
 authentication:

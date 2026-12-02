@@ -498,7 +498,7 @@ fn seal_scope_guidance(service: &Service) -> &'static str {
     }
 }
 /// The caller guidance the shared API key receives on the seal route.
-const LEGACY_KEY_GUIDANCE: &str =
+const SHARED_KEY_GUIDANCE: &str =
     "The shared API key cannot seal; present an OIDC resource credential with the render:seal scope.";
 
 async fn require_render_bearer(
@@ -604,7 +604,7 @@ async fn require_bearer(
     // block without OIDC, so this holds even if that check is bypassed.
     if route == Route::Seal && service.oidc.is_none() {
         let problem = RenderProblem::new(ProblemKind::Forbidden, "the shared API key cannot seal")
-            .with_public_detail(LEGACY_KEY_GUIDANCE);
+            .with_public_detail(SHARED_KEY_GUIDANCE);
         let (path, headers) = (request.uri().path(), request.headers());
         return refuse_access(
             &service,
@@ -2800,7 +2800,7 @@ pub(crate) mod tests {
     /// that loaded a seal without OIDC: the bearer layer refuses it before
     /// the handler, with the guidance it needs, as one refusal entry.
     #[tokio::test]
-    async fn the_legacy_api_key_is_refused_on_the_seal_route_at_request_time() {
+    async fn the_shared_api_key_is_refused_on_the_seal_route_at_request_time() {
         use axum::body::to_bytes;
         use registry_platform_crypto::document_signature::test_support::TestPki;
         let pki = TestPki::generate().expect("test PKI");
@@ -2833,7 +2833,7 @@ pub(crate) mod tests {
         let body = to_bytes(response.into_body(), 16384).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(body["code"], "render.forbidden");
-        assert_eq!(body["detail"], LEGACY_KEY_GUIDANCE);
+        assert_eq!(body["detail"], SHARED_KEY_GUIDANCE);
         let accepted = lines.accepted();
         assert_eq!(accepted.len(), 1, "{accepted:?}");
         assert_eq!(accepted[0]["phase"], "response");
@@ -2939,13 +2939,13 @@ pub(crate) mod tests {
     #[derive(Clone, Copy)]
     enum Mode {
         /// The shared API key.
-        Legacy,
+        SharedKey,
         /// An OIDC verifier over a static key set.
         Oidc,
         /// An OIDC verifier whose issuer declares service actor kind.
         OidcDeclaredService,
         /// The shared API key on a service that loaded a seal.
-        LegacySealed,
+        SharedKeySealed,
         /// An OIDC verifier and a seal that allows a different client.
         OidcSealed,
         /// An OIDC verifier whose key source answers 503.
@@ -3003,7 +3003,7 @@ pub(crate) mod tests {
                 ),
             )));
         }
-        if matches!(mode, Mode::LegacySealed | Mode::OidcSealed) {
+        if matches!(mode, Mode::SharedKeySealed | Mode::OidcSealed) {
             let pki = TestPki::generate().expect("test PKI");
             let test_seal = pki
                 .issue_seal(registry_platform_crypto::SigningAlgorithm::Es256)
@@ -3074,11 +3074,11 @@ pub(crate) mod tests {
     /// Every refusal the access layers and the seal handler make, with the
     /// check each one must record.
     fn refusal_cases() -> Vec<RefusalCase> {
-        let legacy = |key: &str| Some(format!("Bearer {key}"));
+        let shared_key = |key: &str| Some(format!("Bearer {key}"));
         vec![
             RefusalCase::new(
                 "no-authorization-header",
-                Mode::Legacy,
+                Mode::SharedKey,
                 Method::GET,
                 "/v1/document-types",
                 None,
@@ -3086,7 +3086,7 @@ pub(crate) mod tests {
             ),
             RefusalCase::new(
                 "scheme-not-bearer",
-                Mode::Legacy,
+                Mode::SharedKey,
                 Method::GET,
                 "/v1/document-types",
                 Some("Basic dXNlcjpwYXNz".to_owned()),
@@ -3094,7 +3094,7 @@ pub(crate) mod tests {
             ),
             RefusalCase::new(
                 "empty-bearer-token",
-                Mode::Legacy,
+                Mode::SharedKey,
                 Method::GET,
                 "/v1/document-types",
                 Some("Bearer ".to_owned()),
@@ -3102,7 +3102,7 @@ pub(crate) mod tests {
             ),
             RefusalCase::new(
                 "value-shorter-than-the-scheme",
-                Mode::Legacy,
+                Mode::SharedKey,
                 Method::GET,
                 "/v1/document-types",
                 Some("Basic".to_owned()),
@@ -3110,7 +3110,7 @@ pub(crate) mod tests {
             ),
             RefusalCase::new(
                 "repeated-authorization-header",
-                Mode::Legacy,
+                Mode::SharedKey,
                 Method::GET,
                 "/v1/document-types",
                 None,
@@ -3119,7 +3119,7 @@ pub(crate) mod tests {
             .raw(vec![b"Bearer first".to_vec(), b"Bearer second".to_vec()]),
             RefusalCase::new(
                 "non-ascii-authorization-header",
-                Mode::Legacy,
+                Mode::SharedKey,
                 Method::GET,
                 "/v1/document-types",
                 None,
@@ -3127,11 +3127,11 @@ pub(crate) mod tests {
             )
             .raw(vec![b"Bearer caf\xe9".to_vec()]),
             RefusalCase::new(
-                "legacy-key-mismatch",
-                Mode::Legacy,
+                "shared-key-mismatch",
+                Mode::SharedKey,
                 Method::GET,
                 "/v1/document-types",
-                legacy("canary-wrong-key-0123456789abcdef0123456789"),
+                shared_key("canary-wrong-key-0123456789abcdef0123456789"),
                 "shared-secret",
             ),
             RefusalCase::new(
@@ -3217,11 +3217,11 @@ pub(crate) mod tests {
                 "scope",
             ),
             RefusalCase::new(
-                "legacy-key-on-seal-route",
-                Mode::LegacySealed,
+                "shared-key-on-seal-route",
+                Mode::SharedKeySealed,
                 Method::POST,
                 "/v1/seal/receipt",
-                legacy(TEST_API_KEY),
+                shared_key(TEST_API_KEY),
                 "operation",
             ),
             RefusalCase::new(
@@ -3752,7 +3752,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn the_refusal_counter_is_exposed_from_zero_for_every_check() {
-        let service = refusal_service(Mode::Legacy).await;
+        let service = refusal_service(Mode::SharedKey).await;
         let text = scraped(&service, &Arc::new(Metrics::default())).await;
         assert!(text.contains(
             "# HELP render_request_refusals_total Requests refused, by the check that failed.\n# TYPE render_request_refusals_total counter\n"
