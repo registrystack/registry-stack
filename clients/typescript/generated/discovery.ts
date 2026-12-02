@@ -43,12 +43,12 @@ function discoveryProblem(value: unknown, headers: Headers): boolean {
   const known = Object.hasOwn(knownProblems, type) ? knownProblems[type] : undefined
   if ((known || traceId !== undefined || headers.has("traceparent")) && !matchesTrace(headers, traceId)) return false
   // A later release may add a code under a known type; another known type's code stays a contradiction.
-  const newCode = typeof code === "string" && !knownCodes.has(code) && code.length <= 128
+  const validCode = typeof code === "string" && code.length <= 128
     && /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)*$/u.test(code)
-  if (known) return known.status === status && (code === undefined || known.code === code || newCode)
+  if (known) return known.status === status && (code === undefined || known.code === code || (validCode && !knownCodes.has(code)))
   const prefix = "https://id.registrystack.org/problems/registry-discovery/"
   const suffix = type.slice(prefix.length)
-  return type.startsWith(prefix) && suffix.length <= 128 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(suffix)
+  return (code === undefined || validCode) && type.startsWith(prefix) && suffix.length <= 128 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(suffix)
 }
 type Definition = Omit<Operation, "responses"> & { problems?: Record<string, string>; responses: Record<number, Array<ResponseVariant & { rule?: string }>> }
 const definitions: Record<string, Definition> = Object.fromEntries([
