@@ -2,7 +2,7 @@
 set -euo pipefail
 
 profile=${1:?Pass breg or casework}
-export REFERENCE_ARTIFACTS=${2:?Pass the absolute directory containing release-profile binaries}
+export REFERENCE_ARTIFACTS=${2:?Pass the absolute directory containing the CI-profile or release-profile binaries}
 playwright=${3:?Pass the absolute Playwright module path}
 yaml=${4:?Pass the absolute YAML module path}
 receipt=${5:?Pass an absolute path for the browser receipt}

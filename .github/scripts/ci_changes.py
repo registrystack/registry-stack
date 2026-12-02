@@ -241,7 +241,7 @@ CI_BINARY_PACKAGES = (
     "registry-caseworkctl",
 )
 CI_BINARIES = ("rstack", "registry-session", "breg", "bregctl", "casework", "caseworkctl")
-CI_BINARY_CONSUMERS: tuple[str, ...] = ()
+CI_BINARY_CONSUMERS: tuple[str, ...] = ("reference_host_smoke",)
 # The shared dependency gate owns the list of development runner hosts; it
 # is read as data, and test_ci_changes.py holds it equal to the gate's own.
 _dev_runner_gate = literal_assignments(
