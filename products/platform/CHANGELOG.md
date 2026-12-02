@@ -24,6 +24,13 @@
   `platform.posture.jwt-access-token` in `explicitProductionSettings`.
   Use `summary` for display and `pointer` to locate the setting.
 
+- A refused token whose `aud` claim does not name the issuer entry's
+  `audience`, or whose `exp` time has passed, now carries a fixed remedy on
+  the operator's `request refused` log line, naming the `aud` claim and the
+  entry's `audience`, or the `exp` claim. Every runtime that verifies tokens
+  through the shared issuer set logs it. The remedy names keys and claims,
+  never a value.
+
 ## 0.51.0 - 2026-12-03
 
 - `rstack dev check` refuses incompatible owner reports and mismatched identity facts.
