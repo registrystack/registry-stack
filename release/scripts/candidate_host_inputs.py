@@ -31,31 +31,37 @@ ROOT = Path(__file__).resolve().parents[2]
 RECIPE = "deploy/examples/business-registration"
 PREVIEW = "products/platform/examples/service-previews/business-registration"
 LOCK_HELPER = "products/platform/scripts/prepare-service-preview-locks.mjs"
+PROFILES = ("breg", "casework")
 SOURCE_PATHS = (
     RECIPE,
     PREVIEW,
     LOCK_HELPER,
+    "products/casework/examples/standalone-decision/casework.yaml",
     "clients/typescript/package.json",
     "clients/typescript/package-lock.json",
     "release/scripts/candidate-host.compose.yaml",
+    "release/scripts/candidate-host-casework.compose.yaml",
     "release/scripts/candidate-host-smoke.sh",
-    "release/scripts/prepare-candidate-host.mjs",
 )
 
 
-def host_inputs(manifest):
+def host_inputs(manifest, profile):
+    if profile not in PROFILES:
+        raise CandidateError(f"unsupported candidate host profile: {profile}")
     version = manifest["release"]["version"]
     web_client = web_npm_tarball(version)
     if web_client is None:
         raise CandidateError("candidate host requires the packaged web client")
-    paths = {
-        binary: f"{binary}-v{version}-linux-amd64"
-        for binary in ("rstack", "breg", "bregctl", "registry-session")
-    }
+    binaries = ("rstack", "breg", "bregctl", "registry-session")
+    image_names = ("breg", "registry-session")
+    if profile == "casework":
+        binaries += ("casework", "caseworkctl")
+        image_names += ("casework",)
+    paths = {binary: f"{binary}-v{version}-linux-amd64" for binary in binaries}
     paths["client.tgz"] = web_client
     images = {image["name"]: image for image in manifest["images"]}
     refs = {}
-    for name in ("breg", "registry-session"):
+    for name in image_names:
         if name not in images:
             raise CandidateError(f"candidate host requires the {name} candidate image")
         image = images[name]
@@ -125,7 +131,7 @@ def verify_and_stage(args):
         or args.bundle.stat().st_size != bundle_record["size"]
     ):
         raise CandidateError("candidate bundle differs from its sealed name, digest, or size")
-    paths, images = host_inputs(manifest)
+    paths, images = host_inputs(manifest, args.profile)
     args.output.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(dir=args.output) as work:
         root = extract_candidate_bundle(args.bundle, Path(work) / "bundle")
@@ -150,6 +156,7 @@ def verify_and_stage(args):
                         source, *SOURCE_PATHS], check=True)
         subprocess.run(["tar", "-xf", str(archive), "-C", str(tree)], check=True)
     binding = {
+        "profile": args.profile,
         "release": manifest["release"],
         "workflow": manifest["workflow"],
         "manifest_sha256": manifest_sha256,
@@ -170,6 +177,7 @@ def main():
         verify.add_argument(f"--{option}", required=True)
     for option in ("run-id", "run-attempt"):
         verify.add_argument(f"--{option}", type=int, required=True)
+    verify.add_argument("--profile", choices=PROFILES, required=True)
     verify.add_argument("--current-run", action="store_true")
     args = parser.parse_args()
     try:
