@@ -400,9 +400,11 @@ The `label` lookup selector must already be declared on the facility Record type
 The maintained synthetic organisation membership fixture in the repository contains the full
 declarations and separate grants for the `member` and `steward` profiles.
 To create a membership Record or set its `active` field to `false`, use a profile with a
-write grant on the membership Record type for the requested operation and fields. The
-fixture's `steward` profile grants both operations. Use the fixture from the
-version you are running to check the complete project with `bregctl check`.
+write grant on the membership Record type. The grant must cover the operation and fields. The
+fixture's `steward` profile is such an administrator: it writes every membership and is not
+itself bounded by membership. For a steward limited to one organisation, see
+[Steward an organisation](#steward-an-organisation). Use the fixture from the version you are
+running to check the complete project with `bregctl check`.
 
 If you have an older project with `membershipBoundaries`, move the source field names into
 the Record type's `membership` declaration and replace the old entries with `field` and
@@ -421,9 +423,27 @@ The grant's profile must satisfy the membership Record type's mandatory scopes a
 Membership inputs remain private unless a separate field grant exposes them.
 The compiler refuses membership entries in mandatory access requirements and refuses a
 membership source with mandatory row predicates or incoming relationship read paths.
-A membership source's own grants and Action targets can carry membership entries only over a
-different membership source that has none of its own and no incoming read paths. A source bounded
-by itself, or a chain of two levels, is refused with `breg.access.membership-source-recursive`.
+A membership source's own grants, and its Action and Proposal targets, can carry membership
+entries only over a different membership source. That source must have no membership entries
+and no incoming read paths. A source bounded by itself, or a chain of two levels, is refused with
+`breg.access.membership-source-recursive`. So is a membership source that requires consent from
+a consent record that membership bounds.
+
+A profile bounded through a membership source cannot create that source's rows. Nor can it
+write the key, principal or active field the check reads, unless that write is itself bounded
+over a different source. BReg refuses it with `breg.access.membership-source-write`. Writes that only
+remove authority stay admitted: a fixed `active: false`, a tombstone, or a field the check does
+not read. Put membership writes in a separate administrator profile, or in bounded Actions.
+
+A grant bounded only by claims on a membership source's own rows cannot set its key or
+principal. This covers Create, Batch, Import, Patch of either field, and Action or Proposal
+plans. BReg refuses it with `breg.access.membership-source-key-write`. Set the key through an
+Action whose reference target grant is bounded, or use an unrestricted grant.
+
+BReg keeps at most one active row per key and principal in each membership source. A second
+active row for the same person and key answers `409 conflict`. A successor package that meets
+existing duplicates is refused with `breg.membership.duplicate-live-rows` until all but one are
+deactivated.
 
 {/* Evidence: crates/registry-breg/src/contract.rs, MembershipDeclarationSource, MembershipRowBoundarySource;
     crates/registry-breg/src/membership.rs, validate_declaration, validate_entries, validate_write_admission, source_predicate;
@@ -440,6 +460,10 @@ You can use membership with these grants:
 - Record Create, Patch, Tombstone, and Batch.
 - Immediate Action targets and Proposal Start and lifecycle targets. Put the boundary on
   the target grant. An ordinary Record read grant supplies no Action or Proposal authority.
+
+A Proposal's Start grant and its lifecycle grant each carry their own membership entries.
+Bound both. A lifecycle grant without the entry admits its operations on every Proposal the
+grant otherwise reaches, whatever the current membership for its targets.
 
 The compiler refuses membership on Import, spatial bounding-box queries, Action grants used
 by hooks, and grants used by timers. Use separately authorised grants for those paths.
@@ -458,32 +482,37 @@ Use a direct read of that Record type.
 ### Steward an organisation
 
 A steward manages who belongs to an organisation. Keep the job and the organisation apart.
-The job is a role whose profile the issuer grants. Which organisation a person stewards is a
-second membership source, `stewardship`, with the same declaration as `membership` and written
-only by a registrar's profile. A steward therefore cannot appoint a steward, themselves included.
+The job is a role whose profile the issuer grants.
+Which organisation a person stewards is a second membership source, `stewardship`.
+It has the same declaration as `membership`, and only a registrar changes it.
+So a steward cannot appoint a steward, themselves included.
 
 The steward's grants use two entries:
 
 - `{field: id, membership: stewardship}` on `organization` reads the organisation itself.
-  `field: id` names the protected Record's own identifier. The compiler admits it only when the
-  source's key references that Record type, and only on reads and on Action or Proposal targets
-  the plan does not write. A write bounded by `id` is refused with
-  `breg.access.membership-key-type`.
+  `field: id` names the protected Record's own identifier.
+  The compiler admits it only when the source's key references that Record type.
+  It bounds reads, and Action or Proposal targets the plan does not write.
+  A write bounded by `id` is refused with `breg.access.membership-key-type`.
 - `{field: organization, membership: stewardship}` on `membership` reads the organisation's
   members and bounds the steward's Actions. This is one level of membership over a different
   source.
 
-Grant the steward no direct write on `membership` or `stewardship`. Change members through
-two immediate Actions: one creates an active membership for an organisation the steward
-reaches, and one sets `active` to `false` under a commit guard that the row is still active,
-with `concurrency: current-revision`. Action effects create or patch, so removal deactivates
-rather than tombstones. A unique constraint on `organization` and `principal`, with a `when`
-of `active` equal to `true` and an active lifecycle, allows one active appointment per person,
-and appointing the same person again creates a new row. A removed member gets the same answer
-as a caller who never had a membership.
+Grant the steward no direct write on `membership` or `stewardship`.
+Change members through two immediate Actions.
+One creates an active membership for an organisation the steward reaches.
+The other sets `active` to `false`, with `concurrency: current-revision` and a commit guard
+that the row is still active.
+Action effects create or patch, so removal deactivates the row.
+BReg keeps one active row per organisation and principal, so appointing the same person again
+creates a new row. A removed member gets the same answer as a caller who never had a membership.
+
+Name stewards the same way. The registrar holds two Actions, and no direct write on
+`stewardship`. Each Action's `organization` reference target is bounded by the registrar's
+own claims.
 
 The [organisation stewardship example](https://github.com/registrystack/registry-stack/tree/main/products/breg/examples/organisation-stewardship)
-has the three roles, the two Actions, and a journey that `rstack dev start` runs.
+has the three roles, the four Actions, and a journey that `rstack dev start` runs.
 
 {/* Evidence: crates/registry-breg/src/membership.rs, validate_declaration, validate_entries, is_leaf_over, CANONICAL_ID;
     crates/registry-breg/src/mutation/membership.rs, boundary_key;

@@ -249,7 +249,8 @@ The audit journal's `refusalReason` stays the three values it lists below.
 ### Membership boundaries
 
 A membership boundary limits a grant to target keys for which the authenticated principal has an active membership Record.
-To create or deactivate membership Records, the caller needs a profile with a write grant on the membership Record type for the requested operation and fields.
+Membership Records change through a Record write grant on the membership Record type, or through an Action or Proposal whose target grant covers it.
+Treat any such grant as authority: it decides who holds the membership.
 The selected profile also governs which fields the caller can see and which disclosure conditions apply.
 
 BReg checks current membership when it reads a Record or its history.
@@ -261,14 +262,25 @@ Record writes, immediate Actions, and caller Apply hold shared locks on the memb
 A write that moves a Record to another key must satisfy the applicable membership boundary for both keys.
 If removal commits first, the write cannot use the revoked membership.
 If the write has already locked the membership, removal waits.
+Writers that keep taking shared locks on the same membership can delay its removal until the lock timeout, which then answers `503 service.unavailable`.
 Submitting a Proposal does not reserve membership for later caller Apply.
-Automatic Apply uses its own pinned system grant.
+Automatic Apply uses its own pinned system grant, so a member removed after Submit does not stop an automatic apply of that submission.
+An idempotent replay of a Record write, Batch or Action rechecks current membership before it returns the stored answer.
 
-A membership source can itself be bounded by membership only one level deep, over a different source that is bounded by nothing and has no incoming read paths.
+A membership source can itself be bounded by membership only one level deep.
+The source it is bounded over must carry no membership entries and have no incoming read paths.
+Claim boundaries and scopes on that source are allowed.
 This is how a steward reaches an organisation's members through a separate stewardship source.
-Grant stewards no write on either source: a membership entry narrows the operations a grant lists and adds none, so a steward cannot appoint a steward or restore their own stewardship.
-A boundary on the protected Record's own identifier bounds reads and referenced Action targets only.
-A deactivated membership grants nothing on any path, including inside another source's probe.
+A profile bounded through a membership source cannot create that source's rows (`breg.access.membership-source-write`).
+Nor can it write the key, principal or active field the check reads.
+Writes that only remove authority stay admitted: a fixed `active: false`, a tombstone, or a field the check does not read.
+So a steward cannot appoint a steward or restore their own stewardship, and a member cannot reactivate or move their own membership.
+A grant bounded only by claims on a membership source's own rows cannot set its key or principal (`breg.access.membership-source-key-write`).
+Authority-bearing references on a membership source go through Actions whose reference target grants are bounded, or through an unrestricted administrator.
+Each membership source keeps at most one active row per key and principal, so deactivating that row always ends the access it gave.
+A boundary on the protected Record's own identifier bounds reads and Action or Proposal targets the plan only references.
+A deactivated membership grants nothing on a read, list, write or Action target, including inside another source's check.
+Operators remain responsible for who holds a write on a membership source through a separate administrator profile.
 
 {/* Evidence: crates/registry-breg/src/mutation/membership.rs,
     MembershipLocks, RecordMembership;
@@ -292,10 +304,20 @@ A deactivated membership grants nothing on any path, including inside another so
     proposal_apply_refuses_a_key_move_when_only_the_old_key_is_admitted,
     automatic_worker_keeps_system_authority_and_human_apply_has_a_source_lock,
     a_removed_member_gets_a_strangers_answer_on_every_membership_path,
-    a_steward_cannot_reactivate_or_change_any_stewardship_or_membership_directly;
+    a_steward_cannot_reactivate_or_change_any_stewardship_or_membership_directly,
+    a_removed_member_cannot_replay_a_stored_record_write_or_batch,
+    two_concurrent_appointments_of_one_person_leave_one_live_row;
+    crates/registry-breg/src/membership.rs, validate_source_writes, index_statement;
     crates/registry-breg/tests/steward_authoring.rs,
     a_chain_of_two_membership_levels_stays_refused,
-    the_identifier_field_bounds_reads_and_referenced_targets_only. */}
+    a_two_level_chain_through_an_action_target_is_refused,
+    a_member_cannot_write_the_fields_their_membership_probe_reads,
+    writes_that_only_remove_authority_stay_admitted,
+    a_claim_bounded_grant_cannot_set_a_sources_key_or_principal,
+    an_action_sets_a_key_only_through_a_bounded_reference,
+    the_identifier_field_cannot_bound_any_kind_of_write;
+    crates/registry-breg/tests/postgres_migration.rs,
+    duplicate_live_membership_rows_refuse_the_unique_index_by_name_until_repaired. */}
 
 ### Membership-bound writes
 
