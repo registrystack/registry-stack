@@ -257,7 +257,8 @@ pub(crate) fn openapi_schemas() -> Value {
                     "unsupported_credential_type", "invalid_proof",
                     "credential_request_denied", "temporarily_unavailable", "server_error"
                 ]},
-                "error_description": {"type": "string"}
+                "error_description": {"type": "string"},
+                "failedCheck": {"type": "string", "description": "The check that refused the request, included only in development."}
             }
         },
         "Draft13IssuerMetadata": {

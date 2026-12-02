@@ -872,7 +872,8 @@ fn problem_schema() -> Value {
                 "the Evidence request rate is exhausted", "the authoritative source is unavailable",
                 "the request could not be served", "the requested resource was not found"
             ]},
-            "traceId": {"type": "string", "pattern": TRACE_ID_PATTERN}
+            "traceId": {"type": "string", "pattern": TRACE_ID_PATTERN},
+            "failedCheck": {"type": "string", "description": "The check that refused the request, included only in development."}
         },
         "$comment": "Problem members are a closed safe shape. No request, authority, source, script, supported-value, subject-binding, candidate, or credential detail is returned."
     });
@@ -2454,7 +2455,7 @@ mod tests {
         assert_eq!(problem["additionalProperties"], json!(false));
         assert_eq!(
             problem["properties"].as_object().map(|value| value.len()),
-            Some(6)
+            Some(7)
         );
     }
 
@@ -2622,6 +2623,28 @@ mod tests {
                 .expect("generated schema compiles");
             assert!(compiled.is_valid(&instance), "instance: {instance}");
         }
+    }
+
+    #[test]
+    fn problem_schema_accepts_development_refusal_diagnostics() {
+        let schema = problem_schema();
+        let compiled = JSONSchema::options()
+            .with_draft(Draft::Draft202012)
+            .compile(&schema)
+            .expect("problem schema compiles");
+        let mut problem = json!({
+            "type": "https://id.registrystack.org/problems/registry-evidence/evidence/denied",
+            "title": "Evidence request is not permitted",
+            "status": 403,
+            "detail": "the Evidence request is not permitted",
+            "code": "evidence.denied",
+            "traceId": "0123456789abcdef0123456789abcdef"
+        });
+        assert!(compiled.is_valid(&problem));
+        problem["failedCheck"] = json!("access-profile");
+        assert!(compiled.is_valid(&problem));
+        problem["failedCheck"] = json!(false);
+        assert!(!compiled.is_valid(&problem));
     }
 
     #[test]

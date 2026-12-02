@@ -1624,6 +1624,10 @@
           "detail": {
             "type": "string"
           },
+          "failedCheck": {
+            "description": "The check that refused the request, included only in development.",
+            "type": "string"
+          },
           "status": {
             "type": "integer"
           },
