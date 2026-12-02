@@ -2780,6 +2780,9 @@ jobs:
       - name: Test release image build command
         run: python3 -m unittest release/scripts/test_build_release_image.py
 
+      - name: Test candidate reference host inputs and workflow
+        run: uv run --no-project --with PyYAML==6.0.2 python3 -m unittest release/scripts/test_candidate_host_smoke.py
+
       - name: Test release candidate manifest and promotion verifier
         run: python3 -m unittest release/scripts/test_release_candidate.py
 
