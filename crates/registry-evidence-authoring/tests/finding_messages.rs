@@ -193,9 +193,9 @@ fn normalized_rule_codes_remain_machine_addressable() {
         [
             "definition-count",
             "definition-question",
-            "derive-selector-profile",
             "derivation-interface",
             "derivation-source",
+            "derive-selector-profile",
             "output-bounds",
             "output-concept",
             "output-type",

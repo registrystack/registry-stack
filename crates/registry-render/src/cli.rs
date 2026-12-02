@@ -623,7 +623,7 @@ fn run_inner(cli: Cli) -> Result<i32, RenderProblem> {
         Command::Seal { bundle } => Err(RenderProblem::new(
             crate::problem::ProblemKind::InvalidArgument,
             format!(
-                "`seal` was the old name for `package`: build a deployment package with `registry-render package --bundle {} --output <directory>`. To seal documents with a PAdES signature, declare `signing.seals` in the runtime file and call `POST /v1/seal/{{type}}`.",
+                "`seal` was the old name for `package`: build a deployment package with `registry-render package --bundle {} --output <directory>`. To seal documents with a PAdES signature, declare `signing.seals` in the runtime file and call `POST /v1/seal/{{documentType}}`.",
                 bundle.display()
             ),
         )),

@@ -112,7 +112,7 @@ class ProjectClient:
         result = self._native.get_record(_definitions['records'][record_type]['route'], identifier, access_profile=self._profile)
         return self._view(record_type, result['value']['data'])
 
-    def related(self, record_type: str, identifier: str, relationship: str, top: int = 50) -> Any:
+    def related(self, record_type: str, identifier: str, relationship: str, limit: int = 50) -> Any:
         relation = _definitions['relationships'][record_type][relationship]
         source = self._read(record_type, identifier)
         if relation['kind'] == 'forward':
@@ -124,9 +124,9 @@ class ProjectClient:
         if str(UUID(identifier)) != identifier:
             raise ValueError('Record identifier is invalid')
         if relation['kind'] == 'join':
-            result = self._native.list_relationship_records(_definitions['records'][record_type]['route'], identifier, relation['path'], access_profile=self._profile, top=top)
+            result = self._native.list_relationship_records(_definitions['records'][record_type]['route'], identifier, relation['path'], access_profile=self._profile, limit=limit)
         else:
-            result = self._native.list_records(_definitions['records'][relation['target']]['route'], access_profile=self._profile, top=top, filter=f"{relation['field']} eq '{identifier}'")
+            result = self._native.list_records(_definitions['records'][relation['target']]['route'], access_profile=self._profile, limit=limit, filter=f"{relation['field']} eq '{identifier}'")
         def page(result: Any) -> Page[RecordView[Any]]:
             value: Page[RecordView[Any]] = {'items': [cast(RecordView[Any], self._view(relation['target'], item)) for item in result['value']['items']]}
             continuation = result.get('continuation')
