@@ -4,6 +4,7 @@
 
 - `rstack dev check` refuses incompatible owner reports and mismatched identity facts.
   For Messaging it also checks the staged package, runtime input and tool around facts generation.
+- BREAKING: `dev.yaml` declares its products with the same mapping as `service.yaml`, and `rstack dev` refuses the list form with `rstack.dev.products-list`. Migration: replace each `- {product: KIND, project: PATH, audience: AUDIENCE}` entry with `products.KIND.projects.KIND.path: PATH` for `breg`, `coordinator` and `evidence`, or `products.KIND.path: PATH` for the other products, and move the audience to `audiences.KIND: AUDIENCE`. A directory has one inventory: when its `service.yaml` declares `products`, keep only `audiences` in `dev.yaml`. `service.yaml` also accepts `adapter`, `discovery`, `documents`, `render` and `scheduling` projects.
 - The file secret provider accepts `mountPolicy: compose-native`, an explicit
   production setting that also admits a root-owned, single-link regular file
   with mode exactly `0444`, the Docker Compose secret mount shape, under the

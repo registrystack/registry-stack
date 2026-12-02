@@ -6,7 +6,10 @@ kind: RStackDev
 # throwaway local key under this name.
 issuer: https://identity.standalone.example.test
 products:
-  - {product: casework, project: ., audience: "urn:example:standalone-decision"}
+  casework:
+    path: .
+audiences:
+  casework: "urn:example:standalone-decision"
 people:
   administrator:
     subject: administrator

@@ -5,7 +5,12 @@ kind: RStackDev
 # key under this logical issuer.
 issuer: https://identity.identifiers.example.test
 products:
-  - {product: breg, project: ., audience: "urn:example:generated-identifiers"}
+  breg:
+    projects:
+      breg:
+        path: .
+audiences:
+  breg: "urn:example:generated-identifiers"
 people:
   clerk-a:
     subject: synthetic-clerk-a

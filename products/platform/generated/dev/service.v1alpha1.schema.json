@@ -39,7 +39,7 @@
           "additionalProperties": {
             "$ref": "#/$defs/ProjectReference"
           },
-          "description": "Projects keyed by service product ID. BReg IDs form the generated client member names.",
+          "description": "Projects keyed by project ID. In a service, BReg IDs form the generated client member names.",
           "minProperties": 1,
           "propertyNames": {
             "$ref": "#/$defs/LocalId"
@@ -56,6 +56,9 @@
       "additionalProperties": false,
       "minProperties": 1,
       "properties": {
+        "adapter": {
+          "$ref": "#/$defs/ProjectReference"
+        },
         "breg": {
           "$ref": "#/$defs/NamedProjects"
         },
@@ -65,10 +68,22 @@
         "coordinator": {
           "$ref": "#/$defs/NamedProjects"
         },
+        "discovery": {
+          "$ref": "#/$defs/ProjectReference"
+        },
+        "documents": {
+          "$ref": "#/$defs/ProjectReference"
+        },
         "evidence": {
           "$ref": "#/$defs/NamedProjects"
         },
         "messaging": {
+          "$ref": "#/$defs/ProjectReference"
+        },
+        "render": {
+          "$ref": "#/$defs/ProjectReference"
+        },
+        "scheduling": {
           "$ref": "#/$defs/ProjectReference"
         }
       },
@@ -78,7 +93,7 @@
       "additionalProperties": false,
       "properties": {
         "path": {
-          "description": "Directory containing the product's native project file, relative to this service file.",
+          "description": "Directory containing the product's native project file, relative to the file that declares it.",
           "type": "string"
         }
       },

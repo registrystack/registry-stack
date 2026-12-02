@@ -64,21 +64,15 @@ pub(super) struct PreviewProduct {
 }
 
 impl Preview {
-    pub(super) fn build_plan(
-        &self,
-        root: &Path,
-        native: &plan::Plan,
-        composed: bool,
-    ) -> Result<BuildPlan> {
+    pub(super) fn build_plan(&self, root: &Path, native: &plan::Plan) -> Result<BuildPlan> {
         let refusal = || {
             plan::refuse(
             "/preview",
-            "A browser preview requires one named BReg, a UI, declared functions, issuer run, and a composed plan.",
-            "Set audiences by product ID and remove any explicit application or external issuer from this preview.",
+            "A browser preview requires one named BReg in service.yaml, a UI, declared functions, and issuer run.",
+            "Declare the one BReg project under products in service.yaml, set its audience in dev.yaml, and remove any explicit application or external issuer from this preview.",
         )
         };
-        if !composed
-            || native.application.is_some()
+        if native.application.is_some()
             || native.issuer != "run"
             || native.products.len() != 1
             || native.products[0].product != Product::Breg

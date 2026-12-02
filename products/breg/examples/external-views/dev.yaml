@@ -3,9 +3,12 @@ apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
 kind: RStackDev
 issuer: https://fixture-issuer.example.test/licensing
 products:
-  - product: breg
-    project: .
-    audience: urn:breg:external-views-fixture
+  breg:
+    projects:
+      breg:
+        path: .
+audiences:
+  breg: urn:breg:external-views-fixture
 people:
   officer:
     subject: synthetic-licensing-officer

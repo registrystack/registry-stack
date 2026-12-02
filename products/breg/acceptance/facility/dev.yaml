@@ -4,7 +4,12 @@ kind: RStackDev
 # BReg alone. The project-root dev-journeys.yaml holds the run's HTTP requests.
 issuer: https://identity.facility.example.test
 products:
-  - {product: breg, project: ., audience: "urn:example:facility-registry"}
+  breg:
+    projects:
+      breg:
+        path: .
+audiences:
+  breg: "urn:example:facility-registry"
 people:
   facility-operator:
     subject: synthetic-facility-operator

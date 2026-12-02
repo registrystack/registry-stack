@@ -308,6 +308,11 @@ class EvidenceHarnessTests(unittest.TestCase):
             dev_plan = (project / "dev.yaml").read_text(encoding="utf-8")
             self.assertIn("kind: RStackDev", dev_plan)
             self.assertIn("issuer: run", dev_plan)
+            self.assertIn(
+                "products:\n  evidence: {projects: {evidence: {path: .}}}\n"
+                f'audiences:\n  evidence: "{loadenv.DEV_AUDIENCE}"\n',
+                dev_plan,
+            )
             self.assertIn("journeyFile: dev-journeys.yaml", dev_plan)
             self.assertEqual(dev_plan.count("roles: [standalone-service]"), 3)
             self.assertEqual((project / "service.yaml").read_bytes(), (canonical / "service.yaml").read_bytes())

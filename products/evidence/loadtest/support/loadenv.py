@@ -178,7 +178,9 @@ def dev_plan(clients: int) -> str:
         "kind: RStackDev",
         "issuer: run",
         "products:",
-        f'  - {{product: evidence, project: ., audience: "{DEV_AUDIENCE}"}}',
+        "  evidence: {projects: {evidence: {path: .}}}",
+        "audiences:",
+        f'  evidence: "{DEV_AUDIENCE}"',
         "people:",
     ]
     for client in client_ids(clients):
