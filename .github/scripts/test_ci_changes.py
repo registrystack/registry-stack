@@ -733,6 +733,7 @@ class CiChangesTest(unittest.TestCase):
             "typescript-clients",
             "release-linux-node-clients",
             "deployment",
+            "reference-host-smoke",
             "ci-binaries",
         }
         direct = {
@@ -747,11 +748,8 @@ class CiChangesTest(unittest.TestCase):
         # contracts-journeys lane: they replace the longest serial integration
         # jobs, so the pool trades extra directly-eligible slots for the
         # shorter critical path.
-        # The deployment and Evidence doctor jobs each use one runner. The
-        # shared binary builder starts in the first wave too, because the
-        # jobs that run its binaries wait for it.
-        self.assertLessEqual(slots, 22)
-        self.assertEqual(22, slots)
+        # Each reference-host browser profile uses its own runner.
+        self.assertEqual(24, slots)
 
     def test_deferred_ci_work_keeps_its_selector_and_explicit_status_guard(
         self,
@@ -961,6 +959,7 @@ class CiChangesTest(unittest.TestCase):
             "typescript-live",
             "release-linux-node-clients",
             "deployment",
+            "reference-host-smoke",
             "ci-binaries",
             "ci-result",
         }
@@ -1049,6 +1048,7 @@ class CiChangesTest(unittest.TestCase):
                 "typescript-live",
                 "release-linux-node-clients",
                 "deployment",
+                "reference-host-smoke",
                 "ci-binaries",
             ),
         }
@@ -1099,9 +1099,11 @@ class CiChangesTest(unittest.TestCase):
         }
         self.assertEqual(
             final_needs,
-            previous_final_needs.difference({"rust-result"}).union(rust_needs, {"typescript-live"}),
+            previous_final_needs.difference({"rust-result"}).union(
+                rust_needs, {"typescript-live", "reference-host-smoke"}
+            ),
         )
-        self.assertEqual(50, len(final_needs))
+        self.assertEqual(51, len(final_needs))
         # Platform line coverage publishes from main and the nightly sweep;
         # it does not hold the merge queue.
         self.assertNotIn("platform-coverage", final_needs)
@@ -1470,6 +1472,7 @@ class CiChangesTest(unittest.TestCase):
             "acceptance-journeys": "acceptance_journeys",
             "adapter-openbao": "adapter_openbao",
             "deployment": "deployment",
+            "reference-host-smoke": "reference_host_smoke",
         }
 
         def status(job: str, selected: str, result: str) -> int:
@@ -4266,6 +4269,22 @@ on:
         build = next(step for step in steps if step.get("name") == "Build the preview launcher and product tools")
         self.assertIn("-p registry-session", build["run"])
         self.assertLess(steps.index(build), steps.index(parity))
+
+    def test_reference_host_changes_require_both_browser_profiles(self) -> None:
+        for path in (
+            "deploy/examples/business-registration/casework/compose.yaml",
+            "crates/registry-session/src/signin.rs",
+            "crates/registry-casework/src/lib.rs",
+            "crates/registry-breg/src/lib.rs",
+            "products/platform/examples/service-previews/business-registration/dev.yaml",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(classify(self.workspace, (path,))["reference_host_smoke"])
+        self.assertFalse(classify(self.workspace, ("README.md",))["reference_host_smoke"])
+        job = self.workflow_jobs["reference-host-smoke"]
+        self.assertIn("needs.changes.outputs.reference_host_smoke", job["if"])
+        self.assertEqual(job["strategy"]["matrix"]["profile"], ["breg", "casework"])
+        self.assertIn("reference-host-smoke", self.workflow_jobs["ci-result"]["needs"])
 
     def test_service_preview_inputs_select_installed_browser_proof(self) -> None:
         for path in (
