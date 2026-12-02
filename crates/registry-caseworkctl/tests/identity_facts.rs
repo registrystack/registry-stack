@@ -505,13 +505,15 @@ browserApps:
     origin: https://staff.casework.example
     redirectUris: [https://staff.casework.example/auth/callback]
     product: casework
-    tokenAttributes: [registry_actor_kind]
+    tokenAttributes: [registry_actor_kind, registry_principal]
     roles: [staff]
 users:
   - id: officer-one
     username: officer-one
     email: officer.one@agency.example
     passwordRef: secret:env/OFFICER_ONE_PASSWORD
+    claims:
+      registry_principal: officer-one
     roles: [staff]
 ";
     let service = GenerateSource {
@@ -526,6 +528,7 @@ roles:
       casework: [requester]
   staff:
     actorKind: human
+    claims: [registry_principal]
     accessProfiles:
       casework: [staff]
 ",
@@ -560,13 +563,15 @@ browserApps:
     origin: https://batch.casework.example
     redirectUris: [https://batch.casework.example/auth/callback]
     product: casework
-    tokenAttributes: [registry_actor_kind]
+    tokenAttributes: [registry_actor_kind, registry_principal]
     roles: [staff]
 users:
   - id: officer-one
     username: officer-one
     email: officer.one@agency.example
     passwordRef: secret:env/OFFICER_ONE_PASSWORD
+    claims:
+      registry_principal: officer-one
     roles: [staff]
 ";
     let error = identity_generate::generate(&GenerateInputs {

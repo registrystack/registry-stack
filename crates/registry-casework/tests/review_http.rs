@@ -52,6 +52,7 @@ struct DelegatedSourceBarrier {
 
 const AUDIENCE: &str = "urn:test:casework-review";
 const TEST_SOURCE_AUDIENCE: &str = "urn:test:breg-review-source";
+const REVIEW_PRINCIPAL_CLAIM: &str = "registry_principal";
 
 #[derive(Clone, Default)]
 struct InboxLogs(Arc<Mutex<Vec<u8>>>);
@@ -233,7 +234,7 @@ fn profile(id: &str, role: CaseworkActsAs) -> AccessProfile {
         id: id.to_owned(),
         label: None,
         description: None,
-        principal_claim: "registry_principal".to_owned(),
+        principal_claim: REVIEW_PRINCIPAL_CLAIM.to_owned(),
         required_scopes: vec![format!("casework:{id}")],
         acts_as: role,
         default: false,
@@ -358,7 +359,7 @@ fn project(issuer: &str) -> CaseworkProject {
                 issuer: issuer.to_owned(),
                 subject: "registry-service".to_owned(),
                 trusted_initiator_issuer: Some(issuer.to_owned()),
-                trusted_initiator_principal_claim: Some("sub".to_owned()),
+                trusted_initiator_principal_claim: Some(REVIEW_PRINCIPAL_CLAIM.to_owned()),
                 initiator_profile: Some("initiator".to_owned()),
                 reads_asks: false,
                 source_namespaces: vec!["registry".to_owned()],
@@ -377,7 +378,7 @@ fn project(issuer: &str) -> CaseworkProject {
                 issuer: issuer.to_owned(),
                 subject: "registry-service".to_owned(),
                 trusted_initiator_issuer: Some(issuer.to_owned()),
-                trusted_initiator_principal_claim: Some("sub".to_owned()),
+                trusted_initiator_principal_claim: Some(REVIEW_PRINCIPAL_CLAIM.to_owned()),
                 initiator_profile: None,
                 reads_asks: false,
                 source_namespaces: vec!["registry".to_owned()],
@@ -419,7 +420,7 @@ fn review_request_for_subject(
         requester_reference: reference.to_owned(),
         initiator: Some(HumanIdentity {
             issuer: issuer.to_owned(),
-            principal_claim: "sub".to_owned(),
+            principal_claim: REVIEW_PRINCIPAL_CLAIM.to_owned(),
             subject: "initiator".to_owned(),
         }),
         context: ReviewContext::CurrentSource {
@@ -5091,7 +5092,7 @@ async fn an_excluded_initiator_and_a_missing_initiator_get_their_own_problem_cod
     // with a code a UI can explain.
     request.initiator = Some(HumanIdentity {
         issuer: idp.issuer(),
-        principal_claim: "sub".to_owned(),
+        principal_claim: REVIEW_PRINCIPAL_CLAIM.to_owned(),
         subject: "reviewer".to_owned(),
     });
     let (status, created) = send(create_http_request(&request, Some(&token(&idp)))).await;

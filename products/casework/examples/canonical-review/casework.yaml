@@ -18,7 +18,7 @@ accessProfiles:
     requiredScopes: [casework:admin]
     actsAs: administrator
   requester:
-    principalClaim: registry_principal
+    principalClaim: sub
     requiredScopes: [casework:request]
     actsAs: requester
 queues:
