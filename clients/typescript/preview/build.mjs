@@ -53,10 +53,11 @@ async function runGenerator(plan, staged) {
       '--output', join(staged, 'generated', 'service.ts'),
     ], { cwd: staged, timeout: 90_000, maxBuffer: 1024 * 1024 })
   } catch (error) {
-    if (/cannot start Proposals/u.test(String(error.stderr ?? ''))) {
-      throw new Error('The preview actor cannot start Proposals in this project. Select a preview actor whose BReg profile can start Proposals.')
+    const diagnostic = String(error.stderr ?? '').trim()
+    if (/cannot start Proposals/u.test(diagnostic)) {
+      throw new Error(diagnostic + '\nSelect a preview actor whose BReg profile can start Proposals.')
     }
-    throw new Error('Preview client generation failed. Check the native project and install matching BReg tools.')
+    throw new Error(diagnostic || 'Preview client generation failed. Check the native project and install matching BReg tools.')
   }
 }
 
