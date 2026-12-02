@@ -120,6 +120,7 @@ postgres_targets=(
   postgres_proposal_review_delivery
   postgres_proposal_guard_failure
   postgres_proposal_security
+  postgres_proposal_subject
   postgres_proposal_s3
   postgres_record_attachments
   postgres_facility_proposal
