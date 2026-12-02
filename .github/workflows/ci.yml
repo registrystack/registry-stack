@@ -47,6 +47,7 @@ env:
     bregctl_wasm_in_rust
     casework_postgres
     scheduling_postgres
+    scheduling_managed_journey
     evidence_doctor
     evidence_contracts
     evidence_assurance
