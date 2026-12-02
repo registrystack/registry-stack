@@ -1277,6 +1277,28 @@ mod derived {
         )
     }
 
+    /// The function body is a JSON object a pinned pure Transform builds; the
+    /// output is the bounded function host response the pinned interpretation
+    /// Transform receives, as for an external command.
+    pub(super) fn invoke_service_function() -> (Value, Value) {
+        let mut response = output::<ExternalResponse>();
+        response["description"] = json!(
+            "The bounded function host response. The operation's interpret \
+             Transform receives it with the request body and returns the step \
+             result, a declared refusal, or an uncertain outcome."
+        );
+        (
+            json!({
+                "$schema":"https://json-schema.org/draft/2020-12/schema",
+                "type":"object",
+                "description":"The request body, sent as the exact JSON object to the \
+                    one service function the connection binds.",
+                "additionalProperties":true
+            }),
+            response,
+        )
+    }
+
     pub(super) fn evaluate() -> (Value, Value) {
         (evaluation_input(), output::<DecisionResult>())
     }

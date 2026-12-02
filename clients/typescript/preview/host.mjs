@@ -1,12 +1,42 @@
+import { timingSafeEqual } from 'node:crypto'
 import { serve } from 'srvx/node'
 
 export const maxRequestBodySize = 32_768
 
-export async function startFunctionHost(handlers, { authorize }) {
+const hostKeyPattern = /^[A-Za-z0-9_-]{32,256}$/u
+
+function same(value, expected) {
+  const given = Buffer.from(value ?? '')
+  return given.length === expected.length && timingSafeEqual(given, expected)
+}
+
+// The fixed bearer a function called by Coordinator receives in place of the
+// host key. It is not a secret and no product accepts it, so the key never
+// leaves the host and the function holds no record authority.
+export const coordinatorBearer = 'Bearer registry-preview-coordinator-call'
+
+// The run's function host key admits two callers: the preview gateway, which
+// relays the page's principal and names the key in its own header, and
+// Coordinator, which presents the key itself as its bearer credential. The
+// check answers which caller it admitted, or false.
+export function functionHostAuthorizer(key) {
+  if (typeof key !== 'string' || !hostKeyPattern.test(key)) {
+    throw new TypeError('The function host needs a run host key.')
+  }
+  const relayed = Buffer.from(key)
+  const bearer = Buffer.from('Bearer ' + key)
+  return request => {
+    const header = request.headers.get('x-registry-preview-function')
+    if (header === null) return same(request.headers.get('authorization'), bearer) && 'coordinator'
+    return same(header, relayed) && 'gateway'
+  }
+}
+
+export async function startFunctionHost(handlers, { authorize, port = 0 }) {
   if (typeof authorize !== 'function') throw new TypeError('The private function host requires an authorization check.')
   const server = serve({
     hostname: '127.0.0.1',
-    port: 0,
+    port,
     silent: true,
     gracefulShutdown: false,
     maxRequestBodySize,
@@ -20,11 +50,11 @@ export async function startFunctionHost(handlers, { authorize }) {
       const name = /^\/functions\/([a-z][a-z0-9_-]{0,63})$/u.exec(path)?.[1]
       const handler = handlers.get(name)
       if (request.method !== 'POST' || !handler) return new Response('Not Found', { status: 404 })
-      if (!/^Bearer [A-Za-z0-9._-]+$/u.test(request.headers.get('authorization') ?? '') ||
-        !authorize(request)) {
-        return new Response('Caller required', { status: 401 })
-      }
+      const caller = /^Bearer [A-Za-z0-9._-]+$/u.test(request.headers.get('authorization') ?? '') &&
+        authorize(request)
+      if (!caller) return new Response('Caller required', { status: 401 })
       request.headers.delete('x-registry-preview-function')
+      if (caller === 'coordinator') request.headers.set('authorization', coordinatorBearer)
       return handler(request)
     },
   })
