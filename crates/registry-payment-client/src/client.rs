@@ -473,7 +473,7 @@ fn validate_key(value: &str) -> Result<(), PaymentClientError> {
         Ok(())
     } else {
         Err(PaymentClientError::invalid_request(
-            "the idempotency key is not 1 to 128 visible ASCII characters",
+            "Idempotency-Key must contain 1 to 128 visible ASCII characters",
         ))
     }
 }
@@ -500,7 +500,7 @@ fn domain_problem(
 ) -> PaymentClientError {
     if document.status != status.as_u16()
         || document.code.status() != status.as_u16()
-        || document.type_uri != document.code.type_uri()
+        || !document.code.recognizes_type(&document.type_uri)
         || document.title != document.code.as_str()
     {
         return protocol(status, PaymentProtocolFailure::Problem, trace_id);

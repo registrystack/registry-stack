@@ -61,12 +61,49 @@ test('boolean schemas adapt without changing annotation values, flags, or refere
 });
 
 test('false schemas fail with an actionable JSON pointer instead of an invalid generated example', () => {
-  const original = { components: { schemas: { 'not/allowed': { properties: { body: false } } } } };
+  const original = { components: { schemas: { 'not/allowed': {
+    required: ['body'], properties: { body: false },
+  } } } };
   assert.throws(() => projectOpenApiForRenderer(original),
     /false schema at #\/components\/schemas\/not~1allowed\/properties\/body; upgrade starlight-openapi/);
   assert.equal(original.components.schemas['not/allowed'].properties.body, false);
   // This is why a semantically equivalent {not:{}} is deliberately refused.
   assert.equal(createSchemaExampleValue({ not: {} }), 'example');
+});
+
+test('optional prohibited properties keep their restriction and stay out of generated examples', () => {
+  const original = { components: { schemas: { Variant: {
+    type: 'object', additionalProperties: false,
+    propertyNames: { pattern: '^[a-zA-Z]+$' },
+    properties: { code: { const: 'refusal' }, failedCheck: false, credential: false },
+  } } } };
+  const snapshot = structuredClone(original);
+  const { Variant } = projectOpenApiForRenderer(original).components.schemas;
+  assert.deepEqual(original, snapshot);
+  assert.deepEqual(Variant, {
+    type: 'object', additionalProperties: false,
+    propertyNames: { allOf: [{ pattern: '^[a-zA-Z]+$' }, { not: { enum: ['failedCheck', 'credential'] } }] },
+    properties: { code: { const: 'refusal' } },
+  });
+  assert.deepEqual(createSchemaExampleValue(Variant), { code: 'refusal' });
+});
+
+test('the published Evidence problem variants project the prohibited diagnostic without changing the contract', () => {
+  const source = new URL('../../../products/evidence/generated/registry-evidence.openapi.json', import.meta.url);
+  const original = JSON.parse(readFileSync(source, 'utf8'));
+  const { Problem } = projectOpenApiForRenderer(original).components.schemas;
+  const variants = original.components.schemas.Problem.oneOf;
+  assert.equal(variants.filter((variant) => variant.properties.failedCheck === false).length, 7);
+  for (const [index, variant] of variants.entries()) {
+    const projected = Problem.oneOf[index];
+    if (variant.properties.failedCheck === false) {
+      assert.deepEqual(projected.propertyNames, { not: { enum: ['failedCheck'] } });
+      assert.equal(Object.hasOwn(createSchemaExampleValue(projected), 'failedCheck'), false);
+    } else {
+      assert.deepEqual(projected, variant);
+    }
+  }
+  assert.deepEqual(original, JSON.parse(readFileSync(source, 'utf8')));
 });
 
 test('operation, callback, webhook, header, and media schemas use the same projection', () => {

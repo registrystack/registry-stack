@@ -198,7 +198,7 @@ struct CheckArgs {
     /// Check one tooling file on its own, offline: a client profile, reviewed
     /// contracts, a ThunderID task connection or session file, a source-import
     /// baseline or journal, a source resolution file, or a source export manifest.
-    #[arg(long, conflicts_with_all = ["project", "target", "production"])]
+    #[arg(long, conflicts_with_all = ["project", "target", "production", "require_deployment_closure"])]
     file: Option<PathBuf>,
     /// Check a store provisioning file offline without resolving secrets.
     #[arg(long, value_name = "FILE", conflicts_with_all = ["target", "production"])]
@@ -209,9 +209,12 @@ struct CheckArgs {
     /// Explicit deployment target whose governance and runtime structure are checked.
     #[arg(long)]
     target: Option<PathBuf>,
-    /// Require a production or evidence-grade target and complete deployment closure. Requires --target.
-    #[arg(long, requires = "target")]
+    /// Compatibility shorthand for production posture and deployment closure.
+    #[arg(long, requires = "target", hide = true)]
     production: bool,
+    /// Require a complete production or evidence-grade target. Requires --target and production posture.
+    #[arg(long, requires = "target")]
+    require_deployment_closure: bool,
     /// Exit 1 when a warning is reported.
     #[arg(long)]
     deny_warnings: bool,
@@ -650,6 +653,19 @@ fn run_entry() -> ExitCode {
         }
     };
     let posture = declared.unwrap_or(DEFAULT_POSTURE);
+    if matches!(&cli.command, Command::Check(args) if args.require_deployment_closure)
+        && posture.posture != registry_platform_config::Posture::Production
+    {
+        let report =
+            registry_platform_yaml::Report::new(vec![registry_platform_yaml::Diagnostic::error(
+                "platform.posture.conflict",
+                "",
+                "--require-deployment-closure requires production posture",
+                "Declare production posture or omit --require-deployment-closure.",
+            )]);
+        write_report_failure(&command_path, report::USAGE_EXIT, &report, format, None);
+        return ExitCode::from(report::USAGE_EXIT);
+    }
     let result = match cli.command {
         Command::Api(args) => {
             if format_explicit {
@@ -1565,7 +1581,7 @@ fn run_check_command(
     let checked = check::check(
         project,
         args.target.as_deref(),
-        args.production,
+        args.require_deployment_closure || args.production,
         args.deny_warnings,
         declared,
     );

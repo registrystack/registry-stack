@@ -86,8 +86,9 @@ pub(crate) fn check(
     let target_path = target.map(crate::target::target_path);
     let target = target_path.as_deref();
     let assurance_refusal = if production {
-        let path = target
-            .ok_or_else(|| anyhow::anyhow!("--production requires an explicit EvidenceTarget"))?;
+        let path = target.ok_or_else(|| {
+            anyhow::anyhow!("deployment closure requires an explicit EvidenceTarget")
+        })?;
         let bytes = crate::authored::read_authored_file(path, "EvidenceTarget")?;
         let target_model =
             registry_evidence_authoring::target::read_target(&path.to_string_lossy(), &bytes)?
@@ -102,7 +103,7 @@ pub(crate) fn check(
         .then(|| crate::build::TargetDocumentDiagnostic {
             code: "evidence.target.production-assurance-required",
             path: format!("{}:/assuranceProfile", path.display()),
-            message: "--production requires production or evidence-grade target assurance"
+            message: "deployment closure requires production or evidence-grade target assurance"
                 .to_owned(),
         })
     } else {

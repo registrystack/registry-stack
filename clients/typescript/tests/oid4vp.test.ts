@@ -54,13 +54,13 @@ test('OID4VP acquires a fresh bearer only for protected operations', async () =>
   }))
 
   assert.deepEqual((await client.call('createPresentationSession', { body: { policy: 'licence' } })).data, session)
-  assert.equal((await client.call('readSessionStatus', { path: { reference } })).data.status, 'pending')
+  assert.equal((await client.call('readSessionStatus', { path: { sessionReference: reference } })).data.status, 'pending')
   assert.deepEqual((await client.call('readPresentation', { body: { reference, principal } })).data.presentation, {})
   assert.equal((await client.call('getDidDocument')).data.id, 'did:web:verifier.example')
   assert.equal((await client.call('getVerifierKeys')).data.keys[0]?.kid, 'fixture')
-  assert.equal((await client.call('fetchRequestObject', { path: { request_id: 'req' } })).data.text, 'fixture.jwt')
+  assert.equal((await client.call('fetchRequestObject', { path: { requestId: 'req' } })).data.text, 'fixture.jwt')
   assert.deepEqual((await client.call('receiveWalletResponse', {
-    path: { request_id: 'req' }, body: 'state=fixture&error=access_denied',
+    path: { requestId: 'req' }, body: 'state=fixture&error=access_denied',
   })).data, {})
   assert.equal((await client.call('health')).data.status, 'ok')
   assert.equal((await client.call('readiness')).data.status, 'ready')
@@ -73,7 +73,7 @@ test('OID4VP returns request-object problem details on RegistryError', async () 
     baseUrl: 'https://verifier.example',
     fetch: async () => Response.json(problem, { status: 404, headers: { 'content-type': 'application/problem+json' } }),
   }))
-  await assert.rejects(client.call('fetchRequestObject', { path: { request_id: 'missing' } }),
+  await assert.rejects(client.call('fetchRequestObject', { path: { requestId: 'missing' } }),
     (error: unknown) => error instanceof RegistryError && error.status === 404 && error.problem?.title === problem.title)
 })
 
@@ -88,21 +88,21 @@ test('OID4VP exposes wallet OAuth errors and the consumed wallet error category'
   for (status of [400, 429, 503]) {
     payload = { error: status === 400 ? 'invalid_request' : 'temporarily_unavailable' }
     await assert.rejects(client.call('receiveWalletResponse', {
-      path: { request_id: 'req' }, body: 'state=fixture',
+      path: { requestId: 'req' }, body: 'state=fixture',
     }), (error: unknown) => error instanceof RegistryError && error.status === status
       && error.kind === (status === 503 ? 'unreachable' : 'refused') && error.oauthError === payload.error)
   }
   for (status of [400, 429, 503]) {
     payload = { error: status === 400 ? 'invalid_request' : 'temporarily_unavailable', failedCheck: 'rate-limit' }
     await assert.rejects(client.call('receiveWalletResponse', {
-      path: { request_id: 'req' }, body: 'state=fixture',
+      path: { requestId: 'req' }, body: 'state=fixture',
     }), (error: unknown) => error instanceof RegistryError
       && error.oauthError === (status === 429 ? payload.error : undefined))
   }
   status = 429
   payload = { error: 'unknown_error' }
   await assert.rejects(client.call('receiveWalletResponse', {
-    path: { request_id: 'req' }, body: 'state=fixture',
+    path: { requestId: 'req' }, body: 'state=fixture',
   }), (error: unknown) => error instanceof RegistryError && error.kind === 'unexpected' && error.oauthError === undefined)
 
   status = 422

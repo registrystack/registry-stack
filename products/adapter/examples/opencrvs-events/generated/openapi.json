@@ -1341,13 +1341,13 @@
         ]
       }
     },
-    "/v1/records/birth/{record_id}": {
+    "/v1/records/birth/{recordId}": {
       "get": {
         "operationId": "records-get.birth",
         "parameters": [
           {
             "in": "path",
-            "name": "record_id",
+            "name": "recordId",
             "required": true,
             "schema": {
               "type": "string"

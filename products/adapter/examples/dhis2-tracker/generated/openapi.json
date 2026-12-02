@@ -1579,13 +1579,13 @@
         ]
       }
     },
-    "/v1/records/person/{record_id}": {
+    "/v1/records/person/{recordId}": {
       "get": {
         "operationId": "records-get.person",
         "parameters": [
           {
             "in": "path",
-            "name": "record_id",
+            "name": "recordId",
             "required": true,
             "schema": {
               "type": "string"
@@ -1794,7 +1794,7 @@
         "parameters": [
           {
             "in": "path",
-            "name": "record_id",
+            "name": "recordId",
             "required": true,
             "schema": {
               "type": "string"

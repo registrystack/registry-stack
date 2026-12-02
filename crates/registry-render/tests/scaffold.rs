@@ -377,7 +377,7 @@ fn retired_seal_command_names_the_package_replacement() {
     run(&["init", dir.to_str().unwrap()]);
     let bundle = dir.to_str().unwrap();
     let sealing = "To seal documents with a PAdES signature, declare `signing.seals` in the \
-                   runtime file and call `POST /v1/seal/{type}`.";
+                   runtime file and call `POST /v1/seal/{documentType}`.";
     let refused = run(&["seal", "--bundle", bundle]);
     assert_eq!(
         refused.status.code(),
@@ -1156,7 +1156,7 @@ fn openapi_document_has_no_drift() {
         "/ready",
         "/openapi.json",
         "/v1/document-types",
-        "/v1/render/{type}",
+        "/v1/render/{documentType}",
     ];
     assert_eq!(paths.len(), expected_paths.len(), "{paths:?}");
     for path in expected_paths {
@@ -1167,7 +1167,7 @@ fn openapi_document_has_no_drift() {
             ["required"],
         serde_json::json!(["status", "posture", "developmentSettings"])
     );
-    let render = &paths["/v1/render/{type}"]["post"];
+    let render = &paths["/v1/render/{documentType}"]["post"];
     assert!(
         render["security"][0]["bearerAuth"].is_array(),
         "auth is declared and enforced"

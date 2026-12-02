@@ -42,12 +42,13 @@
         }
       }
     },
-    "/v1/render/{type}": {
+    "/v1/render/{documentType}": {
       "post": {
+        "operationId": "postV1RenderByType",
         "summary": "Render one document",
         "security": [{ "bearerAuth": [] }],
         "parameters": [
-          { "name": "type", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "documentType", "in": "path", "required": true, "schema": { "type": "string" } },
           {
             "name": "Idempotency-Key",
             "in": "header",
@@ -124,13 +125,14 @@
         }
       }
     },
-    "/v1/seal/{type}": {
+    "/v1/seal/{documentType}": {
       "post": {
+        "operationId": "postV1SealByType",
         "summary": "Render one document and seal it (PAdES). Present only when the deployment declares seals.",
-        "description": "The render route's request body. The document type must name a seal in the bundle manifest; the payload the template reads carries a signing member {mode: seal, signerName, testOnly}. Requires the render:seal scope, which render:render does not imply, from a client the seal's allowedClients names; the legacy API key never seals. The signing time is the server's clock, truncated to seconds.",
+        "description": "The render route's request body. The document type must name a seal in the bundle manifest; the payload the template reads carries a signing member {mode: seal, signerName, testOnly}. Requires the render:seal scope, which render:render does not imply, from a client the seal's allowedClients names; the shared API key never seals. The signing time is the server's clock, truncated to seconds.",
         "security": [{ "bearerAuth": [] }],
         "parameters": [
-          { "name": "type", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "documentType", "in": "path", "required": true, "schema": { "type": "string" } },
           {
             "name": "Idempotency-Key",
             "in": "header",
@@ -247,7 +249,7 @@
           },
           "400": { "description": "Invalid request, data, or assets; or document-not-sealable, a document type that names no seal", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
           "401": { "description": "Missing or invalid bearer credential; Bearer challenge", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
-          "403": { "description": "forbidden: the verified credential is not admitted (client, actor kind, or missing render:seal scope), or is the legacy API key; seal-client-not-allowed: the verified client is not in the seal's allowedClients", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "403": { "description": "forbidden: the verified credential is not admitted (client, actor kind, or missing render:seal scope), or is the shared API key; seal-client-not-allowed: the verified client is not in the seal's allowedClients", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
           "404": { "description": "This deployment does not serve the seal route", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
           "413": { "description": "Request body over the configured limit (problem+json; audited, after authentication)", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
           "422": { "description": "Compile failure, strict warnings, or oversized output", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
@@ -283,7 +285,7 @@
       }
     },
     "securitySchemes": {
-      "bearerAuth": { "type": "http", "scheme": "bearer", "description": "Resource-bound OIDC access token with the route's scope: render:render for documents and rendering, render:seal for sealing. Or the configured legacy API key, which never seals." }
+      "bearerAuth": { "type": "http", "scheme": "bearer", "description": "Resource-bound OIDC access token with the route's scope: render:render for documents and rendering, render:seal for sealing. For document type discovery and unsigned rendering, clients can also send the shared API key configured in authentication.apiKeyRef as a bearer credential." }
     }
   }
 }

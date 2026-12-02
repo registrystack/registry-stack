@@ -17,11 +17,11 @@ with the same rendering guarantees:
 
 - **CLI** — `registry-render compile --bundle … --data … --issued-at … --output …`,
   offline, zero config: branch printing, template authoring, CI.
-- **Service** — `registry-render serve`: one POST endpoint (`/v1/render/{type}`),
+- **Service** — `registry-render serve`: one POST endpoint (`/v1/render/{documentType}`),
   resource-token or legacy API-key auth, supervised workers, and value-free audit entries
   written before every render and before every response.
 - **Seal** (optional): with a `signing` block in the runtime file, `serve`
-  adds `POST /v1/seal/{type}`, which returns the rendered document with a PAdES
+  adds `POST /v1/seal/{documentType}`, which returns the rendered document with a PAdES
   signature (see
   [Seal documents](https://docs.registrystack.org/operate/registry-render/#seal-documents)).
 - **Library** — `registry_render::render(bundle, document, request)` for

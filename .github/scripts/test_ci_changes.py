@@ -5526,10 +5526,13 @@ class ScheduledVerificationTest(unittest.TestCase):
         self.assertIn(step.get("if", "success()"), ("success()", "${{ success() }}"), name)
         self.assertIs(step.get("continue-on-error", False), False, name)
         working_directory = "."
+        shell = "bash"
         for scope in (workflow, job):
-            working_directory = scope.get("defaults", {}).get("run", {}).get(
-                "working-directory", working_directory,
-            )
+            defaults = scope.get("defaults", {}).get("run", {})
+            working_directory = defaults.get("working-directory", working_directory)
+            shell = defaults.get("shell", shell)
+        if "run" in step:
+            self.assertEqual(step.get("shell", shell), "bash", name)
         self.assertEqual(
             PurePosixPath(step.get("working-directory", working_directory)),
             PurePosixPath(directory),
@@ -5553,12 +5556,16 @@ class ScheduledVerificationTest(unittest.TestCase):
             live["if"],
         )
         self.assertEqual(shlex.split(run["run"]), ["npm", "run", "test:live", "--", "--require-deno"])
+        _, checkout = self.required_step(workflow, job_name, "Checkout")
+        self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
         _, build = self.required_step(workflow, job_name, "Build the product binaries from source")
         _, node = self.required_step(workflow, job_name, "Setup Node")
         _, deno = self.required_step(workflow, job_name, "Setup Deno")
         _, package = self.required_step(
             workflow, job_name, "Build the TypeScript package and install Chromium", "clients/typescript",
         )
+        for dependent in (build, node, deno, package, run):
+            self.assertLess(live["steps"].index(checkout), live["steps"].index(dependent))
         for prerequisite in (build, node, deno, package):
             self.assertLess(live["steps"].index(prerequisite), live["steps"].index(run))
         for prerequisite in (node, deno):
@@ -5704,6 +5711,20 @@ class ScheduledVerificationTest(unittest.TestCase):
         evidence["run"] = evidence["run"].replace("\nscaffold ", "\n# scaffold ")
         with self.assertRaises(AssertionError):
             self.assert_evidence_workflow(workflow)
+
+    def test_live_checkout_and_shell_are_required(self) -> None:
+        for name, key, value in (
+            ("Checkout", "if", False),
+            ("Checkout", "continue-on-error", True),
+            ("Run live Node, Deno and Chromium tests", "shell", 'bash -c "true" {0}'),
+        ):
+            with self.subTest(step=name, setting=key):
+                workflow = deepcopy(self.workflow)
+                steps = workflow["jobs"]["typescript-live"]["steps"]
+                step = next(step for step in steps if step.get("name") == name)
+                step[key] = value
+                with self.assertRaises(AssertionError):
+                    self.assert_live_workflow(workflow)
 
 
 class EventScopedSelectionTest(unittest.TestCase):

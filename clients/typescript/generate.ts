@@ -29,6 +29,8 @@ const unconstrained: Record<string, readonly string[]> = {
     '/components/schemas/TemplatePreviewRequest/properties/data',
     '/paths/~1v1~1provider-callbacks~1{provider_id}/post/requestBody/content/application~1json/schema',
     '/paths/~1v1~1provider-callbacks~1{provider_id}~1{token}/post/requestBody/content/application~1json/schema',
+    '/paths/~1v1~1provider-callbacks~1{providerId}/post/requestBody/content/application~1json/schema',
+    '/paths/~1v1~1provider-callbacks~1{providerId}~1{token}/post/requestBody/content/application~1json/schema',
   ],
 }
 

@@ -40,7 +40,12 @@ async fn breg_records_facade_reads_the_configured_facility_directory() {
     assert_eq!(stack.exported["digest"], stack.runtime_contract["digest"]);
 
     let client = stack.client().await;
-    let get = call(&client, GET_TOOL, get_arguments(FACILITY_ID)).await;
+    let get = call(
+        &client,
+        GET_TOOL,
+        json!({"path":{"recordId":FACILITY_ID},"query":{}}),
+    )
+    .await;
 
     assert_eq!(get.is_error, Some(false), "{get:?}");
     let get = structured(&get);
