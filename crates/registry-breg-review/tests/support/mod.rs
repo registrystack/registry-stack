@@ -821,20 +821,22 @@ struct NarrowScopeCode {
     redirect_uri: String,
 }
 
-/// A minimal single-origin OpenID Connect provider whose token response
-/// always states a scope narrower than the one the request asked for.
-///
-/// The shared `TestAuthorizationServer` always echoes back exactly the scope
-/// a request asked for, so it cannot produce this response; this provider
-/// exists only to prove the sign-in client refuses a narrowed grant.
+type IssueIdToken = dyn Fn(&str, NarrowScopeCode) -> String + Send + Sync;
+
+struct CallbackTokens {
+    jwks: Value,
+    issue: Box<IssueIdToken>,
+}
+
+/// A minimal OpenID Connect provider for callback responses the shared
+/// authorization test server cannot issue.
 struct NarrowScopeState {
     issuer: String,
     authorization_endpoint: String,
-    signing_key: registry_platform_crypto::PrivateJwk,
+    tokens: CallbackTokens,
     codes: Arc<Mutex<HashMap<String, NarrowScopeCode>>>,
     token_calls: Arc<AtomicU64>,
     scope: &'static str,
-    development_id_token: bool,
 }
 
 pub struct NarrowScopeProvider {
@@ -880,21 +882,108 @@ pub async fn start_narrow_scope_provider() -> NarrowScopeProvider {
 pub async fn start_narrow_scope_provider_with_authorization(
     authorization_endpoint: Option<&str>,
 ) -> NarrowScopeProvider {
-    start_custom_provider(authorization_endpoint, "citizen:profile", false).await
+    start_custom_provider(
+        authorization_endpoint,
+        "citizen:profile",
+        synthetic_callback_tokens(false),
+    )
+    .await
 }
 
 pub async fn start_development_id_token_provider(
     authorization_endpoint: Option<&str>,
 ) -> NarrowScopeProvider {
-    start_custom_provider(authorization_endpoint, SCOPE, true).await
+    start_custom_provider(
+        authorization_endpoint,
+        SCOPE,
+        synthetic_callback_tokens(true),
+    )
+    .await
+}
+
+#[derive(Clone, Copy, Debug, serde::Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+#[serde(rename_all = "kebab-case")]
+pub enum Callback {
+    Bound,
+    ForeignIssuer,
+    MissingNonce,
+    WrongNonce,
+    WrongAudience,
+    DevelopmentMarked,
+}
+
+pub async fn start_callback_corpus_provider(
+    signer: Arc<registry_platform_testing::TokenSigner>,
+    fixture: registry_platform_testing::TokenFixture,
+    callback: Callback,
+) -> NarrowScopeProvider {
+    use registry_platform_testing::{BindTarget, Binding, ClaimValue};
+
+    let tokens = CallbackTokens {
+        jwks: signer.public_key_set(),
+        issue: Box::new(move |issuer, pending| {
+            let mut projected = fixture.clone();
+            // The test issues the provider's claim shape for the actual
+            // callback client and the pending browser exchange.
+            let expected_audience = if callback == Callback::WrongAudience {
+                "other-browser-client"
+            } else {
+                CLIENT_ID
+            };
+            projected
+                .claims
+                .insert("aud".to_owned(), ClaimValue::Bind(BindTarget::Audience));
+            if let Some(azp) = projected.claims.get_mut("azp") {
+                *azp = ClaimValue::Literal(json!(CLIENT_ID));
+            }
+            if callback != Callback::ForeignIssuer {
+                projected
+                    .claims
+                    .insert("iss".to_owned(), ClaimValue::Bind(BindTarget::Issuer));
+            }
+            projected.claims.remove("nonce");
+            match callback {
+                Callback::MissingNonce => {}
+                Callback::WrongNonce => {
+                    projected.claims.insert(
+                        "nonce".to_owned(),
+                        ClaimValue::Literal(json!("other-callback-nonce")),
+                    );
+                }
+                _ => {
+                    let nonce = pending.nonce.expect("the page requested a nonce");
+                    projected
+                        .claims
+                        .insert("nonce".to_owned(), ClaimValue::Literal(json!(nonce)));
+                }
+            }
+            if callback == Callback::DevelopmentMarked {
+                projected.claims.insert(
+                    "registry_posture".to_owned(),
+                    ClaimValue::Literal(json!(registry_platform_config::DEVELOPMENT)),
+                );
+            }
+            signer
+                .sign(
+                    &projected,
+                    &Binding {
+                        issuer: issuer.to_owned(),
+                        audience: expected_audience.to_owned(),
+                    },
+                )
+                .expect("sign local callback fixture")
+                .expose()
+                .to_owned()
+        }),
+    };
+    start_custom_provider(Some("https://issuer.example/authorize"), SCOPE, tokens).await
 }
 
 async fn start_custom_provider(
     authorization_endpoint: Option<&str>,
     scope: &'static str,
-    development_id_token: bool,
+    tokens: CallbackTokens,
 ) -> NarrowScopeProvider {
-    let (signing_key, _) = fixtures::ed25519_pair();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let issuer = format!("http://{address}");
@@ -904,11 +993,10 @@ async fn start_custom_provider(
         issuer: issuer.clone(),
         authorization_endpoint: authorization_endpoint
             .map_or_else(|| format!("{issuer}/authorize"), str::to_owned),
-        signing_key,
+        tokens,
         codes: Arc::clone(&codes),
         token_calls: Arc::clone(&token_calls),
         scope,
-        development_id_token,
     });
     let app = Router::new()
         .route(
@@ -943,11 +1031,7 @@ async fn narrow_scope_metadata(State(state): State<Arc<NarrowScopeState>>) -> Re
 }
 
 async fn narrow_scope_jwks(State(state): State<Arc<NarrowScopeState>>) -> Response {
-    json_response(
-        StatusCode::OK,
-        &registry_platform_testing::jwks_from_private_jwk(&state.signing_key),
-        &[],
-    )
+    json_response(StatusCode::OK, &state.tokens.jwks, &[])
 }
 
 async fn narrow_scope_authorize(
@@ -1007,30 +1091,7 @@ async fn narrow_scope_token(State(state): State<Arc<NarrowScopeState>>, body: By
             &[],
         );
     };
-    let now = narrow_scope_unix_now();
-    let expires_at = now + 300;
-    let mut id_claims = serde_json::Map::new();
-    id_claims.insert("iss".to_owned(), json!(state.issuer));
-    id_claims.insert("sub".to_owned(), json!(pending.subject));
-    id_claims.insert("aud".to_owned(), json!(CLIENT_ID));
-    id_claims.insert("azp".to_owned(), json!(CLIENT_ID));
-    id_claims.insert("exp".to_owned(), json!(expires_at));
-    id_claims.insert("iat".to_owned(), json!(now));
-    if let Some(nonce) = &pending.nonce {
-        id_claims.insert("nonce".to_owned(), json!(nonce));
-    }
-    if state.development_id_token {
-        id_claims.insert(
-            "registry_posture".to_owned(),
-            json!(registry_platform_config::DEVELOPMENT),
-        );
-    }
-    let id_token = registry_platform_testing::sign_ed25519_compact_jwt_with_key(
-        &state.signing_key,
-        "JWT",
-        "registry-platform-testing-ed25519-1",
-        Value::Object(id_claims),
-    );
+    let id_token = (state.tokens.issue)(&state.issuer, pending);
     json_response(
         StatusCode::OK,
         &json!({
@@ -1042,6 +1103,39 @@ async fn narrow_scope_token(State(state): State<Arc<NarrowScopeState>>, body: By
         }),
         &[],
     )
+}
+
+fn synthetic_callback_tokens(development: bool) -> CallbackTokens {
+    let (signing_key, _) = fixtures::ed25519_pair();
+    CallbackTokens {
+        jwks: registry_platform_testing::jwks_from_private_jwk(&signing_key),
+        issue: Box::new(move |issuer, pending| {
+            let now = narrow_scope_unix_now();
+            let expires_at = now + 300;
+            let mut id_claims = serde_json::Map::new();
+            id_claims.insert("iss".to_owned(), json!(issuer));
+            id_claims.insert("sub".to_owned(), json!(pending.subject));
+            id_claims.insert("aud".to_owned(), json!(CLIENT_ID));
+            id_claims.insert("azp".to_owned(), json!(CLIENT_ID));
+            id_claims.insert("exp".to_owned(), json!(expires_at));
+            id_claims.insert("iat".to_owned(), json!(now));
+            if let Some(nonce) = &pending.nonce {
+                id_claims.insert("nonce".to_owned(), json!(nonce));
+            }
+            if development {
+                id_claims.insert(
+                    "registry_posture".to_owned(),
+                    json!(registry_platform_config::DEVELOPMENT),
+                );
+            }
+            registry_platform_testing::sign_ed25519_compact_jwt_with_key(
+                &signing_key,
+                "JWT",
+                "registry-platform-testing-ed25519-1",
+                Value::Object(id_claims),
+            )
+        }),
+    }
 }
 
 pub struct Options {
