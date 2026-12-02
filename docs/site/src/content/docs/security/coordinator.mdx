@@ -892,7 +892,9 @@ Enforcement:
 - The connection holds exactly one credential: an OAuth `authorization` without `taskAuthority`,
   or a `hostKeyRef` key only the function host accepts.
   `rstack dev` generates a per-run host key for the preview function host. After validating the key,
-  the host removes it and passes the caller kind to the binding as an in-process argument.
+  the host removes it from the Web Request headers and passes the caller kind to the
+  binding as an in-process argument. The raw Node request can still carry the key.
+  A custom handler that bypasses the binding receives the page actor's bearer.
   The binding strips credential headers and gives Coordinator-called functions a registry client
   that refuses before dispatch. The host rejects gateway handoffs to functions in
   `preview.coordinatorFunctions`. Calls to `preview.functions` admit both caller kinds.

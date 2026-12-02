@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In `dev.yaml`, `preview.coordinatorFunctions` selects preview functions callable only by Coordinator. Generated preview bindings expose the authenticated caller kind and provide Coordinator calls with a credential-free registry client that refuses operations before dispatch.
+
 - BREAKING: Runtime and migration PostgreSQL URLs with `sslmode=require` or
   `sslmode=verify-full` are refused under a plaintext transport. Set
   `database.transport` to `verified-tls` to use TLS, or remove `sslmode` from
