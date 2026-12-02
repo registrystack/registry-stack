@@ -1400,7 +1400,7 @@ formats:
     restrictingMembers: []
   - id: breg/ctl-report
     product: breg
-    title: bregctl --format json report
+    title: Completed bregctl generate identity-facts JSON report
     files: []
     syntax: json
     audience: generated
@@ -1414,13 +1414,18 @@ formats:
     target:
       apiVersion: id.registrystack.org/formats/breg/ctl-report/v1alpha1
       kind: BRegCtlReport
-    schema: none
+    schema:
+      path: products/breg/generated/tools/ctl-report.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/breg/ctl-report/ctl-report.v1alpha1.schema.json
+      origin: generated
+      generator: cargo run -p registry-bregctl --features schema --example tool-schema -- --output products/breg/generated/tools
+      driftCheck: products/breg/scripts/check-tool-schemas.sh
     reader: none
     emittedBy:
       file: crates/registry-bregctl/src/lib.rs
       symbol: write_ctl_report
     check: none
-    example: products/breg/examples/formats/ctl-report.json
+    example: products/breg/examples/formats/identity-facts-report.json
     conformance: none
     securityMembers: []
     restrictingMembers: []
