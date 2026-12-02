@@ -945,6 +945,20 @@ async fn every_authentication_refusal_is_counted_logged_and_unchanged_on_the_wir
             "{}: the line carries the request trace id",
             case.name
         );
+        let expected_remedy = match case.name {
+            "wrong-audience" => Some("aud claim"),
+            "expired-token" => Some("exp claim"),
+            _ => None,
+        };
+        if let Some(claim) = expected_remedy {
+            assert!(
+                fields["remedy"]
+                    .as_str()
+                    .is_some_and(|remedy| remedy.contains(claim)),
+                "{}: the operator diagnostic names the token claim",
+                case.name
+            );
+        }
         let mut keys: BTreeSet<&str> = fields.keys().map(String::as_str).collect();
         // A refusal an operator fixes in configuration names the setting in
         // `remedy`, fixed text that holds no caller value.
