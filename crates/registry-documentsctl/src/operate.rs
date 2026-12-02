@@ -359,7 +359,7 @@ pub(crate) fn failure(path: &Path, declared: DeclaredPosture, error: RuntimeErro
         } => {
             let diagnostic = Diagnostic::error(
                 error.code(),
-                "/database/transport",
+                error.database_pointer(),
                 error.to_string(),
                 error.suggested_action(),
             );

@@ -582,7 +582,14 @@ async fn open_named(
         &runtime.database,
         url,
         runtime.development.as_ref(),
-        &|error| runtime.database_transport_error(error),
+        &|error| {
+            let member = if migration {
+                registry_platform_config::DatabaseMember::MigrationUrl
+            } else {
+                registry_platform_config::DatabaseMember::RuntimeUrl
+            };
+            runtime.database_transport_error(error.at_url(member))
+        },
         &registry_platform_config::resolve_database_host,
     )?;
     let tls = if verified_tls {

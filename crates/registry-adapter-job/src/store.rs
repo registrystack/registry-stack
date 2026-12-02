@@ -581,7 +581,7 @@ pub fn build_pool_in_posture(
         config,
         resolver,
         development,
-        "runtimeUrlRef",
+        registry_platform_config::DatabaseMember::RuntimeUrl,
         config.runtime_url_ref.as_str(),
     )
 }
@@ -596,7 +596,7 @@ pub fn build_migration_pool(
             config,
             resolver,
             development,
-            "migrationUrlRef",
+            registry_platform_config::DatabaseMember::MigrationUrl,
             reference.as_str(),
         ),
         None => build_pool_in_posture(config, resolver, development),
@@ -607,7 +607,7 @@ fn build_pool_for(
     config: &JobStoreConfig,
     resolver: &SecretResolver,
     development: Option<&registry_platform_config::DevelopmentWitness>,
-    member: &str,
+    member: registry_platform_config::DatabaseMember,
     reference: &str,
 ) -> Result<Pool, StoreError> {
     let invalid = |what: &str| StoreError::Pool(format!("store: {what}"));
@@ -617,7 +617,7 @@ fn build_pool_for(
         .map_err(job_store_transport_error)?;
     let protected = resolver
         .resolve(reference)
-        .map_err(|error| store_secret_error(member, reference, &error))?;
+        .map_err(|error| store_secret_error(member.key(), reference, &error))?;
     let url = std::str::from_utf8(protected.expose_secret()).map_err(|_| {
         StoreError::Pool(format!(
             "store.{member}: put a PostgreSQL URL in the secret"
@@ -627,6 +627,7 @@ fn build_pool_for(
         config,
         url,
         development,
+        member,
         &registry_platform_config::resolve_database_host,
     )?;
     let pool = if verified_tls {
@@ -661,8 +662,11 @@ fn job_store_transport_error(
         }
         _ => message.to_owned(),
     };
+    let field = error
+        .url_member()
+        .map_or_else(|| "store".to_owned(), |member| format!("store.{member}"));
     StoreError::Pool(format!(
-        "store: {}: {message}; next: {action}",
+        "{field}: {}: {message}; next: {action}",
         error.code()
     ))
 }
@@ -675,12 +679,13 @@ fn driver_config(
     config: &JobStoreConfig,
     url: &str,
     development: Option<&registry_platform_config::DevelopmentWitness>,
+    member: registry_platform_config::DatabaseMember,
     resolve: &registry_platform_config::HostResolver,
 ) -> Result<(tokio_postgres::Config, bool), StoreError> {
     let invalid = |what: &str| StoreError::Pool(format!("store: {what}"));
     let database = config.database_config();
     let postgres = registry_platform_postgres::parse_runtime_url(url, &database, development)
-        .map_err(job_store_transport_error)?;
+        .map_err(|error| job_store_transport_error(error.at_url(member)))?;
     if postgres.get_user().is_none() || postgres.get_dbname().is_none() {
         return Err(invalid("the connection url names no user or database"));
     }
@@ -2318,6 +2323,7 @@ mod driver_config_tests {
             &config,
             "postgresql://app@db.example/registry?sslmode=verify-full",
             None,
+            registry_platform_config::DatabaseMember::RuntimeUrl,
             &|_| panic!("TLS retains the name for certificate verification"),
         )
         .unwrap();
@@ -2348,6 +2354,7 @@ mod driver_config_tests {
             &config,
             "postgresql://app@localhost:5433/adapter_job",
             None,
+            registry_platform_config::DatabaseMember::RuntimeUrl,
             &fixed,
         )
         .unwrap();

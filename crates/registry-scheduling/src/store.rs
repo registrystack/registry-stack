@@ -991,7 +991,7 @@ impl PostgresStore {
             config,
             secrets,
             witness,
-            "database.runtimeUrlRef",
+            registry_platform_config::DatabaseMember::RuntimeUrl,
             &config.runtime_url_ref,
         )
     }
@@ -1005,7 +1005,7 @@ impl PostgresStore {
             config,
             secrets,
             witness,
-            "database.migrationUrlRef",
+            registry_platform_config::DatabaseMember::MigrationUrl,
             &config.migration_url_ref,
         )
     }
@@ -1014,11 +1014,15 @@ impl PostgresStore {
         config: &DatabaseConfig,
         secrets: &SecretResolver,
         witness: Option<&DevelopmentWitness>,
-        field: &'static str,
+        member: registry_platform_config::DatabaseMember,
         reference: &str,
     ) -> Result<Self, StoreError> {
         let protected = secrets.resolve(reference).map_err(|error| {
-            StoreError::SecretConfiguration(describe_secret_failure(field, reference, &error))
+            StoreError::SecretConfiguration(describe_secret_failure(
+                &format!("database.{member}"),
+                reference,
+                &error,
+            ))
         })?;
         let url = std::str::from_utf8(protected.expose_secret())
             .map_err(|_| StoreError::Configuration)?;
@@ -1026,6 +1030,7 @@ impl PostgresStore {
             config,
             url,
             witness,
+            member,
             &registry_platform_config::resolve_database_host,
         )?;
         let manager_config = ManagerConfig {
@@ -5851,9 +5856,11 @@ fn driver_config(
     config: &DatabaseConfig,
     url: &str,
     witness: Option<&DevelopmentWitness>,
+    member: registry_platform_config::DatabaseMember,
     resolve: &registry_platform_config::HostResolver,
 ) -> Result<(PgConfig, bool), StoreError> {
-    let postgres = registry_platform_postgres::parse_runtime_url(url, config, witness)?;
+    let postgres = registry_platform_postgres::parse_runtime_url(url, config, witness)
+        .map_err(|error| error.at_url(member))?;
     if postgres.get_user().is_none() || postgres.get_dbname().is_none() {
         return Err(StoreError::Configuration);
     }
@@ -5888,6 +5895,7 @@ mod driver_config_tests {
             &config,
             "postgresql://app@db.example/registry?sslmode=verify-full",
             None,
+            registry_platform_config::DatabaseMember::RuntimeUrl,
             &|_| panic!("TLS retains the name for certificate verification"),
         )
         .unwrap();
@@ -5920,6 +5928,7 @@ mod driver_config_tests {
             &config,
             "postgresql://app@localhost:5433/scheduling",
             None,
+            registry_platform_config::DatabaseMember::RuntimeUrl,
             &fixed,
         )
         .unwrap();
