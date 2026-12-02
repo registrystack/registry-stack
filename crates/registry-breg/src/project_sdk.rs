@@ -881,7 +881,10 @@ mod tests {
         ] {
             assert!(TYPESCRIPT_CLIENT.contains(call), "missing {call}");
         }
-        assert!(!TYPESCRIPT_CLIENT.contains("top"), "TypeScript still sends top");
+        assert!(
+            !TYPESCRIPT_CLIENT.contains("top"),
+            "TypeScript still sends top"
+        );
     }
 
     #[test]
