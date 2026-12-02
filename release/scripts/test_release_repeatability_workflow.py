@@ -69,6 +69,7 @@ class ReleaseRepeatabilityWorkflowTest(unittest.TestCase):
         self.assertIn('"messagingctl": "messagingctl"', self.workflow)
         self.assertIn('"coordinator": "coordinator"', self.workflow)
         self.assertIn('"coordinatorctl": "coordinatorctl"', self.workflow)
+        self.assertIn('"registry-session": "registry-session"', self.workflow)
         self.assertIn('"relay": "relay"', self.workflow)
         self.assertIn('"relayctl": "relayctl"', self.workflow)
         self.assertIn(

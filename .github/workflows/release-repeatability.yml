@@ -199,6 +199,7 @@ jobs:
               "messagingctl": "messagingctl",
               "coordinator": "coordinator",
               "coordinatorctl": "coordinatorctl",
+              "registry-session": "registry-session",
               "adapter": "adapter",
               "adapterctl": "adapterctl",
           }
