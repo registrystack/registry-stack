@@ -793,8 +793,9 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
         self.assertIn(coordinator_gate, merge)
         coordinator_smoke = merge.split(coordinator_gate, 1)[1].split("\nfi\n", 1)[0]
         image_gate = (
-            'if [[ "$(python3 release/scripts/release_roster.py coordinator-in-release '
-            '"${{ needs.validate.outputs.version }}")" == true ]]; then\n'
+            'coordinator_image_in_release="$(python3 release/scripts/release_roster.py \\\n'
+            '    coordinator-in-release "${{ needs.validate.outputs.version }}")"\n'
+            '  if [[ "${coordinator_image_in_release}" == true ]]; then\n'
         )
         self.assertIn(image_gate, coordinator_smoke)
         binary_smoke, image_smoke = coordinator_smoke.split(image_gate, 1)
@@ -1081,6 +1082,7 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
         post_install = (
             'set -euo pipefail\nversion="0.44.0"\n'
             'destination="${RUNNER_TEMP}/rstack-install-smoke"\n'
+            'coordinator_in_release=false\n'
             + 'test -L '
             + smoke.split("test -L ", 1)[1]
         )
