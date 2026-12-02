@@ -127,8 +127,9 @@ Use the automated runner above for the Casework profile. These manual steps
 cover BReg.
 
 Use Linux amd64 with Docker Engine, the Compose v2 plugin, `openssl`, `curl`,
-`jq` and root access through `sudo` for the ownership step. The host test also
-needs Node.js 24 with npm, and the two-person browser check needs Playwright.
+`jq` and root access through `sudo` for the ownership step. Exporting the
+preview and generating the host client require Node.js 24 with npm. The
+two-person browser check needs Playwright.
 Set `RECIPE` to the absolute path of this directory and prepare a fresh private
 directory for `REFERENCE_CONFIG`.
 
@@ -152,14 +153,15 @@ per host: the host ports 8443 and 9443 are fixed.
 
 Export the preview bundle with `rstack dev export-preview`. Set `PREVIEW` to the
 `products/platform/examples/service-previews/business-registration` directory
-of the release source. Place the `registry-preview-client.tgz` pinned by the
-preview's `package-lock.json` in that directory before running `npm ci`. Set
+of the release source. Place the matching client archive pinned by the
+preview's `package-lock.json` there as `registry-preview-client.tgz`. Set
 `BUSINESS_BUNDLE` to a path that does not exist yet. Set `RSTACK_BREGCTL_BIN`
 to `$REFERENCE_ARTIFACTS/bregctl` when running without a managed rstack
 installation. The command checks and builds the preview without starting a
 service, and refuses an existing output path.
 
 ```bash
+npm --prefix "$PREVIEW" ci
 rstack --format json dev export-preview "$PREVIEW" --output "$BUSINESS_BUNDLE" \
   | tee export.json
 BUSINESS_BUNDLE_SHA256=$(jq -r .bundleDigest export.json)
