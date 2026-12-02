@@ -234,13 +234,27 @@ fn declared_workflow_write_refusals(registry: &CompiledRegistry) -> [bool; 2] {
     let apply = &openapi["paths"]["/v1/proposals/{proposal_id}/apply"]["post"];
     assert!(!invoke.is_null(), "the fixture has no Action invoke");
     assert!(!apply.is_null(), "the fixture has no Proposal apply");
+    let apply_problem = &apply["responses"]["403"]["content"]["application/problem+json"];
+    let refusal = apply_problem["examples"].get("write.outside-boundary");
+    if let Some(example) = refusal {
+        assert_eq!(example["value"]["code"], "write.outside-boundary");
+        assert_eq!(example["value"]["status"], 403);
+    }
+    let apply_codes = apply_problem["schema"]["allOf"][1]["properties"]["code"]["enum"]
+        .as_array()
+        .expect("Proposal Apply declares its 403 problem codes");
+    assert_eq!(
+        refusal.is_some(),
+        apply_codes
+            .iter()
+            .any(|code| code == "write.outside-boundary"),
+        "Proposal Apply's schema and examples agree on the refusal"
+    );
     [
         invoke["responses"]["403"]["content"]["application/problem+json"]["examples"]
             .get("write.outside-boundary")
             .is_some(),
-        apply["responses"]["403"]["description"]
-            .as_str()
-            .is_some_and(|description| description.contains("`write.outside-boundary`")),
+        refusal.is_some(),
     ]
 }
 
