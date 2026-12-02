@@ -5723,7 +5723,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/tools/journeys.v1.schema.json",
-        "sha256": "8a220c615cfb0967b3df58baacfcdd8d3ce4309c08841d46c371c8c2bc299154",
+        "sha256": "e19c24249914ead4cc9b3dd2b9d24b31ff006f83f647f61cfdf1ee367556b38c",
         "mediaType": "application/schema+json"
       }
     },
