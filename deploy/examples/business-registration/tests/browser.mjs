@@ -1,17 +1,19 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { createHash, randomUUID, X509Certificate } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { assertReceipt } from './receipt.mjs'
 
-const [playwright, config, passwords, bundle] = process.argv.slice(2)
+const [playwright, config, passwords, bundle, profile = 'breg', ...seed] = process.argv.slice(2)
 if (![playwright, config, passwords, bundle].every(path => path && isAbsolute(path))) {
   throw new Error('Pass absolute paths to the Playwright module, reference inputs, test passwords, and frozen bundle.')
 }
 
 const origin = 'https://127.0.0.1:8443'
 const issuer = 'https://identity.reference.test:9443'
-const apply = origin + '/apply/'
 const cookieName = '__Host-registry-session'
 const accessProfile = 'business-registrar'
 const registrars = [
@@ -34,24 +36,34 @@ const browser = await chromium.launch({
 })
 const authorizationHeaders = []
 
-async function startRegistrar(person) {
+async function signIn(person, path = '/apply/', expectedSignIn = 'registrar') {
   const context = await browser.newContext()
   const page = await context.newPage()
   page.setDefaultTimeout(15_000)
-  page.on('request', request => {
-    if (new URL(request.url()).origin === origin) authorizationHeaders.push(request.headerValue('authorization'))
+  const authorizations = new Map()
+  const starts = []
+  context.on('request', request => {
+    const url = new URL(request.url())
+    authorizationHeaders.push(request.headerValue('authorization'))
+    if (url.origin === origin && url.pathname === '/session/sign-in') starts.push(request)
+    if (request.method() === 'GET' && url.origin === issuer && url.pathname === '/oauth2/authorize'
+      && url.searchParams.get('redirect_uri') === origin + '/session/callback') {
+      // The issuer can revisit the authorize URL within the same OIDC state.
+      const state = url.searchParams.get('state')
+      if (state) authorizations.set(state, url.searchParams.getAll('resource'))
+    }
   })
-  await page.goto(apply)
+  await page.goto(origin + path)
   await page.waitForURL(url => url.origin === issuer)
   await page.getByRole('textbox', { name: /username/i }).fill(person.username)
   await page.locator('input[type=password]').fill((await readFile(join(passwords, person.password), 'utf8')).trim())
   await page.getByRole('button', { name: /sign in/i }).click()
-  await page.waitForURL(apply)
+  await page.waitForURL(origin + path)
   const { signIn, claims } = await sessionIdentity(page)
-  assert.equal(signIn, 'registrar')
+  assert.equal(signIn, expectedSignIn)
   assert.ok(typeof claims?.sub === 'string' && claims.sub.length > 0)
   assert.equal(claims.sub, identity.users[person.username].sub)
-  return { context, page, subject: claims.sub }
+  return { context, page, subject: claims.sub, authorizations, starts }
 }
 
 async function sessionIdentity(page) {
@@ -129,6 +141,7 @@ async function assertOwnRecord(page, expected) {
   const { recordId, domainData } = body.data
   const { legalName, registrationNumber, registeringOffice } = domainData
   assert.deepEqual({ recordId, legalName, registrationNumber, registeringOffice }, expected)
+  return status
 }
 
 async function signOut(page) {
@@ -154,8 +167,23 @@ async function signOut(page) {
 let stage = 'sign in two registrars'
 let report
 try {
-  const first = await startRegistrar(registrars[0])
-  const second = await startRegistrar(registrars[1])
+  if (profile === 'casework') {
+    report = await checkCasework()
+  } else {
+    report = await checkBaseline()
+  }
+  assertReceipt(profile, report)
+} catch (error) {
+  console.error('Reference browser test stopped at ' + stage + ' (' + error.name + ').')
+  process.exitCode = 1
+} finally {
+  await browser.close()
+}
+if (report && !process.exitCode) console.log(JSON.stringify(report, null, 2))
+
+async function checkBaseline() {
+  const first = await signIn(registrars[0])
+  const second = await signIn(registrars[1])
   assert.notEqual(first.subject, second.subject)
   stage = 'verify assets and register both businesses'
   const assetSha256 = await checkAssets(first.page)
@@ -183,7 +211,7 @@ try {
   assert.equal(await stale.headerValue('registry-session-answer'), '1')
   assert.equal((await stale.json()).code, 'session.expired')
   stage = 'require a new issuer sign-in for the protected page'
-  await first.page.goto(apply)
+  await first.page.goto(origin + '/apply/')
   await first.page.waitForURL(url => url.origin === issuer)
   await first.page.getByRole('textbox', { name: /username/i }).waitFor()
 
@@ -191,17 +219,102 @@ try {
   assert.equal((await sessionIdentity(second.page)).claims?.sub, second.subject)
   await assertOwnRecord(second.page, secondRecord)
   assert.ok((await Promise.all(authorizationHeaders)).every(value => value === null))
-  report = {
+  return {
     distinctSubjects: true, separateContexts: true, assetSha256, formSubmissions: [200, 200],
     owningRecordReads: [200, 200],
     first: { signOut: 303, recordAfterSignOut: 401, staleCookieSent: true, staleCookie: 401, signInRequired: true },
     second: { sameSubjectAfterFirstSignOut: true, owningRead: 200 },
     noBrowserAuthorizationHeader: true,
   }
-} catch (error) {
-  console.error('Reference browser test stopped at ' + stage + ' (' + error.name + ').')
-  process.exitCode = 1
-} finally {
-  await browser.close()
 }
-if (report) console.log(JSON.stringify(report, null, 2))
+
+async function caseworkJson(page, path, options = {}) {
+  return page.evaluate(async ({ path, options }) => {
+    const response = await fetch('/casework/v1/' + path, {
+      ...options,
+      cache: 'no-store',
+      headers: { 'Registry-Client': 'page', ...options.headers },
+    })
+    return { status: response.status, body: await response.json() }
+  }, { path, options })
+}
+
+async function checkCasework() {
+  stage = 'sign in the Casework administrator and staff the queue'
+  const admin = await signIn({
+    username: 'reference-review-admin', password: 'ADMIN_REVIEW_PASSWORD',
+  }, '/admin/', 'casework-admin')
+  const reviewerSubject = identity.users[registrars[0].username].sub
+  const bootstrap = {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'If-Match': '"0"', 'Idempotency-Key': 'staff-the-queue' },
+    body: JSON.stringify({ teamId: 'decisions-team', staff: [{ issuer, subject: reviewerSubject }],
+      supervisors: [], queueId: 'decisions' }),
+  }
+  const directory = await caseworkJson(admin.page, 'directory/bootstrap?accessProfile=administrator', bootstrap)
+  assert.equal(directory.status, 200)
+  assert.equal(directory.body.revision, 1)
+  const team = directory.body.teams.find(item => item.id === 'decisions-team')
+  assert.deepEqual(team?.servedQueues, ['decisions'])
+  assert.deepEqual(team.members.map(({ issuer, subject }) => ({ issuer, subject })), [{ issuer, subject: reviewerSubject }])
+
+  stage = 'seed one review request with the independent machine producer'
+  const [project, ...composeFiles] = seed
+  const args = ['compose', '--project-name', project, ...composeFiles.flatMap(file => ['--file', file]),
+    'run', '-T', '--rm', '--no-deps', 'casework-seed']
+  const { stdout } = await promisify(execFile)('docker', args, { timeout: 60_000 })
+  const { requestId } = JSON.parse(stdout)
+  assert.match(requestId, /^[0-9a-f-]{36}$/iu)
+
+  stage = 'sign in once and read both products as the reviewer'
+  const reviewer = await signIn(registrars[0])
+  const { page } = reviewer
+  const firstCookie = (await reviewer.context.cookies(origin)).find(cookie => cookie.name === cookieName)
+  assert.ok(firstCookie?.secure && firstCookie.httpOnly)
+  const audiences = [...reviewer.authorizations.values()]
+  assert.deepEqual(audiences, [['urn:example:business-register'], ['urn:example:standalone-decision']])
+  await checkAssets(page)
+  const record = await register(page, registrars[0].username)
+  const businessRead = await assertOwnRecord(page, record)
+  assert.equal((await sessionIdentity(page)).claims?.sub, reviewerSubject)
+
+  const taskListPath = 'review-tasks?queue=decisions&accessProfile=staff'
+  const list = await caseworkJson(page, taskListPath)
+  assert.equal(list.status, 200)
+  assert.equal(list.body.status, 'complete')
+  assert.equal(list.body.items.length, 1)
+  const [task] = list.body.items
+  assert.match(task.taskId, /^[0-9a-f-]{36}$/iu)
+  assert.equal(task.requestId, requestId)
+  assert.equal(task.subject.id, 'synthetic-batch-0042')
+  assert.equal(task.queue, 'decisions')
+  assert.deepEqual(task.eligibleProfiles, ['staff'])
+  const taskPath = 'review-tasks/' + encodeURIComponent(task.taskId) + '?accessProfile=staff'
+  const read = await caseworkJson(page, taskPath)
+  assert.equal(read.status, 200)
+  assert.equal(read.body.taskId, task.taskId)
+  assert.equal(read.body.requestId, requestId)
+  assert.equal((await sessionIdentity(page)).claims?.sub, reviewerSubject)
+  const lastCookie = (await reviewer.context.cookies(origin)).find(cookie => cookie.name === cookieName)
+  assert.ok(lastCookie?.value === firstCookie.value)
+  assert.equal(reviewer.authorizations.size, 2)
+
+  stage = 'refuse the reviewer on a Casework administrator route'
+  const adminRefusal = await caseworkJson(page, 'directory/bootstrap?accessProfile=administrator', bootstrap)
+  stage = 'refuse the BReg-only citizen on a Casework staff route'
+  const citizen = await signIn(registrars[1])
+  assert.notEqual(citizen.subject, reviewer.subject)
+  const citizenRefusal = await caseworkJson(citizen.page, taskPath)
+  stage = 'assert the two-audience receipt'
+  const browserHeaders = await Promise.all(authorizationHeaders)
+  return {
+    reviewerSignIns: reviewer.starts.length,
+    authorizedAudiences: audiences.flat(),
+    sameReviewerSubject: true,
+    businessRead,
+    caseworkRead: read.status,
+    reviewerAdminRefusal: { status: adminRefusal.status, code: adminRefusal.body.code },
+    citizenCaseworkRefusal: { status: citizenRefusal.status, code: citizenRefusal.body.code },
+    noBrowserAuthorizationHeader: browserHeaders.every(value => value === null),
+  }
+}

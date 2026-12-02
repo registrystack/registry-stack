@@ -1,0 +1,64 @@
+x-native: &native
+  image: ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
+  user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+services:
+  edge:
+    volumes:
+      - ${REFERENCE_CONFIG}/casework/edge.yaml:/run/reference/edge.yaml:ro
+  upstreams:
+    volumes:
+      - ${REFERENCE_CONFIG}/casework/upstreams.yaml:/run/reference/upstreams.yaml:ro
+  gateway-check:
+    volumes:
+      - ${REFERENCE_CONFIG}/session.yaml:/run/reference/session.yaml:ro
+  session:
+    volumes:
+      - ${REFERENCE_CONFIG}/session.yaml:/run/reference/session.yaml:ro
+
+  casework:
+    <<: *native
+    network_mode: service:upstreams
+    entrypoint: [/opt/native/casework]
+    command: [--runtime-config, /run/casework/runtime.yaml, --posture, production, serve]
+    environment:
+      SSL_CERT_FILE: /run/trust/https-ca.pem
+    volumes:
+      - ${REFERENCE_ARTIFACTS}/casework:/opt/native/casework:ro
+      - ${REFERENCE_CONFIG}/casework/runtime:/run/casework:ro
+      - ${REFERENCE_CONFIG}/casework/audit:/var/lib/casework
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+      issuer-ready: {condition: service_completed_successfully}
+
+  casework-admin:
+    <<: *native
+    profiles: [setup]
+    networks: [database]
+    entrypoint: [/opt/native/caseworkctl]
+    volumes:
+      - ${REFERENCE_ARTIFACTS}/caseworkctl:/opt/native/caseworkctl:ro
+      - ${REFERENCE_CONFIG}/casework/admin:/run/casework:ro
+      - ${REFERENCE_CONFIG}/casework/audit:/var/lib/casework
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  casework-seed:
+    image: node:24.22.3@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+    user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    profiles: [setup]
+    network_mode: service:upstreams
+    entrypoint: [node, /run/reference/seed-task.mjs, /run/producer/key.json]
+    environment:
+      NODE_EXTRA_CA_CERTS: /run/trust/https-ca.pem
+    volumes:
+      - ./casework/seed-task.mjs:/run/reference/seed-task.mjs:ro
+      - ${REFERENCE_CONFIG}/casework/producer.jwk.json:/run/producer/key.json:ro
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro
