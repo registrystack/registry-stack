@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { realpathSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 
@@ -33,7 +34,7 @@ export function assertReceipt(profile, receipt) {
   assert.deepEqual(receipt.second, { sameSubjectAfterFirstSignOut: true, owningRead: 200 })
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const [profile, path] = process.argv.slice(2)
   assertReceipt(profile, JSON.parse(await readFile(path, 'utf8')))
 }

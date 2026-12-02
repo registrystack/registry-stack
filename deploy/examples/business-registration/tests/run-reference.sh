@@ -48,7 +48,7 @@ if [[ "$REFERENCE_UID" == 0 ]]; then
   printf 'Run as a nonroot operator with sudo for the disposable input ownership step.\n' >&2
   exit 2
 fi
-scratch=$(mktemp -d)
+scratch=$(realpath -- "$(mktemp -d)")
 project=reference-${profile}-$(openssl rand -hex 6)
 export REFERENCE_CONFIG="$scratch/input"
 export BUSINESS_BUNDLE="$scratch/bundle"
@@ -74,6 +74,7 @@ cleanup() {
   if [[ -n "$preview_run" ]]; then
     "$rstack" dev stop --clean "$preview_run" || status=1
   fi
+  bash "$recipe/tests/cleanup-preview.sh" "$RSTACK_DEV_STATE_DIR" || status=1
   "${compose[@]}" --profile setup down --volumes --remove-orphans --rmi local || status=1
   local containers volumes networks
   if ! containers=$(docker ps -aq --filter "label=com.docker.compose.project=$project") ||
