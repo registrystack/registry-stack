@@ -542,6 +542,11 @@ By default it must serve TLS, and the runner verifies the server certificate and
 For a local server on a loopback host (`127.0.0.1`, `::1`, or `localhost` resolving only to loopback addresses), you can use plaintext by passing `?sslmode=disable` in the administrator URL and leaving `RSTACK_DEV_DATABASE_CA` unset.
 Generated product runtime configurations then use `database.transport: loopback-plaintext`.
 
+If the runner and PostgreSQL share a private development network, such as a Docker Compose network, you can select `?transport=private-network-plaintext` explicitly.
+The runner checks that every resolved address is eligible for private network plaintext and connects to one of those addresses directly.
+Generated product runtime configurations use `database.transport: private-network-plaintext` and the same address.
+Leave `RSTACK_DEV_DATABASE_CA` unset for either plaintext transport.
+
 The administrator role named in the URL needs `LOGIN CREATEROLE CREATEDB`.
 Superuser is not needed for a non-spatial run.
 The runner sets `createrole_self_grant` on its own sessions, so you do not configure it.
@@ -557,6 +562,8 @@ The URL accepts these query parameters and refuses all others:
 
 - `sslmode`: `require`, `verify-ca`, or `verify-full` for verified TLS (the default when omitted, verifying the certificate and host name whichever you choose), or `disable` for plaintext on a loopback host only.
   Setting `RSTACK_DEV_DATABASE_CA` with `sslmode=disable` is refused.
+- `transport=private-network-plaintext` explicitly selects a private development network.
+  Leave `sslmode` unset for this transport and pass the same URL for recovery.
 - `connect_timeout` and `application_name`.
 - `sslrootcert` is refused.
   Set `RSTACK_DEV_DATABASE_CA` instead.
