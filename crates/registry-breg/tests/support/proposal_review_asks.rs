@@ -806,6 +806,44 @@ async fn matching_an_action_input_does_not_make_a_caller_the_proposal_subject() 
 }
 
 #[tokio::test]
+async fn ask_feed_refuses_a_form_id_on_an_answer_want_and_keeps_moving() {
+    let authority = Authority::start(false, true).await;
+    let fixture = fixture(&authority).await;
+    let id = submitted(&fixture, "ask-feed-want-contract").await;
+    let binding = retained_binding(&fixture, id).await;
+    accept(&fixture, id, &binding).await;
+    let (malformed, event) = announce(&authority, &binding);
+    authority
+        .state
+        .asks
+        .lock()
+        .unwrap()
+        .replies
+        .get_mut(&malformed)
+        .unwrap()
+        .1["wants"] = json!([{"kind":"answer","formId":"extra-details"}]);
+    let (valid, last) = announce(&authority, &binding);
+
+    assert!(worker(&fixture, &authority).await.unwrap());
+    let receipt = fixture.database.admin.query_one("SELECT state,error_code FROM registry_internal.registry_proposal_review_ask_feed_events WHERE event_id=$1", &[&event]).await.unwrap();
+    assert_eq!(receipt.get::<_, String>(0), "refused");
+    assert_eq!(receipt.get::<_, String>(1), "ask-protocol-refused");
+    let mirrored = fixture.database.admin.query_one("SELECT ask_id FROM registry_internal.registry_proposal_review_asks WHERE proposal_id=$1", &[&id]).await.unwrap();
+    assert_eq!(mirrored.get::<_, Uuid>(0), valid);
+    let checkpoint = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT cursor FROM registry_internal.registry_proposal_review_ask_feed_checkpoints",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(checkpoint.get::<_, Uuid>(0), last);
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn ask_feed_turn_uses_the_shared_awaiting_party_rule_and_lists_only_live_unanswered_asks() {
     let authority = Authority::start(false, true).await;
     let fixture = fixture(&authority).await;
@@ -848,7 +886,14 @@ async fn answer_fixture_with_verification(
     authority: &Authority,
     verification: registry_breg::attachment_verification::AttachmentVerification,
 ) -> client_http::ClientFixture {
-    let source = answer_source();
+    answer_fixture_from_source(authority, verification, answer_source()).await
+}
+
+async fn answer_fixture_from_source(
+    authority: &Authority,
+    verification: registry_breg::attachment_verification::AttachmentVerification,
+    source: Value,
+) -> client_http::ClientFixture {
     let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
     let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
     let bindings = authority.registry.clone();
@@ -1851,6 +1896,20 @@ async fn an_empty_answer_to_an_ask_without_wants_is_invalid_without_changing_the
     .await;
     assert_eq!(after.1["etag"], headers["etag"]);
     assert_eq!(after.2["revision"], before["revision"]);
+    let (status, answered_headers, answered) = request(
+        &fixture,
+        "POST",
+        &format!("/v1/proposals/{id}/asks/{ask}/answer"),
+        Some(headers["etag"].to_str().unwrap()),
+        Some("nonempty-answer"),
+        json!({"text":"Synthetic applicant answer"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    assert_ne!(answered_headers["etag"], headers["etag"]);
+    assert_eq!(answered["submissionVersion"], before["submissionVersion"]);
+    assert_eq!(answered["effectDigest"], before["effectDigest"]);
+    assert_eq!(answered["asks"][0]["state"], "answered");
     fixture.finish().await;
 }
 
@@ -2877,5 +2936,130 @@ async fn a_human_reviewer_without_answer_reads_answers_only_through_the_review_c
     let document: Value = serde_json::from_slice(&bytes).unwrap();
     assert!(document.get("asks").is_none(), "{document}");
     assert!(!String::from_utf8_lossy(&bytes).contains("The requested statement"));
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_form_want_discloses_only_the_cited_entry_in_live_review_context() {
+    let authority = Authority::start(false, true).await;
+    let mut source = answer_source();
+    source["actions"]["correct-name"]["execution"]["proposal"]["additionalForms"] = json!({
+        "household-details":{
+            "inputs":[{"id":"household-size","type":"int64","required":true,"classification":"restricted"}]
+        },
+        "housing-details":{
+            "inputs":[{"id":"rented","type":"boolean","required":true,"classification":"restricted"}]
+        }
+    });
+    let grant = &mut source["accessProfiles"]["clerk"]["permissions"]["proposals"][0];
+    grant["readableForms"] = json!(["household-details", "housing-details"]);
+    grant["writableForms"] = json!(["household-details", "housing-details"]);
+    let fixture = answer_fixture_from_source(
+        &authority,
+        registry_breg::attachment_verification::AttachmentVerification::Disabled,
+        source,
+    )
+    .await;
+    let id = submitted(&fixture, "ask-form").await;
+    let binding = retained_binding(&fixture, id).await;
+    accept(&fixture, id, &binding).await;
+    let (ask, _) = announce(&authority, &binding);
+    let want = json!({"kind":"form","form":"household-details"});
+    authority
+        .state
+        .asks
+        .lock()
+        .unwrap()
+        .replies
+        .get_mut(&ask)
+        .unwrap()
+        .1["wants"] = json!([want]);
+    assert!(worker(&fixture, &authority).await.unwrap());
+
+    let path = format!("/v1/proposals/{id}");
+    let (status, headers, before) = request(&fixture, "GET", &path, None, None, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{before}");
+    assert_eq!(before["asks"][0]["wants"], json!([want]));
+    let mut etag = headers["etag"].to_str().unwrap().to_owned();
+    let mut entries = Vec::new();
+    for (form, key, input) in [
+        (
+            "housing-details",
+            "wrong-form-entry",
+            json!({"rented":true}),
+        ),
+        (
+            "household-details",
+            "uncited-form-entry",
+            json!({"householdSize":7}),
+        ),
+        (
+            "household-details",
+            "cited-form-entry",
+            json!({"householdSize":4}),
+        ),
+    ] {
+        let (status, headers, value) = request(
+            &fixture,
+            "POST",
+            &format!("{path}/additional-forms/{form}"),
+            Some(&etag),
+            Some(key),
+            json!({"input":input}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        let items = value["additionalForms"][form]["items"].as_array().unwrap();
+        let entry = items.iter().find(|item| item["input"] == input).unwrap();
+        entries.push(entry["id"].clone());
+        etag = headers["etag"].to_str().unwrap().to_owned();
+    }
+
+    let answer_path = format!("{path}/asks/{ask}/answer");
+    for (key, cited) in [
+        ("missing-form", json!([])),
+        ("answer-wrong-form", json!([entries[0]])),
+    ] {
+        let (status, _, problem) = request(
+            &fixture,
+            "POST",
+            &answer_path,
+            Some(&etag),
+            Some(key),
+            json!({"text":"Additional details","formEntries":cited}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
+        assert_eq!(problem["code"], "request.invalid", "{problem}");
+        assert_eq!(problem["fieldPath"], "/formEntries", "{problem}");
+    }
+    let (status, _, after) = request(
+        &fixture,
+        "POST",
+        &answer_path,
+        Some(&etag),
+        Some("form-answer"),
+        json!({"formEntries":[entries[2]]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert_eq!(after["submissionVersion"], before["submissionVersion"]);
+    assert_eq!(after["effectDigest"], before["effectDigest"]);
+    assert_eq!(after["asks"][0]["state"], "answered");
+
+    let (status, _, bytes) = reviewer_get(
+        &fixture,
+        &format!("{path}/review-context?accessProfile=reviewer&include=answers"),
+        "zone-a",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let context: Value = serde_json::from_slice(&bytes).unwrap();
+    let cited = context["context"]["asks"][0]["answer"]["formEntries"]
+        .as_array()
+        .unwrap();
+    assert_eq!(cited.len(), 1);
+    assert_eq!(cited[0]["id"], entries[2]);
+    assert_eq!(cited[0]["input"], json!({"householdSize":4}));
     fixture.finish().await;
 }

@@ -930,3 +930,163 @@ async fn additions_refuse_draft_approved_rejected_cancelled_and_revised_work() {
         fixture.finish().await;
     }
 }
+
+#[tokio::test]
+async fn proposal_form_storage_exists_even_before_any_entry_is_added() {
+    let fixture = fixture().await;
+    for table in [
+        "registry_proposal_form_entries",
+        "registry_proposal_review_ask_form_entries",
+    ] {
+        let qualified = format!("registry_internal.{table}");
+        let installed: bool = fixture
+            .database
+            .admin
+            .query_one("SELECT to_regclass($1) IS NOT NULL", &[&qualified])
+            .await
+            .unwrap()
+            .get(0);
+        assert!(installed, "missing form storage: {table}");
+    }
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn add_form_route_reports_an_undeclared_form_on_a_visible_submission() {
+    let fixture = fixture().await;
+    let submitted = submitted_addition_proposal(&fixture, "undeclared-form").await;
+    let before = serde_json::to_value(&submitted).unwrap();
+    let etag = before["additions"]["other"]["links"]["add"]["ifMatch"]
+        .as_str()
+        .expect("current submission ETag");
+    let response = reqwest::Client::new()
+        .post(format!(
+            "{}/v1/proposals/{}/additional-forms/unknown?accessProfile=clerk",
+            fixture.http.base_url,
+            submitted.id()
+        ))
+        .header("if-match", etag)
+        .header("idempotency-key", "unknown-form-entry")
+        .json(&json!({"input":{}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
+    let problem: Value = response.json().await.expect("typed Proposal refusal");
+    assert_eq!(problem["code"], "proposal.form-undeclared", "{problem}");
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn adding_a_form_entry_preserves_the_submission_and_fences_replay_and_limits() {
+    let mut source = addition_source();
+    source["actions"]["correct-name"]["execution"]["proposal"]["additionalForms"] = json!({
+        "household-details":{
+            "maximumCount":1,
+            "inputs":[{"id":"household-size","type":"int64","required":true,"classification":"restricted"}]
+        }
+    });
+    let grant = &mut source["accessProfiles"]["clerk"]["permissions"]["proposals"][0];
+    grant["readableForms"] = json!(["household-details"]);
+    grant["writableForms"] = json!(["household-details"]);
+    let fixture = authority::with_source(source).await;
+    let submitted = submitted_addition_proposal(&fixture, "form-entries").await;
+    let before = serde_json::to_value(&submitted).unwrap();
+    let etag = before["additions"]["other"]["links"]["add"]["ifMatch"]
+        .as_str()
+        .expect("current submission ETag");
+    let http = reqwest::Client::new();
+    let url = format!(
+        "{}/v1/proposals/{}/additional-forms/household-details?accessProfile=clerk",
+        fixture.http.base_url,
+        submitted.id()
+    );
+    let add = |etag: Option<&str>, key: &str, input: Value| {
+        let request = http
+            .post(&url)
+            .header("idempotency-key", key)
+            .json(&json!({"input":input}));
+        match etag {
+            Some(etag) => request.header("if-match", etag),
+            None => request,
+        }
+        .send()
+    };
+    for (input, field) in [
+        (json!({}), "/input/householdSize"),
+        (json!({"householdSize":"four"}), "/input/householdSize"),
+        (json!({"householdSize":4,"unknown":true}), "/input/unknown"),
+    ] {
+        let response = add(Some(etag), "invalid-form", input).await.unwrap();
+        assert_eq!(response.status(), 400);
+        let problem: Value = response.json().await.unwrap();
+        assert_eq!(problem["code"], "request.invalid", "{problem}");
+        assert_eq!(problem["fieldPath"], field, "{problem}");
+    }
+    let input = json!({"householdSize":4});
+    let missing = add(None, "missing-if-match", input.clone()).await.unwrap();
+    assert_eq!(missing.status(), 428);
+    assert_eq!(
+        missing.json::<Value>().await.unwrap()["code"],
+        "precondition.required"
+    );
+    let added = add(Some(etag), "first-form", input.clone()).await.unwrap();
+    assert_eq!(added.status(), 200);
+    let next = added.headers()["etag"].to_str().unwrap().to_owned();
+    assert_ne!(next, etag);
+    let added: Value = added.json().await.unwrap();
+    assert_eq!(added["submissionVersion"], before["submissionVersion"]);
+    assert_eq!(added["effectDigest"], before["effectDigest"]);
+    assert!(added["revision"].as_u64().unwrap() > before["revision"].as_u64().unwrap());
+    let form = &added["additionalForms"]["household-details"];
+    assert_eq!(form["maximumCount"], 1);
+    assert_eq!(form["items"].as_array().unwrap().len(), 1);
+    assert_eq!(form["items"][0]["input"], input);
+    let entry = uuid::Uuid::parse_str(form["items"][0]["id"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        form["links"]["add"]["availability"]["reason"],
+        "limit-reached"
+    );
+
+    let replay = add(Some(etag), "first-form", input.clone()).await.unwrap();
+    assert_eq!(replay.status(), 200);
+    assert_eq!(replay.headers()["etag"], next);
+    assert_eq!(replay.json::<Value>().await.unwrap(), added);
+    for (fence, key, input, status, code) in [
+        (
+            etag,
+            "first-form",
+            json!({"householdSize":5}),
+            409,
+            "idempotency.key-reused",
+        ),
+        (
+            etag,
+            "stale-form",
+            input.clone(),
+            412,
+            "precondition.failed",
+        ),
+        (
+            &next,
+            "excess-form",
+            input.clone(),
+            409,
+            "proposal.form-limit-reached",
+        ),
+    ] {
+        let response = add(Some(fence), key, input).await.unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(response.json::<Value>().await.unwrap()["code"], code);
+    }
+
+    let rows = fixture.database.admin.query(
+        "SELECT entry_id, input, contract_digest FROM registry_internal.registry_proposal_form_entries",
+        &[],
+    ).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get::<_, uuid::Uuid>(0), entry);
+    assert_eq!(rows[0].get::<_, Value>(1), input);
+    registry_review_client::ContentDigest::parse(&rows[0].get::<_, String>(2)).unwrap();
+    fixture.finish().await;
+}

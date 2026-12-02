@@ -1,5 +1,7 @@
 #![cfg(feature = "postgres-test")]
 
+#[path = "support/ask_form_http.rs"]
+mod ask_form_http;
 #[path = "support/ask_limit_http.rs"]
 mod ask_limit_http;
 
