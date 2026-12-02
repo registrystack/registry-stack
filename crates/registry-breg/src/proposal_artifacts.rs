@@ -65,21 +65,16 @@ pub(crate) fn append_proposal_openapi(
             apply_may_refuse_write |= permitted(ProposalOperation::Apply)
                 && (action_may_refuse_disclosure_write(action, entities, &grant.profile_id)
                     || grant.targets.iter().any(|target| {
-                        !target.row_boundaries.is_empty()
-                            && action.target_uses.iter().any(|effect| {
-                                effect.entity_id == target.entity_id
-                                    && match effect.operation {
-                                        Operation::Create => true,
-                                        // Apply admits the current row before checking
-                                        // the frozen after-state against the same grant.
-                                        Operation::Patch => {
-                                            target.row_boundaries.iter().any(|boundary| {
-                                                effect.fields.contains(&boundary.field)
-                                            })
-                                        }
-                                        _ => false,
-                                    }
+                        // Apply admits a Create by its frozen after-state and
+                        // a Patch by its current row. Only a Patch can cross
+                        // the row boundary after admission.
+                        target.row_boundaries.iter().any(|boundary| {
+                            action.target_uses.iter().any(|effect| {
+                                effect.operation == Operation::Patch
+                                    && effect.entity_id == target.entity_id
+                                    && effect.fields.contains(&boundary.field)
                             })
+                        })
                     }));
             apply_may_fill_written_slot |=
                 permitted(ProposalOperation::Apply) && !proposal.promotions.is_empty();

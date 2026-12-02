@@ -18,10 +18,11 @@ use crate::model::{
     ActionRouteKind, CompiledAccessInventory, CompiledAction, CompiledActionInput,
     CompiledActionInventory, CompiledActionRoute, CompiledEntity, CompiledEventDeliveryInventory,
     CompiledManifestProjection, CompiledMetadataInventory, CompiledModuleIdentity,
-    CompiledPlanMutation, CompiledPlanValue, CompiledQueryInventory, CompiledQueryKind,
-    CompiledQueryOperation, CompiledQueryTemporalBinding, CompiledQueryTemporalSemantics,
-    CompiledQueryTemporalValueKind, CompiledRecipients, CompiledRevisionKind, CompiledRoute,
-    CompiledRouteInventory, CompiledStatisticalDataset, DisclosureWithhold, HttpMethod,
+    CompiledPlanEffect, CompiledPlanMutation, CompiledPlanValue, CompiledQueryInventory,
+    CompiledQueryKind, CompiledQueryOperation, CompiledQueryTemporalBinding,
+    CompiledQueryTemporalSemantics, CompiledQueryTemporalValueKind, CompiledRecipients,
+    CompiledRevisionKind, CompiledRoute, CompiledRouteInventory, CompiledStatisticalDataset,
+    DisclosureWithhold, HttpMethod,
 };
 use crate::physical_names::{hex_prefix, PhysicalNameInventory};
 use crate::record_profile::{link_header_value, CONTEXT_IDENTIFIER, PROFILE_IDENTIFIER};
@@ -1910,15 +1911,7 @@ fn action_may_refuse_write(
     };
     action.effects.iter().any(|effect| {
         effect.operation == Operation::Create
-            && !effect.mutations.iter().any(|mutation| {
-                matches!(
-                    mutation,
-                    CompiledPlanMutation::Set {
-                        value: CompiledPlanValue::FromEffect { .. },
-                        ..
-                    }
-                )
-            })
+            && create_effect_may_be_request_only(action, effect)
             && grant.targets.iter().any(|target| {
                 target.operation == Operation::Create
                     && target.entity_id == effect.target.entity_id
@@ -1931,6 +1924,38 @@ fn action_may_refuse_write(
                         })
                     })
             })
+    })
+}
+
+fn create_effect_may_be_request_only(action: &CompiledAction, effect: &CompiledPlanEffect) -> bool {
+    if let Some(handler) = &action.handler {
+        // Scripted effects list the slot's fields but leave their values to
+        // the plan. A required reference with only a create source must use
+        // FromEffect. An optional reference can be omitted.
+        return handler
+            .writes
+            .iter()
+            .find(|slot| slot.id == effect.id)
+            .is_none_or(|slot| {
+                !slot
+                    .ceiling
+                    .reference_sources
+                    .iter()
+                    .any(|(field, sources)| {
+                        slot.ceiling.required_fields.contains(field)
+                            && sources.inputs.is_empty()
+                            && !sources.create_entities.is_empty()
+                    })
+            });
+    }
+    !effect.mutations.iter().any(|mutation| {
+        matches!(
+            mutation,
+            CompiledPlanMutation::Set {
+                value: CompiledPlanValue::FromEffect { .. },
+                ..
+            }
+        )
     })
 }
 
