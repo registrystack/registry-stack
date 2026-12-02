@@ -4247,10 +4247,13 @@ jobs:
 
   reference-host-smoke:
     name: Reference host smoke (${{ matrix.profile }})
-    needs: changes
+    needs: [changes, ci-binaries]
     if: needs.changes.outputs.reference_host_smoke == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    # Both profiles run the binaries the ci-binaries job built once, so
+    # neither compiles. Release-profile binaries are proven by the release
+    # workflows.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -4269,16 +4272,17 @@ jobs:
           cache: npm
           cache-dependency-path: clients/typescript/package-lock.json
 
-      - name: Build release-profile binaries
-        env:
-          REFERENCE_PROFILE: ${{ matrix.profile }}
+      - name: Download the shared CI-profile binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-binaries
+          path: ${{ runner.temp }}
+
+      - name: Unpack the shared CI-profile binaries
         run: |
           set -euo pipefail
-          packages=(-p registry-rstack -p registry-session -p registry-breg -p registry-bregctl)
-          if [[ "$REFERENCE_PROFILE" == casework ]]; then
-            packages+=(-p registry-casework -p registry-caseworkctl)
-          fi
-          cargo build --locked --release --bins --features registry-breg/runtime "${packages[@]}"
+          mkdir -p "${RUNNER_TEMP}/ci-binaries"
+          tar -C "${RUNNER_TEMP}/ci-binaries" -xf "${RUNNER_TEMP}/ci-binaries.tar"
 
       - name: Build the preview client and install Chromium
         run: |
@@ -4297,7 +4301,7 @@ jobs:
           recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
           client="$GITHUB_WORKSPACE/clients/typescript"
           node --test "$recipe/tests/receipt.test.mjs"
-          bash "$recipe/tests/run-reference.sh" "$REFERENCE_PROFILE" "$GITHUB_WORKSPACE/target/release" \
+          bash "$recipe/tests/run-reference.sh" "$REFERENCE_PROFILE" "$RUNNER_TEMP/ci-binaries" \
             "$client/node_modules/playwright-core/index.mjs" "$client/node_modules/yaml/dist/index.js" \
             "$RUNNER_TEMP/reference-host-receipt.json"
 

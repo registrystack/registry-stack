@@ -191,7 +191,7 @@ CI_BINARY_PACKAGES = (
     "registry-caseworkctl",
 )
 CI_BINARIES = ("rstack", "registry-session", "breg", "bregctl", "casework", "caseworkctl")
-CI_BINARY_CONSUMERS: tuple[str, ...] = ()
+CI_BINARY_CONSUMERS: tuple[str, ...] = ("reference_host_smoke",)
 # The shared dependency gate owns the list of development runner hosts.
 _dev_runner_gate = runpy.run_path(str(
     Path(__file__).resolve().parents[2] / "products/platform/scripts/check_dev_runner_reach.py"
