@@ -711,6 +711,7 @@ class ReviewTaskContext(_ReviewTaskContextOptional):
     policyClosure: ReviewPolicyClosure
     context: ReviewTaskContextData
     additionalForms: NotRequired[dict[str, str]]
+    messages: NotRequired[JsonObject]
 class ReviewSubjectClockCorrelation(TypedDict):
     scope: Literal["subject"]
     source: str

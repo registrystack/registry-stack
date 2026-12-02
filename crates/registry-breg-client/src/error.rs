@@ -166,6 +166,8 @@ pub enum BRegProblemCode {
     PreconditionFailed,
     PreconditionRequired,
     ProfileNotAuthorized,
+    ProposalFormLimitReached,
+    ProposalFormUndeclared,
     ProposalMessageLimitReached,
     ProposalRejected,
     ProposalReviewResultMismatch,
@@ -192,7 +194,7 @@ pub enum BRegProblemCode {
 }
 
 impl BRegProblemCode {
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 53] = [
         Self::AccessProfileAmbiguous,
         Self::ActionEvidenceFailed,
         Self::ActionGuardFailed,
@@ -221,6 +223,8 @@ impl BRegProblemCode {
         Self::PreconditionFailed,
         Self::PreconditionRequired,
         Self::ProfileNotAuthorized,
+        Self::ProposalFormLimitReached,
+        Self::ProposalFormUndeclared,
         Self::ProposalMessageLimitReached,
         Self::ProposalRejected,
         Self::ProposalReviewResultMismatch,
@@ -277,6 +281,8 @@ impl BRegProblemCode {
             Self::PreconditionFailed => "precondition.failed",
             Self::PreconditionRequired => "precondition.required",
             Self::ProfileNotAuthorized => "profile.not-authorized",
+            Self::ProposalFormLimitReached => "proposal.form-limit-reached",
+            Self::ProposalFormUndeclared => "proposal.form-undeclared",
             Self::ProposalMessageLimitReached => "proposal.message-limit-reached",
             Self::ProposalRejected => "proposal.rejected",
             Self::ProposalReviewResultMismatch => "proposal.review-result-mismatch",
@@ -315,7 +321,7 @@ impl BRegProblemCode {
             Self::ActionEvidenceFailed => 503,
             Self::ActionHandlerFailed => 500,
             Self::AuthenticationRefused | Self::DevelopmentTaskAssertion => 401,
-            Self::LookupUnresolved | Self::ResourceNotFound => 404,
+            Self::LookupUnresolved | Self::ResourceNotFound | Self::ProposalFormUndeclared => 404,
             Self::IngestionProfileMismatch
             | Self::ProfileNotAuthorized
             | Self::ProposalSubjectNotCaller
@@ -328,6 +334,7 @@ impl BRegProblemCode {
             | Self::IngestionRunBlocked
             | Self::IngestionRunNotOpen
             | Self::MutationConflict
+            | Self::ProposalFormLimitReached
             | Self::ProposalMessageLimitReached
             | Self::ProposalRejected
             | Self::ProposalSubjectChanged
@@ -442,6 +449,8 @@ impl BRegProblemCode {
             }
             Self::PreconditionFailed => "The mutation precondition failed.",
             Self::ProposalReviewResultMismatch => "The current review result does not match the retained approval.",
+            Self::ProposalFormLimitReached => "The submission has reached the entry limit for this form.",
+            Self::ProposalFormUndeclared => "The Action does not declare this additional form.",
             Self::ProposalMessageLimitReached => "This Proposal's message thread is full.",
             Self::ProposalSubjectChanged => "The person this Proposal is about changed since it was first submitted. Cancel it and file a new Proposal.",
             Self::ProposalSubjectNotCaller => "This Proposal names someone other than you as the person it is about, and your access profile files only for yourself.",

@@ -11,7 +11,12 @@ use zeroize::Zeroizing;
 
 mod additions;
 mod forms;
+mod messages;
 pub use forms::{BRegProposalForm, BRegProposalFormEntry};
+pub use messages::{
+    BRegProposalMessage, BRegProposalMessageOutcome, BRegProposalMessagePage,
+    BRegProposalMessageSide, BRegProposalMessageTarget, BRegProposalMessages,
+};
 mod asks;
 pub use asks::{
     BRegProposalAnswerRequest, BRegProposalAsk, BRegProposalAskAnswer, BRegProposalAskState,
@@ -415,7 +420,7 @@ pub struct BRegProposalReviewContext {
     /// The Proposal's message thread, read live: its newest messages and
     /// links on a displayed context, its counts on a batch read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub messages: Option<Value>,
+    pub messages: Option<BRegProposalMessages>,
 }
 /// Exact local interface exported by the governed producer, independent of a review policy pin.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -628,6 +633,8 @@ pub struct BRegProposal {
     additional_forms: BTreeMap<String, BRegProposalForm>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     form_entry_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    messages: Option<BRegProposalMessages>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     asks: Vec<BRegProposalAsk>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -914,6 +921,13 @@ impl BRegProposal {
         }
         self.validate_additions()?;
         self.validate_forms()?;
+        if self
+            .messages
+            .as_ref()
+            .is_some_and(|thread| !messages::valid_thread(thread, &self.id, self.revision))
+        {
+            return Err(refusal());
+        }
         self.validate_asks()?;
         Ok(())
     }
@@ -1011,6 +1025,11 @@ impl BRegProposal {
                 self.additional_forms
                     .values()
                     .flat_map(|form| form.links.values()),
+            )
+            .chain(
+                self.messages
+                    .iter()
+                    .flat_map(|thread| thread.links.values()),
             )
             .chain(self.asks.iter().flat_map(|ask| ask.links.values()))
             .any(|link| link.access_profile != profile)
@@ -1512,6 +1531,9 @@ impl BaseRegistryClient {
                         && context.id == id
                         && context.action_id == binding.action
                         && valid_review_document(&context, true, false)
+                        && context.context.messages.as_ref().is_none_or(|thread| {
+                            thread.items.is_none() && thread.links.is_empty()
+                        })
                         && review_asks::profiles(&context, &binding.profile) =>
                 {
                     values.push(Some(*context))
@@ -2174,6 +2196,12 @@ fn valid_review_document(
     is_context: bool,
     include_progress: bool,
 ) -> bool {
+    if document.context.messages.as_ref().is_some_and(|thread| {
+        !is_context || !messages::valid_thread(thread, &document.id, document.revision)
+    }) {
+        return false;
+    }
+
     canonical_proposal_id(&document.id)
         && identifier(&document.action_id)
         && digest(&document.action_revision)

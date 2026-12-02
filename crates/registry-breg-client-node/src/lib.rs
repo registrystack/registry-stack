@@ -1683,6 +1683,40 @@ fn metadata_parts(
     )
 }
 
+fn review_message_document(
+    value: Value,
+) -> Result<registry_breg_client::BRegProposalReviewDocument> {
+    serde_json::from_value(value)
+        .map_err(|_| binding_error("invalid-request", "Expected a Proposal review document"))
+}
+
+fn review_message_result(
+    result: BRegComplete<registry_breg_client::BRegProposalMessageOutcome>,
+) -> Result<CompleteOutcome> {
+    let registry_breg_client::BRegProposalMessageOutcome::Review(document) = result.value else {
+        return Err(binding_error(
+            "protocol",
+            "Expected a review-context message response",
+        ));
+    };
+    complete_value(*document, result.metadata)
+}
+
+fn proposal_message_result(
+    result: BRegComplete<registry_breg_client::BRegProposalMessageOutcome>,
+) -> Result<Proposal> {
+    let registry_breg_client::BRegProposalMessageOutcome::Proposal(inner) = result.value else {
+        return Err(binding_error(
+            "protocol",
+            "Expected a Proposal message response",
+        ));
+    };
+    Ok(Proposal {
+        response_etag: result.metadata.etag().map(|etag| etag.as_str().to_owned()),
+        inner: *inner,
+    })
+}
+
 fn complete_value<T: Serialize>(
     value: T,
     metadata: registry_breg_client::BRegResponseMetadata,
@@ -2366,6 +2400,7 @@ fn action_descriptor_value(value: &registry_breg_client::BRegActionDescriptor) -
         "maximumInputStringBytes": value.maximum_input_string_bytes(),
         "attachments": value.attachments(),
         "inputs": value.inputs().iter().map(form_input_value).collect::<Vec<_>>(),
+        "messages": value.maximum_message_count().map(|limit| json!({"maximumCount":limit,"maximumTextBytes":2000})),
         "additionalForms": value.additional_forms().iter().map(|(id, inputs)| {
             (id, inputs.iter().map(form_input_value).collect::<Vec<_>>())
         }).collect::<std::collections::BTreeMap<_,_>>(),
@@ -3589,6 +3624,125 @@ impl BaseRegistryClient {
                 inner: response.value,
             })
             .map_err(client_error)
+    }
+
+    #[napi]
+    pub async fn send_proposal_message(
+        &self,
+        proposal: &Proposal,
+        text: String,
+        key: String,
+    ) -> Result<Proposal> {
+        let key = idempotency_key(key)?;
+        let result = self
+            .inner
+            .send_proposal_message(
+                registry_breg_client::BRegProposalMessageTarget::Proposal(&proposal.inner),
+                &text,
+                &key,
+            )
+            .await
+            .map_err(client_error)?;
+        proposal_message_result(result)
+    }
+
+    #[napi]
+    pub async fn list_proposal_messages(
+        &self,
+        proposal: &Proposal,
+        after: Option<String>,
+        limit: Option<u8>,
+    ) -> Result<CompleteOutcome> {
+        let result = self
+            .inner
+            .list_proposal_messages(
+                registry_breg_client::BRegProposalMessageTarget::Proposal(&proposal.inner),
+                after.as_deref(),
+                limit.unwrap_or(20),
+            )
+            .await
+            .map_err(client_error)?;
+        complete_value(result.value, result.metadata)
+    }
+
+    #[napi]
+    pub async fn mark_proposal_messages_read(
+        &self,
+        proposal: &Proposal,
+        through: String,
+    ) -> Result<Proposal> {
+        let result = self
+            .inner
+            .mark_proposal_messages_read(
+                registry_breg_client::BRegProposalMessageTarget::Proposal(&proposal.inner),
+                &through,
+            )
+            .await
+            .map_err(client_error)?;
+        proposal_message_result(result)
+    }
+
+    #[napi]
+    pub async fn send_proposal_message_from_review(
+        &self,
+        binding: &ProposalReviewBinding,
+        context: Value,
+        text: String,
+        key: String,
+    ) -> Result<CompleteOutcome> {
+        let document = review_message_document(context)?;
+        let key = idempotency_key(key)?;
+        let target = registry_breg_client::BRegProposalMessageTarget::Review {
+            binding: &binding.inner,
+            document: &document,
+        };
+        let result = self
+            .inner
+            .send_proposal_message(target, &text, &key)
+            .await
+            .map_err(client_error)?;
+        review_message_result(result)
+    }
+
+    #[napi]
+    pub async fn list_proposal_messages_from_review(
+        &self,
+        binding: &ProposalReviewBinding,
+        context: Value,
+        after: Option<String>,
+        limit: Option<u8>,
+    ) -> Result<CompleteOutcome> {
+        let document = review_message_document(context)?;
+        let target = registry_breg_client::BRegProposalMessageTarget::Review {
+            binding: &binding.inner,
+            document: &document,
+        };
+        let result = self
+            .inner
+            .list_proposal_messages(target, after.as_deref(), limit.unwrap_or(20))
+            .await
+            .map_err(client_error)?;
+        complete_value(result.value, result.metadata)
+    }
+
+    #[napi]
+    pub async fn mark_proposal_messages_read_from_review(
+        &self,
+        binding: &ProposalReviewBinding,
+        context: Value,
+        through: String,
+    ) -> Result<CompleteOutcome> {
+        let document = review_message_document(context)?;
+        let target = registry_breg_client::BRegProposalMessageTarget::Review {
+            binding: &binding.inner,
+            document: &document,
+        };
+        let result = self
+            .inner
+            .mark_proposal_messages_read(target, &through)
+            .await
+            .map_err(client_error)?;
+        review_message_result(result)
     }
 
     #[napi]

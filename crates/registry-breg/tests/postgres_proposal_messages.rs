@@ -68,7 +68,7 @@ fn source() -> Value {
             // Reviewed, with a declared subject and a small thread limit.
             "apply-for-licence": {"execution":{"mode":"proposal","proposal":{
                     "review":{"type":"required","authority":"local-review","source":"licence-test","policy":policy},
-                    "application":{"mode":"manual"},"retention":{"mode":"retain"},
+                    "application":{"mode":"manual"},"retention":{"mode":"operator-erase"},
                     "subject":{"input":"holder"},
                     "messages":{"maximumCount":4},
                     "reviewContext":{"id":"licence-context","fields":{"holder":{"type":"input","input":"holder"}}}}},
@@ -579,7 +579,7 @@ async fn the_applicant_and_the_reviewer_exchange_messages_and_an_unread_answer_i
     assert_eq!(link["operation"], "message");
 
     // The reviewer holds no `get`: the answer returns the review context.
-    let (status, _, answered) = request(
+    let (status, answer_headers, answered) = request(
         &fixture,
         reviewer(),
         "POST",
@@ -635,6 +635,47 @@ async fn the_applicant_and_the_reviewer_exchange_messages_and_an_unread_answer_i
     assert!(list(&fixture, citizen(CITIZEN), "?turn=party")
         .await
         .is_empty());
+
+    let (status, replay_headers, replay) = request(
+        &fixture,
+        reviewer(),
+        "POST",
+        &format!("{}?accessProfile=reviewer", link["path"].as_str().unwrap()),
+        link["ifMatch"].as_str(),
+        Some("reviewer-answers"),
+        json!({"text":ANSWER}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay_headers["etag"], answer_headers["etag"]);
+    assert_eq!(
+        replay, answered,
+        "the held review response is exact after mark-read"
+    );
+
+    let events = fixture
+        .database
+        .admin
+        .query(
+            "SELECT payload FROM registry_internal.registry_outbox
+         WHERE event_type='proposal.messaged' ORDER BY record_revision",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        events.len(),
+        2,
+        "read markers and replays emit no message event"
+    );
+    for (event, side) in events.iter().zip(["party", "official"]) {
+        let bytes: Vec<u8> = event.get(0);
+        let wire: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(wire["data"]["messageFrom"], side);
+        assert!(wire["data"].get("text").is_none());
+        let serialized = String::from_utf8_lossy(&bytes);
+        assert!(!serialized.contains(QUESTION) && !serialized.contains(ANSWER));
+    }
 
     // The paged list returns newest first.
     let (status, _, page) = request(
@@ -1187,5 +1228,55 @@ async fn the_thread_stays_open_across_revise_and_the_next_round_reads_all_of_it(
         ["What exactly is wrong?", "Round one question"],
         "{context}"
     );
+    let before: i64 = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_idempotency r
+         JOIN registry_internal.registry_proposal_idempotency_links l USING(key_reference)
+         WHERE l.proposal_id=$1 AND l.submission_version=2
+           AND position('Round one question' in convert_from(r.response_body,'UTF8')) > 0",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(before > 0);
+    let (mut client, task) = fixture.database.connect_migration().await;
+    let erased = registry_breg::proposal_retention::erase_proposal_detail(
+        &mut client,
+        &fixture.registry,
+        registry_breg::proposal_retention::ProposalDetailErasureScope {
+            action_id: "apply-for-licence",
+            proposal_id: id,
+            submission_version: 1,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(erased.messages, 1);
+    let row = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT
+            (SELECT count(*) FROM registry_internal.registry_proposal_messages
+              WHERE proposal_id=$1 AND submission_version=1 AND text IS NULL AND sent_by IS NULL
+                AND detail_erased_at IS NOT NULL),
+            (SELECT count(*) FROM registry_internal.registry_proposal_messages
+              WHERE proposal_id=$1 AND submission_version=2 AND text='What exactly is wrong?'),
+            (SELECT count(*) FROM registry_internal.registry_idempotency r
+             JOIN registry_internal.registry_proposal_idempotency_links l USING(key_reference)
+             WHERE l.proposal_id=$1 AND l.submission_version=2
+               AND position('Round one question' in convert_from(r.response_body,'UTF8')) > 0)",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, i64>(0), 1);
+    assert_eq!(row.get::<_, i64>(1), 1);
+    assert_eq!(row.get::<_, i64>(2), 0);
+    drop(client);
+    task.abort();
     fixture.finish().await;
 }

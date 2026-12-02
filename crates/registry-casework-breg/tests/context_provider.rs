@@ -1128,11 +1128,11 @@ async fn display_passes_the_live_message_thread_through_and_preflight_never_requ
             "sentAt": "2026-12-01T10:00:00.000000Z", "text": "<b>Is a scan enough?</b>"}],
         "links": {
             "message": {"method": "POST", "path": format!("/v1/proposals/{ID}/messages"),
-                "operation": "message", "accessProfile": "reviewer", "ifMatch": "\"breg-proposal-2\""},
+                "operation": "message", "accessProfile": "reviewer", "availability":{"available":true,"observedRevision":2}, "ifMatch": "\"breg-proposal-2\""},
             "markRead": {"method": "POST", "path": format!("/v1/proposals/{ID}/messages/read"),
-                "operation": "message", "accessProfile": "reviewer"},
+                "operation": "message", "accessProfile": "reviewer", "availability":{"available":true,"observedRevision":2}},
             "list": {"method": "GET", "path": format!("/v1/proposals/{ID}/messages"),
-                "operation": "message", "accessProfile": "reviewer"}
+                "operation": "message", "accessProfile": "reviewer", "availability":{"available":true,"observedRevision":2}}
         }
     });
     Mock::given(method("GET")).and(path(format!("/v1/proposals/{ID}/review-context"))).and(query_param("accessProfile","reviewer")).and(|request: &wiremock::Request| request.url.query_pairs().any(|(key, value)| key == "include" && value.split(',').any(|item| item == "messages"))).and(header("authorization","Bearer human-bearer")).respond_with(response(json!({"id":ID,"actionId":"correct-address","actionRevision":DIGEST,"submissionVersion":1,"revision":2,"effectDigest":DIGEST,"subject":{"source":"source","subjectType":"proposal","id":ID,"version":"1","digest":DIGEST},"context":{"reference":"native-proposal","contract":export.contract,"fields":{"reference":"REF-42"},"messages":messages},"reviewable":true}))).with_priority(1).mount(&server).await;

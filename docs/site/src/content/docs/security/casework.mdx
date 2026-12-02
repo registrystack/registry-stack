@@ -76,6 +76,11 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
   {/* Evidence: crates/registry-casework/src/review/asks.rs, ask_applicant;
       crates/registry-casework/tests/support/ask_form_http.rs,
       an_unknown_source_form_is_refused_without_recording_an_ask. */}
+- Proposal messages: the BReg provider requests the live thread for the
+  reviewer's task display. Claim, ask and decision preflight omit the
+  thread. Casework stores no message text.
+  {/* Evidence: crates/registry-casework-breg/tests/context_provider.rs;
+      crates/registry-casework/src/review.rs. */}
 - Private reason versus public reason: every decision names an outcome declared by the pinned
   policy and offered at the current stage.
   The reviewer's private reason stays in the accountability record.

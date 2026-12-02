@@ -1117,6 +1117,7 @@ pub struct BRegActionDescriptor {
     maximum_input_string_bytes: Option<u64>,
     inputs: Vec<BRegActionInputDescriptor>,
     additional_forms: BTreeMap<String, Vec<BRegActionInputDescriptor>>,
+    maximum_message_count: Option<u16>,
     attachments: Vec<BRegActionAttachmentDescriptor>,
     reference_inputs: Vec<BRegActionReferenceInputDescriptor>,
     required_condition_keys: Vec<String>,
@@ -1131,6 +1132,10 @@ pub struct BRegActionDescriptor {
 }
 
 impl BRegActionDescriptor {
+    pub fn maximum_message_count(&self) -> Option<u16> {
+        self.maximum_message_count
+    }
+
     pub fn additional_forms(&self) -> &BTreeMap<String, Vec<BRegActionInputDescriptor>> {
         &self.additional_forms
     }
@@ -3462,6 +3467,19 @@ fn parse_actions(value: Value) -> Result<Vec<BRegActionDescriptor>, BRegMetadata
             .collect::<Result<Vec<_>, _>>()?;
         ensure_unique(inputs.iter().map(|input| input.id.as_str()))?;
         ensure_unique(inputs.iter().map(|input| input.api_name.as_str()))?;
+        let maximum_message_count = action
+            .remove("messages")
+            .map(|value| {
+                let mut messages = object(value)?;
+                let maximum = positive_integer(required(&mut messages, "maximumCount")?)?;
+                let text_bytes = positive_integer(required(&mut messages, "maximumTextBytes")?)?;
+                finish(messages)?;
+                if mode != BRegActionMode::Proposal || maximum > 1000 || text_bytes != 2000 {
+                    return Err(metadata_error(BRegMetadataErrorKind::Shape));
+                }
+                Ok(maximum as u16)
+            })
+            .transpose()?;
         let additional_forms = action
             .remove("additionalForms")
             .map(object)
@@ -3633,6 +3651,7 @@ fn parse_actions(value: Value) -> Result<Vec<BRegActionDescriptor>, BRegMetadata
             maximum_input_string_bytes,
             inputs,
             additional_forms,
+            maximum_message_count,
             attachments,
             reference_inputs,
             required_condition_keys,

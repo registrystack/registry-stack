@@ -590,6 +590,24 @@ Audit and lifecycle events carry identifiers and transition information.
     crates/registry-breg/tests/support/proposal_review_asks.rs,
     a_form_want_discloses_only_the_cited_entry_in_live_review_context. */}
 
+### Proposal message threads
+
+A message grant admits a verified person acting for themselves. BReg
+derives the sender's side from the grant that admitted the Proposal.
+Review context can carry message text through the reviewer's own grant.
+Batch review context carries counts. These reads use the current source
+authority.
+
+A message write advances the Proposal revision and records its receipt in
+the same transaction. The lifecycle event carries the side, and audit
+carries the message ID and side. Erasing a submission clears its message
+text and sender pseudonyms. It also clears held responses from later
+rounds if they could replay that text.
+
+{/* Evidence: crates/registry-breg/src/mutation/proposal/messages.rs;
+    crates/registry-breg/src/proposal_retention.rs;
+    crates/registry-breg/tests/postgres_proposal_messages.rs. */}
+
 ### One-call writes
 
 An immediate Action that patches an existing Record normally asks the caller for a condition:

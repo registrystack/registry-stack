@@ -19,6 +19,8 @@ test('additions preserve the submitted version and use exact binary exchanges', 
   const formId = 'details';
   const formEntryId = '00000000-0000-4000-8000-000000000004';
   const formPath = `/v1/proposals/${id}/additional-forms/${formId}`;
+  const messageId = '00000000-0000-4000-8000-000000000005';
+  const threadPath = `/v1/proposals/${id}/messages`;
   const requests = [];
   const server = http.createServer(async (request, response) => {
     const chunks = []; for await (const chunk of request) chunks.push(chunk);
@@ -29,6 +31,21 @@ test('additions preserve the submitted version and use exact binary exchanges', 
       response.setHeader('content-type', 'text/plain'); response.setHeader('content-disposition', 'attachment');
       response.setHeader('x-content-type-options', 'nosniff'); response.setHeader('vary', 'authorization');
       return response.end(bytes);
+    }
+    if (request.url.includes(threadPath)) {
+      response.setHeader('content-type', 'application/json'); response.setHeader('vary', 'authorization, accept');
+      if (request.method === 'GET') return response.end(JSON.stringify({items: document.messages.items}));
+      if (!request.url.includes(threadPath + '/read')) {
+        const {text} = JSON.parse(requests.at(-1).body.toString());
+        document.revision++;
+        for (const link of Object.values(document.messages.links)) link.availability.observedRevision = document.revision;
+        document.additions.other.links.add.availability.observedRevision = document.revision;
+        document.additionalForms[formId].links.add.availability.observedRevision = document.revision;
+        document.messages.count++;
+        document.messages.items.unshift({id: messageId, from: 'party', partyRole: 'owner',
+          mine: true, sentAt: '2026-11-27T00:00:00Z', text});
+      }
+      return response.end(JSON.stringify(document));
     }
     if (request.method === 'POST' && request.url.includes(formPath)) {
       document.revision++;
@@ -80,5 +97,21 @@ test('additions preserve the submitted version and use exact binary exchanges', 
     assert.deepEqual(JSON.parse(requests.at(-1).body.toString()), {input: {confirmed: true}});
     assert.equal(requests.at(-1).headers['idempotency-key'], 'form-one');
     assert.equal(requests.at(-1).headers['if-match'], '"form-condition"');
+    const threadLink = (method, tail = '') => ({method, path: threadPath + tail, accessProfile: 'writer',
+      operation: 'message', availability: {available: true, observedRevision: document.revision}});
+    document.messages = {count: 0, unread: 0, items: [], links: {
+      message: {...threadLink('POST'), ifMatch: '"message-condition"'},
+      markRead: threadLink('POST', '/read'), list: threadLink('GET'),
+    }};
+    const current = await client.getProposal(contract.selectProposalGet('writer'), id);
+    const delivered = await client.sendProposalMessage(current, '<b>literal</b>', 'send-one');
+    assert.equal(JSON.parse(delivered.documentJson).messages.items[0].text, '<b>literal</b>');
+    assert.equal(requests.at(-1).headers['idempotency-key'], 'send-one');
+    const page = await client.listProposalMessages(delivered, null, 2);
+    assert.equal(page.value.items[0].id, messageId);
+    await client.markProposalMessagesRead(delivered, messageId);
+    assert.deepEqual(JSON.parse(requests.at(-1).body.toString()), {through: messageId});
+    assert.equal(requests.at(-1).headers['if-match'], undefined);
+    assert.equal(requests.at(-1).headers['idempotency-key'], undefined);
   } finally { await new Promise(resolve => server.close(resolve)); }
 });

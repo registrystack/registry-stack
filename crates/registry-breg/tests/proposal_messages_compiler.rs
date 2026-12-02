@@ -187,3 +187,39 @@ fn the_message_operation_needs_a_thread_and_a_human_profile() {
         );
     }
 }
+
+#[test]
+fn message_openapi_describes_the_three_routes_and_their_preconditions() {
+    let mut source = with_messages(model::source(json!([])), json!({}));
+    source.pointer_mut(CLERK_GRANT).unwrap()["operations"] =
+        json!(["get", "edit", "submit", "cancel", "apply", "message"]);
+    let registry = compiled(&source);
+    let api: Value =
+        serde_json::from_slice(&registry.artifacts().entries()["generated/openapi.json"].bytes)
+            .unwrap();
+    let thread = &api["paths"]["/v1/proposals/{proposal_id}/messages"];
+    let send = &thread["post"];
+    assert_eq!(thread["get"]["operationId"], "proposals.list-messages");
+    assert_eq!(send["operationId"], "proposals.message");
+    for header in ["If-Match", "Idempotency-Key"] {
+        assert!(send["parameters"].as_array().unwrap().iter().any(|entry| {
+            entry["in"] == "header" && entry["name"] == header && entry["required"] == true
+        }));
+    }
+    assert!(send
+        .pointer("/responses/409/content/application~1problem+json/examples/proposal.message-limit-reached")
+        .is_some());
+    let read = &api["paths"]["/v1/proposals/{proposal_id}/messages/read"]["post"];
+    assert_eq!(read["operationId"], "proposals.mark-messages-read");
+    assert!(read["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|entry| entry["name"] != "If-Match" && entry["name"] != "Idempotency-Key"));
+    assert!(send
+        .pointer("/responses/200/content/application~1json/schema/oneOf/0/properties/messages")
+        .is_some());
+    assert!(send
+        .pointer("/responses/200/content/application~1json/schema/oneOf/1/properties/context/properties/messages")
+        .is_some());
+}

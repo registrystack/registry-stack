@@ -5,6 +5,53 @@ use super::*;
 use crate::proposal_messages::{self, NewMessage, Side};
 
 impl MutationTransaction {
+    /// The no-Get reviewer receives an exact review response from the same
+    /// transaction as the write. Replay rechecks current disclosure before
+    /// returning the held bytes.
+    pub(super) async fn message_review_receipt(
+        &self,
+        tx: &Transaction<'_>,
+        registry: &CompiledRegistry,
+        action: &CompiledAction,
+        document: &ProposalDocument,
+        input: &ProposalMutationInput<'_>,
+    ) -> Result<Option<Value>, MutationError> {
+        let claims = input.claims.ok_or(MutationError::InvalidRequest)?;
+        let admit = |operation| {
+            crate::api::proposals::authorize(
+                registry,
+                action,
+                claims,
+                Some(input.authority.common.access_profile()),
+                ProposalAuthorityOperation::Lifecycle(operation),
+                Some(document.proposal_id),
+                self.party_selection(document, input.authority),
+            )
+        };
+        if admit(ProposalOperation::Get).is_some() {
+            return Ok(None);
+        }
+        let Some(mut review) = admit(ProposalOperation::GetReviewContext) else {
+            return Ok(None);
+        };
+        review.receives_review_answers = false;
+        review.review_messages = Some((Box::new(input.authority.clone()), true));
+        self.authorize_proposal_review_read(tx, registry, document, &review)
+            .await?;
+        let records = crate::api::proposals::review_record_authorities(
+            registry,
+            action,
+            claims,
+            &review,
+            ProposalOperation::GetReviewContext,
+            None,
+        )
+        .ok_or(MutationError::PreconditionFailed)?;
+        self.proposal_review_value(tx, registry, document, &review, &records, None, None)
+            .await
+            .map(Some)
+    }
+
     /// Append one message under the Proposal's state row lock. The thread
     /// opens at the first Submit and closes when the Proposal ends; a package
     /// block leaves it open.

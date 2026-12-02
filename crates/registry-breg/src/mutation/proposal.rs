@@ -856,6 +856,11 @@ impl MutationTransaction {
                 if !permission.readable_inputs.is_empty() {
                     contract["readableInputs"]=json!(permission.readable_inputs);
                 }
+                if input.message.is_some() && permission.operations.contains(&ProposalOperation::GetReviewContext)
+                    && !permission.operations.contains(&ProposalOperation::Get)
+                {
+                    contract["readableContextFields"] = json!(permission.readable_context_fields);
+                }
                 for (key, forms) in [
                     ("readableForms", &permission.readable_forms),
                     ("writableForms", &permission.writable_forms),
@@ -1591,6 +1596,10 @@ impl MutationTransaction {
                     .await?;
                 document
             };
+            if input.message.is_some() {
+                self.message_review_receipt(tx, registry, action, &document, &input)
+                    .await?;
+            }
             let entry = self.proposal_terminal(
                 &input,
                 &binding,
@@ -2536,7 +2545,8 @@ impl MutationTransaction {
                 from_state: &from_state,
                 state: workflow.state().as_storage(),
                 transition,
-                message_from: message_id.map(|_| crate::proposal_messages::Side::of(input.authority.party).as_str()),
+                message_from: message_id
+                    .map(|_| crate::proposal_messages::Side::of(input.authority.party).as_str()),
                 effect_digest: workflow
                     .current_proposal()
                     .map(|proposal| proposal.effect_digest().as_str()),
@@ -2554,9 +2564,19 @@ impl MutationTransaction {
             },
         )
         .await?;
-        let mut value = self
-            .proposal_public_value(tx, registry, &document, input.claims, input.authority)
-            .await?;
+        let review_receipt = if input.message.is_some() {
+            self.message_review_receipt(tx, registry, action, &document, &input)
+                .await?
+        } else {
+            None
+        };
+        let mut value = match review_receipt {
+            Some(review) => review,
+            None => {
+                self.proposal_public_value(tx, registry, &document, input.claims, input.authority)
+                    .await?
+            }
+        };
         if let Some((entry, _)) = &added_form_entry {
             value["formEntryId"] = json!(entry);
         }

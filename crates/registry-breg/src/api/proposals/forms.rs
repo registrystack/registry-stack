@@ -115,6 +115,7 @@ pub(in crate::api) async fn add_form(
                 values,
             }),
             answer: None,
+            message: None,
             correlation: &correlation,
             human_identity: claims.human_identity(),
             claims: Some(&claims),

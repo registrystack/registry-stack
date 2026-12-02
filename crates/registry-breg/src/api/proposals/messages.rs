@@ -45,7 +45,6 @@ async fn caller_view(
     claims: &VerifiedRequestClaims,
     authority: &ProposalAuthority,
     correlation: &RequestCorrelation,
-    command: Option<Response>,
 ) -> Response {
     let Some(mutations) = &service.mutations else {
         return concealed(FailedCheck::Visibility);
@@ -63,9 +62,6 @@ async fn caller_view(
         )
     };
     if let Some(get) = holds(ProposalOperation::Get) {
-        if let Some(command) = command {
-            return command;
-        }
         return match mutations
             .proposal_document(id, &get, claims, correlation)
             .await
@@ -89,7 +85,7 @@ async fn caller_view(
         )
         .await;
     }
-    command.unwrap_or_else(|| StatusCode::NO_CONTENT.into_response())
+    StatusCode::NO_CONTENT.into_response()
 }
 
 pub(in crate::api) async fn write(
@@ -174,6 +170,7 @@ pub(in crate::api) async fn write(
             executor_lease: None,
             rebase_start_authority: None,
             attachment: None,
+            form: None,
             answer: None,
             message: Some(text),
             correlation: &correlation,
@@ -181,28 +178,16 @@ pub(in crate::api) async fn write(
             claims: Some(&claims),
         })
         .await;
-    let command = match outcome {
+    match outcome {
         Ok(outcome) => exact_mutation(
             outcome.response(),
             None,
             "",
             service.field_encryption.as_deref(),
         ),
-        Err(MutationError::MembershipPreconditionFailed) => {
-            return concealed(FailedCheck::Membership)
-        }
-        Err(error) => return proposal_target_problem(error),
-    };
-    caller_view(
-        service.clone(),
-        &action,
-        id,
-        &claims,
-        &authority,
-        &correlation,
-        Some(command),
-    )
-    .await
+        Err(MutationError::MembershipPreconditionFailed) => concealed(FailedCheck::Membership),
+        Err(error) => proposal_target_problem(error),
+    }
 }
 
 pub(in crate::api) async fn list(
@@ -365,7 +350,6 @@ pub(in crate::api) async fn mark_read(
         &claims,
         &authority,
         &correlation,
-        None,
     )
     .await
 }

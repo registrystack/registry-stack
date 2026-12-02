@@ -702,6 +702,27 @@ An admitted human reviewer can read the cited values with
     crates/registry-breg/src/mutation/proposal/forms.rs;
     crates/registry-breg/tests/support/proposal_review_asks.rs. */}
 
+### Proposal messages
+
+Use the promoted links in `messages` on a Proposal or
+`context.messages` on a reviewer response. Render every message's
+`text` as plain text. Escape it before placing it in HTML.
+
+- `POST /v1/proposals/{proposal_id}/messages` sends `{"text":"…"}` with
+  `If-Match` and `Idempotency-Key`.
+- `GET /v1/proposals/{proposal_id}/messages` pages newest first. Pass the
+  previous response's `nextCursor` as `after` to continue.
+- `POST /v1/proposals/{proposal_id}/messages/read` sends
+  `{"through":"<message-id>"}`. This advances the caller's side of the
+  thread and takes neither command header.
+
+A reviewer with `get-review-context` can request `include=messages`.
+A full thread gets `409 proposal.message-limit-reached`.
+
+{/* Evidence: crates/registry-breg/src/api/proposals/messages.rs;
+    crates/registry-breg/src/proposal_messages.rs;
+    crates/registry-breg/tests/postgres_proposal_messages.rs. */}
+
 ## Immediate actions
 
 An Action with `execution.mode: immediate` runs one atomic plan at `POST /v1/actions/{action}` with

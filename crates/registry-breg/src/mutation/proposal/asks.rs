@@ -238,6 +238,7 @@ impl MutationTransaction {
 pub(crate) struct ProposalReadDisclosure {
     pub(crate) field_set_reference: Option<&'static str>,
     pub(crate) asks: bool,
+    pub(crate) message_text_count: usize,
     pub(crate) ask_download: Option<(Uuid, Uuid)>,
 }
 const ASK_REFERENCE: &str = "proposal-review-ask";
@@ -253,6 +254,16 @@ impl ProposalReadDisclosure {
                 .or_else(|| value.pointer("/context/asks"))
                 .and_then(Value::as_array)
                 .is_some_and(|asks| !asks.is_empty()),
+            message_text_count: value
+                .pointer("/messages/items")
+                .or_else(|| value.pointer("/context/messages/items"))
+                .and_then(Value::as_array)
+                .map_or(0, |items| {
+                    items
+                        .iter()
+                        .filter(|item| item.get("text").is_some())
+                        .count()
+                }),
             ask_download: None,
         }
     }
@@ -282,6 +293,10 @@ impl ProposalReadDisclosure {
             if self.field_set_reference.is_none() {
                 record["fieldSetReference"] = json!(ASK_REFERENCE);
             }
+        }
+        if self.message_text_count != 0 {
+            record["messageFieldSetReference"] = json!("proposal-messages");
+            record["messageTextCount"] = json!(self.message_text_count);
         }
         if let Some((ask, file)) = self.ask_download {
             record["reviewAskId"] = json!(ask);

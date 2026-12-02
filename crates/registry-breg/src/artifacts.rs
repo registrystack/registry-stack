@@ -1136,6 +1136,9 @@ pub(crate) fn openapi_action_response_schema(
         if !proposal.additional_forms.is_empty() {
             append_proposal_forms_schema(&mut schema);
         }
+        if proposal.messages.is_some() {
+            schema["properties"]["messages"] = proposal_artifacts::proposal_messages_schema(false);
+        }
         return schema;
     }
     let result_shapes = action_response_result_shapes(action, selected_result_effects);
@@ -1559,6 +1562,17 @@ pub(crate) fn public_action_metadata_entry(
     if let (Some(profile), CompiledActionExecution::Proposal { proposal }) =
         (selected_profile, &action.execution)
     {
+        if let Some(thread) = proposal.messages.filter(|_| {
+            proposal.permissions.iter().any(|grant| {
+                grant.profile_id == profile
+                    && grant
+                        .operations
+                        .contains(&crate::model::ProposalOperation::Message)
+            })
+        }) {
+            metadata["messages"] =
+                json!({"maximumCount":thread.maximum_count,"maximumTextBytes":2000});
+        }
         let forms = proposal.additional_forms.iter().filter(|(id, _)| {
             proposal.permissions.iter().any(|grant| {
                 grant.profile_id == profile

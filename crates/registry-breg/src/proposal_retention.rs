@@ -145,6 +145,7 @@ pub struct ProposalDetailErasure {
     pub review_asks: u64,
     pub review_answers: u64,
     pub review_answer_files: u64,
+    pub messages: u64,
     pub form_entries: u64,
     pub review_answer_form_entries: u64,
 }
@@ -1253,6 +1254,24 @@ async fn load_erasure_plan(
     })
 }
 
+// A later round's response can include the earlier thread. Erase that
+// exact receipt as well when its stored body contains text from this version.
+const DETAIL_RECEIPT_KEYS: &str = "
+    SELECT l.key_reference
+      FROM registry_internal.registry_proposal_idempotency_links l
+     WHERE l.action_id=$1 AND l.proposal_id=$2
+       AND (l.submission_version=$3 OR EXISTS (
+           SELECT 1 FROM registry_internal.registry_proposal_messages m
+            WHERE m.action_id=$1 AND m.proposal_id=$2
+              AND m.submission_version=$3 AND m.text IS NOT NULL
+              AND (
+                  convert_from(receipt.response_body,'UTF8')::jsonb #> '{messages,items}'
+                     @> jsonb_build_array(jsonb_build_object('id',m.message_id,'text',m.text))
+                  OR convert_from(receipt.response_body,'UTF8')::jsonb #> '{context,messages,items}'
+                     @> jsonb_build_array(jsonb_build_object('id',m.message_id,'text',m.text))
+              )
+       ))";
+
 async fn count_request_detail_erasure(
     transaction: &tokio_postgres::Transaction<'_>,
     scope: ProposalDetailErasureScope<'_>,
@@ -1260,7 +1279,7 @@ async fn count_request_detail_erasure(
 ) -> Result<ProposalDetailErasure> {
     let row = transaction
         .query_one(
-            "SELECT
+            &format!("SELECT
                 (SELECT count(*) FROM registry_internal.registry_proposal_submissions
                   WHERE action_id = $1
                     AND proposal_id = $2
@@ -1271,15 +1290,8 @@ async fn count_request_detail_erasure(
                     AND proposal_id = $2
                     AND submission_version = $3
                     AND (base_snapshot IS NOT NULL OR after_snapshot IS NOT NULL)),
-                (SELECT count(*) FROM registry_internal.registry_idempotency
-                  WHERE key_reference IN (
-                        SELECT key_reference
-                          FROM registry_internal.registry_proposal_idempotency_links
-                         WHERE action_id = $1
-                           AND proposal_id = $2
-                           AND submission_version = $3
-                    )
-                    AND response_body IS NOT NULL),
+                (SELECT count(*) FROM registry_internal.registry_idempotency receipt
+                  WHERE response_body IS NOT NULL AND key_reference IN ({DETAIL_RECEIPT_KEYS})),
                 (SELECT count(*) FROM registry_internal.registry_proposal_applications
                   WHERE action_id = $1
                     AND proposal_id = $2
@@ -1294,7 +1306,7 @@ async fn count_request_detail_erasure(
                 (SELECT count(*)
                    FROM registry_internal.registry_proposal_review_submissions s
                   WHERE s.action_id=$1 AND s.proposal_id=$2 AND s.submission_version=$3
-                    AND s.create_request <> '{}'::jsonb
+                    AND s.create_request <> '{{}}'::jsonb
                     AND (s.state IN ('cancelled','failed') OR (
                         s.state='accepted' AND EXISTS (
                             SELECT 1
@@ -1308,7 +1320,7 @@ async fn count_request_detail_erasure(
                    FROM registry_internal.registry_proposal_review_submissions s
                   WHERE s.action_id=$1 AND s.proposal_id=$2 AND s.submission_version=$3
                     AND s.accepted_binding IS NOT NULL
-                    AND s.accepted_binding <> '{}'::jsonb
+                    AND s.accepted_binding <> '{{}}'::jsonb
                     AND (s.state IN ('cancelled','failed') OR (
                         s.state='accepted' AND EXISTS (
                             SELECT 1
@@ -1320,12 +1332,13 @@ async fn count_request_detail_erasure(
                     ))),
                 (SELECT count(*) FROM registry_internal.registry_proposal_review_results
                   WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3
-                    AND result <> '{}'::jsonb),
+                    AND result <> '{{}}'::jsonb),
                 (SELECT count(*) FROM registry_internal.registry_proposal_review_asks WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND text IS NOT NULL),
                 (SELECT count(*) FROM registry_internal.registry_proposal_review_ask_answers WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND detail_erased_at IS NULL),
                 (SELECT count(*) FROM registry_internal.registry_proposal_review_ask_files WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3),
                 (SELECT count(*) FROM registry_internal.registry_proposal_form_entries WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND detail_erased_at IS NULL),
-                (SELECT count(*) FROM registry_internal.registry_proposal_review_ask_form_entries WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3)",
+                (SELECT count(*) FROM registry_internal.registry_proposal_review_ask_form_entries WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3),
+                (SELECT count(*) FROM registry_internal.registry_proposal_messages WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND detail_erased_at IS NULL)"),
             &[
                 &scope.action_id,
                 &scope.proposal_id,
@@ -1349,6 +1362,7 @@ async fn count_request_detail_erasure(
         review_answer_files: count_to_u64(row.get(10))?,
         form_entries: count_to_u64(row.get(11))?,
         review_answer_form_entries: count_to_u64(row.get(12))?,
+        messages: count_to_u64(row.get(13))?,
     })
 }
 
@@ -1519,25 +1533,21 @@ async fn erase_proposal_detail_in_transaction(
         .map_err(map_retention_error)?;
     let idempotency_results = transaction
         .execute(
-            "UPDATE registry_internal.registry_idempotency
-                SET response_body = NULL,
-                    erased_at = transaction_timestamp()
-              WHERE key_reference IN (
-                    SELECT key_reference
-                      FROM registry_internal.registry_proposal_idempotency_links
-                     WHERE action_id = $1
-                       AND proposal_id = $2
-                       AND submission_version = $3
-                )
-                AND response_body IS NOT NULL",
-            &[
-                &scope.action_id,
-                &scope.proposal_id,
-                &scope.submission_version,
-            ],
+            &format!(
+                "UPDATE registry_internal.registry_idempotency receipt
+                SET response_body=NULL,erased_at=transaction_timestamp()
+              WHERE response_body IS NOT NULL AND key_reference IN ({DETAIL_RECEIPT_KEYS})"
+            ),
+            version,
         )
         .await
         .map_err(map_retention_error)?;
+    let messages = transaction.execute(
+        "UPDATE registry_internal.registry_proposal_messages
+         SET text=NULL,sent_by=NULL,detail_erased_at=transaction_timestamp()
+         WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND detail_erased_at IS NULL",
+        version,
+    ).await.map_err(map_retention_error)?;
     let draft_inputs = if plan.erase_draft_input {
         transaction
             .execute(
@@ -1575,6 +1585,7 @@ async fn erase_proposal_detail_in_transaction(
         review_answer_files,
         form_entries,
         review_answer_form_entries,
+        messages,
     };
     if erasure != plan.erasure {
         return Err(ProposalRetentionError::Unavailable);
@@ -1663,6 +1674,7 @@ fn retention_terminal_entry(
         .and_then(|count| count.checked_add(erasure.review_asks))
         .and_then(|count| count.checked_add(erasure.review_answers))
         .and_then(|count| count.checked_add(erasure.review_answer_files))
+        .and_then(|count| count.checked_add(erasure.messages))
         .and_then(|count| count.checked_add(erasure.form_entries))
         .and_then(|count| count.checked_add(erasure.review_answer_form_entries))
         .ok_or(ProposalRetentionError::Unavailable)?;

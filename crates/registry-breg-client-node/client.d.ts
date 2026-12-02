@@ -537,6 +537,7 @@ export interface BRegActionAttachmentDescriptor {
 }
 
 export interface BRegActionDescriptor {
+  readonly messages: {readonly maximumCount: number; readonly maximumTextBytes: 2000} | null
   readonly additionalForms: Readonly<Record<string, BRegActionDescriptor["inputs"]>>
   readonly attachments: ReadonlyArray<BRegActionAttachmentDescriptor>
   readonly apiName: string
@@ -1021,6 +1022,12 @@ export declare class BaseRegistryClient {
   downloadProposalAttachment(proposal: BRegProposal, slot: string): Promise<RawOutcome>
   answerProposalAsk(proposal: BRegProposal, askId: string, body: BRegProposalAnswerRequest, key: string): Promise<BRegProposal>
   downloadProposalAddition(proposal: BRegProposal, addition: string): Promise<RawOutcome>
+  sendProposalMessage(proposal: BRegProposal, text: string, key: string): Promise<BRegProposal>
+  listProposalMessages(proposal: BRegProposal, after?: string | null, limit?: number): Promise<BRegMessagePageOutcome>
+  markProposalMessagesRead(proposal: BRegProposal, through: string): Promise<BRegProposal>
+  sendProposalMessageFromReview(binding: BRegProposalReviewBinding, context: BRegProposalReviewDocument, text: string, key: string): Promise<BRegReviewMessageOutcome>
+  listProposalMessagesFromReview(binding: BRegProposalReviewBinding, context: BRegProposalReviewDocument, after?: string | null, limit?: number): Promise<BRegMessagePageOutcome>
+  markProposalMessagesReadFromReview(binding: BRegProposalReviewBinding, context: BRegProposalReviewDocument, through: string): Promise<BRegReviewMessageOutcome>
   addProposalFormEntry(proposal: BRegProposal, formId: string, input: JsonObject, key: string): Promise<BRegProposal>
   addProposalAddition(proposal: BRegProposal, slot: string, contentType: string, bytes: Buffer, key: string): Promise<BRegProposal>
   readProposalReviewStatus(proposal: BRegProposal, request?: ReadRequestOptions): Promise<CompleteOutcome<BRegProposalReviewDocument>>
@@ -1103,11 +1110,30 @@ export interface BRegProposalApplicationStatus {
   readonly recovery?: 'retry' | 'rebase' | 'revise' | 'correct-input'
   readonly automaticRetry?: {readonly scheduled: boolean; readonly attempts: number; readonly maximumAttempts: number}
 }
+export interface BRegProposalMessage {
+  readonly id: string; readonly from: 'party' | 'official'; readonly partyRole?: 'owner' | 'subject';
+  readonly mine: boolean; readonly sentAt: string; readonly text?: string;
+}
+export interface BRegProposalMessages {
+  readonly count: number; readonly unread: number; readonly lastSentAt?: string;
+  readonly items?: ReadonlyArray<BRegProposalMessage>;
+  readonly links?: Readonly<Partial<Record<'message' | 'markRead' | 'list', BRegProposalLink>>>;
+}
+export interface BRegProposalMessagePage {
+  readonly items: ReadonlyArray<BRegProposalMessage>; readonly nextCursor?: string;
+}
+export interface BRegMessagePageOutcome {
+  readonly kind: 'complete'; readonly value: BRegProposalMessagePage; readonly traceId: string;
+}
+export interface BRegReviewMessageOutcome {
+  readonly kind: 'complete'; readonly value: BRegProposalReviewDocument;
+  readonly traceId: string; readonly etag?: string;
+}
 export interface BRegProposalReviewDocument {
   readonly id: string; readonly actionId: string; readonly actionRevision: string
   readonly submissionVersion: number; readonly revision: number; readonly effectDigest: string; readonly reviewable: boolean
   readonly subject: {readonly source: string; readonly subjectType: 'proposal'; readonly id: string; readonly version: string; readonly digest: string}
-  readonly context: {readonly reference: string; readonly contract?: {readonly id: string; readonly revision: string; readonly schemaDigest: string}; readonly fields?: Readonly<Record<string, JsonValue>>; readonly additionalForms?: Readonly<Record<string, string>>; readonly asks?: ReadonlyArray<BRegProposalReviewAsk>}
+  readonly context: {readonly reference: string; readonly contract?: {readonly id: string; readonly revision: string; readonly schemaDigest: string}; readonly fields?: Readonly<Record<string, JsonValue>>; readonly additionalForms?: Readonly<Record<string, string>>; readonly messages?: BRegProposalMessages; readonly asks?: ReadonlyArray<BRegProposalReviewAsk>}
   readonly requestId?: string
   /** Present only on an explicit progress status read while the accepted request remains pending. */
   readonly progressCode?: string
@@ -1132,7 +1158,7 @@ export interface BRegProposalSubmission {
   readonly decision?: BRegProposalDecision
   readonly handoffRefusal?: BRegProposalHandoffRefusal
 }
-export interface BRegProposalDocument { readonly id: string; readonly actionId: string; readonly actionRevision: string; readonly submissionVersion: number; readonly revision: number; readonly state: 'draft' | 'submitted' | 'cancelled' | 'applied' | 'rejected'; readonly createdAt?: string; readonly partyRole?: BRegProposalPartyRole; readonly turn?: BRegProposalTurn; readonly status?: BRegProposalStatus; readonly decision?: BRegProposalDecision; readonly handoffRefusal?: BRegProposalHandoffRefusal; readonly title?: string; readonly input?: JsonObject; readonly blockedReason?: 'package-changed'; readonly effectDigest?: string; readonly application?: BRegProposalApplication; readonly applicationStatus?: BRegProposalApplicationStatus; readonly links: Readonly<Partial<Record<BRegProposalTransition | 'self' | 'reviewContext' | 'reviewStatus', BRegProposalLink>>>; readonly attachments?: Readonly<Record<string, BRegProposalAttachment>>; readonly additions?: Readonly<Record<string, BRegProposalAdditionSlot>>; readonly additionalForms?: Readonly<Record<string, BRegProposalForm>>; readonly formEntryId?: string; readonly asks?: ReadonlyArray<BRegProposalAsk> }
+export interface BRegProposalDocument { readonly id: string; readonly actionId: string; readonly actionRevision: string; readonly submissionVersion: number; readonly revision: number; readonly state: 'draft' | 'submitted' | 'cancelled' | 'applied' | 'rejected'; readonly createdAt?: string; readonly partyRole?: BRegProposalPartyRole; readonly turn?: BRegProposalTurn; readonly status?: BRegProposalStatus; readonly decision?: BRegProposalDecision; readonly handoffRefusal?: BRegProposalHandoffRefusal; readonly title?: string; readonly input?: JsonObject; readonly blockedReason?: 'package-changed'; readonly effectDigest?: string; readonly application?: BRegProposalApplication; readonly applicationStatus?: BRegProposalApplicationStatus; readonly links: Readonly<Partial<Record<BRegProposalTransition | 'self' | 'reviewContext' | 'reviewStatus', BRegProposalLink>>>; readonly attachments?: Readonly<Record<string, BRegProposalAttachment>>; readonly additions?: Readonly<Record<string, BRegProposalAdditionSlot>>; readonly additionalForms?: Readonly<Record<string, BRegProposalForm>>; readonly formEntryId?: string; readonly messages?: BRegProposalMessages; readonly asks?: ReadonlyArray<BRegProposalAsk> }
 export declare class BRegProposal { private constructor(); private readonly __opaque: void; readonly responseEtag: string | null; readonly identifier: string; readonly actionIdentifier: string; readonly documentJson: string; readonly inputJson?: string | null }
 export declare class BRegProposalGetBinding { private constructor(); private readonly __opaque: void }
 export declare class BRegProposalReviewBinding { private constructor(); private readonly __opaque: void }

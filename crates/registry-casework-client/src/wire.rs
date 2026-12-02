@@ -999,6 +999,8 @@ pub(crate) struct ReviewTaskContextWire {
     additional_forms: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     asks: Vec<ReviewContextAskWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    messages: Option<Value>,
 }
 
 impl ClientResponse for registry_casework_core::ReviewTaskContext {
