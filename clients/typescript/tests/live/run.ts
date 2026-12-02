@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
 import {
   ChildStopError,
   LiveTeardownError,
@@ -31,6 +32,7 @@ export type RunCommandFn = (
 
 export interface RunLiveSuiteOptions {
   readonly checkBundle?: boolean
+  readonly requireDeno?: boolean
   readonly startEnvironment?: (options?: StartLiveEnvironmentOptions) => Promise<LiveEnvironment>
   readonly runCommand?: RunCommandFn
   readonly resolveDeno?: (signal: AbortSignal) => Promise<string | undefined>
@@ -328,7 +330,12 @@ export async function runLiveSuite(options: RunLiveSuiteOptions = {}): Promise<n
         )
         allPassed &&= denoPassed
       } else if (!deno && !shutdownController.signal.aborted) {
-        log('\n=== Live matrix: Deno ===\nSkipped: deno is not installed on PATH.')
+        if (options.requireDeno) {
+          errorLog('Deno is required for the full live suite. Install Deno or set DENO_BIN to a working executable.')
+          allPassed = false
+        } else {
+          log('\n=== Live matrix: Deno ===\nSkipped: deno is not installed on PATH.')
+        }
       }
     }
 
@@ -390,5 +397,6 @@ function isMainModule(): boolean {
 }
 
 if (isMainModule()) {
-  process.exitCode = await runLiveSuite()
+  const { values } = parseArgs({ options: { 'require-deno': { type: 'boolean' } } })
+  process.exitCode = await runLiveSuite({ requireDeno: values['require-deno'] })
 }
