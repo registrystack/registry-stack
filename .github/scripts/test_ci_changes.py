@@ -3009,6 +3009,25 @@ class CiChangesTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(classify(self.workspace, (path,))["platform_hygiene"])
 
+    def test_session_dependency_gate_runs_for_manifest_and_gate_changes(self) -> None:
+        for path in (
+            "Cargo.toml",
+            "crates/registry-session/Cargo.toml",
+            "crates/registry-breg/Cargo.toml",
+            "products/platform/scripts/check-session-dependencies.py",
+            "products/platform/scripts/test_check_session_dependencies.py",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(classify(self.workspace, (path,))["platform_hygiene"])
+
+        steps = self.workflow_jobs["platform-hygiene"]["steps"]
+        commands = [step["run"] for step in steps if "run" in step]
+        fixture_test = "python3 -m unittest products/platform/scripts/test_check_session_dependencies.py"
+        gate = "python3 products/platform/scripts/check-session-dependencies.py"
+        self.assertIn(fixture_test, commands)
+        self.assertIn(gate, commands)
+        self.assertLess(commands.index(fixture_test), commands.index(gate))
+
     def test_documentation_alone_skips_platform_hygiene(self) -> None:
         for path in (
             "products/platform/README.md",
