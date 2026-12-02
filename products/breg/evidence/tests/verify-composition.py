@@ -483,7 +483,8 @@ def verify_live_public_check(workspace: Path, binaries: dict[str, Path]) -> dict
                             return error.code, json.load(error)
 
                 status, result = check(number, checkCode=code)
-                assert status == 200 and result.pop("observedAt"), (status, result)
+                observed_at = result.pop("observedAt", None)
+                assert status == 200 and observed_at, (status, observed_at, result)
                 assert result == {"schema": "registry.evidence.public-check/v1alpha1",
                                   "status": "valid", "fields": {"recordStatus": "active"}}
                 missing_status, missing = check(number)

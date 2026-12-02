@@ -2032,7 +2032,7 @@ class FirstHourReceiptTests(unittest.TestCase):
         return subprocess.run(
             ["bash", "-eu", "-c",
              'source "$1/lib.sh"; journey__first_hour_rule "$1/first-hour-pass-rule.yaml"; '
-             'journey__first_hour_receipt "$2" /dev/stdin',
+             + 'journey__first_hour_receipt "$2" /dev/stdin',
              "bash", str(HERE), path],
             input=receipt, capture_output=True, text=True,
         )
@@ -2091,7 +2091,7 @@ class FirstHourReceiptTests(unittest.TestCase):
             result = subprocess.run(
                 ["bash", "-eu", "-c",
                  'source "$1/lib.sh"; journey__first_hour_rule "$1/first-hour-pass-rule.yaml"; '
-                 'JOURNEY_LIB_DIR="$2"; journey__first_hour_receipt own-provider /dev/stdin',
+                 + 'JOURNEY_LIB_DIR="$2"; journey__first_hour_receipt own-provider /dev/stdin',
                  "bash", str(HERE), temp],
                 input="{}", capture_output=True, text=True,
             )
