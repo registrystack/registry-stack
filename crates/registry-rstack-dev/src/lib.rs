@@ -812,6 +812,9 @@ fn emit(output: &mut dyn Write, report: &Value, machine: bool) -> std::io::Resul
         for file in report["files"].as_array().into_iter().flatten() {
             writeln!(output, "  {}", file.as_str().unwrap_or("?"))?;
         }
+        if let Some(warning) = report["warning"].as_str() {
+            writeln!(output, "  warning: {warning}")?;
+        }
         return Ok(());
     }
     let run = report["run_id"].as_str().expect("run report");
@@ -1340,19 +1343,33 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
             root.display()
         )
     })?;
-    fs::remove_dir_all(&root).with_context(|| {
-        format!(
-            "cannot remove the export build directory {}",
-            root.display()
-        )
-    })?;
-    Ok(json!({
+    let cleanup = fs::remove_dir_all(&root);
+    Ok(export_report(&output, exported, &root, cleanup))
+}
+
+/// The export report. The bundle is complete once written, so a build
+/// directory that cannot be removed is reported beside the digest rather than
+/// as a failure that hides it.
+fn export_report(
+    output: &Path,
+    exported: preview_export::Exported,
+    root: &Path,
+    cleanup: std::io::Result<()>,
+) -> Value {
+    let mut report = json!({
         "status": "exported",
         "output": output,
         "bundleDigest": exported.digest,
         "declarationDigest": exported.declaration_digest,
         "files": exported.files,
-    }))
+    });
+    if let Err(error) = cleanup {
+        report["warning"] = json!(format!(
+            "cannot remove the export build directory {}: {error}; remove it yourself",
+            root.display()
+        ));
+    }
+    report
 }
 
 fn prepare_issuer_input(
@@ -4753,6 +4770,36 @@ EOF
             decode_aud(src_auth, "Registry-Source-Authorization: Bearer "),
             json!("urn:dev:breg")
         );
+    }
+
+    #[test]
+    fn an_export_whose_build_directory_stays_still_reports_its_digest() {
+        let exported = || preview_export::Exported {
+            digest: "d".repeat(64),
+            declaration_digest: "c".repeat(64),
+            files: vec!["manifest.json".to_owned()],
+        };
+        let root = Path::new("/state/preview-export-run");
+        let clean = export_report(Path::new("/out/bundle"), exported(), root, Ok(()));
+        assert_eq!(clean["bundleDigest"], "d".repeat(64));
+        assert!(clean.get("warning").is_none());
+        let kept = export_report(
+            Path::new("/out/bundle"),
+            exported(),
+            root,
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+        );
+        assert_eq!(kept["bundleDigest"], "d".repeat(64));
+        assert_eq!(kept["status"], "exported");
+        assert!(kept["warning"]
+            .as_str()
+            .unwrap()
+            .contains("/state/preview-export-run"));
+        let mut human = Vec::new();
+        emit(&mut human, &kept, false).unwrap();
+        let human = String::from_utf8(human).unwrap();
+        assert!(human.contains(&"d".repeat(64)), "{human}");
+        assert!(human.contains("warning:"), "{human}");
     }
 
     /// The output is refused before the plan is read or any tool runs. The

@@ -146,7 +146,7 @@ per host: the host ports 8443 and 9443 are fixed.
 | `REFERENCE_CONFIG` | Private directory with the layout below |
 | `REFERENCE_ARTIFACTS` | Directory with the verified executables |
 | `BUSINESS_BUNDLE` | Build output of the business-registration preview |
-| `BUSINESS_BUNDLE_SHA256` | Runtime file digest of the reviewed preview build |
+| `BUSINESS_BUNDLE_SHA256` | Bundle digest `rstack dev export-preview` printed for the reviewed export |
 | `REFERENCE_HOST_CLIENT` | Generated `host-client.mjs` and its `host-client.json` record |
 
 Export the preview bundle with `rstack dev export-preview`. Set `PREVIEW` to the
@@ -195,8 +195,9 @@ The bundle holds exactly the preview's `manifest.json`, the compiled
 `staticOutput` directory, including `index.html`, `app.js` and `service.css`.
 The page loads its assets by relative URL, so the same page runs at `/` under
 `rstack dev` and at `/apply/` here. Two exports of the same source give the same
-bytes. The bundle digest covers every bundle file and its relative path, and
-the manifest carries the `declarationDigest` of the checked `service.yaml`.
+bytes. The bundle digest is the SHA-256 of a compact UTF-8 JSON array of
+`["path","sha256"]` pairs, one per bundle file, sorted by the bytes of the path,
+and the manifest carries the `declarationDigest` of the checked `service.yaml`.
 Derive the digest once from the reviewed export, then include that value in
 the instance's input file. The host recomputes the same digest and refuses a
 bundle that differs from it:

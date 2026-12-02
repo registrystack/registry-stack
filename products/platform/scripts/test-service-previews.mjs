@@ -3,8 +3,8 @@ import { execFile } from 'node:child_process'
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { cp, mkdtemp, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -573,18 +573,21 @@ async function exercise(browser, url, journey) {
   }
 }
 
-// Export the business-registration preview twice, from two state directories,
-// and require identical bytes, one digest, no build path in the manifest, a
-// refused existing output, and a reference host that serves the bundle as
+// Export the business-registration preview twice, from two copies of the
+// project at different paths and from state directories at different depths,
+// and require identical bytes, one digest, no host path in any exported file,
+// a refused existing output, and a reference host that serves the bundle as
 // exported under the digest rstack printed.
-export async function exportPreview({ rstack, devArgs, env, project, scratch }) {
+export async function exportPreview({ rstack, devArgs, env, project, copy, scratch }) {
   const before = await treeDigest(project)
   const exports = []
-  for (const name of ['first', 'second']) {
-    const state = join(scratch, `export-${name}-state`)
-    await mkdir(state, { mode: 0o700 })
+  for (const [name, source, state] of [
+    ['first', project, join(scratch, 'export-first-state')],
+    ['second', copy, join(scratch, 'export', 'deeper', 'second-state')],
+  ]) {
+    await mkdir(state, { recursive: true, mode: 0o700 })
     const output = join(scratch, `export-${name}`)
-    const report = JSON.parse(await command(rstack, devArgs('export-preview', project, '--output', output),
+    const report = JSON.parse(await command(rstack, devArgs('export-preview', source, '--output', output),
       { ...env, RSTACK_DEV_STATE_DIR: state }))
     assert.equal(report.status, 'exported')
     assert.equal(report.output, output)
@@ -600,7 +603,16 @@ export async function exportPreview({ rstack, devArgs, env, project, scratch }) 
   }
   const manifest = await readFile(join(first.output, 'manifest.json'), 'utf8')
   assert.equal(JSON.parse(manifest).declarationDigest, first.report.declarationDigest)
-  assert.ok(!manifest.includes(scratch), 'The manifest names a build path.')
+  const hostPaths = [scratch, basename(scratch), homedir(), project, copy]
+  for (const { output, report } of exports) {
+    for (const file of report.files) {
+      const text = await readFile(join(output, file), 'latin1')
+      for (const path of hostPaths) assert.ok(!text.includes(path), `${file} names the host path ${path}.`)
+      // A bundler path comment that climbs out of the staged project names
+      // the host's directories.
+      assert.doesNotMatch(text, /^\s*\/\/ (?:\.\.\/)+/mu, `${file} has a path comment outside the build.`)
+    }
+  }
   await assert.rejects(command(rstack, devArgs('export-preview', project, '--output', first.output), env))
   const withoutPreview = fileURLToPath(new URL('../../breg/examples/minimal/', import.meta.url))
   const refusal = join(scratch, 'export-without-preview')
@@ -743,7 +755,8 @@ async function main() {
     }
     const medicalProject = await installProject('medical-renewal')
     const businessProject = await installProject('business-registration')
-    const exported = await exportPreview({ rstack, devArgs, env, project: businessProject, scratch })
+    const businessCopy = await installProject('business-registration', join('copies', 'elsewhere', 'business-registration'))
+    const exported = await exportPreview({ rstack, devArgs, env, project: businessProject, copy: businessCopy, scratch })
     const medical = await runProject(medicalProject, 'renew', renewal)
     const registered = await runProject(businessProject, 'register-business', business)
     assert.notEqual(medical.volume, registered.volume)
