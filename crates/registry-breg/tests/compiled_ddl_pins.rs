@@ -98,6 +98,8 @@
 //! Selection by fit, `profile.not-authorized`, and `access-profile.ambiguous`
 //! in the generated OpenAPI document likewise move artifact revisions only.
 //! SQL and Action pins stay fixed.
+//! The Proposal additional form and message OpenAPI problems move the
+//! artifact revisions while preserving the SQL and Action fingerprints.
 
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -131,7 +133,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
         ddl_sha256: "43acdae956eb2f932fb22a2cccc5cee5ed19cf806f2f28bbc677eff219d00b99",
-        revision: "sha256:967f206408d508106ac4ade2d707360507cff44b1d65336446c33f6a156e898a",
+        revision: "sha256:a0a5bea33c8d225c7d5fa2d2095c1bee6ee3441225149eab0451bdc30a422e67",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -142,7 +144,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "6439a877ee6508b999a77242542695d8ccddc6d80518699d90eddc32b305780b",
-        revision: "sha256:0a9efb74dc0b243069994a155466a6a6c85a1c2e716f89fff8271fa6462c0cd5",
+        revision: "sha256:afd5b6adc581db5e12333787638fd33e369d4120474a77906a44c422dba4055e",
     },
     Fixture {
         name: "household-contact-actions",
@@ -153,7 +155,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "f82f2f8376df97fb184c04d31c8e42c291f7a03dbd909828e1bf61612106de35",
-        revision: "sha256:3be3ee9ebb68a92ec82640346d8d448230f2453c8d7153c6d50b0e1dc38c1b8a",
+        revision: "sha256:33f8ed77a0f0e8f4216887b7592053de2e8090f146fae7e48af758c3e009f993",
     },
 ];
 

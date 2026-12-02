@@ -5185,6 +5185,9 @@
           "context": {
             "$ref": "#/components/schemas/ReviewTaskContextData"
           },
+          "messages": {
+            "description": "The source's live message thread with the applicant, as the source\nserved it to this reviewer. Casework stores none of it."
+          },
           "policy": {
             "$ref": "#/components/schemas/PolicyBinding"
           },

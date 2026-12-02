@@ -596,7 +596,13 @@ fn append_message_openapi(
                 .as_array_mut()
                 .expect("command parameters")
                 .retain(|parameter| parameter["in"] != "header");
-            operation["responses"]["204"] = json!({"description":"The read position was advanced"});
+            let responses = operation["responses"].as_object_mut().expect("responses");
+            responses.remove("409");
+            responses.remove("412");
+            responses.insert(
+                "204".into(),
+                json!({"description":"The read position was recorded"}),
+            );
         }
         operation["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{
             "type":"object","additionalProperties":false,"required":[member],"properties":{(member):member_schema}
