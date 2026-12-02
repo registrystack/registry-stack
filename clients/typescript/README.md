@@ -369,7 +369,9 @@ and run unreviewed functions outside the host's process. Who owns a created
 Record comes from the host's preparation parser, which admits only the
 Action's inputs, and the BReg Action's own plan and row boundaries, not from
 this handler. BReg scopes attempt keys per issuer, subject and key. Bind
-`create` only to an Action that inserts a Record. Bound to one that patches, the
+`create` only to an Action that inserts a Record. Bound to one that patches,
+BReg refuses the unconditioned patch under the default `condition-required`
+concurrency, and the handler relays that refusal. Under `current-revision` the
 patch commits with no condition and every answer is unresolved.
 
 The handler checks only the bearer's shape. BReg verifies the bearer when the

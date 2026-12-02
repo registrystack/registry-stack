@@ -44,8 +44,9 @@ export interface HolderCreateCommand<Input extends object> {
  * The submission names no target and no condition. Neither the page nor the function can name
  * the new Record's owner, as long as the host's preparation parser admits only the Action's
  * inputs: the Action's own plan and row boundaries then decide it. Bind it only to an Action that
- * inserts a Record: bound to one that patches, the patch commits with no condition and every
- * answer is unresolved.
+ * inserts a Record. Bound to one that patches, BReg refuses the unconditioned patch under the
+ * default `condition-required` concurrency, and the handler relays that refusal. Under
+ * `current-revision` the patch commits with no condition and every answer is unresolved.
  */
 export interface HolderCreateBinding<Preparation extends object, Input extends object> {
   kind: 'create'
