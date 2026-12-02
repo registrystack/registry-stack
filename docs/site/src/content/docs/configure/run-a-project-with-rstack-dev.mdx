@@ -649,6 +649,16 @@ An invalid reference points to its `accessProfiles` entry in `service.yaml`.
 When migrating an existing plan, move profile references to `service.yaml` and replace each
 person's `grants` with their role IDs. Remove the per-person scopes and actor kind.
 
+Use the matching product tools when you run `rstack dev check`. The offline check verifies the
+owner reports it uses and matches generated identity facts to the run's issuer and product audience.
+For BReg it reads the compiled access explanation and takes issuer and audience from your development plan.
+For Render it reads the generated identity facts file. For Messaging it also checks the staged package,
+runtime input and owner tool for changes around facts generation.
+If the check reports an incompatible owner report, select the matching product tool and run the check again.
+
+{/* Evidence: crates/registry-rstack-dev/src/dev_facts.rs load_product_facts,
+    validate_offline_report, validate_facts_context, validate_written_facts, MessagingPins. */}
+
 For synthetic refusal fixtures, a person can narrow the derived scopes or omit a claim using
 `tokenFixtures` under the product key. The facility statistics acceptance test also uses this
 field to carry a purpose for audit and cursor context. The purpose must not qualify the bearer
