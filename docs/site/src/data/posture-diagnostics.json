@@ -257,6 +257,14 @@
       ]
     },
     {
+      "code": "platform.posture.compose-native-secret-mount",
+      "key": "mountPolicy",
+      "condition": "The file secret provider accepts root-owned, mode 0444 Compose mounts",
+      "crates": [
+        "registry-platform-config"
+      ]
+    },
+    {
       "code": "platform.posture.destination-private-plaintext",
       "key": "transport",
       "condition": "An outbound destination is reached without TLS, inside declared private ranges",
