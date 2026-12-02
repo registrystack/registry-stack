@@ -1683,83 +1683,49 @@ impl MutationTransaction {
                     .cloned()
             })
         });
-        if let Some(frozen) = frozen {
+        let effects = if let Some(frozen) = frozen {
             validate_frozen_evidence(frozen)?;
             match &frozen.outcome {
-                Ok(ActionHandlerOutcome::Effects(effects)) => *candidate = Some(effects.clone()),
+                Ok(ActionHandlerOutcome::Effects(effects)) => effects,
                 Ok(ActionHandlerOutcome::Refusal(refusal)) => {
-                    let mut refusal = refusal.clone();
-                    refusal.field = refusal.field.and_then(|id| {
-                        action
-                            .inputs
-                            .iter()
-                            .find(|input| input.id == id)
-                            .map(|input| input.api_name.clone())
-                    });
-                    return Err(MutationError::ActionRefusal(refusal));
+                    return Err(action_plan_refusal(action, refusal.clone()));
                 }
                 Err(error) => return Err(error.clone()),
             }
-        }
-
-        // Receipt recovery precedes computation. Once verified, retain this
-        // candidate and the host-reserved identities across confirmed aborts.
-        if candidate.is_none() {
-            *candidate = Some(if action.handler.is_some() {
-                // Keep receipt recovery and evaluation under the same key lock.
-                // The blocking worker receives only owned compiled declarations
-                // and bounded inputs, so cancellation cannot leave a worker
-                // holding database authority or committing late effects.
-                let compiled_action = action.clone();
-                let handler_inputs = input_values.clone();
-                let evaluation_date = trusted_evaluation_date(action, registry, trusted_now)
-                    .map_err(MutationError::ActionHandlerFailure)?;
-                let outcome = tokio::task::spawn_blocking(move || {
-                    evaluate_admitted_action_detailed_with_date(
-                        &compiled_action,
-                        &handler_inputs,
-                        evaluation_date,
-                        deadline.into_std(),
+        } else {
+            // Receipt recovery precedes computation. Retain the candidate and
+            // the host-reserved identities across confirmed aborts.
+            if candidate.is_none() {
+                *candidate = Some(
+                    match evaluate_request_action_plan(
+                        action,
+                        registry,
+                        input_values,
+                        trusted_now,
+                        deadline,
                     )
-                })
-                .await
-                .map_err(|_| MutationError::Unavailable)?
-                .map_err(|diagnostic| {
-                    // Locations are compiled identifiers and the cause is a
-                    // static repair message. Never render Rhai errors, source,
-                    // input values, or script-selected unknown identifiers.
-                    diagnostic.log_failure(action, "invoke");
-                    MutationError::ActionHandlerFailure(diagnostic.kind)
-                })?;
-                match outcome {
-                    ActionHandlerOutcome::Effects(effects) => effects,
-                    ActionHandlerOutcome::Refusal(mut refusal) => {
-                        refusal.field = refusal.field.and_then(|id| {
-                            action
-                                .inputs
-                                .iter()
-                                .find(|input| input.id == id)
-                                .map(|input| input.api_name.clone())
-                        });
-                        return Err(MutationError::ActionRefusal(refusal));
-                    }
-                }
-            } else {
-                action.effects.clone()
-            });
-        }
+                    .await?
+                    {
+                        ActionHandlerOutcome::Effects(effects) => effects,
+                        ActionHandlerOutcome::Refusal(refusal) => {
+                            return Err(action_plan_refusal(action, refusal));
+                        }
+                    },
+                );
+            }
+            candidate.as_ref().ok_or(MutationError::Unavailable)?
+        };
         if tokio::time::Instant::now() >= deadline {
             return Err(MutationError::Unavailable);
         }
-        let effects = candidate.as_ref().ok_or(MutationError::Unavailable)?;
-        // A caller's create outside its boundary is refused before any target
-        // read or guard. A timer firing has no caller to answer, and a plan
-        // computed on Evidence may hold values the caller cannot read.
-        if timer_authority.is_none() && (frozen.is_none() || action.handler.is_none()) {
+        // Evidence admission already checked request-only Creates using these
+        // same effects and reserved IDs. A timer firing has no Invoke caller.
+        if frozen.is_none() && timer_authority.is_none() {
             refuse_create_outside_boundary(
                 registry,
                 effects,
                 action,
+                claims,
                 target_authority,
                 input_values,
                 reserved_creates,
@@ -3418,6 +3384,52 @@ fn action_target_group_context(
     }
 }
 
+async fn evaluate_request_action_plan(
+    action: &CompiledAction,
+    registry: &CompiledRegistry,
+    input_values: &ActionInputs,
+    trusted_now: time::OffsetDateTime,
+    deadline: tokio::time::Instant,
+) -> Result<ActionHandlerOutcome, MutationError> {
+    if action.handler.is_none() {
+        return Ok(ActionHandlerOutcome::Effects(action.effects.clone()));
+    }
+    // The blocking worker owns only bounded inputs and compiled declarations.
+    // It holds no database authority and cannot commit after cancellation.
+    let compiled_action = action.clone();
+    let handler_inputs = input_values.clone();
+    let evaluation_date = trusted_evaluation_date(action, registry, trusted_now)
+        .map_err(MutationError::ActionHandlerFailure)?;
+    tokio::task::spawn_blocking(move || {
+        evaluate_admitted_action_detailed_with_date(
+            &compiled_action,
+            &handler_inputs,
+            evaluation_date,
+            deadline.into_std(),
+        )
+    })
+    .await
+    .map_err(|_| MutationError::Unavailable)?
+    .map_err(|diagnostic| {
+        diagnostic.log_failure(action, "invoke");
+        MutationError::ActionHandlerFailure(diagnostic.kind)
+    })
+}
+
+fn action_plan_refusal(
+    action: &CompiledAction,
+    mut refusal: crate::action_handler::ActionHandlerRefusal,
+) -> MutationError {
+    refusal.field = refusal.field.and_then(|id| {
+        action
+            .inputs
+            .iter()
+            .find(|input| input.id == id)
+            .map(|input| input.api_name.clone())
+    });
+    MutationError::ActionRefusal(refusal)
+}
+
 /// Refuse an Action whose create would write a row outside the caller's
 /// target row boundary, deciding from the request alone: the caller's inputs,
 /// the Action's literals and the identifiers reserved for its creates. It runs
@@ -3429,14 +3441,22 @@ fn refuse_create_outside_boundary(
     registry: &CompiledRegistry,
     effects: &[CompiledPlanEffect],
     action: &CompiledAction,
+    claims: &ActionClaimContext,
     target_authority: &BTreeMap<String, Vec<RowBoundaryContext>>,
     input_values: &ActionInputs,
     reserved_creates: &BTreeMap<String, Uuid>,
 ) -> Result<(), MutationError> {
-    for effect in effects
+    let mut creates = effects
         .iter()
         .filter(|effect| matches!(effect.target.binding, CompiledPlanTargetBinding::Create))
-    {
+        .peekable();
+    if creates.peek().is_none() {
+        return Ok(());
+    }
+    check_current_action_grant(claims)?;
+    crate::postgres::validate_invoke_target_boundaries(registry, action, claims, target_authority)
+        .map_err(|_| MutationError::InvalidRequest)?;
+    for effect in creates {
         let entity = registry
             .entities()
             .get(&effect.target.entity_id)
@@ -3972,6 +3992,7 @@ pub(crate) struct PreparedEvidenceAction {
     pub(crate) action: CompiledAction,
     pub(crate) inputs: ActionInputs,
     pub(crate) commit_requests: Vec<(CompiledEvidenceCapability, EvidenceSubjects)>,
+    pub(crate) request_plan: Option<Result<ActionHandlerOutcome, MutationError>>,
     preconditions: BTreeMap<String, String>,
     binding: crate::idempotency::ResolvedIdempotencyBinding,
     reserved_creates: BTreeMap<String, Uuid>,
@@ -4199,19 +4220,30 @@ impl MutationTransaction {
             return Ok(Err(outcome));
         }
         let trusted_now = time::OffsetDateTime::now_utc();
-        // A fixed plan's creates are decided by the request, so a create
-        // outside the caller's boundary is refused before targets and guards,
-        // as for an Action without Evidence.
-        if action.handler.is_none() {
-            refuse_create_outside_boundary(
-                registry,
-                &action.effects,
-                action,
-                target_authority,
-                &normalized,
-                &reserve_action_create_ids(action)?,
-            )?;
-        }
+        let reserved_creates = reserve_action_create_ids(action)?;
+        // Commit Evidence governs the write. Only Evidence available to the
+        // Plan itself makes its candidate dependent on external values.
+        let request_plan = if action.evidence.is_empty() {
+            let outcome =
+                evaluate_request_action_plan(action, registry, &normalized, trusted_now, deadline)
+                    .await;
+            // Guards retain precedence over planner failures and declared
+            // refusals. Only a Create candidate can give the early boundary refusal.
+            if let Ok(ActionHandlerOutcome::Effects(effects)) = &outcome {
+                refuse_create_outside_boundary(
+                    registry,
+                    effects,
+                    action,
+                    claims,
+                    target_authority,
+                    &normalized,
+                    &reserved_creates,
+                )?;
+            }
+            Some(outcome)
+        } else {
+            None
+        };
         // This transaction proves current admission only. Its locks and entire
         // pooled connection are released before any Evidence request.
         let guard_failure = self
@@ -4277,7 +4309,8 @@ impl MutationTransaction {
             commit_requests,
             preconditions: input.preconditions,
             binding,
-            reserved_creates: reserve_action_create_ids(action)?,
+            reserved_creates,
+            request_plan,
             application_id,
             trusted_now,
             attempt: None,

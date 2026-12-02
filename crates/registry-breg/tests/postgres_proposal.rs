@@ -2118,8 +2118,20 @@ async fn admitted_apply_outside_the_callers_write_boundary_persists_nothing() {
     }
     source["actions"]["correct-name"]["plan"]["effects"][0]["set"] =
         json!({"jurisdiction":{"fromInput":"value"}});
-    let fixture =
-        client_http::ClientFixture::start(compile(source), caller(&["zone-a", "zone-b"])).await;
+    let registry = compile(source);
+    let openapi: Value = serde_json::from_slice(
+        &registry
+            .artifacts()
+            .get("generated/openapi.json")
+            .unwrap()
+            .bytes,
+    )
+    .unwrap();
+    let examples = &openapi["paths"]["/v1/proposals/{proposal_id}/apply"]["post"]["responses"]
+        ["403"]["content"]["application/problem+json"]["examples"];
+    assert!(examples.get("write.outside-boundary").is_some());
+    assert!(examples.get("profile.not-authorized").is_some());
+    let fixture = client_http::ClientFixture::start(registry, caller(&["zone-a", "zone-b"])).await;
     let client = &fixture.http.client;
     let draft = start(&fixture, "zone-b", "boundary-start").await;
     let submitted = client
