@@ -1069,6 +1069,7 @@ impl CaseworkService {
         };
         let mut retained_author_required = false;
         let mut live_answers = std::collections::BTreeMap::new();
+        let mut additional_forms = std::collections::BTreeMap::new();
         let context = match record.context.as_ref().ok_or(ReviewRuntimeError::Corrupt)? {
             ReviewContext::Submitted { snapshot } => ReviewTaskContextData::Submitted {
                 snapshot: snapshot.clone(),
@@ -1136,6 +1137,7 @@ impl CaseworkService {
                     .map_err(|error| invalid_provider_display(&record.policy, error))?;
                 if delegated.is_none() {
                     live_answers = view.answers;
+                    additional_forms = view.additional_forms;
                 }
                 ReviewTaskContextData::CurrentSource {
                     reference: binding.reference.clone(),
@@ -1175,6 +1177,7 @@ impl CaseworkService {
             policy_closure: record.policy,
             result_constraints: record.result_constraints,
             context,
+            additional_forms,
             asks,
         })
     }

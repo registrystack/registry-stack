@@ -478,6 +478,7 @@ impl MutationTransaction {
                 from_state: "submitted",
                 state: workflow.state().as_storage(),
                 transition,
+                message_from: None,
                 effect_digest: workflow
                     .current_proposal()
                     .map(|proposal| proposal.effect_digest().as_str()),
@@ -2494,6 +2495,7 @@ impl MutationTransaction {
                 from_state: &from_state,
                 state: workflow.state().as_storage(),
                 transition,
+                message_from: None,
                 effect_digest: workflow
                     .current_proposal()
                     .map(|proposal| proposal.effect_digest().as_str()),

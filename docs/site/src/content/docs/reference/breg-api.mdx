@@ -677,6 +677,31 @@ The [Proposal configuration](../../configure/breg-proposals/#accept-supporting-f
     crates/registry-breg/src/problem.rs;
     crates/registry-breg/tests/support/proposal_additions.rs. */}
 
+### Additional forms
+
+Follow `additionalForms.<formId>.links.add` during an open review. Send
+`POST /v1/proposals/{proposal_id}/additional-forms/{form_id}` with the
+`If-Match` and `Idempotency-Key` headers and a JSON `input` object keyed
+by each field's `apiName`. Use the selected profile's Action metadata to
+render the inputs.
+
+A successful response carries the updated Proposal, its new ETag and
+`formEntryId`. The submission version and frozen effect digest stay the
+same. The form's `items` member requires `readableForms`. A changed form
+contract withholds earlier input values and marks the entry
+`contractChanged`.
+
+An undeclared form gets `404 proposal.form-undeclared`. A full form gets
+`409 proposal.form-limit-reached`. Invalid inputs get `400 request.invalid`
+with the field path. For an ask with a `form` want, cite a matching uncited
+entry from the current submission in the answer's `formEntries` array.
+An admitted human reviewer can read the cited values with
+`include=answers`.
+
+{/* Evidence: crates/registry-breg/src/api/proposals/forms.rs;
+    crates/registry-breg/src/mutation/proposal/forms.rs;
+    crates/registry-breg/tests/support/proposal_review_asks.rs. */}
+
 ## Immediate actions
 
 An Action with `execution.mode: immediate` runs one atomic plan at `POST /v1/actions/{action}` with

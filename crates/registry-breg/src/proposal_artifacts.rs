@@ -14,6 +14,11 @@ pub(crate) fn append_proposal_openapi(
         matches!(&action.execution,
         CompiledActionExecution::Proposal { proposal } if proposal.additions.is_some())
     });
+    let forms_enabled = actions.actions.iter().any(|action| {
+        matches!(&action.execution, CompiledActionExecution::Proposal { proposal } if !proposal.additional_forms.is_empty())
+    });
+    let mut form_profiles = BTreeSet::new();
+    let mut form_inputs = Vec::new();
     let mut permissions: BTreeMap<ProposalOperation, (BTreeSet<String>, Vec<Value>)> =
         BTreeMap::new();
     // A manual application writes as the applier, so the apply operation may
@@ -219,6 +224,17 @@ pub(crate) fn append_proposal_openapi(
                     merge_operation(paths, path.clone(), method, operation)?;
                 }
             }
+            if permitted(ProposalOperation::Add) {
+                for id in &grant.writable_forms {
+                    let form = &proposal.additional_forms[id];
+                    let schema =
+                        additional_form_contract(&action.id, id, &form.inputs)["schema"].clone();
+                    if !form_inputs.contains(&schema) {
+                        form_inputs.push(schema);
+                    }
+                    form_profiles.insert(grant.profile_id.clone());
+                }
+            }
             if permitted(ProposalOperation::Answer) {
                 let mut document = operation_document(
                     "proposals.answer",
@@ -231,9 +247,10 @@ pub(crate) fn append_proposal_openapi(
                     "name":"ask_id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}));
                 document["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{
                     "type":"object","additionalProperties":false,
-                    "anyOf":[{"required":["text"]},{"required":["additions"],"properties":{"additions":{"minItems":1}}}],
+                    "anyOf":[{"required":["text"]},{"required":["additions"],"properties":{"additions":{"minItems":1}}},{"required":["formEntries"],"properties":{"formEntries":{"minItems":1}}}],
                     "properties":{
                         "text":{"type":"string","minLength":1,"maxLength":2000},
+                        "formEntries":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","format":"uuid"}},
                         "additions":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","format":"uuid"}}}}}}});
                 merge_operation(
                     paths,
@@ -466,6 +483,58 @@ pub(crate) fn append_proposal_openapi(
             )?;
         }
         merge_operation(paths, path, method, document)?;
+    }
+    if !form_profiles.is_empty() {
+        let mut add = operation_document(
+            "proposals.add-form",
+            "post",
+            &form_profiles,
+            false,
+            additions_enabled,
+        );
+        add["parameters"].as_array_mut().expect("operation parameters").push(json!({
+            "name":"form_id","in":"path","required":true,"schema":{"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}$"}
+        }));
+        add["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{
+            "type":"object","additionalProperties":false,"required":["input"],"properties":{"input":{"anyOf":form_inputs}}
+        }}}});
+        merge_operation(
+            paths,
+            "/v1/proposals/{proposal_id}/additional-forms/{form_id}".to_owned(),
+            "post",
+            add,
+        )?;
+    }
+    if forms_enabled {
+        for (path, operations) in paths
+            .iter_mut()
+            .filter(|(path, _)| path.starts_with("/v1/proposals"))
+        {
+            for operation in operations
+                .as_object_mut()
+                .expect("path operations")
+                .values_mut()
+            {
+                let Some(schema) =
+                    operation.pointer_mut("/responses/200/content/application~1json/schema")
+                else {
+                    continue;
+                };
+                if path == "/v1/proposals" {
+                    if let Some(item) = schema.pointer_mut("/properties/items/items") {
+                        append_proposal_forms_schema(item);
+                    }
+                } else if schema.pointer("/properties/actionRevision").is_some()
+                    && schema.pointer("/properties/links").is_some()
+                {
+                    append_proposal_forms_schema(schema);
+                } else if path.ends_with("/review-context") {
+                    if let Some(properties) = schema.pointer_mut("/properties/context/properties") {
+                        properties["additionalForms"] = json!({"type":"object","maxProperties":8,"additionalProperties":{"type":"string"}});
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -742,6 +811,12 @@ pub(super) fn append_operation_problems(operation: &mut Value, method: &str) {
         }
         if addition {
             codes.push(ProblemCode::AttachmentLimitReached);
+        }
+        if id == "proposals.add-form" {
+            codes.extend([
+                ProblemCode::ProposalFormLimitReached,
+                ProblemCode::ProposalFormUndeclared,
+            ]);
         }
     }
     if id == "proposals.get-submission" {

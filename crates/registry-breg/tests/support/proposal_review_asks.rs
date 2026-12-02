@@ -3061,5 +3061,61 @@ async fn a_form_want_discloses_only_the_cited_entry_in_live_review_context() {
     assert_eq!(cited.len(), 1);
     assert_eq!(cited[0]["id"], entries[2]);
     assert_eq!(cited[0]["input"], json!({"householdSize":4}));
+    let retained_form_receipts: i64 = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_idempotency r
+         JOIN registry_internal.registry_proposal_idempotency_links l USING(key_reference)
+         WHERE l.proposal_id=$1 AND l.submission_version=1
+           AND convert_from(r.response_body, 'UTF8')::jsonb ? 'formEntryId'",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(retained_form_receipts, 3);
+    *authority.state.accepted.lock().unwrap() = Some(binding);
+    let (_, headers, _) = request(&fixture, "GET", &path, None, None, Value::Null).await;
+    let cancelled = request(
+        &fixture,
+        "POST",
+        &format!("{path}/cancel"),
+        headers["etag"].to_str().ok(),
+        Some("cancel-form-review"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(cancelled.0, StatusCode::OK, "{}", cancelled.2);
+    worker(&fixture, &authority).await.unwrap();
+    let (mut migration, migration_task) = fixture.database.connect_migration().await;
+    let erasure = registry_breg::proposal_retention::erase_proposal_detail(
+        &mut migration,
+        &fixture.registry,
+        registry_breg::proposal_retention::ProposalDetailErasureScope {
+            action_id: "correct-name",
+            proposal_id: id,
+            submission_version: 1,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(serde_json::to_value(erasure).unwrap()["formEntries"], 3);
+    let row = fixture.database.admin.query_one(
+        "SELECT (SELECT count(*) FROM registry_internal.registry_proposal_form_entries
+                   WHERE proposal_id=$1 AND input IS NULL AND added_by IS NULL
+                     AND detail_erased_at IS NOT NULL),
+                (SELECT count(*) FROM registry_internal.registry_proposal_review_ask_form_entries
+                   WHERE proposal_id=$1),
+                (SELECT count(*) FROM registry_internal.registry_idempotency r
+                 JOIN registry_internal.registry_proposal_idempotency_links l USING(key_reference)
+                 WHERE l.proposal_id=$1 AND l.submission_version=1 AND r.response_body IS NOT NULL)",
+        &[&id],
+    ).await.unwrap();
+    assert_eq!(row.get::<_, i64>(0), 3);
+    assert_eq!(row.get::<_, i64>(1), 0);
+    assert_eq!(row.get::<_, i64>(2), 0);
+    drop(migration);
+    migration_task.abort();
     fixture.finish().await;
 }

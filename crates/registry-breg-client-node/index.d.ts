@@ -68,6 +68,7 @@ export declare class BaseRegistryClient {
   readProposalReviewContext(proposal: BRegProposal, cancellation?: ReadCancellation | undefined | null): Promise<CompleteOutcome>
   readProposalReviewContextBatch(binding: BRegProposalReviewBinding, ids: Array<string>, cancellation?: ReadCancellation | undefined | null): Promise<CompleteOutcome>
   answerProposalAsk(proposal: BRegProposal, askId: string, body: any, key: string): Promise<BRegProposal>
+  addProposalFormEntry(proposal: BRegProposal, formId: string, input: Record<string, unknown>, key: string): Promise<BRegProposal>
   addProposalAddition(proposal: BRegProposal, slot: string, contentType: string, bytes: Buffer, key: string): Promise<BRegProposal>
   downloadProposalAddition(proposal: BRegProposal, addition: string): Promise<RawOutcome>
   uploadProposalAttachment(proposal: BRegProposal, slot: string, contentType: string, bytes: Buffer, key: string): Promise<BRegProposal>

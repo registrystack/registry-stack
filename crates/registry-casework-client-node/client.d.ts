@@ -340,7 +340,7 @@ export interface ReviewSourceProjection { binding: SubjectBinding; displayRefere
 export type ReviewTaskContextData =
   | { mode: 'submitted'; snapshot: Readonly<Record<string, JsonValue>> }
   | { mode: 'current-source'; reference: string; bindingStatus: ReviewSourceBindingStatus; projection?: ReviewSourceProjection }
-export type ReviewAskWant = { kind: 'answer' } | { kind: 'document' }
+export type ReviewAskWant = { kind: 'answer' } | { kind: 'document' } | { kind: 'form'; form: string }
 export type ReviewAskState = 'open' | 'answered' | 'expired' | 'closed'
 export interface ReviewTaskAskRequest { text: string; wants: ReadonlyArray<ReviewAskWant> }
 export interface ReviewAsk {
@@ -374,6 +374,7 @@ export interface ReviewContextAnswer {
   text?: string
   documents: ReadonlyArray<ReviewAnswerDocument>
   answeredAt: string
+  formEntries?: ReadonlyArray<{id: string; addedAt: string; input?: JsonObject; contractChanged?: boolean}>
 }
 export interface ReviewContextAsk {
   askId: Uuid
@@ -396,6 +397,7 @@ export interface ReviewTaskContext {
   resultConstraints?: JsonObject
   context: ReviewTaskContextData
   asks?: ReadonlyArray<ReviewContextAsk>
+  additionalForms?: Readonly<Record<string, string>>
 }
 export type ReviewClockCorrelation =
   | { scope: 'subject'; source: string; subjectType: string; id: string }

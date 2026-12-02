@@ -304,7 +304,7 @@ for (const [method, jsonIndexes, requiredIndexes] of [
   ['startProposal', [1], [1]], ['readProposal'], ['readProposalSubmission'], ['getProposal'], ['listProposals', [1], [1]], ['executeProposal'], ['listProposalsJson'],
   ['downloadProposalAttachment'], ['uploadProposalAttachment'], ['deleteProposalAttachment'],
   ['answerProposalAsk'],
-  ['addProposalAddition'], ['downloadProposalAddition'],
+  ['addProposalFormEntry'], ['addProposalAddition'], ['downloadProposalAddition'],
   ['downloadRecordAttachment'],
   ['readProposalReviewStatus'], ['readProposalReviewStatusWithProgress'], ['readProposalReviewContext'],
   ['readProposalReviewContextBatch', [1], [1]],

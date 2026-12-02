@@ -16,6 +16,9 @@ test('additions preserve the submitted version and use exact binary exchanges', 
   const document = {id, actionId: 'correct', actionRevision: revision, submissionVersion: 1, revision: 2, state: 'submitted', effectDigest: revision, links: {},
     additions: {other: {id: 'other', maximumBytes: 64, maximumCount: 2, contentTypes: ['text/plain'], classification: 'restricted', items: [],
       links: {add: {method: 'POST', path: `/v1/proposals/${id}/additions/other`, accessProfile: 'writer', operation: 'add', ifMatch: '"condition"'}}}}};
+  const formId = 'details';
+  const formEntryId = '00000000-0000-4000-8000-000000000004';
+  const formPath = `/v1/proposals/${id}/additional-forms/${formId}`;
   const requests = [];
   const server = http.createServer(async (request, response) => {
     const chunks = []; for await (const chunk of request) chunks.push(chunk);
@@ -27,7 +30,15 @@ test('additions preserve the submitted version and use exact binary exchanges', 
       response.setHeader('x-content-type-options', 'nosniff'); response.setHeader('vary', 'authorization');
       return response.end(bytes);
     }
-    if (request.method === 'POST') {
+    if (request.method === 'POST' && request.url.includes(formPath)) {
+      document.revision++;
+      document.formEntryId = formEntryId;
+      document.additions.other.links.add.availability.observedRevision = document.revision;
+      const slot = document.additionalForms[formId];
+      slot.items.push({id: formEntryId, submissionVersion: 1, addedAt: '2026-11-27T00:00:00Z',
+        input: JSON.parse(requests.at(-1).body.toString()).input});
+      slot.links.add.availability.observedRevision = document.revision;
+    } else if (request.method === 'POST') {
       document.revision++;
       document.additions.other.items.push({id: file, submissionVersion: 1, sha256: createHash('sha256').update(bytes).digest('hex'),
         byteSize: bytes.length, contentType: 'text/plain', addedAt: '2026-11-27T00:00:00Z', verificationStatus: 'notRequired',
@@ -60,5 +71,14 @@ test('additions preserve the submitted version and use exact binary exchanges', 
     const retained = await client.getProposal(contract.selectProposalGet('writer'), id);
     assert.equal(JSON.parse(retained.documentJson).additions.other.items.length, 2);
     assert.deepEqual((await client.downloadProposalAddition(retained, file)).body, bytes);
+    document.additionalForms = {[formId]: {id: formId, maximumCount: 2, items: [],
+      links: {add: {method: 'POST', path: formPath, accessProfile: 'writer', operation: 'add',
+        ifMatch: '"form-condition"', availability: {available: true, observedRevision: document.revision}}}}};
+    const withForm = await client.getProposal(contract.selectProposalGet('writer'), id);
+    const sent = await client.addProposalFormEntry(withForm, formId, {confirmed: true}, 'form-one');
+    assert.equal(JSON.parse(sent.documentJson).formEntryId, formEntryId);
+    assert.deepEqual(JSON.parse(requests.at(-1).body.toString()), {input: {confirmed: true}});
+    assert.equal(requests.at(-1).headers['idempotency-key'], 'form-one');
+    assert.equal(requests.at(-1).headers['if-match'], '"form-condition"');
   } finally { await new Promise(resolve => server.close(resolve)); }
 });

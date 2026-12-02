@@ -2346,6 +2346,16 @@ impl IngestionPrefixDigest {
     }
 }
 
+fn form_input_value(input: &registry_breg_client::BRegActionInputDescriptor) -> Value {
+    json!({
+        "id": input.identifier(), "apiName": input.api_name(),
+        "label": input.label(), "description": input.description(),
+        "schemaJson": input.schema().to_string(),
+        "fieldTypeJson": input.field_type().to_string(), "required": input.required(),
+        "nullable": input.nullable(), "classification": input.classification(),
+    })
+}
+
 fn action_descriptor_value(value: &registry_breg_client::BRegActionDescriptor) -> Value {
     let bounds = value.bounds();
     json!({
@@ -2355,13 +2365,10 @@ fn action_descriptor_value(value: &registry_breg_client::BRegActionDescriptor) -
         "inputMode": value.input_mode(),
         "maximumInputStringBytes": value.maximum_input_string_bytes(),
         "attachments": value.attachments(),
-        "inputs": value.inputs().iter().map(|input| json!({
-            "id": input.identifier(), "apiName": input.api_name(),
-            "label": input.label(), "description": input.description(),
-            "schemaJson": input.schema().to_string(),
-            "fieldTypeJson": input.field_type().to_string(), "required": input.required(),
-            "nullable": input.nullable(), "classification": input.classification(),
-        })).collect::<Vec<_>>(),
+        "inputs": value.inputs().iter().map(form_input_value).collect::<Vec<_>>(),
+        "additionalForms": value.additional_forms().iter().map(|(id, inputs)| {
+            (id, inputs.iter().map(form_input_value).collect::<Vec<_>>())
+        }).collect::<std::collections::BTreeMap<_,_>>(),
         "referenceInputs": value.reference_inputs().iter().map(|input| json!({
             "input": input.input_identifier(), "apiName": input.api_name(),
             "targetRecordType": input.target_record_type(),
@@ -3573,6 +3580,31 @@ impl BaseRegistryClient {
         let key = idempotency_key(key)?;
         self.inner
             .answer_proposal_ask(&proposal.inner, &ask_id, &body, &key)
+            .await
+            .map(|response| Proposal {
+                response_etag: response
+                    .metadata
+                    .etag()
+                    .map(|etag| etag.as_str().to_owned()),
+                inner: response.value,
+            })
+            .map_err(client_error)
+    }
+
+    #[napi]
+    pub async fn add_proposal_form_entry(
+        &self,
+        proposal: &Proposal,
+        form_id: String,
+        input: Value,
+        key: String,
+    ) -> Result<Proposal> {
+        let input = input.as_object().ok_or_else(|| {
+            binding_error("invalid-request", "Proposal form input must be an object")
+        })?;
+        let key = idempotency_key(key)?;
+        self.inner
+            .add_proposal_form_entry(&proposal.inner, &form_id, input, &key)
             .await
             .map(|response| Proposal {
                 response_etag: response

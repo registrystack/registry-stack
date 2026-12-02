@@ -1526,6 +1526,8 @@ pub struct ReviewTaskContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_constraints: Option<Value>,
     pub context: ReviewTaskContextData,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub additional_forms: BTreeMap<String, String>,
     /// The asks of the applicant on this request, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<ReviewContextAsk>,

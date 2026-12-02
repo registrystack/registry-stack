@@ -91,6 +91,8 @@
     - ['`attachment.digest-mismatch`', '422', 'An immediate Action carried a file whose bytes do not hash to the `sha256` the request declared. No effects commit.']
     - ['`attachment.slot-write-once`', '409', 'A record attachment slot already holds a file. Record slots are write-once, so the second write is refused and the stored file is unchanged. This covers an immediate Action file and a Proposal file that Apply promotes. No effects commit.']
     - ['`attachment.limit-reached`', '409', 'The current submission already holds the additions slot''s `maximumCount` files. BReg accepts no further addition in that submission.']
+    - ['`proposal.form-limit-reached`', '409', 'The current submission has reached the entry limit for this form.']
+    - ['`proposal.form-undeclared`', '404', 'The visible Proposal Action does not declare this form.']
     - ['`attachment.required`', '422', 'Submit found an empty required attachment slot, including a required file rejected by verification. The problem''s `fieldPath` names only `/attachments/<slotId>`. Upload an accepted file before submitting.']
     - ['`attachment.verification-pending`', '409', 'Submit found a file awaiting verification. Refresh the Proposal before submitting. The problem''s `fieldPath` names only `/attachments/<slotId>`.']
     - ['`attachment.verification-rejected`', '422', 'Submit found a rejected file in an optional slot. Replace or remove the file before submitting. The problem''s `fieldPath` names only `/attachments/<slotId>`.']

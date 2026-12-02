@@ -1116,6 +1116,7 @@ pub struct BRegActionDescriptor {
     input_mode: Option<String>,
     maximum_input_string_bytes: Option<u64>,
     inputs: Vec<BRegActionInputDescriptor>,
+    additional_forms: BTreeMap<String, Vec<BRegActionInputDescriptor>>,
     attachments: Vec<BRegActionAttachmentDescriptor>,
     reference_inputs: Vec<BRegActionReferenceInputDescriptor>,
     required_condition_keys: Vec<String>,
@@ -1130,6 +1131,10 @@ pub struct BRegActionDescriptor {
 }
 
 impl BRegActionDescriptor {
+    pub fn additional_forms(&self) -> &BTreeMap<String, Vec<BRegActionInputDescriptor>> {
+        &self.additional_forms
+    }
+
     pub fn api_name(&self) -> &str {
         &self.api_name
     }
@@ -3457,6 +3462,34 @@ fn parse_actions(value: Value) -> Result<Vec<BRegActionDescriptor>, BRegMetadata
             .collect::<Result<Vec<_>, _>>()?;
         ensure_unique(inputs.iter().map(|input| input.id.as_str()))?;
         ensure_unique(inputs.iter().map(|input| input.api_name.as_str()))?;
+        let additional_forms = action
+            .remove("additionalForms")
+            .map(object)
+            .transpose()?
+            .unwrap_or_default();
+        if additional_forms.len() > 8
+            || mode == BRegActionMode::Immediate && !additional_forms.is_empty()
+        {
+            return Err(metadata_error(BRegMetadataErrorKind::Shape));
+        }
+        let additional_forms = additional_forms
+            .into_iter()
+            .map(|(id, value)| {
+                let id = identifier(Value::String(id))?;
+                let mut form = object(value)?;
+                let inputs = array(required(&mut form, "inputs")?)?
+                    .into_iter()
+                    .map(parse_action_input)
+                    .collect::<Result<Vec<_>, _>>()?;
+                if !(1..=16).contains(&inputs.len()) {
+                    return Err(metadata_error(BRegMetadataErrorKind::Shape));
+                }
+                ensure_unique(inputs.iter().map(|input| input.id.as_str()))?;
+                ensure_unique(inputs.iter().map(|input| input.api_name.as_str()))?;
+                finish(form)?;
+                Ok((id, inputs))
+            })
+            .collect::<Result<BTreeMap<_, _>, BRegMetadataError>>()?;
         let reference_inputs = array(required(&mut action, "referenceInputs")?)?
             .into_iter()
             .map(parse_action_reference_input)
@@ -3599,6 +3632,7 @@ fn parse_actions(value: Value) -> Result<Vec<BRegActionDescriptor>, BRegMetadata
             input_mode,
             maximum_input_string_bytes,
             inputs,
+            additional_forms,
             attachments,
             reference_inputs,
             required_condition_keys,

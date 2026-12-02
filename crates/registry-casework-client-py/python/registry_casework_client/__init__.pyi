@@ -641,7 +641,10 @@ class ReviewAnswerWant(TypedDict):
     kind: Literal["answer"]
 class ReviewDocumentWant(TypedDict):
     kind: Literal["document"]
-ReviewAskWant: TypeAlias = ReviewAnswerWant | ReviewDocumentWant
+class ReviewFormWant(TypedDict):
+    kind: Literal["form"]
+    form: str
+ReviewAskWant: TypeAlias = ReviewAnswerWant | ReviewDocumentWant | ReviewFormWant
 ReviewAskState: TypeAlias = Literal["open", "answered", "expired", "closed"]
 class ReviewTaskAskRequest(TypedDict):
     text: str
@@ -676,8 +679,14 @@ class ReviewAnswerDocument(_ReviewAnswerDocumentOptional):
     byteSize: int
 class _ReviewContextAnswerOptional(TypedDict, total=False):
     text: str
+class ReviewAnswerFormEntry(TypedDict):
+    id: str
+    addedAt: str
+    input: NotRequired[JsonObject]
+    contractChanged: NotRequired[bool]
 class ReviewContextAnswer(_ReviewContextAnswerOptional):
     documents: list[ReviewAnswerDocument]
+    formEntries: NotRequired[list[ReviewAnswerFormEntry]]
     answeredAt: str
 class _ReviewContextAskOptional(TypedDict, total=False):
     dueAt: str
@@ -701,6 +710,7 @@ class ReviewTaskContext(_ReviewTaskContextOptional):
     policy: PolicyBinding
     policyClosure: ReviewPolicyClosure
     context: ReviewTaskContextData
+    additionalForms: NotRequired[dict[str, str]]
 class ReviewSubjectClockCorrelation(TypedDict):
     scope: Literal["subject"]
     source: str

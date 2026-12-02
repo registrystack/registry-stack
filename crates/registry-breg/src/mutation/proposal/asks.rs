@@ -300,7 +300,10 @@ async fn ask_rows(
     document: &ProposalDocument,
     binding: Option<(&str, Uuid)>,
 ) -> Result<Vec<tokio_postgres::Row>, MutationError> {
-    tx.query("SELECT a.ask_id,a.text,a.wants,a.asked_at_wire,a.due_at_wire,a.state,x.ask_id IS NOT NULL,x.text,x.answered_at,ARRAY(SELECT c.addition_id FROM registry_internal.registry_proposal_review_ask_files c WHERE c.authority=a.authority AND c.review_request_id=a.review_request_id AND c.ask_id=a.ask_id ORDER BY c.addition_id) FROM registry_internal.registry_proposal_review_asks a LEFT JOIN registry_internal.registry_proposal_review_ask_answers x USING(authority,review_request_id,ask_id) WHERE a.action_id=$1 AND a.proposal_id=$2 AND a.submission_version=$3 AND a.text IS NOT NULL AND a.detail_erased_at IS NULL AND ($4::text IS NULL OR (a.authority=$4 AND a.review_request_id=$5 AND EXISTS (SELECT 1 FROM registry_internal.registry_proposal_review_submissions s WHERE s.action_id=a.action_id AND s.proposal_id=a.proposal_id AND s.submission_version=a.submission_version AND s.authority=a.authority AND s.accepted_binding->>'requestId'=a.review_request_id::text AND NOT s.withdrawn AND s.state='accepted'))) ORDER BY a.asked_at DESC,a.ask_id DESC LIMIT $6",&[&document.action_id,&document.proposal_id,&document.header.submission_version,&binding.map(|b|b.0),&binding.map(|b|b.1),&(crate::contract::MAX_MIRRORED_REVIEW_ASKS as i64)]).await.map_err(map_database_error)
+    tx.query("SELECT a.ask_id,a.text,a.wants,a.asked_at_wire,a.due_at_wire,a.state,x.ask_id IS NOT NULL,x.text,x.answered_at,ARRAY(SELECT c.addition_id FROM registry_internal.registry_proposal_review_ask_files c WHERE c.authority=a.authority AND c.review_request_id=a.review_request_id AND c.ask_id=a.ask_id ORDER BY c.addition_id),
+        ARRAY(SELECT c.entry_id FROM registry_internal.registry_proposal_review_ask_form_entries c
+             WHERE c.authority=a.authority AND c.review_request_id=a.review_request_id AND c.ask_id=a.ask_id
+             ORDER BY c.entry_id) FROM registry_internal.registry_proposal_review_asks a LEFT JOIN registry_internal.registry_proposal_review_ask_answers x USING(authority,review_request_id,ask_id) WHERE a.action_id=$1 AND a.proposal_id=$2 AND a.submission_version=$3 AND a.text IS NOT NULL AND a.detail_erased_at IS NULL AND ($4::text IS NULL OR (a.authority=$4 AND a.review_request_id=$5 AND EXISTS (SELECT 1 FROM registry_internal.registry_proposal_review_submissions s WHERE s.action_id=a.action_id AND s.proposal_id=a.proposal_id AND s.submission_version=a.submission_version AND s.authority=a.authority AND s.accepted_binding->>'requestId'=a.review_request_id::text AND NOT s.withdrawn AND s.state='accepted'))) ORDER BY a.asked_at DESC,a.ask_id DESC LIMIT $6",&[&document.action_id,&document.proposal_id,&document.header.submission_version,&binding.map(|b|b.0),&binding.map(|b|b.1),&(crate::contract::MAX_MIRRORED_REVIEW_ASKS as i64)]).await.map_err(map_database_error)
 }
 
 fn ask_value(row: &tokio_postgres::Row) -> Value {
@@ -316,6 +319,10 @@ fn ask_value(row: &tokio_postgres::Row) -> Value {
         let mut answer = json!({"additions":files,"answeredAt":at});
         if let Some(text) = row.get::<_, Option<String>>(7) {
             answer["text"] = json!(text);
+        }
+        let entries: Vec<Uuid> = row.get(10);
+        if !entries.is_empty() {
+            answer["formEntries"] = json!(entries);
         }
         value["answer"] = answer;
     }
@@ -397,11 +404,7 @@ impl MutationTransaction {
                     documents.push(descriptor);
                 }
                 answer.insert("documents".into(), json!(documents));
-                let entries: Vec<Uuid> = tx.query(
-                    "SELECT entry_id FROM registry_internal.registry_proposal_review_ask_form_entries
-                     WHERE authority=$1 AND review_request_id=$2 AND ask_id=$3",
-                    &[&review_authority, &binding.request_id, &id],
-                ).await.map_err(map_database_error)?.iter().map(|row|row.get(0)).collect();
+                let entries: Vec<Uuid> = row.get(10);
                 if !entries.is_empty() {
                     let action = proposal_action(registry, &document.action_id)?;
                     let CompiledActionExecution::Proposal { proposal } = &action.execution else {

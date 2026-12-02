@@ -10,6 +10,8 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use zeroize::Zeroizing;
 
 mod additions;
+mod forms;
+pub use forms::{BRegProposalForm, BRegProposalFormEntry};
 mod asks;
 pub use asks::{
     BRegProposalAnswerRequest, BRegProposalAsk, BRegProposalAskAnswer, BRegProposalAskState,
@@ -619,7 +621,7 @@ pub struct BRegProposal {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     additions: BTreeMap<String, BRegProposalAdditionSlot>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    additional_forms: BTreeMap<String, Value>,
+    additional_forms: BTreeMap<String, BRegProposalForm>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     form_entry_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -907,6 +909,7 @@ impl BRegProposal {
             }
         }
         self.validate_additions()?;
+        self.validate_forms()?;
         self.validate_asks()?;
         Ok(())
     }
@@ -1000,6 +1003,11 @@ impl BRegProposal {
                     .flat_map(|slot| slot.links.values()),
             )
             .chain(self.addition_links())
+            .chain(
+                self.additional_forms
+                    .values()
+                    .flat_map(|form| form.links.values()),
+            )
             .chain(self.asks.iter().flat_map(|ask| ask.links.values()))
             .any(|link| link.access_profile != profile)
         {

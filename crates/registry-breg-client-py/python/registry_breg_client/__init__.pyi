@@ -697,6 +697,7 @@ class BaseRegistryClient:
     def download_proposal_attachment(self, proposal: BRegProposal, slot: str) -> dict[str, Any]: ...
     def answer_proposal_ask(self, proposal: BRegProposal, ask_id: str, body: BRegProposalAnswerRequest, key: str) -> BRegProposal: ...
     def download_proposal_addition(self, proposal: BRegProposal, addition: str) -> dict[str, Any]: ...
+    def add_proposal_form_entry(self, proposal: BRegProposal, form_id: str, input: dict[str, JsonValue], key: str) -> BRegProposal: ...
     def add_proposal_addition(self, proposal: BRegProposal, slot: str, content_type: str, bytes: bytes, key: str) -> BRegProposal: ...
     def read_proposal_review_status(self, proposal: BRegProposal) -> dict[str, Any]: ...
     def read_proposal_review_status_with_progress(self, proposal: BRegProposal) -> BRegProposalReviewCompleteOutcome: ...
@@ -804,14 +805,20 @@ class BRegPreparedProposal:
     def to_bytes(self) -> bytes: ...
 
 BRegProposalAskState = Literal['open', 'answered', 'expired', 'closed']
-class BRegProposalAskWant(TypedDict):
+class _BRegProposalBasicAskWant(TypedDict):
     kind: Literal['answer', 'document']
+class _BRegProposalFormAskWant(TypedDict):
+    kind: Literal['form']
+    form: str
+BRegProposalAskWant = _BRegProposalBasicAskWant | _BRegProposalFormAskWant
 class BRegProposalAnswerRequest(TypedDict):
     text: NotRequired[str]
     additions: NotRequired[list[str]]
+    formEntries: NotRequired[list[str]]
 class BRegProposalAskAnswer(TypedDict):
     text: NotRequired[str]
     additions: list[str]
+    formEntries: NotRequired[list[str]]
     answeredAt: str
 class BRegProposalAsk(TypedDict):
     id: str
@@ -834,9 +841,15 @@ class BRegProposalReviewAnswerDocument(TypedDict):
     byteSize: int
     verificationStatus: Literal['notRequired', 'pending', 'approved', 'rejected']
     download: NotRequired[BRegProposalReviewAnswerDownload]
+class BRegReviewFormEntry(TypedDict):
+    id: str
+    addedAt: str
+    input: NotRequired[dict[str, JsonValue]]
+    contractChanged: NotRequired[bool]
 class BRegProposalReviewAnswer(TypedDict):
     text: NotRequired[str]
     documents: list[BRegProposalReviewAnswerDocument]
+    formEntries: NotRequired[list[BRegReviewFormEntry]]
     answeredAt: str
 class BRegProposalReviewAsk(TypedDict):
     id: str

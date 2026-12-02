@@ -995,6 +995,8 @@ pub(crate) struct ReviewTaskContextWire {
     #[serde(default)]
     result_constraints: Option<Value>,
     context: ReviewTaskContextDataWire,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    additional_forms: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     asks: Vec<ReviewContextAskWire>,
 }

@@ -145,6 +145,8 @@ pub struct ProposalDetailErasure {
     pub review_asks: u64,
     pub review_answers: u64,
     pub review_answer_files: u64,
+    pub form_entries: u64,
+    pub review_answer_form_entries: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -1321,7 +1323,9 @@ async fn count_request_detail_erasure(
                     AND result <> '{}'::jsonb),
                 (SELECT count(*) FROM registry_internal.registry_proposal_review_asks WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND text IS NOT NULL),
                 (SELECT count(*) FROM registry_internal.registry_proposal_review_ask_answers WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND detail_erased_at IS NULL),
-                (SELECT count(*) FROM registry_internal.registry_proposal_review_ask_files WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3)",
+                (SELECT count(*) FROM registry_internal.registry_proposal_review_ask_files WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3),
+                (SELECT count(*) FROM registry_internal.registry_proposal_form_entries WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND detail_erased_at IS NULL),
+                (SELECT count(*) FROM registry_internal.registry_proposal_review_ask_form_entries WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3)",
             &[
                 &scope.action_id,
                 &scope.proposal_id,
@@ -1343,6 +1347,8 @@ async fn count_request_detail_erasure(
         review_asks: count_to_u64(row.get(8))?,
         review_answers: count_to_u64(row.get(9))?,
         review_answer_files: count_to_u64(row.get(10))?,
+        form_entries: count_to_u64(row.get(11))?,
+        review_answer_form_entries: count_to_u64(row.get(12))?,
     })
 }
 
@@ -1369,6 +1375,24 @@ async fn erase_proposal_detail_in_transaction(
         .map_err(map_retention_error)?;
     // Remove citation references with their source-owned answer detail before
     // attachment erasure considers whether any bytes are still referenced.
+    let version = &[
+        &scope.action_id as &(dyn tokio_postgres::types::ToSql + Sync),
+        &scope.proposal_id,
+        &scope.submission_version,
+    ];
+    let review_answer_form_entries = transaction
+        .execute(
+            "DELETE FROM registry_internal.registry_proposal_review_ask_form_entries
+         WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3",
+            version,
+        )
+        .await
+        .map_err(map_retention_error)?;
+    let form_entries = transaction.execute(
+        "UPDATE registry_internal.registry_proposal_form_entries
+         SET input=NULL, added_by=NULL, detail_erased_at=transaction_timestamp()
+         WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND detail_erased_at IS NULL", version,
+    ).await.map_err(map_retention_error)?;
     let review_answer_files=transaction.execute("DELETE FROM registry_internal.registry_proposal_review_ask_files WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3",&[&scope.action_id,&scope.proposal_id,&scope.submission_version]).await.map_err(map_retention_error)?;
     let review_answers=transaction.execute("UPDATE registry_internal.registry_proposal_review_ask_answers SET text=NULL,answered_by=NULL,detail_erased_at=transaction_timestamp(),claim_token=NULL,lease_until=NULL,delivery_state=CASE WHEN delivery_state='pending' THEN 'superseded' ELSE delivery_state END WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND detail_erased_at IS NULL",&[&scope.action_id,&scope.proposal_id,&scope.submission_version]).await.map_err(map_retention_error)?;
     let review_asks=transaction.execute("UPDATE registry_internal.registry_proposal_review_asks SET text=NULL,detail_erased_at=transaction_timestamp() WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND text IS NOT NULL",&[&scope.action_id,&scope.proposal_id,&scope.submission_version]).await.map_err(map_retention_error)?;
@@ -1549,6 +1573,8 @@ async fn erase_proposal_detail_in_transaction(
         review_asks,
         review_answers,
         review_answer_files,
+        form_entries,
+        review_answer_form_entries,
     };
     if erasure != plan.erasure {
         return Err(ProposalRetentionError::Unavailable);
@@ -1637,6 +1663,8 @@ fn retention_terminal_entry(
         .and_then(|count| count.checked_add(erasure.review_asks))
         .and_then(|count| count.checked_add(erasure.review_answers))
         .and_then(|count| count.checked_add(erasure.review_answer_files))
+        .and_then(|count| count.checked_add(erasure.form_entries))
+        .and_then(|count| count.checked_add(erasure.review_answer_form_entries))
         .ok_or(ProposalRetentionError::Unavailable)?;
     terminal_entry(
         profile,

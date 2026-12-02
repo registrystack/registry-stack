@@ -1258,6 +1258,20 @@ fn metadata_operation_value(value: &breg_client_sdk::BRegMetadataOperation) -> V
     })
 }
 
+fn form_input_value(input: &breg_client_sdk::BRegActionInputDescriptor) -> Value {
+    json!({
+        "id": input.identifier(),
+        "api_name": input.api_name(),
+        "label": input.label(),
+        "description": input.description(),
+        "schema": input.schema(),
+        "field_type": input.field_type(),
+        "required": input.required(),
+        "nullable": input.nullable(),
+        "classification": input.classification(),
+    })
+}
+
 fn action_value(value: &breg_client_sdk::BRegActionDescriptor) -> Value {
     let bounds = value.bounds();
     json!({
@@ -1270,17 +1284,10 @@ fn action_value(value: &breg_client_sdk::BRegActionDescriptor) -> Value {
             "id": slot.identifier(), "required": slot.required(),
             "content_types": slot.content_types(), "maximum_bytes": slot.maximum_bytes(),
         })).collect::<Vec<_>>(),
-        "inputs": value.inputs().iter().map(|input| json!({
-            "id": input.identifier(),
-            "api_name": input.api_name(),
-            "label": input.label(),
-            "description": input.description(),
-            "schema": input.schema(),
-            "field_type": input.field_type(),
-            "required": input.required(),
-            "nullable": input.nullable(),
-            "classification": input.classification(),
-        })).collect::<Vec<_>>(),
+        "inputs": value.inputs().iter().map(form_input_value).collect::<Vec<_>>(),
+        "additional_forms": value.additional_forms().iter().map(|(id, inputs)| {
+            (id, inputs.iter().map(form_input_value).collect::<Vec<_>>())
+        }).collect::<std::collections::BTreeMap<_,_>>(),
         "reference_inputs": value.reference_inputs().iter().map(|input| json!({
             "input": input.input_identifier(),
             "api_name": input.api_name(),
@@ -3053,6 +3060,38 @@ impl BaseRegistryClient {
                 self.runtime.block_on(
                     self.inner
                         .answer_proposal_ask(&proposal, ask_id, &body, &key),
+                )
+            })
+            .map_err(|error| sdk_error(py, error))?;
+        Ok(Proposal {
+            response_etag: response
+                .metadata
+                .etag()
+                .map(|etag| etag.as_str().to_owned()),
+            inner: response.value,
+        })
+    }
+
+    fn add_proposal_form_entry(
+        &self,
+        py: Python<'_>,
+        proposal: PyRef<'_, Proposal>,
+        form_id: &str,
+        input: &Bound<'_, PyAny>,
+        key: &str,
+    ) -> PyResult<Proposal> {
+        let proposal = proposal.inner.clone();
+        let value = python_to_json(input)
+            .map_err(|_| invalid(py, "Proposal form input must be exact JSON"))?;
+        let input = value
+            .as_object()
+            .ok_or_else(|| invalid(py, "Proposal form input must be an object"))?;
+        let key = BRegIdempotencyKey::parse(key).map_err(|error| invalid(py, error.to_string()))?;
+        let response = py
+            .detach(|| {
+                self.runtime.block_on(
+                    self.inner
+                        .add_proposal_form_entry(&proposal, form_id, input, &key),
                 )
             })
             .map_err(|error| sdk_error(py, error))?;

@@ -307,3 +307,41 @@ fn assert_diagnostic(source: &Value, code: &str) {
         "expected {code}: {failure:?}"
     );
 }
+
+#[test]
+fn add_form_openapi_binds_the_input_shape_and_publishes_exact_refusals() {
+    let mut source = reviewed_action();
+    source.pointer_mut(PROPOSAL).unwrap()["additionalForms"] = json!({"clarification":form()});
+    let grant = &mut source["accessProfiles"]["clerk"]["permissions"]["proposals"][0];
+    grant["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("add"));
+    grant["writableForms"] = json!(["clarification"]);
+    let registry = compile(&source).unwrap();
+    let api: Value =
+        serde_json::from_slice(&registry.artifacts().entries()["generated/openapi.json"].bytes)
+            .unwrap();
+    let operation = &api["paths"]["/v1/proposals/{proposal_id}/additional-forms/{form_id}"]["post"];
+    assert_eq!(operation["operationId"], "proposals.add-form");
+    let schema = &operation["requestBody"]["content"]["application/json"]["schema"];
+    let validator = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(schema)
+        .unwrap();
+    assert!(validator.is_valid(&json!({"input":{"explanation":"Details","confirmed":true}})));
+    assert!(!validator.is_valid(&json!({"input":{"explanation":25}})));
+    for (status, code) in [
+        ("404", "proposal.form-undeclared"),
+        ("409", "proposal.form-limit-reached"),
+    ] {
+        assert_eq!(
+            operation["responses"][status]["content"]["application/problem+json"]["examples"][code]
+                ["value"]["code"],
+            code,
+        );
+    }
+    assert!(operation
+        .pointer("/responses/200/content/application~1json/schema/properties/additionalForms")
+        .is_some());
+}

@@ -16,6 +16,8 @@ class AdditionTests(unittest.TestCase):
         addition_id = '00000000-0000-4000-8000-000000000002'
         revision = 'sha256:' + 'a' * 64
         content = b'support'
+        form_entry_id = '00000000-0000-4000-8000-000000000004'
+        form_path = f'/v1/proposals/{proposal_id}/additional-forms/details'
         requests = []
         metadata = {'id': 'additions', 'version': '1', 'revision': revision, 'metadataVersion': '2',
                     'recordTypes': [], 'operations': [], 'actions': [], 'proposals': {
@@ -39,6 +41,15 @@ class AdditionTests(unittest.TestCase):
                 body = self.rfile.read(int(self.headers['content-length']))
                 requests.append(('POST', self.path, dict(self.headers), body))
                 document['revision'] += 1
+                if form_path in self.path:
+                    document['formEntryId'] = form_entry_id
+                    document['additions']['other']['links']['add']['availability']['observedRevision'] = document['revision']
+                    slot = document['additionalForms']['details']
+                    slot['links']['add']['availability']['observedRevision'] = document['revision']
+                    slot['items'].append({'id': form_entry_id, 'submissionVersion': 1,
+                        'addedAt': '2026-11-27T00:00:00Z', 'input': json.loads(body)['input']})
+                    self.respond(json.dumps(document).encode())
+                    return
                 document['additions']['other']['items'].append({'id': addition_id, 'submissionVersion': 1,
                     'sha256': hashlib.sha256(content).hexdigest(), 'byteSize': len(content), 'contentType': 'text/plain',
                     'addedAt': '2026-11-27T00:00:00Z', 'verificationStatus': 'notRequired', 'links': {'download': {
@@ -92,6 +103,17 @@ class AdditionTests(unittest.TestCase):
             retained = client.get_proposal(contract.select_proposal_get('writer'), proposal_id)
             self.assertEqual(len(retained.document['additions']['other']['items']), 2)
             self.assertEqual(client.download_proposal_addition(retained, addition_id)['body'], content)
+            document['additionalForms'] = {'details': {'id': 'details', 'maximumCount': 2, 'items': [],
+                'links': {'add': {'method': 'POST', 'path': form_path, 'accessProfile': 'writer',
+                    'operation': 'add', 'ifMatch': '"form-condition"',
+                    'availability': {'available': True, 'observedRevision': document['revision']}}}}}
+            with_form = client.get_proposal(contract.select_proposal_get('writer'), proposal_id)
+            sent = client.add_proposal_form_entry(with_form, 'details', {'confirmed': True}, 'form-one')
+            self.assertEqual(sent.document['formEntryId'], form_entry_id)
+            self.assertEqual(json.loads(requests[-1][3]), {'input': {'confirmed': True}})
+            headers = {key.lower(): value for key, value in requests[-1][2].items()}
+            self.assertEqual(headers['if-match'], '"form-condition"')
+            self.assertEqual(headers['idempotency-key'], 'form-one')
         finally:
             server.shutdown()
             thread.join()

@@ -1030,11 +1030,21 @@ async fn adding_a_form_entry_preserves_the_submission_and_fences_replay_and_limi
         missing.json::<Value>().await.unwrap()["code"],
         "precondition.required"
     );
-    let added = add(Some(etag), "first-form", input.clone()).await.unwrap();
-    assert_eq!(added.status(), 200);
-    let next = added.headers()["etag"].to_str().unwrap().to_owned();
+    let added = fixture
+        .http
+        .client
+        .add_proposal_form_entry(
+            &submitted,
+            "household-details",
+            input.as_object().unwrap(),
+            &key("first-form"),
+        )
+        .await
+        .unwrap();
+    let next = added.metadata.etag().unwrap().as_str().to_owned();
     assert_ne!(next, etag);
-    let added: Value = added.json().await.unwrap();
+    assert!(added.value.form_entry_id().is_some());
+    let added = serde_json::to_value(added.value).unwrap();
     assert_eq!(added["submissionVersion"], before["submissionVersion"]);
     assert_eq!(added["effectDigest"], before["effectDigest"]);
     assert!(added["revision"].as_u64().unwrap() > before["revision"].as_u64().unwrap());
