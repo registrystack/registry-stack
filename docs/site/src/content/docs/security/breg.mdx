@@ -875,6 +875,13 @@ and its ancestors. Deny other write access in every posture and group write acce
         crates/registry-breg/tests/consent_access.rs, a_consent_scope_requires_explicit_fields_on_direct_reads_and_read_paths;
         crates/registry-breg/tests/package_change_plan.rs, stored_field_ceiling_widens_compiled_access_on_successor_field_changes. */}
 
+Secret files follow the [hardening checklist](../hardening-checklist/#secret-files). The
+explicit `secretProviders.file.mountPolicy: compose-native` setting lets every user in the
+container read root-owned `0444` secret mounts. Write it only for a container that runs this
+service alone under one runtime identity.
+
+{/* Evidence: crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}
+
 ## Accepted residuals
 
 The residuals are ordered by operator impact.

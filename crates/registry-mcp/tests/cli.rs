@@ -252,6 +252,32 @@ fn the_shipped_example_passes_a_production_check() {
 }
 
 #[test]
+fn check_reports_the_explicit_production_settings_the_file_states() {
+    let directory = private_fixture_directory().unwrap();
+    let plain = std::fs::read_to_string(example()).unwrap();
+    let path = stage_runtime(directory.path().join("plain.yaml"), plain.as_bytes());
+    let (exit, report) = check_json(&path, &[]);
+    assert_eq!(exit, Some(0), "{report}");
+    assert_eq!(report["explicitProductionSettings"], serde_json::json!([]));
+
+    let stated = plain.replace(
+        "secretProviders:\n  environment: {}\n",
+        "secretProviders:\n  environment: {}\n  file:\n    root: /run/registry-mcp/secrets\n    mountPolicy: compose-native\n",
+    );
+    assert_ne!(stated, plain, "the member is written");
+    let path = stage_runtime(directory.path().join("stated.yaml"), stated.as_bytes());
+    let (exit, report) = check_json(&path, &[]);
+    assert_eq!(exit, Some(0), "{report}");
+    let settings = report["explicitProductionSettings"].as_array().unwrap();
+    assert!(
+        settings.iter().any(|setting| setting["code"]
+            == "platform.posture.compose-native-secret-mount"
+            && setting["pointer"] == "/secretProviders/file/mountPolicy"),
+        "{report}"
+    );
+}
+
+#[test]
 fn the_shipped_example_separates_the_public_resource_from_the_listener() {
     use registry_mcp::config::{ProviderConfig, RuntimeConfig};
 

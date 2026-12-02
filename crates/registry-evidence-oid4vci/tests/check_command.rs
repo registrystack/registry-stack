@@ -319,3 +319,28 @@ fn writable_secret_root_passes_offline_check_and_is_refused_by_serve_and_inspect
         );
     }
 }
+
+#[test]
+fn compose_native_secret_mounts_are_refused_under_the_version_1_key_rule() {
+    let text = example().replace(
+        "    root: /run/secrets/evidence-oid4vci\n",
+        "    root: /run/secrets/evidence-oid4vci\n    mountPolicy: compose-native\n",
+    );
+    assert_ne!(text, example(), "the member is written");
+    let (_root, path) = write(&text);
+
+    let output = check(&path, &["--format", "json"]);
+    assert_eq!(output.status.code(), Some(1));
+    let document = json(&output);
+    assert!(
+        document["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(
+                |diagnostic| diagnostic["code"] == "evidence.oid4vci.secret-providers"
+                    && diagnostic["path"] == "/secretProviders/file/mountPolicy"
+            ),
+        "{document}"
+    );
+}

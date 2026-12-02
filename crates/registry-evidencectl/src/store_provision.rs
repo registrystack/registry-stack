@@ -4,8 +4,8 @@
 use std::{path::Path, process::ExitCode};
 
 use registry_platform_config::{
-    describe_secret_failure, DatabaseConfig, DatabaseTransport, DeclaredPosture,
-    RuntimeConfigLoader, RuntimeEnvelope, SecretProvidersConfig, DEFAULT_STAND_IN,
+    describe_secret_failure, DatabaseConfig, DatabaseMember, DatabaseTransport, DeclaredPosture,
+    RuntimeConfigLoader, RuntimeEnvelope, StrictSecretProvidersConfig, DEFAULT_STAND_IN,
 };
 use registry_platform_provision::{
     provision_transport, run_provision, ProductDatabase, ProvisionArgs, ProvisionInput,
@@ -74,7 +74,7 @@ pub(crate) struct StoreProvisionDocument {
     /// The Evidence PostgreSQL store this database is reserved for.
     store: Store,
     database: DatabaseConfig,
-    secret_providers: SecretProvidersConfig,
+    secret_providers: StrictSecretProvidersConfig,
 }
 
 fn loader(declared: DeclaredPosture) -> RuntimeConfigLoader {
@@ -253,13 +253,8 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
                 error.suggested_action(),
             )
         })?;
-    let resolve = |member: &str, reference: &str| {
-        // The CA bundle is a public document; the URLs are secrets.
-        let read = if member == "caBundleRef" {
-            secrets.resolve_public_document(reference)
-        } else {
-            secrets.resolve(reference)
-        };
+    let resolve = |member: DatabaseMember, reference: &str| {
+        let read = member.read(&secrets, reference);
         read.map_err(|error| {
             refuse(
                 "evidence.store-provision.secret-unavailable",
@@ -269,7 +264,7 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
             )
         })
     };
-    let url = |member: &str, reference: &str| {
+    let url = |member: DatabaseMember, reference: &str| {
         let secret = resolve(member, reference)?;
         std::str::from_utf8(secret.expose_secret())
             .map(|text| Zeroizing::new(text.trim().to_owned()))
@@ -284,16 +279,20 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
     };
     let input = ProvisionInput {
         product: config.store.product(),
-        migration_url: url("migrationUrlRef", &config.database.migration_url_ref)?,
-        runtime_url: url("runtimeUrlRef", &config.database.runtime_url_ref)?,
+        migration_url: url(
+            DatabaseMember::MigrationUrl,
+            &config.database.migration_url_ref,
+        )?,
+        runtime_url: url(DatabaseMember::RuntimeUrl, &config.database.runtime_url_ref)?,
         ca_pem: config
             .database
             .ca_bundle_ref
             .as_deref()
-            .map(|reference| resolve("caBundleRef", reference))
+            .map(|reference| resolve(DatabaseMember::CaBundle, reference))
             .transpose()?
             .map(|secret| secret.expose_secret().to_vec()),
         transport: provision_transport(&config.database),
+        explicit_settings: Vec::new(),
     };
     let logins = decoded_login(&input.migration_url).zip(decoded_login(&input.runtime_url));
     if logins.is_some_and(|(migration, runtime)| migration == runtime) {

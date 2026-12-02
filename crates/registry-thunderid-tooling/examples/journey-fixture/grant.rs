@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use registry_platform_config::{SecretProvidersConfig, SecretReference};
+use registry_platform_config::{SecretReference, StrictSecretProvidersConfig};
 use registry_platform_crypto::PrivateJwk;
 use registry_platform_httputil::PeerPolicy;
 use registry_thunderid_tooling::{
@@ -31,7 +31,7 @@ struct Connection {
     token_endpoint: String,
     client_assertion_audience: String,
     bootstrap_resource: String,
-    secret_providers: SecretProvidersConfig,
+    secret_providers: StrictSecretProvidersConfig,
     clients: BTreeMap<String, Client>,
 }
 

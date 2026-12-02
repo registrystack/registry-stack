@@ -2676,6 +2676,54 @@ mod tests {
         assert_eq!(report["status"], "operational-failure");
     }
 
+    #[test]
+    fn the_compose_mount_policy_is_listed_by_check_and_recorded_for_startup() {
+        let (root, project) = initialized("standalone-exact-time");
+        let runtime = runtime_config(root.path(), &project);
+        let text = std::fs::read_to_string(&runtime).unwrap();
+        let providers = "secretProviders:\n  file:\n";
+        assert!(text.contains(providers), "{text}");
+        std::fs::write(
+            &runtime,
+            text.replacen(
+                providers,
+                &format!("{providers}    mountPolicy: compose-native\n"),
+                1,
+            ),
+        )
+        .unwrap();
+        let (exit, report, _) = run_json(&[
+            "check",
+            project.to_str().unwrap(),
+            "--runtime-config",
+            runtime.to_str().unwrap(),
+        ]);
+        assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+        assert!(
+            report["explicitProductionSettings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(
+                    |line| line["code"] == "platform.posture.compose-native-secret-mount"
+                        && line["pointer"] == "/secretProviders/file/mountPolicy"
+                ),
+            "{report}"
+        );
+        // Startup logs every setting the loaded posture records.
+        let config = registry_scheduling::config::RuntimeConfig::load(
+            &runtime,
+            registry_scheduling::config::DEFAULT_POSTURE,
+        )
+        .expect("the runtime file loads");
+        assert!(config
+            .posture_report()
+            .explicit_setting_notices()
+            .iter()
+            .any(|notice| notice
+                .contains("compose-native-secret-mount at /secretProviders/file/mountPolicy")));
+    }
+
     /// `check --runtime-config` lists the settings the file states on purpose
     /// as facts for a reviewer. They never change the verdict.
     #[test]

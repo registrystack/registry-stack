@@ -202,6 +202,13 @@ The guarantees hold only when you meet these obligations.
     crates/registry-schedulingctl/tests/activation_postgres.rs
     an_apply_whose_response_audit_entry_is_refused_reports_it_applied_unaudited. */}
 
+Secret files follow the [hardening checklist](../hardening-checklist/#secret-files). The
+explicit `secretProviders.file.mountPolicy: compose-native` setting lets every user in the
+container read root-owned `0444` secret mounts. Write it only for a container that runs this
+service alone under one runtime identity.
+
+{/* Evidence: crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}
+
 ## Accepted residuals
 
 Each residual names the condition under which it applies, its consequence, the operator
