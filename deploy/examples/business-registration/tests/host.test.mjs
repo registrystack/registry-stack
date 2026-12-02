@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { request as httpRequest } from 'node:http'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { createHolderActionHandler } from '../../../../clients/typescript/holder-function.ts'
+import { pathToFileURL } from 'node:url'
 import { bundleDigest, startHost } from '../host.mjs'
+
+// REFERENCE_HOLDER_MODULE names the client's holder-function module, such as the repository's
+// clients/typescript/holder-function.ts, standing in for the generated host client's copy.
+if (!process.env.REFERENCE_HOLDER_MODULE) throw new Error('Set REFERENCE_HOLDER_MODULE to the holder-function module.')
+const { createHolderActionHandler } = await import(pathToFileURL(process.env.REFERENCE_HOLDER_MODULE).href)
 
 const route = '/functions/register-business'
 const attemptKey = '00000000-0000-4000-8000-000000000052'
@@ -17,6 +23,13 @@ const registrationModule = `
   export function prepare(value, options) {
     globalThis.referencePrepareCalls?.push({ value, keys: Object.keys(options ?? {}) })
     if (value.legalName === 'name an owner') return { ...value, owner: 'someone-else' }
+    if (value.legalName === 'change on reread') {
+      let reads = 0
+      return {
+        get legalName() { return ++reads === 1 ? 'Checked Name' : 'x'.repeat(500) },
+        registrationNumber: 'BR-1',
+      }
+    }
     return { legalName: value.legalName.trim(), registrationNumber: value.registrationNumber.trim().toUpperCase() }
   }
   export default () => { globalThis.referenceDefaultCalled = true; throw new Error('never call the preview wiring') }
@@ -101,10 +114,59 @@ test('the host serves only the relayed function path', async t => {
   for (const path of ['/api/functions/register-business', route + '?unexpected=true', '/functions/other', route + '/']) {
     assert.equal((await post(host.functionsOrigin, { path })).status, 404, path)
   }
-  assert.equal((await fetch(host.functionsOrigin + route)).status, 404)
   assert.equal(calls.length, 0)
   assert.equal(globalThis.referencePrepareCalls.length, 0)
-  assert.ok(outcomes.every(outcome => outcome.class === 'request-refused' && outcome.status === 404))
+  assert.deepEqual(outcomes, Array(4).fill({ class: 'request-refused', attemptKey: undefined, status: 404 }))
+})
+
+function send(origin, method, path = route) {
+  return new Promise((resolve, reject) => {
+    const sent = httpRequest(origin + path, { method }, response => {
+      response.resume()
+      response.on('end', () => resolve(response.statusCode))
+    })
+    sent.on('error', reject)
+    sent.end()
+  })
+}
+
+test('the host answers any other method with 405 and one outcome', async t => {
+  const { host, outcomes, calls } = await start(t, await fixture(t))
+  for (const method of ['GET', 'PUT', 'TRACE']) {
+    assert.equal(await send(host.functionsOrigin, method), 405, method)
+  }
+  assert.equal(calls.length, 0)
+  assert.equal(globalThis.referencePrepareCalls.length, 0)
+  assert.deepEqual(outcomes, Array(3).fill({ class: 'request-refused', attemptKey: undefined, status: 405 }))
+})
+
+test('a body past the binding limit answers 413 with one outcome', async t => {
+  const { host, outcomes, calls } = await start(t, await fixture(t))
+  assert.equal((await post(host.functionsOrigin, { body: 'x'.repeat(70_000) })).status, 413)
+  assert.equal(calls.length, 0)
+  assert.deepEqual(outcomes, [{ class: 'request-refused', attemptKey, status: 413 }])
+})
+
+test('a failing outcome hook on the host leaves its own answer unchanged', async t => {
+  const logged = t.mock.method(console, 'error', () => {})
+  const root = await fixture(t)
+  const host = await startHost(root, await bundleDigest(root), {
+    functionsPort: 0, pagesPort: 0, client: generatedClient().client,
+    report: () => { throw new Error('synthetic hook failure') },
+  })
+  t.after(host.close)
+  assert.equal((await post(host.functionsOrigin, { path: '/functions/other' })).status, 404)
+  assert.equal(await send(host.functionsOrigin, 'TRACE'), 405)
+  assert.deepEqual(logged.mock.calls.map(call => call.arguments), [
+    ['The holder outcome hook failed.'], ['The holder outcome hook failed.'],
+  ])
+})
+
+test('a prepared value is read once, so it cannot change after its check', async t => {
+  const { host, calls } = await start(t, await fixture(t))
+  const response = await post(host.functionsOrigin, { body: { ...submission, legalName: 'change on reread' } })
+  assert.equal(response.status, 200)
+  assert.deepEqual(calls[0].input, { legalName: 'Checked Name', registrationNumber: 'BR-1' })
 })
 
 test('the host refuses requests outside the binding before preparation', async t => {
@@ -137,6 +199,7 @@ test('a preparation that names an owner is refused before BReg', async t => {
 test('the outcome log carries no submitted value and no credential', async t => {
   const lines = []
   t.mock.method(console, 'log', line => lines.push(line))
+  t.mock.method(console, 'error', line => lines.push(line))
   const root = await fixture(t)
   globalThis.referencePrepareCalls = []
   const generated = generatedClient()
