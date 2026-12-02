@@ -10,7 +10,10 @@
 //! the cross-file rules too (grants against admitted clients, claim types,
 //! issuer), writing nothing.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
 
 use registry_platform_yaml::{Diagnostic, Expect, Reader, Report, Severity, Source};
 
@@ -64,16 +67,19 @@ fn check_bytes(file: &str, bytes: &[u8], path: &Path, facts: &[PathBuf]) -> Repo
         bytes: &service_bytes,
     };
     if facts.is_empty() {
-        let roles = match registry_platform_config::service_roles::decode_service_roles(
+        let service = match registry_platform_config::service_roles::decode_role_document(
             service.label,
             service.bytes,
         ) {
-            Ok(roles) => roles,
+            Ok(service) => service,
             Err(refused) => {
                 report.extend(refused);
                 return report;
             }
         };
+        if let Err(refused) = service.validate_references(&BTreeSet::new(), |_, _| None) {
+            report.extend(refused);
+        }
         for (group, principals) in [
             (
                 "clients",
@@ -110,7 +116,7 @@ fn check_bytes(file: &str, bytes: &[u8], path: &Path, facts: &[PathBuf]) -> Repo
         ] {
             for (index, ids) in principals.into_iter().enumerate() {
                 if let Err(error) =
-                    registry_platform_config::service_roles::assign_roles(&roles, ids)
+                    registry_platform_config::service_roles::assign_roles(&service.roles, ids)
                 {
                     report.push(document.diagnostic_at_value(
                         Severity::Error,
@@ -321,6 +327,51 @@ mod tests {
             "{}",
             checked.report.render_human()
         );
+    }
+
+    #[test]
+    fn hosted_check_reports_unknown_products_in_unassigned_service_roles() {
+        for facts in [Vec::new(), vec![example("identity-facts.yaml")]] {
+            let dir = deployment_dir(|text| text);
+            let deployment = dir.path().join("deployment.yaml");
+            let service = dir.path().join("service.yaml");
+            let original = std::fs::read_to_string(&service).unwrap();
+            let unused = |product| {
+                format!(
+                    "{original}  unused:\n    actorKind: human\n    accessProfiles:\n      {product}: [private-profile-marker]\n"
+                )
+            };
+            std::fs::write(&service, unused("messaging")).unwrap();
+            let checked = check_file(&deployment, &facts);
+            assert!(!checked.report.has_errors(), "{}", checked.report);
+
+            std::fs::write(&service, unused("unknown-role-product")).unwrap();
+            let checked = check_file(&deployment, &facts);
+            let [diagnostic] = checked.report.diagnostics() else {
+                panic!(
+                    "expected one service reference diagnostic: {}",
+                    checked.report
+                );
+            };
+            assert_eq!(diagnostic.code, "identity.deployment.unknown-product");
+            assert_eq!(
+                diagnostic.suggested_action,
+                "Use a recognized product or supply its identity facts to the hosted check."
+            );
+            assert_eq!(diagnostic.artifact.as_deref(), Some("RStackService"));
+            assert_eq!(
+                diagnostic.path,
+                "/roles/unused/accessProfiles/unknown-role-product"
+            );
+            let source = diagnostic.source.as_ref().unwrap();
+            assert_eq!(source.file, service.to_string_lossy());
+            assert_eq!(source.line, Some(original.lines().count() + 4));
+            assert_eq!(source.column, Some(7));
+            assert!(!checked
+                .report
+                .render_human()
+                .contains("private-profile-marker"));
+        }
     }
 
     #[test]

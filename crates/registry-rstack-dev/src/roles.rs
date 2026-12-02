@@ -236,7 +236,7 @@ pub(super) fn resolve(
             .values()
             .flat_map(|person| person.roles.iter().map(String::as_str))
             .collect();
-        service.validate_references(&assigned, |product, id| {
+        service.validate_development_references(&assigned, |product, id| {
             facts.get(product).map(|facts| {
                 facts
                     .facts
