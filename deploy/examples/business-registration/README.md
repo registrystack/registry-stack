@@ -155,8 +155,8 @@ Export the preview bundle with `rstack dev export-preview`. Set `PREVIEW` to the
 of the release source. Place the `registry-preview-client.tgz` pinned by the
 preview's `package-lock.json` in that directory before running `npm ci`. Set
 `BUSINESS_BUNDLE` to a path that does not exist yet. Set `RSTACK_BREGCTL_BIN`
-to the staged `bregctl` if it is outside rstack's managed installation and
-off `PATH`. The command checks and builds the preview without starting a
+to `$REFERENCE_ARTIFACTS/bregctl` when running without a managed rstack
+installation. The command checks and builds the preview without starting a
 service, and refuses an existing output path.
 
 ```bash
