@@ -793,7 +793,9 @@ driver_files() {
 	journey_pass call
 	journey_pass stop
 	journey_reached t2
-	journey_count errors-that-say-what-to-change 2
+	journey_diagnostic wrong-audience verified
+	journey_diagnostic missing-scope verified
+	journey_diagnostic missing-scope verified
 	journey_count identity-provider-changes
 	journey_cell_end
 }
@@ -829,8 +831,13 @@ driver_replay() {
 		done <<<"$steps"
 		if [[ "$kind" == pass && ${REPLAY_COUNTERS:-0} != 0 ]]; then
 			journey_reached t1
-			journey_reached t2
-			journey_count errors-that-say-what-to-change "$((REPLAY_COUNTERS == 1 ? 3 : 0))"
+			if [[ "$product" == breg ]]; then
+				journey_reached t2
+			elif [[ "$product" == casework ]]; then
+				journey_diagnostic missing-scope unverified
+				journey_diagnostic missing-scope verified
+				journey_diagnostic missing-scope unverified
+			fi
 		fi
 		journey_cell_end
 	done
@@ -2030,7 +2037,7 @@ case_files() {
 	check_equal "both concepts are counted" 'runtime-file issuer' "$(json '.total.concepts | join(" ")' "$cell")"
 	check_equal "t1 snapshots the lines written by then" 3 "$(json '.passRule."lines-written-to-t1"' "$cell")"
 	check_equal "and the concepts met by then" 1 "$(json '.passRule."concepts-met-to-t1"' "$cell")"
-	check_equal "journey_count adds to the errors that say what to change" 2 "$(json '.passRule."errors-that-say-what-to-change"' "$cell")"
+	check_equal "counter 10 counts each verified live control only once" 2 "$(json '.passRule."errors-that-say-what-to-change"' "$cell")"
 	check_equal "and to the identity-provider changes" 1 "$(json '.passRule."identity-provider-changes"' "$cell")"
 	check_equal "the reader time to t1 follows the model (18/200 + 3*30/60 + 1*60/60)" 2.59 "$(json '.passRule."reader-time-to-t1-modelled"' "$cell")"
 	check_equal "the reader time to t2 follows the model (24/200 + 4*30/60 + 2*60/60)" 4.12 "$(json '.passRule."reader-time-to-t2-modelled"' "$cell")"
@@ -2098,15 +2105,21 @@ case_real_tables() {
 	begin_case real-table-missing-first-hour-measurements
 	drive 0 TEST_JOURNEY=rstack-dev SCENARIO=replay JOURNEY_TABLES_DIR= -- --expected "$lib_dir/expected-failures.yaml" --strict
 	check_equal "every functional cell equals its row" 0 "$(json '[.cells[] | select(.verdict != "ok")] | length' "$out/summary.json")"
-	check "the log reports the first-hour verdict" has "breg first-hour comparison: NOT MET" "$last_err"
-	check_equal "the projected verdict is visible" "NOT MET" "$(json .verdict "$out/public-cell-receipts/breg/cell.json")"
-	check_equal "absent planted-error measurement is missing" missing "$(json '.counters["errors-that-say-what-to-change"].status' "$out/public-cell-receipts/breg/cell.json")"
-	check_equal "missing T2 is reported" missing "$(json '.counters["reader-time-to-t2-modelled"].status' "$out/public-cell-receipts/breg/cell.json")"
+	check "the log reports the separate verdicts" has "breg first-hour effort: UNAVAILABLE, diagnostics: MET, machine time: UNAVAILABLE" "$last_err"
+	check_equal "missing measured T2 with a maintained recipe is reported" missing "$(json '.counters["reader-time-to-t2-modelled"].status' "$out/public-cell-receipts/breg/cell.json")"
+	check_equal "the summary carries the sanitized measurements and verdicts unchanged" true \
+		"$(jq -e --slurpfile receipt "$out/public-cell-receipts/breg/cell.json" '.cells[] | select(.product == "breg") | .firstHour == $receipt[0]' "$out/summary.json")"
+	check_equal "Discovery public index has an inapplicable T2" inapplicable-public-index \
+		"$(json '.cells[] | select(.product == "discovery") | .firstHour.t2Recipe' "$out/summary.json")"
 
-	begin_case real-table-outside-first-hour-threshold
-	drive 0 TEST_JOURNEY=rstack-dev SCENARIO=replay REPLAY_COUNTERS=2 JOURNEY_TABLES_DIR= -- --expected "$lib_dir/expected-failures.yaml" --strict
-	check_equal "measured zero is below the required minimum" outside-threshold "$(json '.counters["errors-that-say-what-to-change"].status' "$out/public-cell-receipts/breg/cell.json")"
-	check_equal "measured zero remains visible" 0 "$(json '.counters["errors-that-say-what-to-change"].actual' "$out/public-cell-receipts/breg/cell.json")"
+	begin_case real-table-first-hour-diagnostic-deduplication
+	drive 0 TEST_JOURNEY=rstack-dev SCENARIO=replay REPLAY_COUNTERS=1 JOURNEY_TABLES_DIR= -- --expected "$lib_dir/expected-failures.yaml" --strict
+	check_equal "verified live evidence survives repeated observations of the same control" 1 \
+		"$(json '.passRule["errors-that-say-what-to-change"]' "$out/casework/cell.json")"
+	check_equal "the public receipt credits the control once, with both sources" 2 \
+		"$(json '.diagnosticEvidence.credits["missing-scope"] | length' "$out/public-cell-receipts/casework/cell.json")"
+	check_equal "counter 10 is the number of distinct verified controls" 3 \
+		"$(json '.counters["errors-that-say-what-to-change"].actual' "$out/public-cell-receipts/casework/cell.json")"
 }
 
 cleanup_work() {
