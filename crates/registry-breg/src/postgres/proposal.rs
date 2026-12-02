@@ -417,6 +417,26 @@ impl PostgresRecordMutationService {
                         authority,
                     )
                     .await?;
+                // The admitting entry, party included, must still read this
+                // slot: the route chose it before the document was locked.
+                let readable = self
+                    .registry
+                    .actions()
+                    .actions
+                    .iter()
+                    .find(|action| action.id == document.action_id)
+                    .and_then(|action| match &action.execution {
+                        crate::model::CompiledActionExecution::Proposal { proposal } => {
+                            authority.permission(proposal)
+                        }
+                        crate::model::CompiledActionExecution::Immediate => None,
+                    })
+                    .is_some_and(|grant| grant.readable_attachments.contains(slot));
+                if !readable {
+                    return Err(MutationError::AuthorizationRefused(
+                        registry_platform_authcommon::FailedCheck::Visibility,
+                    ));
+                }
             }
             if document.header.submission_version != i64::from(version) {
                 return Err(MutationError::PreconditionFailed);
@@ -656,9 +676,6 @@ impl PostgresRecordMutationService {
         }
     }
 
-    /// Whether the admitting entry's party matches the caller on the
-    /// Proposal. An entry bound to no party always does; the transaction
-    /// checks again.
     /// The List authority that governs the caller on one candidate: the
     /// profile's entry bound to no party, else its owner entry for a
     /// Proposal the caller filed, else its subject entry. None when the
@@ -686,7 +703,7 @@ impl PostgresRecordMutationService {
         let person = authorities
             .iter()
             .filter(|authority| authority.common.action_id() == action_id)
-            .any(|authority| authority.receives_review_answers);
+            .any(|authority| authority.person);
         let parties = crate::api::proposals::PartySelection::Proposal {
             owner: self.coordinator.proposal_owner_of(&first.common) == owner_reference,
             subject: self.coordinator.proposal_subject_matches(
@@ -704,23 +721,68 @@ impl PostgresRecordMutationService {
         candidates.find(|authority| authority.party == grant.party)
     }
 
+    /// Whether the admitting entry's party matches the caller on the
+    /// Proposal. An entry bound to no party always does; the transaction
+    /// checks again.
+    /// Whether a `target` filter matches a Proposal for this authority. A
+    /// subject's filter matches only through the reference inputs its entry
+    /// reads, so it cannot learn a reference its projection hides.
+    fn target_filter_matches(
+        &self,
+        document: &proposal_store::ProposalDocument,
+        authority: &ProposalAuthority,
+        target: Uuid,
+    ) -> bool {
+        if authority.party != Some(ProposalParty::Subject) {
+            return document.input_targets.iter().any(|(_, id)| *id == target);
+        }
+        let Some(action) = self
+            .registry
+            .actions()
+            .actions
+            .iter()
+            .find(|action| action.id == document.action_id)
+        else {
+            return false;
+        };
+        let crate::model::CompiledActionExecution::Proposal { proposal } = &action.execution else {
+            return false;
+        };
+        let Some(permission) = authority.permission(proposal) else {
+            return false;
+        };
+        let target = target.to_string();
+        action.inputs.iter().any(|input| {
+            matches!(
+                input.field_type,
+                crate::contract::FieldTypeSource::Reference { .. }
+            ) && permission.readable_inputs.contains(&input.id)
+                && document
+                    .input
+                    .as_ref()
+                    .and_then(|values| values.get(&input.id))
+                    .and_then(Value::as_str)
+                    == Some(target.as_str())
+        })
+    }
+
     pub(crate) fn proposal_party_matches(
         &self,
         authority: &ProposalAuthority,
         owner_reference: &str,
         subject_reference: Option<&str>,
     ) -> bool {
-        match authority.party {
-            None => true,
-            Some(ProposalParty::Owner) => {
-                self.coordinator.proposal_owner_of(&authority.common) == owner_reference
-            }
-            Some(ProposalParty::Subject) => self.coordinator.proposal_subject_matches(
-                subject_reference,
-                authority.common.principal(),
-                authority.receives_review_answers,
-            ),
-        }
+        party_admits(
+            authority.party,
+            || self.coordinator.proposal_owner_of(&authority.common) == owner_reference,
+            || {
+                self.coordinator.proposal_subject_matches(
+                    subject_reference,
+                    authority.common.principal(),
+                    authority.person,
+                )
+            },
+        )
     }
 
     pub(crate) async fn proposal_visible(
@@ -1683,7 +1745,7 @@ impl PostgresRecordMutationService {
             .iter()
             .map(|authority| {
                 (authority.party == Some(ProposalParty::Subject)).then(|| {
-                    if authority.receives_review_answers {
+                    if authority.person {
                         self.coordinator
                             .proposal_subject_reference(authority.common.principal())
                     } else {
@@ -1794,7 +1856,7 @@ impl PostgresRecordMutationService {
                         || document.header.owner_reference
                             == self.coordinator.proposal_owner_of(&authority.common))
                     && query.target.is_none_or(|target| {
-                        document.input_targets.iter().any(|(_, id)| *id == target)
+                        self.target_filter_matches(&document, authority, target)
                     });
                 if matches {
                     let value = self
@@ -1891,7 +1953,10 @@ impl PostgresRecordMutationService {
                         items
                             .iter()
                             .filter(|item| {
+                                // Each party's entry counts only the items it governed.
                                 item["actionId"].as_str() == Some(authority.common.action_id())
+                                    && item.get("partyRole")
+                                        == authority.party.map(|party| json!(party)).as_ref()
                             })
                             .count()
                     }),
@@ -1941,6 +2006,43 @@ mod tests {
                 link_readable(Err(failure.clone())),
                 Err(failure),
                 "a store failure is a 503, never a silent omission"
+            );
+        }
+    }
+}
+
+/// The route-level party decision: an entry bound to no party admits, an
+/// owner entry admits only the owner, and a subject entry only the subject.
+fn party_admits(
+    party: Option<ProposalParty>,
+    owner: impl FnOnce() -> bool,
+    subject: impl FnOnce() -> bool,
+) -> bool {
+    match party {
+        None => true,
+        Some(ProposalParty::Owner) => owner(),
+        Some(ProposalParty::Subject) => subject(),
+    }
+}
+
+#[cfg(test)]
+mod party_admission_tests {
+    use super::*;
+
+    #[test]
+    fn each_party_entry_admits_only_its_own_party() {
+        for (party, owner, subject, admitted) in [
+            (None, false, false, true),
+            (Some(ProposalParty::Owner), true, false, true),
+            (Some(ProposalParty::Owner), false, true, false),
+            (Some(ProposalParty::Subject), false, true, true),
+            (Some(ProposalParty::Subject), true, false, false),
+            (Some(ProposalParty::Subject), false, false, false),
+        ] {
+            assert_eq!(
+                party_admits(party, || owner, || subject),
+                admitted,
+                "{party:?} owner={owner} subject={subject}"
             );
         }
     }

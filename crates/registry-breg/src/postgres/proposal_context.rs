@@ -40,6 +40,10 @@ pub(crate) struct ProposalAuthority {
     /// download the files they cite. Only Proposal admission of a verified
     /// human caller sets it; every other authority is built without it.
     pub(crate) receives_review_answers: bool,
+    /// The admission's human test alone: a verified person acting for no one
+    /// else and under no task grant. Only such a caller is matched as a
+    /// subject. Review reads clear the answers flag, never this one.
+    pub(crate) person: bool,
     system: Option<SystemApplyAuthority>,
 }
 
@@ -160,6 +164,7 @@ impl ProposalAuthority {
             task_grant: None,
             proposal_scope: None,
             receives_review_answers: false,
+            person: false,
             system: None,
         })
     }
@@ -287,6 +292,7 @@ impl ProposalAuthority {
             task_grant: None,
             proposal_scope: Some(BTreeSet::from([proposal_id])),
             receives_review_answers: false,
+            person: false,
             system: Some(SystemApplyAuthority {
                 grant: grant.clone(),
                 proposal_id,

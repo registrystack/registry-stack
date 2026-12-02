@@ -165,7 +165,10 @@ Only a verified person acting for themselves is matched as a subject (`BREG-SEC-
 A self-service Submit that names someone else is refused unless the grant says
 `submitsFor: anyone` (`BREG-SEC-265`), and a bound subject cannot be moved (`BREG-SEC-266`,
 `BREG-SEC-267`).
-A subject entry cannot edit, submit, revise or apply (`BREG-SEC-269`).
+A subject entry cannot edit, submit, revise or apply (`BREG-SEC-269`), and it reads only the
+attachments it names (`BREG-SEC-272`).
+A Record field a subject is read from is authority: a bounded grant that could set it to anyone is
+refused at compile time (`BREG-SEC-271`).
 The stored subject reference is an unkeyed hash used only for matching.
 It is never served, logged or exported.
 Audit records a keyed pseudonym in its place (`BREG-SEC-270`).
@@ -858,6 +861,8 @@ and its ancestors. Deny other write access in every posture and group write acce
     a counter desk.
     Admit to a profile with a `party: subject` entry only issuers whose tokens carry a principal the
     person cannot choose (`BREG-RES-28`).
+    Grant unrestricted writes to a field a Proposal subject is read from only to staff who may decide
+    who a Record is about (`BREG-SEC-271`).
     Enable `readableReviewProgress` only on the applicant grants intended to receive it.
     Choose public stage codes at the review provider with the applicant audience in mind.
     A change in code presence can reveal a transition, so assign the same coarse code across stages
@@ -1540,7 +1545,12 @@ Each lists the condition, the consequence, the mitigation, and the related matri
   they name.
   No issuer takes part in a subject match, so any admitted issuer whose token carries the bound
   principal reaches the Proposal as its subject.
+  Every caller is matched against the same stored value, so two issuers that fill the principal
+  claim from different identifier spaces, such as a national identifier and an account number, can
+  produce one value for two people.
 - Mitigation: grant `submitsFor: anyone` only to staff profiles.
+  Admit to profiles with subject entries only issuers whose principal claim draws from one
+  identifier space.
   Limit `authentication.oidc.issuers.<id>.accessProfiles` so only issuers that assert a principal the
   person cannot choose reach profiles with subject entries.
 - Related: `BREG-SEC-265`, `BREG-SEC-268`.

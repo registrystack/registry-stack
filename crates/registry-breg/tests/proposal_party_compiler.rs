@@ -384,3 +384,78 @@ fn a_compiled_grant_from_an_earlier_package_keeps_its_meaning() {
         "a loaded grant serializes under its current name"
     );
 }
+
+/// The field-form project with a `district` on each licence and an `editor`
+/// profile whose record grant may Patch `holder` under `rows`.
+fn field_subject_with_editor(rows: Value) -> Value {
+    let mut project = project();
+    project["recordTypes"]["licence"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"district","type":"string","maximumLength":32,"required":false,"classification":"internal"}));
+    project["actions"]["apply-for-licence"]["execution"]["proposal"]["subject"] =
+        json!({"input":"licence","field":"holder"});
+    project["accessProfiles"]["editor"] = json!({"principalClaim":"registry_principal","requiredScopes":["licence:edit"],
+        "actorKind":"human","permissions":{"records":[{"recordType":"licence","operations":["get","patch"],
+            "readableFields":["holder","district"],"writableFields":["holder"],"rowBoundaries":rows}]}});
+    project
+}
+
+#[test]
+fn a_bounded_writer_cannot_choose_who_a_subject_field_names() {
+    let diagnostic = refused(
+        &field_subject_with_editor(
+            json!([{"field":"district","claim":"district","operator":"equals"}]),
+        ),
+        "breg.proposal.subject-field-write",
+    );
+    assert!(
+        diagnostic.path.contains("editor") && diagnostic.path.contains("licence"),
+        "{diagnostic:?}"
+    );
+    // An unrestricted writer is trusted to decide who a Record is about.
+    compile(&field_subject_with_editor(json!("unrestricted")))
+        .expect("an unrestricted writer of the subject field compiles");
+    // A writer bounded to rows that name themselves can only name themselves.
+    compile(&field_subject_with_editor(json!([
+        {"field":"holder","claim":"registry_principal","operator":"equals"}
+    ])))
+    .expect("a writer bounded on the subject field by its own principal compiles");
+}
+
+#[test]
+fn a_bounded_immediate_action_cannot_set_a_subject_field() {
+    let mut project = field_subject_with_editor(json!("unrestricted"));
+    // Immediate writes need a Record type without reviewed change control.
+    project["recordTypes"]["licence"]
+        .as_object_mut()
+        .unwrap()
+        .remove("mutationPolicy");
+    project["actions"]["reassign-licence"] = json!({"execution":{"mode":"immediate"},
+        "inputs":[
+            {"id":"licence","type":"reference","target":"licence","required":true,"classification":"internal"},
+            {"id":"holder","type":"string","maximumLength":64,"required":true,"classification":"internal"}],
+        "plan":{"type":"fixed","effects":[{"id":"reassigned","target":{"fromInput":"licence"},"operation":"patch",
+            "set":{"holder":{"fromInput":"holder"}}}]}});
+    project["accessProfiles"]["editor"]["permissions"]["actions"] = json!([{"action":"reassign-licence",
+        "operations":["invoke"],"results":[],
+        "targets":[{"recordType":"licence","rowBoundaries":[{"field":"district","claim":"district","operator":"equals"}]}]}]);
+    let diagnostic = refused(&project, "breg.proposal.subject-field-write");
+    assert!(
+        diagnostic.path.contains("reassign-licence"),
+        "{diagnostic:?}"
+    );
+    project["accessProfiles"]["editor"]["permissions"]["actions"][0]["targets"][0]
+        ["rowBoundaries"] = json!("unrestricted");
+    compile(&project).expect("an unrestricted Action grant may set the subject field");
+}
+
+#[test]
+fn the_input_form_puts_no_rule_on_record_writers() {
+    let mut project = field_subject_with_editor(
+        json!([{"field":"district","claim":"district","operator":"equals"}]),
+    );
+    project["actions"]["apply-for-licence"]["execution"]["proposal"]["subject"] =
+        json!({"input":"holder"});
+    compile(&project).expect("only a designating field is authority-bearing");
+}

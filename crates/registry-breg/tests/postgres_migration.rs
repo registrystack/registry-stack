@@ -241,6 +241,19 @@ async fn a_successor_adds_the_proposal_subject_column_in_place() {
         row.get::<_, bool>(1),
         "the partial subject index is installed"
     );
+    let constrained: bool = database
+        .admin
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint
+              WHERE conrelid = 'registry_internal.registry_proposal_state'::regclass
+                AND contype = 'c'
+                AND pg_get_constraintdef(oid) LIKE '%subject_reference%')",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(constrained, "an empty subject reference is refused");
     database.cleanup().await;
 }
 

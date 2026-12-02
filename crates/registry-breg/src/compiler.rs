@@ -340,6 +340,12 @@ pub fn compile_project_with_assets(
     );
     crate::access::validate_access_requirements(&sources, &mut diagnostics);
     crate::membership::validate(project, &action_sources, &sources, &mut diagnostics);
+    crate::proposal_subject::validate_field_writes(
+        project,
+        &action_sources,
+        &sources,
+        &mut diagnostics,
+    );
     crate::consent::validate(project, &sources, &mut diagnostics);
     crate::event_record::validate(&sources, &mut diagnostics);
     findings.extend(crate::access::access_findings(&sources));

@@ -143,10 +143,10 @@ async fn authorize<'a>(
         None
     };
     let slot = addition_slot.unwrap_or(slot);
-    let grant = proposal.permissions.iter().find(|grant| {
-        grant.profile_id == authority.common.access_profile()
-            && grant.operations.contains(&operation)
-    });
+    // The entry that admitted the caller, party included, decides the slot.
+    let grant = authority
+        .permission(proposal)
+        .filter(|grant| grant.operations.contains(&operation));
     let allowed = grant.is_some_and(|grant| match operation {
         ProposalOperation::Get => grant.readable_attachments.contains(slot),
         ProposalOperation::GetReviewContext => match context_source {

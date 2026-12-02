@@ -926,7 +926,7 @@ pub(crate) fn is_proposal_write(operation: ProposalOperation) -> bool {
 
 /// Whether an effect or write ceiling target names `entity`, directly or
 /// through a reference input.
-fn writes_target(
+pub(crate) fn writes_target(
     action: &ActionSource,
     target: &crate::contract::ActionTargetSource,
     entity: &str,

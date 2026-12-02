@@ -411,6 +411,31 @@ fn party_entry_lacks_operation(
     })
 }
 
+/// Whether the subject entry still admits the caller to read the Proposal,
+/// row boundaries and the transaction check included. A subject whose
+/// target has left their reach is answered as a stranger is.
+async fn subject_still_reads(
+    service: &HttpService,
+    mutations: &crate::postgres::PostgresRecordMutationService,
+    action: &CompiledAction,
+    claims: &VerifiedRequestClaims,
+    selected: Option<&str>,
+    id: Uuid,
+) -> bool {
+    let Ok(reader) = authorize_checked(
+        &service.registry,
+        action,
+        claims,
+        selected,
+        ProposalAuthorityOperation::Lifecycle(ProposalOperation::Get),
+        Some(id),
+        PartySelection::Exact(Some(ProposalParty::Subject)),
+    ) else {
+        return false;
+    };
+    mutations.proposal_visible(id, &reader).await.is_ok()
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum ProposalAdmissionError {
     Refused(FailedCheck),
@@ -700,6 +725,7 @@ fn authorize_checked_profile(
     // any kind, acting for no one else and under no task grant. A delegated
     // actor, a standing or task-granted agent and a service never receive
     // them, whatever their grant says.
+    authority.person = acts_for_self(claims);
     authority.receives_review_answers = acts_for_self(claims)
         && task_source.is_none()
         && matches!(
@@ -1150,7 +1176,8 @@ pub(super) async fn authorize_target<'a>(
                 method,
                 correlation,
                 check,
-                party_entry_lacks_operation(action, claims, selected, operation, parties),
+                party_entry_lacks_operation(action, claims, selected, operation, parties)
+                    && subject_still_reads(service, mutations, action, claims, selected, id).await,
             )
             .await);
         }
@@ -2424,4 +2451,47 @@ fn parse_proposal_list_query(raw: Option<&str>) -> Result<ProposalListQuery, Que
         }
     }
     Ok(query)
+}
+
+#[cfg(test)]
+mod party_tests {
+    use super::*;
+
+    fn person() -> VerifiedRequestClaims {
+        VerifiedRequestClaims::authenticated_with_actor_kind(
+            "sub",
+            "subject-canary",
+            BTreeSet::new(),
+            None,
+            BTreeMap::new(),
+            registry_platform_oidc::ActorKind::Human,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn only_a_person_acting_for_themselves_passes_the_human_test() {
+        assert!(acts_for_self(&person()));
+        // A delegated token carries the subject's principal for someone
+        // else: an agent or application acting in their name.
+        let delegated = person()
+            .with_contextual_authority(
+                Some(registry_platform_oidc::ActorKind::Human),
+                None,
+                Some("delegated-actor".to_owned()),
+                None,
+                BTreeMap::new(),
+            )
+            .unwrap();
+        assert!(!acts_for_self(&delegated));
+        for kind in [
+            registry_platform_oidc::ActorKind::Agent,
+            registry_platform_oidc::ActorKind::Service,
+        ] {
+            let claims = person()
+                .with_contextual_authority(Some(kind), None, None, None, BTreeMap::new())
+                .unwrap();
+            assert!(!acts_for_self(&claims), "{kind:?}");
+        }
+    }
 }

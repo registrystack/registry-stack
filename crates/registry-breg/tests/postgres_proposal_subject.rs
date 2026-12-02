@@ -36,7 +36,9 @@ fn source() -> Value {
         json!({"id":"licence-review","version":"1","digest":format!("sha256:{}","b".repeat(64))});
     let proposal = |subject: Value| {
         json!({"review":{"type":"required","authority":"local-review","source":"licence-test","policy":policy},
-            "application":{"mode":"manual"},"retention":{"mode":"retain"},"subject":subject})
+            "application":{"mode":"manual"},"retention":{"mode":"retain"},"subject":subject,
+            "attachments":[{"id":"id-scan","required":false,"maximumBytes":1024,
+                "contentTypes":["text/plain"],"classification":"internal"}]})
     };
     let owner = |action: &str, readable: Value| {
         json!({"action":action,"party":"owner",
@@ -66,7 +68,13 @@ fn source() -> Value {
                     {"id":"licence","type":"reference","target":"licence","required":true,"classification":"internal"},
                     {"id":"statement","type":"string","maximumLength":64,"required":false,"classification":"internal"}],
                 "plan":{"type":"fixed","effects":[{"id":"renewed","target":{"fromInput":"licence"},"operation":"patch",
-                    "set":{"statement":{"fromInput":"statement"}}}]}}},
+                    "set":{"statement":{"fromInput":"statement"}}}]}},
+            "issue-copy": {"execution":{"mode":"proposal","proposal":proposal(json!({"input":"original","field":"holder"}))},
+                "inputs":[
+                    {"id":"original","type":"reference","target":"licence","required":true,"classification":"internal"},
+                    {"id":"copy-holder","type":"string","maximumLength":64,"required":true,"classification":"internal"}],
+                "plan":{"type":"fixed","effects":[{"id":"copied","target":{"recordType":"licence"},"operation":"create",
+                    "set":{"holder":{"fromInput":"copy-holder"}}}]}}},
         "accessProfiles":{
             "admin": {"principalClaim":"sub","requiredScopes":["licence:admin"],"actorKind":"human",
                 "permissions":{"records":[{"recordType":"licence","operations":["create","get","patch"],
@@ -75,11 +83,16 @@ fn source() -> Value {
                 "permissions":{
                     "actions":[
                         {"action":"apply-for-licence","operations":["start"],"targets":targets()},
-                        {"action":"renew-licence","operations":["start"],"targets":targets()}],
+                        {"action":"renew-licence","operations":["start"],"targets":targets()},
+                        {"action":"issue-copy","operations":["start"],"targets":targets()}],
                     "proposals":[
+                        {"action":"issue-copy","party":"owner","submitsFor":"anyone",
+                            "operations":["get","list","edit","submit","cancel"],
+                            "readableInputs":["original","copy-holder"],"targets":targets()},
                         {"action":"apply-for-licence","party":"owner","submitsFor":"anyone",
                             "operations":["get","list","edit","submit","revise","cancel","get-review-status"],
-                            "readableInputs":["holder","statement"],"targets":targets()},
+                            "readableInputs":["holder","statement"],"readableAttachments":["id-scan"],
+                            "writableAttachments":["id-scan"],"targets":targets()},
                         {"action":"renew-licence","party":"owner","submitsFor":"anyone",
                             "operations":["get","list","edit","submit","revise","cancel","get-review-status"],
                             "readableInputs":["licence","statement"],"targets":targets()}]}},
@@ -89,7 +102,10 @@ fn source() -> Value {
                         {"action":"apply-for-licence","operations":["start"],"targets":targets()},
                         {"action":"renew-licence","operations":["start"],"targets":targets()}],
                     "proposals":[
-                        owner("apply-for-licence", json!(["holder","statement"])),
+                        {"action":"apply-for-licence","party":"owner",
+                            "operations":["get","list","edit","submit","revise","cancel","get-review-status"],
+                            "readableInputs":["holder","statement"],"readableAttachments":["id-scan"],
+                            "writableAttachments":["id-scan"],"targets":targets()},
                         {"action":"apply-for-licence","party":"subject",
                             "operations":["get","list","cancel","get-review-status"],
                             "readableInputs":["holder"],"targets":targets()},
@@ -784,6 +800,619 @@ async fn audit_names_the_subject_by_pseudonym_and_each_later_request_by_party() 
     assert!(
         read.to_string().contains("\"partyRole\":\"subject\""),
         "{read}"
+    );
+    fixture.finish().await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn request_bytes(
+    fixture: &client_http::ClientFixture,
+    caller: VerifiedRequestClaims,
+    method: &str,
+    path: &str,
+    etag: Option<&str>,
+    key: Option<&str>,
+    content_type: &str,
+    body: Vec<u8>,
+) -> (StatusCode, Vec<u8>) {
+    use tower::ServiceExt;
+    let mut req = axum::http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", content_type);
+    if let Some(etag) = etag {
+        req = req.header("if-match", etag);
+    }
+    if let Some(key) = key {
+        req = req.header("idempotency-key", key);
+    }
+    let response = registry_breg::api::router(fixture.service())
+        .layer(axum::Extension(caller))
+        .oneshot(req.body(axum::body::Body::from(body)).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 22)
+        .await
+        .unwrap()
+        .to_vec();
+    (status, bytes)
+}
+
+/// A draft `caller` started naming `holder`, with `id-scan` uploaded, then
+/// submitted.
+async fn filed_with_scan(
+    fixture: &client_http::ClientFixture,
+    caller: VerifiedRequestClaims,
+    holder: &str,
+    key: &str,
+) -> Uuid {
+    let id = start(
+        fixture,
+        caller.clone(),
+        "apply-for-licence",
+        json!({"holder":holder,"statement":"Officer-only statement"}),
+        &format!("{key}-start"),
+    )
+    .await;
+    let (_, etag, _) = get(fixture, caller.clone(), id).await;
+    let (status, body) = request_bytes(
+        fixture,
+        caller.clone(),
+        "PATCH",
+        &format!("/v1/proposals/{id}/attachments/id-scan"),
+        etag.as_deref(),
+        Some(&format!("{key}-scan")),
+        "text/plain",
+        b"identity scan canary".to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let (status, value) = command(
+        fixture,
+        caller,
+        id,
+        "submit",
+        &format!("{key}-submit"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    id
+}
+
+async fn download_scan(
+    fixture: &client_http::ClientFixture,
+    caller: VerifiedRequestClaims,
+    id: Uuid,
+) -> (StatusCode, Vec<u8>) {
+    request_bytes(
+        fixture,
+        caller,
+        "GET",
+        &format!("/v1/proposals/{id}/attachments/id-scan?submissionVersion=1"),
+        None,
+        None,
+        "application/json",
+        Vec::new(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn attachment_downloads_follow_the_entry_that_admitted_the_caller() {
+    let fixture = fixture().await;
+    let id = filed_with_scan(&fixture, clerk(), CITIZEN, "scan-subject").await;
+    // The subject entry reads no attachment, whatever the owner entry reads.
+    let (_, _, followed) = get(&fixture, citizen(CITIZEN), id).await;
+    assert!(followed.get("attachments").is_none(), "{followed}");
+    let (status, bytes) = download_scan(&fixture, citizen(CITIZEN), id).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(!String::from_utf8_lossy(&bytes).contains("canary"));
+    // The filer's owner entry reads it.
+    let (status, bytes) = download_scan(&fixture, clerk(), id).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, b"identity scan canary");
+    fixture.finish().await;
+
+    // Authored the other way round: the subject entry reads the slot and
+    // the owner entry does not, so a self-filer reads nothing.
+    let mut swapped = source();
+    let entries = swapped["accessProfiles"]["citizen"]["permissions"]["proposals"]
+        .as_array_mut()
+        .unwrap();
+    entries[0]["readableAttachments"] = json!([]);
+    entries[1]["readableAttachments"] = json!(["id-scan"]);
+    entries.swap(0, 1);
+    let fixture = fixture_from(&swapped).await;
+    let own = filed_with_scan(&fixture, citizen(CITIZEN), CITIZEN, "scan-owner").await;
+    let (status, _) = download_scan(&fixture, citizen(CITIZEN), own).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let followed = filed_with_scan(&fixture, clerk(), CITIZEN, "scan-followed").await;
+    let (status, bytes) = download_scan(&fixture, citizen(CITIZEN), followed).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, b"identity scan canary");
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn the_subject_reads_review_status() {
+    let fixture = fixture().await;
+    let id = filed(&fixture, clerk(), CITIZEN, "subject-status").await;
+    let (status, _, value) = request(
+        &fixture,
+        citizen(CITIZEN),
+        "GET",
+        &format!("/v1/proposals/{id}/review-status"),
+        None,
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let (status, _, _) = request(
+        &fixture,
+        citizen(NEIGHBOUR),
+        "GET",
+        &format!("/v1/proposals/{id}/review-status"),
+        None,
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    fixture.finish().await;
+}
+
+/// The subject of `renew-licence` is bounded to licences that name them.
+fn bounded_subject_source() -> Value {
+    let mut project = source();
+    for entry in project["accessProfiles"]["citizen"]["permissions"]["proposals"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if entry["action"] == "renew-licence" && entry["party"] == "subject" {
+            entry["targets"] = json!([{"recordType":"licence","rowBoundaries":
+                [{"field":"holder","claim":"holder_ref","operator":"equals"}]}]);
+        }
+    }
+    project
+}
+
+/// A citizen whose token also carries the identifier licences name them by.
+fn bounded_citizen(principal: &str) -> VerifiedRequestClaims {
+    VerifiedRequestClaims::authenticated_with_actor_kind(
+        "sub",
+        principal,
+        BTreeSet::from(["licence:self".to_owned()]),
+        Some("licence-portal".into()),
+        BTreeMap::from([(
+            "holder_ref".to_owned(),
+            registry_breg::api::VerifiedClaimValue::direct_string(principal).unwrap(),
+        )]),
+        ActorKind::Human,
+    )
+    .unwrap()
+}
+
+async fn seed_licence(fixture: &client_http::ClientFixture, holder: &str, key: &str) -> String {
+    let client = &fixture.http.client;
+    let metadata = client.registry_contract(Some("admin")).await.unwrap();
+    let BRegDirectWrite::Create(create) = metadata
+        .value
+        .select_direct_write("records.licence.create", "admin")
+        .unwrap()
+    else {
+        panic!("create")
+    };
+    client
+        .create_record(
+            &create,
+            &BRegCreateRequest::new(json!({"holder":holder}).as_object().unwrap().clone()).unwrap(),
+            &BRegIdempotencyKey::parse(key).unwrap(),
+            BRegRecordFormat::Json,
+        )
+        .await
+        .unwrap()
+        .value
+        .data
+        .record_id
+}
+
+async fn move_holder(fixture: &client_http::ClientFixture, licence: &str, holder: &str) {
+    let located = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT format('%I.%I', c.table_schema, c.table_name), quote_ident(c.column_name)
+               FROM information_schema.columns c
+              WHERE c.table_name LIKE 'breg_e_licence%' AND c.column_name LIKE '%holder%'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (table, column): (String, String) = (located.get(0), located.get(1));
+    let moved = fixture
+        .database
+        .admin
+        .execute(
+            &format!("UPDATE {table} SET {column}=$2 WHERE record_id=$1"),
+            &[&Uuid::parse_str(licence).unwrap(), &holder],
+        )
+        .await
+        .unwrap();
+    assert_eq!(moved, 1);
+}
+
+#[tokio::test]
+async fn a_subject_outside_the_row_boundary_learns_nothing() {
+    let fixture = fixture_from(&bounded_subject_source()).await;
+    let licence = seed_licence(&fixture, CITIZEN, "bounded-seed").await;
+    let id = start(
+        &fixture,
+        clerk(),
+        "renew-licence",
+        json!({"licence":licence,"statement":"Desk renewal"}),
+        "bounded-renew",
+    )
+    .await;
+    let (status, value) =
+        command(&fixture, clerk(), id, "submit", "bounded-submit", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let revise = |key: &'static str, target: Uuid| {
+        let fixture = &fixture;
+        let licence = licence.clone();
+        async move {
+            request(
+                fixture,
+                bounded_citizen(CITIZEN),
+                "POST",
+                &format!("/v1/proposals/{target}/revise"),
+                Some("\"breg-proposal-guess\""),
+                Some(key),
+                json!({"input":{"licence":licence}}),
+            )
+            .await
+        }
+    };
+    // Within reach, the subject reads it and is told the operation is not theirs.
+    let (status, _, _) = get(&fixture, bounded_citizen(CITIZEN), id).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, refused) = revise("bounded-revise-in", id).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    // Out of reach, every operation answers as an unknown Proposal does.
+    move_holder(&fixture, &licence, NEIGHBOUR).await;
+    let (status, _, _) = get(&fixture, bounded_citizen(CITIZEN), id).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = revise("bounded-revise-out", id).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = revise("bounded-revise-unknown", Uuid::new_v4()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(list(&fixture, bounded_citizen(CITIZEN), "")
+        .await
+        .is_empty());
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_self_service_field_submit_answers_alike_for_an_empty_or_another_holder() {
+    let fixture = fixture().await;
+    for (holder, key) in [("", "empty-holder"), (NEIGHBOUR, "other-holder")] {
+        let licence = seed_licence(&fixture, holder, &format!("{key}-seed")).await;
+        let id = start(
+            &fixture,
+            citizen(CITIZEN),
+            "renew-licence",
+            json!({"licence":licence,"statement":"Self renewal"}),
+            &format!("{key}-start"),
+        )
+        .await;
+        let (status, refused) = command(
+            &fixture,
+            citizen(CITIZEN),
+            id,
+            "submit",
+            &format!("{key}-submit"),
+            json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{key}: {refused}");
+        assert_eq!(refused["code"], "proposal.subject-not-caller", "{key}");
+    }
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_submit_replay_neither_rebinds_nor_reveals() {
+    let fixture = fixture().await;
+    let id = start(
+        &fixture,
+        clerk(),
+        "apply-for-licence",
+        json!({"holder":CITIZEN,"statement":"Replayed statement"}),
+        "replay-start",
+    )
+    .await;
+    let (_, etag, _) = get(&fixture, clerk(), id).await;
+    let path = format!("/v1/proposals/{id}/submit");
+    let submit = || {
+        request(
+            &fixture,
+            clerk(),
+            "POST",
+            &path,
+            etag.as_deref(),
+            Some("replay-submit"),
+            json!({}),
+        )
+    };
+    let (first, _, original) = submit().await;
+    assert_eq!(first, StatusCode::OK, "{original}");
+    let bound: Option<String> = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT subject_reference FROM registry_internal.registry_proposal_state WHERE proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let (again, _, replayed) = submit().await;
+    assert_eq!(again, StatusCode::OK, "{replayed}");
+    assert_eq!(replayed["submissionVersion"], original["submissionVersion"]);
+    let after: Option<String> = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT subject_reference FROM registry_internal.registry_proposal_state WHERE proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(bound, after);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_stored_subject_input_that_drifts_is_refused_at_submit() {
+    let fixture = fixture().await;
+    let id = filed(&fixture, clerk(), CITIZEN, "input-drift").await;
+    request_changes(&fixture, id).await;
+    let (status, value) = command(
+        &fixture,
+        clerk(),
+        id,
+        "revise",
+        "input-drift-revise",
+        json!({"input":{"holder":CITIZEN,"statement":"Revised"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    // Model a stored input no command could write, such as one carried over
+    // from an earlier Action contract.
+    fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_state SET input=jsonb_set(input,'{holder}',to_jsonb($2::text)) WHERE proposal_id=$1",
+            &[&id, &NEIGHBOUR],
+        )
+        .await
+        .unwrap();
+    let (status, refused) = command(
+        &fixture,
+        clerk(),
+        id,
+        "submit",
+        "input-drift-resubmit",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["code"], "proposal.subject-changed");
+    let (status, _, _) = get(&fixture, citizen(NEIGHBOUR), id).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn erasing_a_proposals_detail_forgets_its_subject() {
+    let mut project = source();
+    project["actions"]["apply-for-licence"]["execution"]["proposal"]["retention"] =
+        json!({"mode":"operator-erase"});
+    let fixture = fixture_from(&project).await;
+    let id = filed(&fixture, clerk(), CITIZEN, "erased").await;
+    let (status, value) = command(
+        &fixture,
+        citizen(CITIZEN),
+        id,
+        "cancel",
+        "erased-cancel",
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let (mut migration, task) = fixture.database.connect_migration().await;
+    registry_breg::proposal_retention::erase_proposal_detail(
+        &mut migration,
+        &fixture.registry,
+        registry_breg::proposal_retention::ProposalDetailErasureScope {
+            action_id: "apply-for-licence",
+            proposal_id: id,
+            submission_version: 1,
+        },
+    )
+    .await
+    .unwrap();
+    drop(migration);
+    task.abort();
+    let stored: Option<String> = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT subject_reference FROM registry_internal.registry_proposal_state WHERE proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        stored, None,
+        "an erased Proposal keeps no recoverable subject"
+    );
+    // The subject no longer follows it; the filer still reads its state.
+    let (status, _, _) = get(&fixture, citizen(CITIZEN), id).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, filer) = get(&fixture, clerk(), id).await;
+    assert_eq!(status, StatusCode::OK, "{filer}");
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_subject_cannot_probe_a_hidden_reference_with_the_target_filter() {
+    let mut project = source();
+    for entry in project["accessProfiles"]["citizen"]["permissions"]["proposals"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if entry["action"] == "renew-licence" && entry["party"] == "subject" {
+            entry["readableInputs"] = json!([]);
+        }
+    }
+    let fixture = fixture_from(&project).await;
+    let licence = seed_licence(&fixture, CITIZEN, "hidden-seed").await;
+    let id = start(
+        &fixture,
+        clerk(),
+        "renew-licence",
+        json!({"licence":licence,"statement":"Desk renewal"}),
+        "hidden-renew",
+    )
+    .await;
+    let (status, value) =
+        command(&fixture, clerk(), id, "submit", "hidden-submit", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    assert_eq!(list(&fixture, citizen(CITIZEN), "").await.len(), 1);
+    assert!(
+        list(&fixture, citizen(CITIZEN), &format!("?target={licence}"))
+            .await
+            .is_empty(),
+        "the filter matched a reference the subject entry hides"
+    );
+    // The desk reads the licence input, so its filter still matches.
+    assert_eq!(
+        list(&fixture, clerk(), &format!("?target={licence}"))
+            .await
+            .len(),
+        1
+    );
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_list_audits_each_party_with_its_own_count() {
+    let fixture = fixture().await;
+    filed(&fixture, citizen(CITIZEN), CITIZEN, "own-listed").await;
+    filed(&fixture, clerk(), CITIZEN, "followed-listed").await;
+    filed(&fixture, clerk(), CITIZEN, "followed-listed-again").await;
+    assert_eq!(list(&fixture, citizen(CITIZEN), "").await.len(), 3);
+    let entries = fixture.audit_capture.entries();
+    let counts = entries
+        .iter()
+        .filter(|entry| {
+            entry["record"]["operationId"] == "proposals.apply-for-licence.list"
+                && entry["record"]["phase"] == "terminal"
+        })
+        .map(|entry| {
+            (
+                entry["record"]["partyRole"]
+                    .as_str()
+                    .unwrap_or("none")
+                    .to_owned(),
+                entry["record"]["resultCount"].as_u64().unwrap(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(
+        counts,
+        BTreeMap::from([("owner".to_owned(), 1), ("subject".to_owned(), 2)]),
+        "{entries:?}"
+    );
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_subjects_pages_hold_only_their_own_proposals() {
+    let fixture = fixture().await;
+    let mut mine = BTreeSet::new();
+    for (holder, key) in [
+        (CITIZEN, "paged-a"),
+        (NEIGHBOUR, "paged-b"),
+        (CITIZEN, "paged-c"),
+        (NEIGHBOUR, "paged-d"),
+        (CITIZEN, "paged-e"),
+    ] {
+        let id = filed(&fixture, clerk(), holder, key).await;
+        if holder == CITIZEN {
+            mine.insert(id.to_string());
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let mut query = "?limit=1".to_owned();
+    for _ in 0..10 {
+        let (status, _, page) = request(
+            &fixture,
+            citizen(CITIZEN),
+            "GET",
+            &format!("/v1/proposals{query}"),
+            None,
+            None,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        for item in page["items"].as_array().unwrap() {
+            assert_eq!(item["partyRole"], "subject");
+            assert!(seen.insert(item["id"].as_str().unwrap().to_owned()));
+        }
+        match page["nextCursor"].as_str() {
+            Some(cursor) => query = format!("?limit=1&cursor={cursor}"),
+            None => break,
+        }
+    }
+    assert_eq!(seen, mine);
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_reference_read_only_for_its_subject_binds_at_submit() {
+    let fixture = fixture().await;
+    let original = seed_licence(&fixture, CITIZEN, "copy-seed").await;
+    let id = start(
+        &fixture,
+        clerk(),
+        "issue-copy",
+        json!({"original":original,"copyHolder":"Copy holder"}),
+        "copy-start",
+    )
+    .await;
+    let (status, value) = command(&fixture, clerk(), id, "submit", "copy-submit", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{value}");
+    let bound: Option<String> = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT subject_reference FROM registry_internal.registry_proposal_state WHERE proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(
+        bound.is_some(),
+        "the subject was read from the referenced Record"
     );
     fixture.finish().await;
 }

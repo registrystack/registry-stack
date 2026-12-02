@@ -969,7 +969,7 @@ impl MutationTransaction {
             subject: self.proposal_subject_matches(
                 document.header.subject_reference.as_deref(),
                 authority.common.principal(),
-                authority.receives_review_answers,
+                authority.person,
             ),
         }
     }
@@ -1095,7 +1095,7 @@ impl MutationTransaction {
                 self.proposal_subject_matches(
                     document.header.subject_reference.as_deref(),
                     authority.common.principal(),
-                    authority.receives_review_answers,
+                    authority.person,
                 )
             },
         ) {
@@ -2906,12 +2906,14 @@ impl MutationTransaction {
             Some(field) => field,
             None => values.get(&subject.input).cloned().unwrap_or(Value::Null),
         };
-        let value = value
-            .as_str()
-            .filter(|value| !value.is_empty())
-            .ok_or_else(at_input)?;
+        let value = value.as_str().unwrap_or_default();
+        // A submitter who files only for themselves learns one thing: whether
+        // the subject is them. An empty value answers as anyone else does.
         if value != authority.common.principal() && !authority.submits_for_anyone {
             return Err(MutationError::ProposalSubjectNotCaller);
+        }
+        if value.is_empty() {
+            return Err(at_input());
         }
         let reference = self.proposal_subject_reference(value);
         match &document.header.subject_reference {
