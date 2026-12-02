@@ -2097,15 +2097,11 @@ fn fixture_action_input_value_is_valid(
     }
 }
 
+/// The condition inputs the Action's own HTTP contract requires, so a journey
+/// sends exactly the preconditions a caller would. A current-revision Action
+/// requires none.
 fn condition_input_api_names(action: &CompiledAction) -> BTreeSet<String> {
-    let logical_ids = action
-        .effects
-        .iter()
-        .filter_map(|effect| match &effect.target.binding {
-            crate::model::CompiledPlanTargetBinding::Existing { input } => Some(input.as_str()),
-            crate::model::CompiledPlanTargetBinding::Create => None,
-        })
-        .collect::<BTreeSet<_>>();
+    let logical_ids = crate::plan::condition_inputs(action);
     action
         .inputs
         .iter()
