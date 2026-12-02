@@ -107,7 +107,7 @@ test('a replaced table reaches every can.* message, as the same table reaches de
   assert.equal(p.can.edit.available, false)
   for (const [name, view] of Object.entries(p.can)) assert.match(view.message, /^Replaced /u, `${name}: ${view.message}`)
   const served = fixture('proposal-draft')
-  assert.equal(proposalFromServed(served, { clientSentences }).can.submit.message, 'Replaced available.')
+  assert.equal(proposalFromServed(served, { clientSentences }).can.submit.message, 'Replaced attachment-required.')
   const changed = { ...served, blockedReason: 'package-changed' as const }
   assert.equal(proposalFromServed(changed, { clientSentences }).can.rebase.message, 'Replaced rebase.')
   assert.notEqual(proposalFromServed(changed).can.rebase.message, 'Replaced rebase.')
@@ -119,10 +119,16 @@ test('a replaced table reaches every can.* message, as the same table reaches de
 
 test('proposalCommands takes the table, so what it reads and what describeError shows agree', async () => {
   const doc = fixture('proposal-draft')
-  const commands = proposalCommands({ call: async () => ({ data: doc }) }, { accessProfile: 'facility-correction-author', clientSentences: { available: 'Oui.' } })
+  const commands = proposalCommands({ call: async () => ({ data: doc }) }, {
+    accessProfile: 'facility-correction-author',
+    clientSentences: { 'attachment-required': 'Oui.' },
+  })
   const p = await commands.get(doc.id)
   assert.equal(p.can.submit.message, 'Oui.')
-  const { items } = await proposalCommands({ call: async () => ({ data: { items: [doc] } }) }, { accessProfile: 'x', clientSentences: { available: 'Oui.' } }).list()
+  const { items } = await proposalCommands({ call: async () => ({ data: { items: [doc] } }) }, {
+    accessProfile: 'x',
+    clientSentences: { 'attachment-required': 'Oui.' },
+  }).list()
   assert.equal(items[0]!.can.submit.message, 'Oui.')
 })
 

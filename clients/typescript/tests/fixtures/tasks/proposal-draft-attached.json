@@ -40,7 +40,7 @@
           "operation": "download",
           "path": "/v1/proposals/9a7ce3fb-c931-4d60-8991-7f6d395f0c44/attachments/supporting-document?submissionVersion=1",
           "availability": {
-            "observedRevision": 3,
+            "observedRevision": 4,
             "available": true
           }
         }

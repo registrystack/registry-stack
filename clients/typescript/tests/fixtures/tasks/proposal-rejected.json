@@ -94,5 +94,10 @@
   "decision": {
     "status": "rejected",
     "decidedAt": "2026-11-27T12:00:00Z"
+  },
+  "effectDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "applicationStatus": {
+    "mode": "manual",
+    "state": "rejected"
   }
 }

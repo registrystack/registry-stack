@@ -190,6 +190,7 @@ REGISTRY = "products/platform/config-formats.yaml"
 CORPUS = "products/platform/conformance/yaml"
 
 MARKER = "CONFORMANCE-MARKER-Q7ZK2W"
+OPERATOR_WARNING_CANARY = "BREG-OPERATOR-MARKER-3H9V1Q"
 # The check command runs with VARIABLE set to the marker and UNSET_VARIABLE
 # removed, so a substitution case can name either.
 VARIABLE = "REGISTRY_CONFORMANCE_VALUE"
@@ -197,6 +198,7 @@ UNSET_VARIABLE = "REGISTRY_CONFORMANCE_UNSET"
 BASELINE = "baseline"
 INTEGER_BOUNDARY_SWEEP = "integer-boundary-sweep"
 PASSIVE_REPORT_CASES = frozenset((BASELINE, INTEGER_BOUNDARY_SWEEP))
+BREG_WARNING_CONTROL = "BReg warning control: "
 TIMEOUT_SECONDS = 120
 
 CODE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*(\.[a-z0-9]+(-[a-z0-9]+)*)+$")
@@ -1645,7 +1647,7 @@ def digest(problems: list[str]) -> str:
 
 def unmaskable(problem: str) -> bool:
     """A leak, a crash, a hang, or a failure of the harness: never an expected failure."""
-    if problem.endswith(LEAK) or HARNESS.fullmatch(problem):
+    if problem.startswith(BREG_WARNING_CONTROL) or problem.endswith(LEAK) or HARNESS.fullmatch(problem):
         return True
     match = UNMASKABLE.search(problem)
     return match is not None and (match.group(1) is None or int(match.group(1)) > 3)
@@ -2169,6 +2171,116 @@ def run_init_cell(fmt: Format, bin_dir: Path) -> list[str]:
         remove_tree(work)
 
 
+def breg_authored_warnings(registry_file: Path) -> list[dict[str, Any]]:
+    """The complete reviewed finding sequence for the external-views example."""
+    diagnostics = []
+    for profile, record_index, record_type, field_index, line, column in (
+        ("projection-refresh", 0, "licence", 0, 197, 28),
+        ("projection-refresh", 1, "licensed-business", 0, 201, 28),
+        ("staff-refresh", 0, "licence", 0, 214, 28),
+        ("staff-refresh", 1, "licensed-business", 0, 218, 28),
+        ("fixture-editor", 0, "licence", 1, 229, 44),
+        ("fixture-editor", 1, "licensed-business", 1, 234, 44),
+    ):
+        prefix = f"/accessProfiles/{profile}/permissions/records"
+        suffix = f"readableFields/{field_index}"
+        diagnostics.append({
+            "artifact": "BRegProject",
+            "code": "breg.access.profile-higher-classification",
+            "message": "this field is more sensitive than its record type's classification; "
+                       "verify the profile's scope and purpose before disclosing it",
+            "path": f"{prefix}/{record_index}/{suffix}",
+            "rank": "hygiene",
+            "scope": {"file": "registry.yaml", "path": f"{prefix}/@recordType={record_type}/{suffix}"},
+            "severity": "warning",
+            "source": {"file": str(registry_file), "line": line, "column": column},
+            "suggestedAction": "Remove the field from readableFields, or confirm that the "
+                               "profile scopes and purposes admit only callers cleared for this classification.",
+        })
+    return diagnostics
+
+
+def breg_duplicate_key(file: Path, artifact: str, pointer: str, first: tuple[int, int],
+                       second: tuple[int, int]) -> dict[str, Any]:
+    return {
+        "artifact": artifact,
+        "code": "yaml.duplicate-key",
+        "message": "the key is already defined in this mapping",
+        "path": pointer,
+        "related": [{"column": first[1], "file": str(file), "line": first[0],
+                     "message": "the first definition", "path": pointer}],
+        "severity": "error",
+        "source": {"column": second[1], "file": str(file), "line": second[0]},
+        "suggestedAction": "Keep one definition of the key.",
+    }
+
+
+def check_breg_warning_answer(argv: list[str], work: Path, env: dict[str, str], phase: str,
+                              diagnostics: list[dict[str, Any]], *, refusal: bool = False) -> list[str]:
+    code, stdout, stderr = run_command(argv, work, env)
+    if marker_problems(stdout, stderr) or any(
+        OPERATOR_WARNING_CANARY.encode() in stream for stream in (stdout, stderr)
+    ):
+        return [f"{BREG_WARNING_CONTROL}{phase}: captured a synthetic input canary"]
+    if code != int(refusal) or stderr:
+        return [f"{BREG_WARNING_CONTROL}{phase}: unexpected exit status or stderr"]
+    status = "domain-refusal" if refusal else "complete"
+    try:
+        report = json.loads(stdout)
+    except ValueError:
+        return [f"{BREG_WARNING_CONTROL}{phase}: invalid JSON report"]
+    expected_ok = not refusal
+    if (not isinstance(report, dict) or report.get("ok") is not expected_ok or report.get("status") != status
+            or json.dumps(report.get("diagnostics"), sort_keys=True) != json.dumps(diagnostics, sort_keys=True)):
+        return [f"{BREG_WARNING_CONTROL}{phase}: exact diagnostics or report status changed"]
+    return []
+
+
+def breg_warning_controls(root: Path, bin_dir: Path, env: dict[str, str]) -> list[str]:
+    """Prove BReg's located warning and duplicate-key diagnostics in a Unicode directory."""
+    try:
+        authored = (root / "products/breg/examples/external-views/registry.yaml").read_bytes()
+        operator = load_yaml(root / "products/breg/examples/minimal/runtime.example.yaml")
+        operator["authentication"]["oidc"]["issuers"]["primary"]["allowedClients"] = [
+            "licensing-refresh", "officer", "restricted", "staff-app",
+        ]
+        operator_text = json.dumps(operator, indent=2, ensure_ascii=False) + "\n"
+        member = '"maximumConnections": 4'
+        if operator_text.count(member) != 1:
+            return [f"{BREG_WARNING_CONTROL}the operator example must declare the test pool size"]
+        with tempfile.TemporaryDirectory(prefix="config-conformance-é-") as directory:
+            work = Path(directory).resolve()
+            project = work / "project"
+            project.mkdir()
+            registry = project / "registry.yaml"
+            runtime = work / "runtime.yaml"
+            command = [str(bin_dir / "bregctl"), "--format", "json", "check", str(project), "--posture", "production"]
+            env = {**env, "REGISTRY_STACK_POSTURE": "production"}
+            warnings = breg_authored_warnings(registry)
+            registry.write_bytes(authored)
+            problems = check_breg_warning_answer(command, work, env, "authored warning baseline", warnings)
+            registry.write_bytes(f"kind: {MARKER}\n".encode() + authored)
+            duplicate = breg_duplicate_key(registry, "BRegProject", "/kind", (1, 1), (4, 1))
+            problems += check_breg_warning_answer(
+                command, work, env, "authored duplicate refusal", [duplicate], refusal=True,
+            )
+            registry.write_bytes(authored)
+            command += ["--runtime-config", str(runtime)]
+            runtime.write_text(operator_text, encoding="utf-8")
+            problems += check_breg_warning_answer(command, work, env, "operator warning baseline", warnings)
+            duplicate_member = f'{member}, "maximumConnections": "{OPERATOR_WARNING_CANARY}"'
+            runtime.write_text(operator_text.replace(member, duplicate_member), encoding="utf-8")
+            duplicate = breg_duplicate_key(
+                runtime, "BRegRuntimeConfig", "/database/pool/maximumConnections", (22, 7), (22, 32),
+            )
+            problems += check_breg_warning_answer(
+                command, work, env, "operator duplicate refusal", [*warnings, duplicate], refusal=True,
+            )
+            return problems
+    except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError) as error:
+        return [f"{BREG_WARNING_CONTROL}could not stage or run an input ({type(error).__name__})"]
+
+
 def run_cell(root: Path, fmt: Format, case: Case, bin_dir: Path) -> list[str]:
     """Run one case against one format; the problems found, sanitized."""
     if case.run == "init":
@@ -2182,6 +2294,8 @@ def run_cell(root: Path, fmt: Format, case: Case, bin_dir: Path) -> list[str]:
         problems = prepare_problems(fmt, staged, env, bin_dir)
         if problems:
             return [sanitize(problem, str(staged.work)) for problem in problems]
+        if fmt.id == "breg/project" and case.id == BASELINE:
+            problems = breg_warning_controls(root, bin_dir, env)
         text = prepare_example(staged.target.read_text(encoding="utf-8"), fmt, staged.values)
         for variant in mutate(text, case.mutation, fmt):
             if staged.target.is_symlink():

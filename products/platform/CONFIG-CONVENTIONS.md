@@ -447,6 +447,8 @@ here is added to the list in the same change that first uses it. See CFG-QTY.
 | Largest accepted body or file | `maximum<Thing>Bytes` | `max<Thing>Bytes`, `maxSize` outside `pool` |
 | Outbound hook destination bindings, one entry per destination id | `destinations.hooks` | `eventDestinations` |
 | Named record lookup declaration and reference in BReg and Evidence | `lookups`, `lookup` | `selectorProfiles`, `selectorProfile` |
+| Identifier of one Registry Record | `recordId` | `recordIdentifier` |
+| Identifiers of several Registry Records | `recordIds` | `recordIdentifiers` |
 | Named grants that admit verified callers and bound what they can do | `accessProfiles` | `authentication.policies` |
 | Current and optional previous HMAC-SHA256 signing key references for a shared URL hook destination | `hmacSha256KeyRef`, `previousHmacSha256KeyRef` | |
 | What a caller resolved to an access profile is to the service (Casework, Documents, Messaging; `role` keeps its data sense elsewhere, so review refuses it here) | `actsAs` under an access profile | |
