@@ -340,5 +340,26 @@ because some files belong to UIDs 999 and 10001. Also delete `REFERENCE_CA`,
 `BUSINESS_BUNDLE`, the identity work directory and the preview run's
 `RSTACK_DEV_STATE_DIR`.
 
-Release-candidate smoke wiring, published Session and Coordinator images,
-and the `rstack dev` route-parity gate are v0.52 work.
+Release-candidate smoke wiring and published Session and Coordinator images are
+v0.52 work.
+
+## Check browser route parity
+
+The preview CI check probes the declared development gateway routes. It compares
+them with the browser API contract mounted through the checked Session and Envoy
+configuration. Session and Envoy supply the modules, prefixes and rewrites.
+The test's upstream fixtures supply methods, path templates and parameter names.
+After Session authorises the caller, the reference Envoy routes forward any
+method and path under their module prefixes.
+
+Run the check from the repository root:
+
+```bash
+npm --prefix clients/typescript ci
+cargo build --locked -p registry-session
+node --test clients/typescript/preview/tests/route-parity.mjs
+```
+
+The check uses `target/debug/registry-session` by default. Set
+`REGISTRY_SESSION_BIN` to an absolute path to use a matching binary from another
+build directory.

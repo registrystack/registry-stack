@@ -1,6 +1,8 @@
-// Reviewed upstream browser API contracts. The business modules come from
-// deploy/examples/business-registration/session.yaml. The other module layouts
-// are test deployments for examples that ship without a Session deployment.
+// The upstreams declare the reviewed browser methods, paths and parameter names.
+// Session exports module IDs, prefixes and rewrites. Envoy forwards by prefix.
+// The business modules come from deploy/examples/business-registration/session.yaml.
+// The medical-renewal and permit-review modules are test layouts that mirror the
+// development /registry/<projectId>/ and /api/functions/ mount convention.
 export const deployments = {
   'business-registration': {
     selected: 'businesses',
