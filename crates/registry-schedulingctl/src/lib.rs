@@ -973,7 +973,8 @@ fn write_explicit_setting(
 ) -> io::Result<()> {
     writeln!(
         out,
-        "Explicit production setting {code} at {pointer}. {summary}."
+        "{}",
+        registry_platform_config::explicit_setting_notice(code, pointer, summary)
     )
 }
 

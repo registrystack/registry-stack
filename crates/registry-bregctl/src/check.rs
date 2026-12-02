@@ -1302,10 +1302,12 @@ fn explicit_setting_notes(settings: Option<&[registry_cli_report::ExplicitSettin
                 location.push(' ');
             }
             format!(
-                "Explicit production setting {} at {location}{}. {}.\n",
-                setting.code,
-                setting.pointer.as_deref().unwrap_or(""),
-                setting.summary.trim_end_matches('.')
+                "{}\n",
+                registry_platform_config::explicit_setting_notice(
+                    &setting.code,
+                    &format!("{location}{}", setting.pointer.as_deref().unwrap_or("")),
+                    setting.summary.trim_end_matches('.'),
+                )
             )
         })
         .collect()

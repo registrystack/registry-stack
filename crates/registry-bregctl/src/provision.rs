@@ -95,12 +95,16 @@ pub(crate) fn load(
         .map_err(|error| runtime_file_refused(&absolute, &error))?;
     let resolve = |member: DatabaseMember, reference| {
         let read = member.read_reference(&secrets, reference);
-        read.map_err(|_| {
+        read.map_err(|error| {
             refused(
                 "config.refused",
                 &format!("/database/{member}"),
-                format!("database.{member} could not be read from its secret provider"),
-                "Check the secret provider and that the secret exists, then run provision again.",
+                registry_platform_config::describe_secret_failure(
+                    &format!("database.{member}"),
+                    reference.as_str(),
+                    &error,
+                ),
+                error.suggested_action(),
             )
         })
     };

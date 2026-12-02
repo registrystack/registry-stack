@@ -475,6 +475,17 @@ impl ExplicitSettingLine {
             summary: found.setting.summary.to_owned(),
         }
     }
+
+    /// The one line a command prints for this setting: see
+    /// [`explicit_setting_notice`].
+    #[must_use]
+    pub fn notice(&self) -> String {
+        explicit_setting_notice(
+            &self.code,
+            self.pointer.as_deref().unwrap_or_default(),
+            &self.summary,
+        )
+    }
 }
 
 impl Serialize for ExplicitSettingLine {
@@ -500,6 +511,20 @@ impl Serialize for ExplicitSettingLine {
     }
 }
 
+/// The one line every command prints for an explicit production setting:
+/// the code, where it is stated and what it relaxes. The summary starts a
+/// sentence here, so its first letter is capitalised whatever its authored
+/// case.
+#[must_use]
+pub fn explicit_setting_notice(code: &str, location: &str, summary: &str) -> String {
+    let mut rest = summary.chars();
+    let summary: String = rest
+        .next()
+        .map(|first| first.to_uppercase().chain(rest).collect())
+        .unwrap_or_default();
+    format!("Explicit production setting {code} at {location}. {summary}.")
+}
+
 /// An [`ExplicitProductionSetting`] found in a process's configuration.
 #[derive(Clone, Debug)]
 pub struct FoundExplicitSetting {
@@ -511,14 +536,13 @@ pub struct FoundExplicitSetting {
 
 impl FoundExplicitSetting {
     /// The one line a command prints for this setting, as the check commands
-    /// print it: the code, the member and what the setting relaxes.
+    /// print it: see [`explicit_setting_notice`].
     #[must_use]
     pub fn notice(&self) -> String {
-        format!(
-            "Explicit production setting {} at {}. {}.",
+        explicit_setting_notice(
             self.setting.code,
             self.pointer.as_deref().unwrap_or_default(),
-            self.setting.summary
+            self.setting.summary,
         )
     }
 }
