@@ -1997,6 +1997,7 @@ def classify(
             "clients/typescript/core.ts",
             "clients/typescript/version.ts",
             "clients/typescript/generated-client-version.ts",
+            "clients/typescript/package.json",  # Sets the module type for those imports.
         ) for path in paths),
         "reference_host_smoke": complete
         or bool(affected & (RSTACK_DEV_HARNESS_PACKAGES | {
