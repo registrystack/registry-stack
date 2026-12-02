@@ -295,7 +295,7 @@ JOURNEY_INPUTS = ("products/platform/journeys/**",)
 # authority. Scheduling, the shared task-grant code that Scheduling links (the
 # reverse-dependency closure reaches it), the rstack dev runner, Casework as
 # the grant issuer and the ThunderID fixture select it, and so do the harness
-# files the run reads. It runs in the scheduling-postgres job.
+# files the run reads. It runs in the ThunderID leg of the acceptance journeys.
 SCHEDULING_MANAGED_JOURNEY_PACKAGES = frozenset(
     {
         "registry-casework",
@@ -1896,16 +1896,21 @@ def classify(
         or bool(affected & BREG_EVIDENCE_COMPOSITION_PACKAGES)
     )
 
-    acceptance_journeys = integration and (
-        complete
-        or any(matches(path, *JOURNEY_INPUTS) for path in paths)
-        or bool(affected & JOURNEY_PACKAGES)
-    )
-
     scheduling_managed_journey = integration and (
         complete
         or any(matches(path, *SCHEDULING_MANAGED_JOURNEY_INPUTS) for path in paths)
         or bool(affected & (SCHEDULING_PACKAGES | SCHEDULING_MANAGED_JOURNEY_PACKAGES))
+    )
+
+    # The managed journey runs in the ThunderID leg, so selecting it selects
+    # the acceptance journeys.
+    acceptance_journeys = scheduling_managed_journey or (
+        integration
+        and (
+            complete
+            or any(matches(path, *JOURNEY_INPUTS) for path in paths)
+            or bool(affected & JOURNEY_PACKAGES)
+        )
     )
 
     # Running dev_run for a host change does not make the harness itself
@@ -2019,12 +2024,9 @@ def classify(
             or breg_contracts
             or "registry-scheduling" in affected
         ),
-        # The managed journey runs inside the scheduling-postgres job, so
-        # selecting it selects that job.
         "scheduling_postgres": (
-            (integration or "registry-platform-activation" in affected)
-            and bool(affected & (SCHEDULING_PACKAGES | {"registry-platform-dispatch"}))
-        ) or scheduling_managed_journey,
+            integration or "registry-platform-activation" in affected
+        ) and bool(affected & (SCHEDULING_PACKAGES | {"registry-platform-dispatch"})),
         "scheduling_managed_journey": scheduling_managed_journey,
         "messaging_contracts": bool(affected & MESSAGING_PACKAGES),
         "messaging_postgres": bool(affected & MESSAGING_PACKAGES),

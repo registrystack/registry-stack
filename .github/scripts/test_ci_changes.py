@@ -4888,7 +4888,8 @@ on:
     def test_scheduling_managed_journey_routing(self) -> None:
         # Scheduling, the shared task-grant code it links, the rstack dev
         # runner, Casework and the ThunderID fixture select the managed journey
-        # in the merge queue, and selecting it selects the job it runs in.
+        # in the merge queue, and selecting it selects the acceptance journeys
+        # whose ThunderID leg runs it. It never selects scheduling-postgres.
         for package in (
             "registry-scheduling",
             "registry-schedulingctl",
@@ -4903,7 +4904,7 @@ on:
             with self.subTest(path=path):
                 outputs = classify(self.workspace, (path,))
                 self.assertTrue(outputs["scheduling_managed_journey"])
-                self.assertTrue(outputs["scheduling_postgres"])
+                self.assertTrue(outputs["acceptance_journeys"])
 
         edgeless = Workspace(without_dependency_edges(self.metadata))
         for path in (
@@ -4914,7 +4915,14 @@ on:
             "crates/registry-thunderid-tooling/thunderid-version.json",
         ):
             with self.subTest(path=path):
-                self.assertTrue(classify(edgeless, (path,))["scheduling_managed_journey"])
+                outputs = classify(edgeless, (path,))
+                self.assertTrue(outputs["scheduling_managed_journey"])
+                self.assertTrue(outputs["acceptance_journeys"])
+        # The ThunderID pin selects only the journey, which no longer starts
+        # scheduling-postgres.
+        pinned = classify(edgeless, ("crates/registry-thunderid-tooling/thunderid-version.json",))
+        self.assertTrue(pinned["scheduling_managed_journey"])
+        self.assertFalse(pinned["scheduling_postgres"])
 
         # Unrelated products and the Keycloak-only inputs do not select it.
         for path in (
@@ -4940,36 +4948,45 @@ on:
             )["scheduling_managed_journey"]
         )
 
-    def test_scheduling_postgres_runs_the_managed_journey_when_selected(self) -> None:
-        job = self.workflow_jobs["scheduling-postgres"]
-        steps = {step.get("name"): step for step in job["steps"]}
-        selected = "needs.changes.outputs.scheduling_managed_journey == 'true'"
-        names = [
+    def test_thunderid_leg_runs_the_managed_journey_when_selected(self) -> None:
+        job = self.workflow_jobs["acceptance-journeys"]
+        steps = job["steps"]
+        names = [step.get("name") for step in steps]
+        selected = (
+            "matrix.leg == 'own-provider-thunderid' && "
+            "needs.changes.outputs.scheduling_managed_journey == 'true'"
+        )
+        install = names.index("Install uv for the managed Scheduling journey")
+        run = names.index("Run the managed Scheduling task-authority journey")
+        # It reuses the leg's image pull, binary build and fixture build, and
+        # follows the leg's own ThunderID journey.
+        for earlier in (
             "Pull the ThunderID issuer image",
-            "Build the managed Scheduling journey binaries",
+            "Build the journey binaries",
             "Build the ThunderID journey fixture",
-            "Run the managed Scheduling task-authority journey",
-        ]
-        ordered = [step.get("name") for step in job["steps"] if step.get("name") in names]
-        self.assertEqual(names, ordered)
-        for name in names:
-            with self.subTest(step=name):
-                self.assertEqual(selected, steps[name]["if"])
-                self.assertNotIn("continue-on-error", steps[name])
-        build = shlex.split(folded_command(steps["Build the managed Scheduling journey binaries"]))
+            "Run the ThunderID own-provider journey",
+        ):
+            self.assertLess(names.index(earlier), install)
+        self.assertLess(install, run)
+        for index in (install, run):
+            with self.subTest(step=names[index]):
+                self.assertEqual(selected, steps[index]["if"])
+                self.assertNotIn("continue-on-error", steps[index])
+        build = shlex.split(folded_command(steps[names.index("Build the journey binaries")]))
         for package in (
             "registry-breg", "registry-bregctl", "registry-casework", "registry-caseworkctl",
             "registry-scheduling", "registry-schedulingctl", "registry-rstack",
         ):
             self.assertIn(package, build)
-        self.assertIn("registry-breg/runtime", build)
-        run = shlex.split(folded_command(steps["Run the managed Scheduling task-authority journey"]))
-        self.assertIn("products/scheduling/scripts/run_managed_task_authority_journey.py", run)
-        self.assertEqual("${GITHUB_WORKSPACE}/target/debug", run[run.index("--bin-dir") + 1])
-        # The required-jobs check treats a skipped selected job as a failure.
-        self.assertIn('"scheduling-postgres": "scheduling_postgres"', folded_command(
-            next(step for step in self.workflow_jobs["ci-result"]["steps"]
-                 if step.get("name") == "Require every selected CI job")
+        words = shlex.split(folded_command(steps[run]))
+        self.assertIn("products/scheduling/scripts/run_managed_task_authority_journey.py", words)
+        self.assertEqual("${GITHUB_WORKSPACE}/target/debug", words[words.index("--bin-dir") + 1])
+
+        # scheduling-postgres keeps its 30-minute limit and runs no journey.
+        postgres = self.workflow_jobs["scheduling-postgres"]
+        self.assertEqual(30, postgres["timeout-minutes"])
+        self.assertFalse(any(
+            "run_managed_task_authority_journey" in step.get("run", "") for step in postgres["steps"]
         ))
 
     def test_acceptance_journeys_job_runs_each_leg_in_ratchet_mode(self) -> None:
