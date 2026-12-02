@@ -3258,6 +3258,29 @@ class CiChangesTest(unittest.TestCase):
         )
         self.assertTrue(outputs["deployment"])
 
+    def test_reference_host_binding_sources_run_the_deployment_tests(self) -> None:
+        for path in (
+            "clients/typescript/holder-function.ts",
+            "clients/typescript/core.ts",
+            "clients/typescript/version.ts",
+            "clients/typescript/generated-client-version.ts",
+        ):
+            with self.subTest(path=path):
+                outputs = classify(self.workspace, (path,), pull_request=True)
+                self.assertTrue(outputs["deployment"])
+                self.assertFalse(outputs["rust"])
+        outputs = classify(self.workspace, ("clients/typescript/browser.ts",), pull_request=True)
+        self.assertFalse(outputs["deployment"])
+
+    def test_deployment_pins_node_before_running_the_reference_host_wrapper(self) -> None:
+        steps = self.workflow_jobs["deployment"]["steps"]
+        setup = next(step for step in steps if step.get("name") == "Setup Node")
+        self.assertTrue(setup["uses"].startswith("actions/setup-node@"))
+        self.assertEqual("24.11.0", setup["with"]["node-version"])
+        contracts = next(step for step in steps if step.get("name") == "Test deployment contracts")
+        self.assertIn("unittest discover", contracts["run"])
+        self.assertLess(steps.index(setup), steps.index(contracts))
+
     def test_evidence_code_and_product_contracts_select_its_shards_and_drift_gate(self) -> None:
         # A runtime change reaches the real Evidence router consumers, including
         # the Casework institutional exchange acceptance through its dev dependency.

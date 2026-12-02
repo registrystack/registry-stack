@@ -1986,12 +1986,18 @@ def classify(
 
     outputs = {
         "full_sweep": full_sweep,
-        # The operator tests read the successor warnings bregctl prints.
         "deployment": complete
-        or any(
-            path.startswith("deploy/") or path == "crates/registry-bregctl/src/apply_lifecycle.rs"
-            for path in paths
-        ),
+        or any(matches(
+            path,
+            "deploy/**",
+            # The operator tests read the successor warnings bregctl prints.
+            "crates/registry-bregctl/src/apply_lifecycle.rs",
+            # The reference host wrapper loads the holder binding from source.
+            "clients/typescript/holder-function.ts",
+            "clients/typescript/core.ts",
+            "clients/typescript/version.ts",
+            "clients/typescript/generated-client-version.ts",
+        ) for path in paths),
         "reference_host_smoke": complete
         or bool(affected & (RSTACK_DEV_HARNESS_PACKAGES | {
             "registry-session", "registry-breg", "registry-bregctl",
