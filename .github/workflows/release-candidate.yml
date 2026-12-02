@@ -588,6 +588,12 @@ jobs:
               --strict --output "${RUNNER_TEMP}/release-render-letter.pdf"
             test -s "${RUNNER_TEMP}/release-render-letter.pdf"
           fi
+          session_image_in_release="$(python3 release/scripts/release_roster.py \
+            session-image-in-release "${{ needs.validate.outputs.version }}")"
+          if [[ "${session_image_in_release}" == true ]]; then
+            test "$(dist/image-bin/registry-session --version)" = \
+              "registry-session ${{ needs.validate.outputs.version }}"
+          fi
           oid4vci_image_in_release="$(python3 release/scripts/release_roster.py \
             evidence-oid4vci-image-in-release "${{ needs.validate.outputs.version }}")"
           if [[ "${oid4vci_image_in_release}" == true ]]; then
