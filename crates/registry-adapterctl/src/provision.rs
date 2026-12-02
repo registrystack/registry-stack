@@ -15,8 +15,8 @@ use registry_platform_config::{
     SecretProvider, SecretResolver,
 };
 use registry_platform_provision::{
-    provision_transport, secret_refusal, secret_refusal_code, ProductDatabase, ProvisionInput,
-    SchemaLayout,
+    provision_transport, read_ca_bundle, secret_refusal, secret_refusal_code, ProductDatabase,
+    ProvisionInput, SchemaLayout,
 };
 use registry_platform_yaml::Diagnostic;
 use zeroize::Zeroizing;
@@ -38,11 +38,15 @@ fn refused(code: &str, path: &str, message: String, action: &str) -> Box<Diagnos
     Box::new(diagnostic)
 }
 
-/// The shared refusal of a database member's secret or public document.
-fn secret_refused(member: DatabaseMember, error: &SecretError) -> Vec<Diagnostic> {
-    let mut diagnostic = secret_refusal("database", member, error);
+/// A shared provision refusal, as a finding about the runtime file.
+fn in_runtime_file(mut diagnostic: Diagnostic) -> Vec<Diagnostic> {
     diagnostic.artifact = Some(ADAPTER_RUNTIME_KIND.to_owned());
     vec![diagnostic]
+}
+
+/// The shared refusal of a database member's secret or public document.
+fn secret_refused(member: DatabaseMember, error: &SecretError) -> Vec<Diagnostic> {
+    in_runtime_file(secret_refusal("database", member, error))
 }
 
 /// Reads the runtime file exactly as `adapter serve` does and resolves the
@@ -106,9 +110,11 @@ pub(crate) fn load(
         .database
         .ca_bundle_ref
         .as_deref()
-        .map(|reference| resolve(DatabaseMember::CaBundle, reference))
-        .transpose()?
-        .map(|secret| secret.expose_secret().to_vec());
+        .map(|reference| {
+            read_ca_bundle(&secrets, "database", reference)
+                .map_err(|refused| in_runtime_file(*refused))
+        })
+        .transpose()?;
     Ok(ProvisionInput {
         product: product(),
         migration_url,

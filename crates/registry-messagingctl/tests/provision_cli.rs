@@ -200,7 +200,7 @@ fn a_world_readable_ca_bundle_loads_and_the_mount_policy_is_noticed() {
     let ca = directory.path().join("secrets").join("database-ca.pem");
     std::fs::write(
         &ca,
-        "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+        registry_platform_provision::test_support::ca_bundle_pem(),
     )
     .unwrap();
     std::fs::set_permissions(&ca, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -363,7 +363,7 @@ fn a_missing_runtime_url_secret_is_refused_at_its_member() {
 }
 
 #[test]
-fn a_ca_bundle_that_is_not_text_is_refused_at_its_member() {
+fn a_ca_bundle_without_a_certificate_is_refused_at_its_member() {
     let directory = scratch();
     let runtime = write_runtime(directory.path());
     let ca = directory.path().join("secrets").join("database-ca.pem");
@@ -380,7 +380,7 @@ fn a_ca_bundle_that_is_not_text_is_refused_at_its_member() {
     assert_eq!(code, Some(1), "{report:#}");
     let diagnostic = first_diagnostic(&report);
     assert_eq!(
-        diagnostic["code"], "platform.provision.public-document-not-text",
+        diagnostic["code"], "platform.provision.ca-bundle-no-certificate",
         "{report:#}"
     );
     assert_eq!(diagnostic["path"], "/database/caBundleRef", "{report:#}");
@@ -388,7 +388,7 @@ fn a_ca_bundle_that_is_not_text_is_refused_at_its_member() {
         diagnostic["message"]
             .as_str()
             .unwrap()
-            .contains("not UTF-8 text"),
+            .contains("holds no PEM certificate"),
         "{report:#}"
     );
 }

@@ -21,7 +21,11 @@ fn runtime_file(directory: &Path) -> std::path::PathBuf {
     fs::create_dir(&secrets).unwrap();
     fs::set_permissions(&secrets, fs::Permissions::from_mode(0o700)).unwrap();
     let root_pem = secrets.join("postgres-root.pem");
-    fs::write(&root_pem, "unused in print mode").unwrap();
+    fs::write(
+        &root_pem,
+        registry_platform_provision::test_support::ca_bundle_pem(),
+    )
+    .unwrap();
     fs::set_permissions(&root_pem, fs::Permissions::from_mode(0o600)).unwrap();
     let path = root.join("runtime.yaml");
     fs::write(
@@ -395,7 +399,7 @@ fn an_unreadable_migration_url_secret_is_refused_without_a_password() {
 }
 
 #[test]
-fn a_certificate_authority_file_that_is_not_text_is_refused() {
+fn a_certificate_authority_file_without_a_certificate_is_refused() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = runtime_file(directory.path());
     let root_pem = directory.path().join("secrets/postgres-root.pem");
@@ -404,11 +408,11 @@ fn a_certificate_authority_file_that_is_not_text_is_refused() {
     let output = provision(&runtime, &["--print-sql"]);
     assert_refused(
         &output,
-        "platform.provision.public-document-not-text",
+        "platform.provision.ca-bundle-no-certificate",
         "/database/caBundleRef",
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("not UTF-8 text"), "{stderr}");
+    assert!(stderr.contains("holds no PEM certificate"), "{stderr}");
 }
 
 #[test]

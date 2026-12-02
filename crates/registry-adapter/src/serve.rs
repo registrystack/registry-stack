@@ -427,20 +427,8 @@ fn tls_connector(
         let certificate = resolver
             .resolve_public_document(reference)
             .map_err(|_| invalid("the trusted root could not be resolved"))?;
-        let mut roots = rustls::RootCertStore::empty();
-        use rustls::pki_types::pem::PemObject as _;
-        let mut count = 0_usize;
-        for certificate in
-            rustls::pki_types::CertificateDer::pem_slice_iter(certificate.expose_secret())
-        {
-            roots
-                .add(certificate.map_err(|_| invalid("a trusted root was not valid PEM"))?)
-                .map_err(|_| invalid("a trusted root was refused"))?;
-            count += 1;
-        }
-        if count == 0 {
-            return Err(invalid("the trusted root held no certificate"));
-        }
+        let roots = registry_platform_postgres::pem_root_store(certificate.expose_secret())
+            .map_err(|error| invalid(error.message()))?;
         let client = rustls::ClientConfig::builder()
             .with_root_certificates(roots)
             .with_no_client_auth();

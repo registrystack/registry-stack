@@ -140,27 +140,20 @@ fn public_documents(files: &[(&str, &[u8])]) -> (tempfile::TempDir, SecretResolv
 
 #[cfg(unix)]
 #[test]
-fn a_database_ca_bundle_that_is_not_text_is_refused_as_not_text() {
-    let (_root, resolver) = public_documents(&[("binary", &[0xff, 0xfe, 0xfd])]);
+fn a_database_ca_bundle_is_read_as_its_bytes() {
+    // The certificates are read where the bundle is used, so bytes that are
+    // not UTF-8 reach that reader unchanged.
+    let bytes = [0xff, 0xfe, 0xfd];
+    let (_root, resolver) = public_documents(&[("binary", &bytes)]);
     let reference = SecretReference::parse("secret:file/binary").unwrap();
-    assert_eq!(
-        DatabaseMember::CaBundle
-            .read(&resolver, "secret:file/binary")
-            .unwrap_err(),
-        SecretError::PublicDocumentNotText
-    );
-    assert_eq!(
-        DatabaseMember::CaBundle
-            .read_reference(&resolver, &reference)
-            .unwrap_err(),
-        SecretError::PublicDocumentNotText
-    );
-    let described = describe_secret_failure(
-        "database.caBundleRef",
-        "secret:file/binary",
-        &SecretError::PublicDocumentNotText,
-    );
-    assert!(described.contains("not UTF-8 text"), "{described}");
+    let read = DatabaseMember::CaBundle
+        .read(&resolver, "secret:file/binary")
+        .unwrap();
+    assert_eq!(read.expose_secret(), bytes);
+    let read = DatabaseMember::CaBundle
+        .read_reference(&resolver, &reference)
+        .unwrap();
+    assert_eq!(read.expose_secret(), bytes);
 }
 
 #[cfg(unix)]
@@ -187,7 +180,7 @@ fn a_database_ca_bundle_accepts_every_text_shape_of_pem() {
 
 #[cfg(unix)]
 #[test]
-fn a_private_key_is_refused_before_the_text_rule() {
+fn a_private_key_is_refused_in_a_ca_bundle_of_any_encoding() {
     let key = [
         &[0xff, 0xfe][..],
         b"\n-----BEGIN PRIVATE KEY-----\nMII\n-----END PRIVATE KEY-----\n",
@@ -1227,7 +1220,6 @@ fn a_secret_reason_is_the_failure_without_its_fix() {
         SecretError::UnsafeFile(WorldReadable),
         SecretError::UnsafePublicDocument(WorldReadable),
         SecretError::PrivateKeyInPublicDocument,
-        SecretError::PublicDocumentNotText,
         SecretError::Read,
         SecretError::InvalidValue,
     ] {
@@ -1241,8 +1233,7 @@ fn a_secret_reason_is_the_failure_without_its_fix() {
         match error {
             SecretError::UnsafeFile(_)
             | SecretError::UnsafePublicDocument(_)
-            | SecretError::PrivateKeyInPublicDocument
-            | SecretError::PublicDocumentNotText => {
+            | SecretError::PrivateKeyInPublicDocument => {
                 assert_eq!(failure, format!("{reason}. {}", error.suggested_action()));
             }
             _ => assert_eq!(failure, reason),

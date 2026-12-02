@@ -779,25 +779,20 @@ pub(crate) fn postgres_tls_from_native_and_pem(
     pem: &[u8],
 ) -> Result<tokio_postgres_rustls::MakeRustlsConnect, ()> {
     let mut roots = native_postgres_root_store()?;
-    if add_pem_roots(&mut roots, pem)? == 0 {
-        return Err(());
-    }
+    add_pem_roots(&mut roots, pem)?;
     postgres_tls_from_root_store(roots)
 }
 
 fn postgres_root_store_from_pem(pem: &[u8]) -> Result<rustls::RootCertStore, ()> {
-    let mut roots = rustls::RootCertStore::empty();
-    let _ = add_pem_roots(&mut roots, pem)?;
-    Ok(roots)
+    registry_platform_postgres::pem_root_store(pem).map_err(|_| ())
 }
 
+/// Add a bundle's roots, each already checked usable, and count them.
+#[cfg(feature = "job-postgres")]
 fn add_pem_roots(roots: &mut rustls::RootCertStore, pem: &[u8]) -> Result<usize, ()> {
-    use rustls::pki_types::pem::PemObject as _;
-    let mut count = 0_usize;
-    for certificate in rustls::pki_types::CertificateDer::pem_slice_iter(pem) {
-        roots.add(certificate.map_err(|_| ())?).map_err(|_| ())?;
-        count += 1;
-    }
+    let certificates = registry_platform_postgres::pem_roots(pem).map_err(|_| ())?;
+    let count = certificates.len();
+    roots.add_parsable_certificates(certificates);
     Ok(count)
 }
 

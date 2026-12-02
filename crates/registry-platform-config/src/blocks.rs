@@ -379,8 +379,7 @@ pub fn describe_secret_failure(field: &str, _reference: &str, error: &SecretErro
     match error {
         SecretError::UnsafeFile(_)
         | SecretError::UnsafePublicDocument(_)
-        | SecretError::PrivateKeyInPublicDocument
-        | SecretError::PublicDocumentNotText => {
+        | SecretError::PrivateKeyInPublicDocument => {
             format!("{reason}. {}", error.suggested_action())
         }
         SecretError::InvalidReference
@@ -414,7 +413,6 @@ pub fn describe_secret_reason(field: &str, error: &SecretError) -> String {
         SecretError::PrivateKeyInPublicDocument => {
             "the public document holds a PEM private key block".to_owned()
         }
-        SecretError::PublicDocumentNotText => "the public document is not UTF-8 text".to_owned(),
         SecretError::Read => "the secret could not be read".to_owned(),
         SecretError::InvalidValue => format!(
             "the secret value must be non-empty text of at most {MAX_SECRET_BYTES} bytes \
@@ -475,16 +473,16 @@ impl DatabaseMember {
     }
 
     /// Read the member's reference with the rule the member takes. A CA
-    /// bundle is a public document read as text, so bytes that are not UTF-8
-    /// are [`SecretError::PublicDocumentNotText`]. Its certificates are
-    /// parsed where the connection is configured, not here.
+    /// bundle is a public document; its certificates are read by
+    /// `registry_platform_postgres::pem_roots` where it is used, so the bytes
+    /// are returned as they are.
     pub fn read(
         self,
         resolver: &SecretResolver,
         reference: &str,
     ) -> Result<ProtectedSecret, SecretError> {
         match self {
-            Self::CaBundle => utf8_text(resolver.resolve_public_document(reference)?),
+            Self::CaBundle => resolver.resolve_public_document(reference),
             Self::RuntimeUrl | Self::MigrationUrl => resolver.resolve(reference),
         }
     }
@@ -496,17 +494,10 @@ impl DatabaseMember {
         reference: &SecretReference,
     ) -> Result<ProtectedSecret, SecretError> {
         match self {
-            Self::CaBundle => utf8_text(resolver.resolve_public_document_reference(reference)?),
+            Self::CaBundle => resolver.resolve_public_document_reference(reference),
             Self::RuntimeUrl | Self::MigrationUrl => resolver.resolve_reference(reference),
         }
     }
-}
-
-fn utf8_text(document: ProtectedSecret) -> Result<ProtectedSecret, SecretError> {
-    if std::str::from_utf8(document.expose_secret()).is_err() {
-        return Err(SecretError::PublicDocumentNotText);
-    }
-    Ok(document)
 }
 
 impl fmt::Display for DatabaseMember {

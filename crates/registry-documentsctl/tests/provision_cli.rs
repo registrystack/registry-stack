@@ -441,8 +441,8 @@ fn a_refused_secret_or_public_document_names_its_fix_once() {
             Refused::CaBundle(PRIVATE_KEY, 0o644),
         ),
         (
-            "Store the document as UTF-8 text",
-            "platform.provision.public-document-not-text",
+            "Put the database server's root certificates in the bundle",
+            "platform.provision.ca-bundle-no-certificate",
             Refused::CaBundle(&[0xff, 0xfe, 0xfd], 0o644),
         ),
     ];
@@ -504,6 +504,35 @@ fn an_empty_database_secret_is_refused_at_its_member() {
     assert_eq!(
         diagnostic["path"], "/database/runtimeUrlRef",
         "{diagnostic}"
+    );
+}
+
+#[test]
+fn print_mode_reads_the_ca_bundle_as_apply_and_the_runtime_do() {
+    let directory = scratch();
+    let runtime = write_runtime(directory.path());
+    add_ca_bundle(&runtime);
+    let bundle = directory.path().join("secrets/database-ca");
+    std::fs::write(&bundle, "a bundle that names a root but holds none\n").unwrap();
+    std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let diagnostic = loader_refusal(&runtime);
+    assert_eq!(
+        diagnostic["code"], "platform.provision.ca-bundle-no-certificate",
+        "{diagnostic}"
+    );
+    assert_eq!(diagnostic["path"], "/database/caBundleRef", "{diagnostic}");
+
+    std::fs::write(
+        &bundle,
+        registry_platform_provision::test_support::ca_bundle_pem(),
+    )
+    .unwrap();
+    let output = ctl(&["provision", "--runtime-config", &runtime, "--print-sql"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 

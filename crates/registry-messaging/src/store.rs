@@ -469,20 +469,8 @@ fn tls_connector(
                     &error,
                 ))
             })?;
-        let mut roots = rustls::RootCertStore::empty();
-        use rustls::pki_types::pem::PemObject as _;
-        let mut count = 0usize;
-        for certificate in
-            rustls::pki_types::CertificateDer::pem_slice_iter(certificate.expose_secret())
-        {
-            roots
-                .add(certificate.map_err(|_| StoreError::Configuration)?)
-                .map_err(|_| StoreError::Configuration)?;
-            count += 1;
-        }
-        if count == 0 {
-            return Err(StoreError::Configuration);
-        }
+        let roots = registry_platform_postgres::pem_root_store(certificate.expose_secret())
+            .map_err(|_| StoreError::Configuration)?;
         let client = rustls::ClientConfig::builder()
             .with_root_certificates(roots)
             .with_no_client_auth();

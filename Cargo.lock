@@ -8053,7 +8053,10 @@ dependencies = [
 name = "registry-platform-postgres"
 version = "0.51.0"
 dependencies = [
+ "base64 0.23.1",
+ "rcgen",
  "registry-platform-config",
+ "rustls",
  "serde",
  "tokio-postgres",
 ]
@@ -8066,9 +8069,11 @@ version = "0.51.0"
 name = "registry-platform-provision"
 version = "0.51.0"
 dependencies = [
+ "base64 0.23.1",
  "clap",
  "getrandom 0.4.3",
  "postgres-protocol",
+ "rcgen",
  "registry-cli-report",
  "registry-platform-activation",
  "registry-platform-config",

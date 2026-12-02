@@ -398,28 +398,8 @@ fn custom_ca_connector(ca_der: &[u8]) -> Result<MakeRustlsConnect> {
 
 /// Every certificate of a PEM bundle as a trust store.
 fn roots_from_pem(roots_pem: &[u8]) -> Result<rustls::RootCertStore> {
-    use rustls::pki_types::{pem::PemObject as _, CertificateDer};
-
-    if roots_pem.is_empty() || roots_pem.len() > MAX_CUSTOM_CA_DER_BYTES {
-        return Err(PostgresKernelError::Configuration(
-            "custom root certificates must be between 1 byte and 1 MiB",
-        ));
-    }
-    let mut roots = rustls::RootCertStore::empty();
-    for certificate in CertificateDer::pem_slice_iter(roots_pem) {
-        let certificate = certificate.map_err(|_| {
-            PostgresKernelError::Configuration("custom root certificates are not valid PEM")
-        })?;
-        roots.add(certificate).map_err(|_| {
-            PostgresKernelError::Configuration("custom root certificate is invalid")
-        })?;
-    }
-    if roots.is_empty() {
-        return Err(PostgresKernelError::Configuration(
-            "custom root certificates hold no PEM certificate",
-        ));
-    }
-    Ok(roots)
+    registry_platform_postgres::pem_root_store(roots_pem)
+        .map_err(|error| PostgresKernelError::Configuration(error.message()))
 }
 
 fn connector_from_roots(roots: rustls::RootCertStore) -> Result<MakeRustlsConnect> {

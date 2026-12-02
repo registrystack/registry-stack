@@ -312,7 +312,7 @@ fn a_runtime_url_secret_that_is_not_text_is_refused() {
 }
 
 #[test]
-fn a_ca_bundle_that_is_not_text_is_refused_with_its_reason() {
+fn a_ca_bundle_without_a_certificate_is_refused_with_its_reason() {
     let (migration, runtime) = offline_urls();
     let ca = tempfile::NamedTempFile::new().unwrap();
     fs::write(ca.path(), "replaced below").unwrap();
@@ -329,10 +329,14 @@ fn a_ca_bundle_that_is_not_text_is_refused_with_its_reason() {
     let refused = refused_print(&deployment.runtime);
     assert_loader_refusal(
         &refused,
-        "platform.provision.public-document-not-text",
+        "platform.provision.ca-bundle-no-certificate",
         "/database/caBundleRef",
     );
-    assert!(refused.2.contains("not UTF-8 text"), "{}", refused.2);
+    assert!(
+        refused.2.contains("holds no PEM certificate"),
+        "{}",
+        refused.2
+    );
 }
 
 #[test]

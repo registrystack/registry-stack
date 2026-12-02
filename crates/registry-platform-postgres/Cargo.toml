@@ -14,7 +14,10 @@ workspace = true
 
 [dependencies]
 registry-platform-config.workspace = true
+rustls.workspace = true
 tokio-postgres.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
+rcgen.workspace = true
 serde.workspace = true

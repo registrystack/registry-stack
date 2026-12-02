@@ -18,7 +18,8 @@ use registry_breg::runtime_config::{
 };
 use registry_platform_config::{DatabaseMember, SecretError};
 use registry_platform_provision::{
-    provision_transport, secret_refusal, ProductDatabase, ProvisionInput, SchemaLayout, Spatial,
+    provision_transport, read_ca_bundle, secret_refusal, ProductDatabase, ProvisionInput,
+    SchemaLayout, Spatial,
 };
 use registry_platform_yaml::Diagnostic;
 use zeroize::Zeroizing;
@@ -31,7 +32,11 @@ fn refused(code: &str, path: &str, message: String, action: &str) -> Vec<Diagnos
 
 /// The shared refusal of a database member's secret or public document.
 fn secret_refused(member: DatabaseMember, error: &SecretError) -> Vec<Diagnostic> {
-    let mut diagnostic = secret_refusal("database", member, error);
+    in_runtime_file(secret_refusal("database", member, error))
+}
+
+/// A shared provision refusal, as a finding about the runtime file.
+fn in_runtime_file(mut diagnostic: Diagnostic) -> Vec<Diagnostic> {
     diagnostic.artifact = Some(RUNTIME_CONFIG_KIND.to_owned());
     vec![diagnostic]
 }
@@ -112,9 +117,11 @@ pub(crate) fn load(
     let runtime_url = url(DatabaseMember::RuntimeUrl, database.runtime_url_ref())?;
     let ca_pem = database
         .ca_bundle_ref()
-        .map(|reference| resolve(DatabaseMember::CaBundle, reference))
-        .transpose()?
-        .map(|secret| secret.expose_secret().to_vec());
+        .map(|reference| {
+            read_ca_bundle(&secrets, "database", reference.as_str())
+                .map_err(|refused| in_runtime_file(*refused))
+        })
+        .transpose()?;
     // The same checks `apply` makes: each URL parses and logs in as the role
     // the file names for it.
     config
