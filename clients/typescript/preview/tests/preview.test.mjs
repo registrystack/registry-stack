@@ -128,7 +128,7 @@ test('gateway permits exact paths and forwards only the chosen principal', async
       assert.equal(request.headers.get('x-registry-preview-function'), null)
       return new Response('renewed')
     }],
-  ]), { authorize: request => request.headers.get('x-registry-preview-function') === 'test-only-function-key' && 'gateway' })
+  ]), { authorize: request => request.headers.get('x-registry-preview-function') === 'test-only-function-key' && 'gateway', coordinatorOnly: new Set() })
   t.after(() => privateHost.close())
   const product = createServer((request, response) => {
     productCount++
@@ -276,7 +276,9 @@ test('a Coordinator-only function refuses the page gateway and only admits the h
     'x-registry-preview-function': 'forged', authorization: 'Bearer forged',
   }
   const post = (url, headers) => fetch(url, { method: 'POST', headers })
-  assert.equal((await post(gateway.origin + '/api/functions/publish', page)).status, 404)
+  const refused = await post(gateway.origin + '/api/functions/publish', page)
+  assert.equal(refused.status, 404)
+  assert.deepEqual(await refused.json(), { message: 'Unknown preview route' })
   assert.equal((await post(gateway.origin + '/api/functions/draft', page)).status, 204)
   assert.equal((await post(host.origin + '/functions/publish', {
     authorization: 'Bearer synthetic-page', 'x-registry-preview-function': key,
@@ -286,6 +288,13 @@ test('a Coordinator-only function refuses the page gateway and only admits the h
     authorization: 'Bearer ' + key, 'x-registry-preview-caller-kind': 'page',
   })).status, 204)
   assert.deepEqual(admitted, [['page', 'Bearer synthetic-page'], ['coordinator', null]])
+})
+
+test('the function host requires an explicit Coordinator-only policy', async () => {
+  for (const coordinatorOnly of [undefined, []]) {
+    const start = startFunctionHost(new Map(), { authorize: () => false, coordinatorOnly })
+    await assert.rejects(start.then(host => host.close()), /requires a Coordinator-only function set/u)
+  }
 })
 
 test('the function host binds its reserved port and admits only the run host key', async (t) => {
@@ -316,7 +325,7 @@ test('the function host binds its reserved port and admits only the run host key
       seen = request.headers.get('authorization')
       return new Response('renewed')
     }],
-  ]), { authorize, port })
+  ]), { authorize, coordinatorOnly: new Set(), port })
   t.after(() => host.close())
   assert.equal(host.origin, 'http://127.0.0.1:' + port)
   const route = host.origin + '/functions/renew'

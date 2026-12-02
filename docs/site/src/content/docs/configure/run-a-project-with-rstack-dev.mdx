@@ -107,12 +107,15 @@ preview:
 
 A Coordinator `service-function` connection calls a preview function directly.
 The run reserves a loopback port and writes an owner-only host key.
-Coordinator presents that key as its bearer. The host validates the key, removes it
-from the request, and passes the authenticated caller kind to the binding inside
-the process. The binding takes the kind from this argument.
+Coordinator presents that key as its bearer. The host validates it, removes it
+from the Web Request headers, and passes the authenticated caller kind to the
+binding inside the process.
 Use the third argument to your `defineFunction` handler to read `page` or
 `coordinator`. The binding removes `Authorization`, `Cookie` and
 `Proxy-Authorization` from the handler's request. The page actor's client carries that actor's credential.
+These protections apply to the binding's handler arguments. A custom handler
+that bypasses `defineFunction` receives the page actor's bearer, and the raw
+Node request can still contain the run host key.
 The Coordinator caller's client has no credential and refuses registry operations
 before network dispatch.
 
