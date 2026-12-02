@@ -546,7 +546,9 @@ jobs:
               "coordinator ${{ needs.validate.outputs.version }}"
             test "$("dist/bin/coordinatorctl-${{ needs.validate.outputs.tag }}-linux-amd64" --version)" = \
               "coordinatorctl ${{ needs.validate.outputs.version }}"
-            if [[ "$(python3 release/scripts/release_roster.py coordinator-in-release "${{ needs.validate.outputs.version }}")" == true ]]; then
+            coordinator_image_in_release="$(python3 release/scripts/release_roster.py \
+              coordinator-in-release "${{ needs.validate.outputs.version }}")"
+            if [[ "${coordinator_image_in_release}" == true ]]; then
               test "$(dist/image-bin/coordinator --version)" = \
                 "coordinator ${{ needs.validate.outputs.version }}"
               test "$(dist/image-bin/coordinatorctl --version)" = \
@@ -2314,8 +2316,9 @@ jobs:
               "${binary} ${{ needs.validate.outputs.version }}"
           done
           rm candidate/bundle-root/SHA256SUMS
-          if [[ "$(python3 release/scripts/release_roster.py \
-              rstack-in-release "${version}")" == true ]]; then
+          rstack_in_release="$(python3 release/scripts/release_roster.py \
+            rstack-in-release "${version}")"
+          if [[ "${rstack_in_release}" == true ]]; then
             rstack_installer="rstack-${{ needs.validate.outputs.tag }}-install.sh"
             awk -v version="${{ needs.validate.outputs.tag }}" '
               $0 == "default_version=\"\"" {
@@ -2428,9 +2431,10 @@ jobs:
                 done | jq -s .
           )"
           rstack_components=null
+          rstack_in_release="$(python3 release/scripts/release_roster.py \
+            rstack-in-release "${version}")"
           if [[ "${{ needs.validate.outputs.unit }}" == stack &&
-            "$(python3 release/scripts/release_roster.py \
-              rstack-in-release "${version}")" == true ]]; then
+            "${rstack_in_release}" == true ]]; then
             rstack_components="$(printf '%s' "${payloads}" \
               | python3 release/scripts/rstack_components.py --version "${version}")"
           fi
@@ -2546,8 +2550,9 @@ jobs:
         run: |
           set -euo pipefail
           version="${{ needs.validate.outputs.version }}"
-          if [[ "$(python3 release/scripts/release_roster.py \
-              rstack-in-release "${version}")" != true ]]; then
+          rstack_in_release="$(python3 release/scripts/release_roster.py \
+            rstack-in-release "${version}")"
+          if [[ "${rstack_in_release}" != true ]]; then
             exit 0
           fi
           tag="${{ needs.validate.outputs.tag }}"

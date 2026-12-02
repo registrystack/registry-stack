@@ -668,17 +668,25 @@ PROVISION_JOURNEY_PACKAGES = (
     "registry-caseworkctl",
     "registry-coordinator",
     "registry-documentsctl",
+    "registry-evidencectl",
     "registry-messagingctl",
     "registry-schedulingctl",
 )
 PROVISION_JOURNEY_INPUTS = (
-    *(f"crates/{package}/src/provision.rs" for package in PROVISION_JOURNEY_PACKAGES),
+    *(
+        f"crates/{package}/src/provision.rs"
+        for package in PROVISION_JOURNEY_PACKAGES
+        if package != "registry-evidencectl"
+    ),
     # Each journey's test file. The database-free `provision_cli.rs` stays out.
     *(
         f"crates/{package}/tests/provision_postgres.rs"
         for package in PROVISION_JOURNEY_PACKAGES
-        if package != "registry-caseworkctl"
+        if package not in ("registry-caseworkctl", "registry-evidencectl")
     ),
+    # Evidence provisions its held stores and serves nothing.
+    "crates/registry-evidencectl/src/store_provision.rs",
+    "crates/registry-evidencectl/tests/store_provision.rs",
     "crates/registry-adapterctl/src/job_provision.rs",
     "crates/registry-adapterctl/tests/job_provision_postgres.rs",
     "crates/registry-adapter-job/src/main.rs",
