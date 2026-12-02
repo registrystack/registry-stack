@@ -1032,7 +1032,7 @@ struct AuthoredPlan<Person = TestPerson> {
     sources: Option<DevelopmentSources>,
 }
 
-fn read_plan(root: &Path) -> Result<(AuthoredPlan, AuthoredDigests)> {
+fn read_plan(root: &Path, offline_check: bool) -> Result<(AuthoredPlan, AuthoredDigests)> {
     let (authored, dev) = decode_authored_plan(root)?;
     authored
         .value
@@ -1060,7 +1060,7 @@ fn read_plan(root: &Path) -> Result<(AuthoredPlan, AuthoredDigests)> {
         document,
         sources,
     } = authored;
-    let resolved = super::roles::resolve(root, &document, value);
+    let resolved = super::roles::resolve(root, &document, value, offline_check);
     if resolved.is_err() {
         if let Some((source, expected)) = native_source.as_deref().zip(preview_native) {
             super::preview::verify_native_source(source, expected)?;
@@ -1211,7 +1211,7 @@ pub(super) struct LoadedPlan {
 }
 
 pub(crate) fn check(root: &Path) -> Result<Report> {
-    let (decoded, authored_digests) = read_plan(root)?;
+    let (decoded, authored_digests) = read_plan(root, true)?;
     validate_plan(root, &decoded)?;
     read_journeys(root, &decoded.value)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
@@ -1238,7 +1238,7 @@ pub(crate) fn check(root: &Path) -> Result<Report> {
 }
 
 pub(super) fn load(root: &Path) -> Result<LoadedPlan> {
-    let (decoded, authored_digests) = read_plan(root)?;
+    let (decoded, authored_digests) = read_plan(root, false)?;
     validate_plan(root, &decoded)?;
     let (scenarios, scenario_digest) = read_journeys(root, &decoded.value)?;
     let preview = preview_plan(root, &decoded, &authored_digests)?;
