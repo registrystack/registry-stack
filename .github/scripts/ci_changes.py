@@ -169,6 +169,15 @@ STACK_CLIENT_PACKAGES = frozenset(SHARDS["stack-client"])
 # The BReg harnesses and the Adapter GovStack journey start their services with
 # `rstack dev`, so a change to it runs them.
 RSTACK_DEV_HARNESS_PACKAGES = frozenset({"registry-rstack", "registry-rstack-dev"})
+# The service previews start these products: BReg in every example, and
+# Casework and the Coordinator in permit-review.
+SERVICE_PREVIEW_PRODUCT_PACKAGES = frozenset({
+    "registry-breg",
+    "registry-bregctl",
+    "registry-casework",
+    "registry-caseworkctl",
+    "registry-coordinator",
+})
 # The shared dependency gate owns the list of development runner hosts.
 _dev_runner_gate = runpy.run_path(str(
     Path(__file__).resolve().parents[2] / "products/platform/scripts/check_dev_runner_reach.py"
@@ -1818,7 +1827,7 @@ def classify(
 
     service_previews = (
         complete
-        or bool(affected & (RSTACK_DEV_HARNESS_PACKAGES | {"registry-breg", "registry-bregctl"}))
+        or bool(affected & (RSTACK_DEV_HARNESS_PACKAGES | SERVICE_PREVIEW_PRODUCT_PACKAGES))
         or any(matches(path, *SERVICE_PREVIEW_INPUTS) for path in paths)
     )
 
