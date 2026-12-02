@@ -56,9 +56,10 @@ pub use config::{
     TlsPolicy,
 };
 pub(crate) use context::{
-    begin_action_transaction, begin_timer_action_transaction, snapshot_matches_boundaries,
-    ActionClaimContext, ImmediateActionLinkBinding, ImmediateActionLinkContext,
-    ImmediateActionTargetBinding, ImmediateActionTargetContext,
+    begin_action_transaction, begin_timer_action_transaction,
+    create_row_matches_request_boundaries, snapshot_matches_boundaries, ActionClaimContext,
+    ImmediateActionLinkBinding, ImmediateActionLinkContext, ImmediateActionTargetBinding,
+    ImmediateActionTargetContext,
 };
 pub(crate) use context::{
     begin_proposal_transaction, ProposalAuthority, ProposalAuthorityOperation, ProposalTargetPhase,

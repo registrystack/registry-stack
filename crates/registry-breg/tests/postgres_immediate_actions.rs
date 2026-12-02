@@ -4158,7 +4158,7 @@ async fn a_current_revision_action_does_not_tell_a_hidden_record_from_a_missing_
 /// The action project plus two Actions that create a person beside a guarded
 /// household target: `file-person-open` guards on `status-note` being unset,
 /// which holds for a seeded household, and `file-person-uncoded` guards on
-/// `household-code` being unset, which fails for one. `contact-registrar`
+/// `household-code` being `H-UNCODED`, which fails for one. `contact-registrar`
 /// reads no household field, so either guard is unreadable to it;
 /// `contact-reader` invokes the same Actions and reads both guarded fields.
 fn guarded_create_registry() -> registry_breg::CompiledRegistry {
@@ -4179,16 +4179,22 @@ fn guarded_create_registry() -> registry_breg::CompiledRegistry {
                  "legal-name": {"fromInput": "legal-name"},
                  "jurisdiction": {"fromInput": "jurisdiction"}}}
     ]});
-    for (action, field, reason) in [
-        ("file-person-open", "status-note", "household-closed"),
-        ("file-person-uncoded", "household-code", "household-coded"),
+    for (action, guard) in [
+        (
+            "file-person-open",
+            json!({"input": "household", "field": "status-note", "isNull": true,
+                   "reason": "household-closed"}),
+        ),
+        (
+            "file-person-uncoded",
+            json!({"input": "household", "field": "household-code", "equals": "H-UNCODED",
+                   "reason": "household-coded"}),
+        ),
     ] {
         source["actions"][action] = json!({
             "inputs": inputs.clone(),
             "execution": {"mode": "immediate"},
-            "commitGuards": {"targets": [
-                {"input": "household", "field": field, "isNull": true, "reason": reason}
-            ]},
+            "commitGuards": {"targets": [guard]},
             "plan": plan.clone()
         });
     }
@@ -4254,7 +4260,10 @@ async fn invoke_guarded_create(
             Method::POST,
             &format!("/v1/actions/{action}"),
             Some(claims),
-            &[("content-type", "application/json"), ("idempotency-key", key)],
+            &[
+                ("content-type", "application/json"),
+                ("idempotency-key", key),
+            ],
             serde_json::to_vec(&body).expect("invoke body serializes"),
         )
         .await,
@@ -4285,6 +4294,18 @@ async fn an_action_create_outside_the_boundary_is_refused_before_targets_and_gua
     let mut conditions = BTreeMap::new();
     for (profile, claims) in [("registrar", &registrar), ("reader", &reader)] {
         for action in ["file-person-open", "file-person-uncoded"] {
+            let compiled = registry
+                .actions()
+                .actions
+                .iter()
+                .find(|compiled| compiled.id == action)
+                .expect("guarded Action compiles");
+            // A guard-only target asks for no condition and serves no
+            // target-conditions route.
+            if registry_breg::plan::condition_inputs(compiled).is_empty() {
+                conditions.insert((profile, action), json!({}));
+                continue;
+            }
             let condition = response_parts(
                 send(
                     &app,
@@ -4308,11 +4329,41 @@ async fn an_action_create_outside_the_boundary_is_refused_before_targets_and_gua
 
     let mut refusals = Vec::new();
     for (profile, claims, action, household, key) in [
-        ("registrar", &registrar, "file-person-open", HOUSEHOLD_ID, "out-open"),
-        ("registrar", &registrar, "file-person-uncoded", HOUSEHOLD_ID, "out-hidden-guard"),
-        ("reader", &reader, "file-person-uncoded", HOUSEHOLD_ID, "out-read-guard"),
-        ("registrar", &registrar, "file-person-open", OTHER_HOUSEHOLD_ID, "out-hidden-target"),
-        ("registrar", &registrar, "file-person-open", missing_household.as_str(), "out-missing"),
+        (
+            "registrar",
+            &registrar,
+            "file-person-open",
+            HOUSEHOLD_ID,
+            "out-open",
+        ),
+        (
+            "registrar",
+            &registrar,
+            "file-person-uncoded",
+            HOUSEHOLD_ID,
+            "out-hidden-guard",
+        ),
+        (
+            "reader",
+            &reader,
+            "file-person-uncoded",
+            HOUSEHOLD_ID,
+            "out-read-guard",
+        ),
+        (
+            "registrar",
+            &registrar,
+            "file-person-open",
+            OTHER_HOUSEHOLD_ID,
+            "out-hidden-target",
+        ),
+        (
+            "registrar",
+            &registrar,
+            "file-person-open",
+            missing_household.as_str(),
+            "out-missing",
+        ),
     ] {
         let refused = invoke_guarded_create(
             &app,
@@ -4324,7 +4375,12 @@ async fn an_action_create_outside_the_boundary_is_refused_before_targets_and_gua
             &conditions[&(profile, action)],
         )
         .await;
-        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{key}: {}", refused.body);
+        assert_eq!(
+            refused.status,
+            StatusCode::FORBIDDEN,
+            "{key}: {}",
+            refused.body
+        );
         assert_eq!(refused.body["code"], "write.outside-boundary", "{key}");
         for concealed in ["zone-b", "P-out", "Guarded Person"] {
             assert!(
