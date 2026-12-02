@@ -454,7 +454,7 @@ mod tests {
     use super::*;
     use crate::labels::read_labels;
     use crate::manifest::read_manifest;
-    use crate::runtime::{check_runtime, check_runtime_with_bundle, DEFAULT_POSTURE};
+    use crate::runtime::{check_runtime_with_bundle, DEFAULT_POSTURE};
     use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
     use registry_platform_yaml::Severity;
 
@@ -588,7 +588,7 @@ mod tests {
         let temporary = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let path = temporary.path().join("runtime.yaml");
         std::fs::write(&path, &bytes).unwrap();
-        let check = check_runtime(&path, false, None);
+        let check = check_runtime_with_bundle(&path, false, None, None, DEVELOPMENT);
         assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
         assert!(validator(RUNTIME_SCHEMA_FILE).is_valid(&as_json("runtime.yaml", &bytes)));
     }
@@ -704,7 +704,7 @@ mod tests {
         let stdout = with(&stdout, "/audit/path", None);
         let cases = [
             ("/listener/bind", Some(json!("[::1]:8080")), true),
-            ("/listener/bind", Some(json!("10.0.0.5:0")), true),
+            ("/listener/bind", Some(json!("127.0.0.2:0")), true),
             ("/listener/bind", Some(json!("localhost:8080")), false),
             ("/listener/bind", Some(json!("127.0.0.1")), false),
             (
@@ -767,6 +767,15 @@ mod tests {
             ("/audit/rotateBytes", Some(json!(1_048_576)), false),
             ("/audit/retentionDays", Some(json!(90)), false),
         ];
+        let private_oidc = with(
+            &example,
+            "/authentication",
+            Some(json!({"oidc": {"issuers": {"main": {
+                "issuer": "https://issuer.example.test",
+                "audience": "urn:render:test",
+                "allowedClients": ["portal"]
+            }}}})),
+        );
         let documents = cases
             .into_iter()
             .map(|(pointer, value, accepted)| (with(&example, pointer, value), accepted))
@@ -774,10 +783,14 @@ mod tests {
                 stdout_cases
                     .into_iter()
                     .map(|(pointer, value, accepted)| (with(&stdout, pointer, value), accepted)),
-            );
+            )
+            .chain(std::iter::once((
+                with(&private_oidc, "/listener/bind", Some(json!("10.0.0.5:0"))),
+                true,
+            )));
         for (document, accepted) in documents {
             std::fs::write(&path, serde_json::to_string_pretty(&document).unwrap()).unwrap();
-            let check = check_runtime(&path, false, None);
+            let check = check_runtime_with_bundle(&path, false, None, None, DEVELOPMENT);
             assert_eq!(
                 check.diagnostics.is_empty(),
                 accepted,
@@ -1300,7 +1313,7 @@ mod tests {
             let document = with(&example, pointer, Some(json!(value)));
             assert!(validator.is_valid(&document), "schema: {document}");
             std::fs::write(&path, serde_json::to_string_pretty(&document).unwrap()).unwrap();
-            let codes = check_runtime(&path, false, None)
+            let codes = check_runtime_with_bundle(&path, false, None, None, DEVELOPMENT)
                 .diagnostics
                 .into_iter()
                 .map(|diagnostic| diagnostic.code)

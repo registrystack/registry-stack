@@ -96,6 +96,86 @@ fn deployment(limits: &str, bundle_source: &Path) -> (PathBuf, PathBuf, u16) {
     (home, runtime_path, port)
 }
 
+#[test]
+fn shared_key_requires_explicit_loopback_development() {
+    let (home, runtime, _) = deployment(
+        DEFAULT_LIMITS,
+        &repo_root().join("products/render/bundles/receipt"),
+    );
+    let original = std::fs::read_to_string(&runtime).unwrap();
+    // A missing file must not replace the posture or bind diagnostic.
+    std::fs::remove_file(home.join("api.key")).unwrap();
+    for (posture, bind, code) in [
+        (
+            None,
+            "127.0.0.1",
+            "render.runtime.shared-key-requires-development",
+        ),
+        (
+            Some("production"),
+            "127.0.0.1",
+            "render.runtime.shared-key-requires-development",
+        ),
+        (
+            Some("development"),
+            "10.0.0.7",
+            "render.runtime.shared-key-requires-loopback",
+        ),
+        (
+            Some("development"),
+            "0.0.0.0",
+            "render.runtime.shared-key-requires-loopback",
+        ),
+    ] {
+        let mut text = original.replace("127.0.0.1:", &format!("{bind}:"));
+        if bind == "0.0.0.0" {
+            text = text.replace(
+                "listener:\n",
+                "listener:\n  networkExposure: container-private\n",
+            );
+        }
+        std::fs::write(&runtime, text).unwrap();
+        for action in ["check", "serve"] {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_registry-render"));
+            command
+                .env_remove("REGISTRY_STACK_POSTURE")
+                .arg(action)
+                .arg("--runtime-config")
+                .arg(&runtime);
+            if let Some(posture) = posture {
+                command.args(["--posture", posture]);
+            }
+            let output = command.output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(!output.status.success());
+            assert!(
+                stderr.contains(code) || stdout.contains(code),
+                "{action}: {stderr}{stdout}"
+            );
+        }
+    }
+
+    std::fs::write(&runtime, original).unwrap();
+    write_secret(&home.join("api.key"), API_KEY);
+    let output = Command::new(env!("CARGO_BIN_EXE_registry-render"))
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .args(["check", "--posture", "development", "--runtime-config"])
+        .arg(&runtime)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let server = start_server(&runtime);
+    let response = request(
+        server.port,
+        "GET",
+        "/v1/document-types",
+        &[("Authorization", &format!("Bearer {API_KEY}"))],
+        None,
+    );
+    assert_eq!(response.status, 200);
+}
+
 fn audit_file(home: &Path) -> PathBuf {
     home.join("audit").join("render.jsonl")
 }
@@ -201,6 +281,12 @@ fn try_spawn_server(
         .stderr(stderr.try_clone().expect("server stderr handle"));
     if let Some(dir) = current_dir {
         command.current_dir(dir);
+    }
+    if std::fs::read_to_string(runtime_path)
+        .unwrap()
+        .contains("apiKeyRef:")
+    {
+        command.args(["--posture", "development"]);
     }
     let mut child = command.spawn().expect("spawn registry-render serve");
     let port: u16 = std::fs::read_to_string(runtime_path)
@@ -598,7 +684,13 @@ fn api_key_with_stray_whitespace_is_refused_at_startup() {
     write_secret(&home.join("api.key"), &format!(" {API_KEY}"));
     let mut child = Command::new(env!("CARGO_BIN_EXE_registry-render"))
         .env_remove("REGISTRY_STACK_POSTURE")
-        .args(["serve", "--runtime-config", runtime.to_str().unwrap()])
+        .args([
+            "serve",
+            "--posture",
+            "development",
+            "--runtime-config",
+            runtime.to_str().unwrap(),
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -670,7 +762,13 @@ fn a_refused_bind_is_caught_before_startup_touches_the_filesystem() {
     std::fs::write(&runtime, text).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_registry-render"))
         .env_remove("REGISTRY_STACK_POSTURE")
-        .args(["serve", "--runtime-config", runtime.to_str().unwrap()])
+        .args([
+            "serve",
+            "--posture",
+            "development",
+            "--runtime-config",
+            runtime.to_str().unwrap(),
+        ])
         .stdin(Stdio::null())
         .output()
         .unwrap();
@@ -720,7 +818,13 @@ fn serve_startup_package_digest_mismatch_uses_common_expected_and_found_shape() 
     std::fs::write(&runtime, text).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_registry-render"))
         .env_remove("REGISTRY_STACK_POSTURE")
-        .args(["serve", "--runtime-config", runtime.to_str().unwrap()])
+        .args([
+            "serve",
+            "--posture",
+            "development",
+            "--runtime-config",
+            runtime.to_str().unwrap(),
+        ])
         .output()
         .unwrap();
     assert_eq!(
@@ -1405,7 +1509,13 @@ fn package_changed_missing_and_extra_files_refuse_startup_by_name() {
         }
         let output = Command::new(env!("CARGO_BIN_EXE_registry-render"))
             .env_remove("REGISTRY_STACK_POSTURE")
-            .args(["serve", "--runtime-config", runtime.to_str().unwrap()])
+            .args([
+                "serve",
+                "--posture",
+                "development",
+                "--runtime-config",
+                runtime.to_str().unwrap(),
+            ])
             .output()
             .unwrap();
         assert_eq!(
@@ -1812,7 +1922,13 @@ fn shutdown_is_bounded_by_grace_even_with_renders_in_flight() {
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_registry-render"))
         .env_remove("REGISTRY_STACK_POSTURE")
-        .args(["serve", "--runtime-config", runtime.to_str().unwrap()])
+        .args([
+            "serve",
+            "--posture",
+            "development",
+            "--runtime-config",
+            runtime.to_str().unwrap(),
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
