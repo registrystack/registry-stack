@@ -4400,3 +4400,62 @@ async fn a_steward_cannot_reactivate_or_change_any_stewardship_or_membership_dir
     );
     assert_eq!(fixture.durable_state().await, before);
 }
+
+#[tokio::test]
+async fn every_membership_helper_restores_the_probe_marker_beside_the_steward_policy() {
+    // `membership` is now both a probe source and bounded by `stewardship`,
+    // so its probes can run inside another probe. Each generated helper,
+    // called directly under each profile, must answer and hand back the
+    // caller's marker unchanged.
+    let fixture = steward_fixture().await;
+    fixture
+        .stewardship(&fixture.keys.allowed, STEWARD_OF_ALLOWED)
+        .await;
+    let helpers = fixture
+        .registry
+        .ddl()
+        .functions
+        .iter()
+        .filter(|function| function.name.starts_with("membership_"))
+        .map(|function| function.name.clone())
+        .collect::<Vec<_>>();
+    assert!(helpers.len() >= 4, "{helpers:?}");
+    let pool = fixture.database.runtime_config.build_pool().unwrap();
+    let mut client = pool.get_for_test().await.unwrap();
+    let allowed = Uuid::parse_str(&fixture.keys.allowed).unwrap();
+    for (profile, principal) in [(MEMBER, MEMBER), (ORGANISATION_STEWARD, STEWARD_OF_ALLOWED)] {
+        let tx = client.transaction().await.unwrap();
+        tx.query_one(
+            "SELECT set_config('registry.access_profile', $1, true),
+                    set_config('registry.principal', $2, true),
+                    set_config('registry.membership_probe', 'prior-marker', true)",
+            &[&profile, &principal],
+        )
+        .await
+        .unwrap();
+        let mut granted = 0;
+        for helper in &helpers {
+            let answer: bool = tx
+                .query_one(
+                    &format!("SELECT registry_context.\"{helper}\"($1)"),
+                    &[&allowed],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            granted += usize::from(answer);
+            let marker: String = tx
+                .query_one("SELECT current_setting('registry.membership_probe')", &[])
+                .await
+                .unwrap()
+                .get(0);
+            assert_eq!(marker, "prior-marker", "{helper} under {profile}");
+        }
+        // Each profile reaches the allowed organisation through its own
+        // source, and only through helpers guarded for that profile.
+        assert!(granted >= 1, "{profile} reached nothing");
+        tx.rollback().await.unwrap();
+    }
+    drop(client);
+    fixture.database.cleanup().await;
+}
