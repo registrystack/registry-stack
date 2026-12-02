@@ -2128,6 +2128,9 @@ impl<'a> ProductRunner<'a> {
                 return Ok(());
             }
             if Instant::now() >= end {
+                // A child that exited during the last probe exited before the
+                // deadline was observed: report the exit, not a missed deadline.
+                self.ensure_alive(kind)?;
                 return Err(operational(anyhow::anyhow!(
                     "{} did not become ready{}",
                     kind.name(),
@@ -6983,6 +6986,63 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
         assert_eq!(
             failed.to_string(),
             "development product inspection was interrupted"
+        );
+    }
+
+    #[test]
+    fn an_exit_during_the_last_readiness_probe_is_reported_as_an_exit() {
+        use std::io::Write as _;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("run");
+        super::super::private_directory(&root).unwrap();
+        let terminate = AtomicBool::new(false);
+        let mut runner =
+            ProductRunner::new(Arc::new(breg_input(false)), &root, &terminate).unwrap();
+
+        // The workload exits only once the readiness probe has connected.
+        let release = scratch.path().join("release");
+        let mut command = guard::Command::new(&root, "breg", Path::new("/bin/sh")).unwrap();
+        command.args([
+            "-c",
+            &format!(
+                "while [ ! -e '{}' ]; do sleep 0.01; done",
+                release.display()
+            ),
+        ]);
+        let child = command.spawn().unwrap();
+        let exited = child.guard_exit_waiter();
+        runner
+            .children
+            .push((RuntimeKind::Product(Product::Breg), child));
+
+        // The probe is answered with a failure only after the child has exited,
+        // and the readiness deadline has already passed by then.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            fs::write(&release, "").unwrap();
+            exited();
+            stream
+                .write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                .unwrap();
+        });
+
+        let failed = runner
+            .ready(
+                RuntimeKind::Product(Product::Breg),
+                &format!("http://127.0.0.1:{port}"),
+                "/ready",
+                Duration::ZERO,
+            )
+            .unwrap_err();
+        server.join().unwrap();
+        assert!(
+            failed
+                .to_string()
+                .starts_with("breg exited before readiness"),
+            "{failed:#}"
         );
     }
 
