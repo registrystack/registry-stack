@@ -55,6 +55,13 @@ them byte for byte. `--verify-assembled /absolute/path/envoy.yaml` checks the
 assembled static gateway configuration against the runtime file.
 Regenerate, splice and verify after every runtime change.
 
+For a gateway and upstreams on one host, use `gateway envoy --standalone-out
+/absolute/path/envoy.json --listen 127.0.0.1:8080 --upstream
+registry=127.0.0.1:8100`. Set `gateway.service.host` to a numeric loopback
+address. Supply one `--upstream` for every cluster named by a module or page,
+then run `envoy --mode validate --config-path /absolute/path/envoy.json`.
+Place an HTTPS-terminating reverse proxy on the same host for a public origin.
+
 The session cookie is `__Host-registry-session` and holds an opaque 256-bit
 identifier. The temporary sign-in cookie is `__Host-registry-signin`.
 Both cookies carry `Secure`, `HttpOnly`, `SameSite=Lax` and `Path=/` in both

@@ -233,6 +233,161 @@ async fn the_check_reports_a_refused_file_without_serving() {
 
 const GATEWAY_FIXTURE: &str = include_str!("gateway/runtime.yaml");
 
+#[test]
+fn gateway_writes_a_deterministic_checked_standalone_configuration() {
+    let root = tempfile::tempdir().expect("directory");
+    let runtime = root.path().join("runtime.yaml");
+    std::fs::write(&runtime, standalone_runtime()).expect("runtime");
+    let config = root.path().join("envoy.json");
+
+    generate_standalone(&runtime, &config);
+    let first = std::fs::read(&config).expect("read Envoy configuration");
+    generate_standalone(&runtime, &config);
+    assert_eq!(
+        std::fs::read(&config).expect("read regenerated configuration"),
+        first
+    );
+
+    let verified = runtime_command(&runtime)
+        .args(["gateway", "envoy", "--verify-assembled"])
+        .arg(&config)
+        .output()
+        .expect("check complete Envoy configuration");
+    assert!(
+        verified.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verified.stderr)
+    );
+
+    let document: serde_json::Value = serde_json::from_slice(&first).expect("JSON configuration");
+    assert_eq!(
+        document.pointer("/static_resources/listeners/0/address/socket_address/address"),
+        Some(&serde_json::json!("127.0.0.1"))
+    );
+    assert_eq!(
+        document
+            .pointer("/static_resources/clusters")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::len),
+        Some(4)
+    );
+}
+
+#[test]
+#[ignore = "requires Docker and the pinned Envoy image"]
+fn envoy_validates_the_generated_standalone_configuration() {
+    let root = tempfile::tempdir().expect("directory");
+    let runtime = root.path().join("runtime.yaml");
+    std::fs::write(&runtime, standalone_runtime()).expect("runtime");
+    let config = root.path().join("envoy.json");
+    generate_standalone(&runtime, &config);
+
+    let image = "envoyproxy/envoy:v1.39.6@sha256:1fde8efee875e4e4f6a39a90fe49d9338e1caacce5762034ef9fb4bbb9ad6aed";
+    let mount = format!(
+        "type=bind,source={},target=/envoy.json,readonly",
+        config.display()
+    );
+    let output = Command::new("docker")
+        .args([
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network=none",
+            "--mount",
+            &mount,
+            "--entrypoint",
+            "/usr/local/bin/envoy",
+            image,
+            "--mode",
+            "validate",
+            "--config-path",
+            "/envoy.json",
+        ])
+        .output()
+        .expect("run the pinned Envoy validator");
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn generate_standalone(runtime: &std::path::Path, config: &std::path::Path) {
+    let output = runtime_command(runtime)
+        .args(["gateway", "envoy", "--standalone-out"])
+        .arg(config)
+        .args([
+            "--listen",
+            "127.0.0.1:8080",
+            "--upstream",
+            "registry=127.0.0.1:8100",
+            "--upstream",
+            "pages=[::1]:8200",
+        ])
+        .output()
+        .expect("write complete Envoy configuration");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn standalone_generation_refuses_missing_or_undeclared_clusters_and_public_binds() {
+    let root = tempfile::tempdir().expect("directory");
+    let runtime = root.path().join("runtime.yaml");
+    std::fs::write(&runtime, standalone_runtime()).expect("runtime");
+    let config = root.path().join("envoy.json");
+
+    for (listen, upstreams, expected) in [
+        ("127.0.0.1:8080", vec!["registry=127.0.0.1:8100"], "pages"),
+        (
+            "127.0.0.1:8080",
+            vec!["registry=127.0.0.1:8100", "bogus=127.0.0.1:8200"],
+            "configured module or page cluster",
+        ),
+        ("0.0.0.0:8080", vec![], "loopback"),
+        (
+            "127.0.0.1:8080",
+            vec!["registry=127.0.0.1:8100", "registry=127.0.0.1:8101"],
+            "more than once",
+        ),
+    ] {
+        let mut command = runtime_command(&runtime);
+        command
+            .args(["gateway", "envoy", "--standalone-out"])
+            .arg(&config)
+            .args(["--listen", listen]);
+        for upstream in upstreams {
+            command.args(["--upstream", upstream]);
+        }
+        let output = command.output().expect("run standalone generator");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(!config.exists());
+    }
+}
+
+fn standalone_runtime() -> String {
+    include_str!("../../../products/platform/examples/session/runtime.yaml")
+        .replace("10.0.0.5", "127.0.0.1")
+        .replace(
+            "modules:\n",
+            "gateway:\n  service: {host: 127.0.0.1, publicPort: 8120, checkPort: 8121}\nmodules:\n",
+        )
+        .replace(
+            "    audience: person\n",
+            "    audience: person\n    upstream: {cluster: registry, prefixRewrite: /}\n",
+        )
+        .replace(
+            "    signIn: citizen\n",
+            "    signIn: citizen\n    upstream: {cluster: pages}\n",
+        )
+}
+
 /// Run `gateway envoy` on `runtime_text`, with the sentinel secrets in the
 /// process environment and in the file provider's directory. Returns the exit
 /// code, everything the command printed, and the content of every file it

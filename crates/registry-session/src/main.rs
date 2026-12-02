@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -96,6 +97,16 @@ async fn main() -> ExitCode {
         };
         let result = if let Some(assembled) = arguments.get_one::<PathBuf>("verify-assembled") {
             gateway::verify_assembled(path, assembled, posture)
+        } else if let Some(out) = arguments.get_one::<PathBuf>("standalone-out") {
+            let listen = *arguments
+                .get_one::<SocketAddr>("listen")
+                .expect("standalone output requires --listen");
+            let upstreams = arguments
+                .get_many::<String>("upstream")
+                .into_iter()
+                .flatten()
+                .map(String::as_str);
+            gateway::write_standalone(path, out, listen, upstreams, posture)
         } else {
             let mode = match (
                 arguments.get_one::<PathBuf>("out"),

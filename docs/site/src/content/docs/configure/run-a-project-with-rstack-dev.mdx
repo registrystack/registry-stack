@@ -482,7 +482,6 @@ When a BReg project declares the corresponding connection, the plan can bind ext
 
 - `externalBreg.reviewAuthority` names the Casework producer, token endpoint and private-key JWT credentials.
 - `externalBreg.taskGrant` pairs the exact assertion issuer and client with the Casework status connection.
-- `externalBreg.hooks` binds declared destination IDs to signed outbound requests to a loopback event proxy.
 
 For BReg schema rehearsals, `externalBreg.schemaTestHeaders` maps each selected person
 to an owner-only bearer header obtained from the external issuer.
@@ -492,6 +491,21 @@ Use `secret:file/NAME` for fixture keys and headers. Put each file under the pro
 
 For a Messaging throughput rehearsal, set `RSTACK_DEV_MESSAGING_MOCK_LATENCY_MS` before
 starting the run. The local mock gateway delays its responses by this many milliseconds.
+
+## Use a BReg hook receiver you run
+
+Set `externalBreg.hooks` when you run a separate BReg hook receiver. You can use the development
+runner's issuer for a plan that attaches only hooks. Bind every declared destination ID to its
+numeric loopback origin, exact event path, and `secret:file/NAME` under `fixture/`. Give the
+receiver the matching HMAC key. For a sibling container, publish the receiver port on the host's
+loopback interface.
+
+Run `rstack dev check` before starting the project. Make an authorised change that emits the event
+and check that the receiver verifies its signature and records the expected event.
+
+{/* Evidence: crates/registry-rstack-dev/src/plan.rs, a_fixed_external_hook_may_use_the_managed_development_issuer;
+    crates/registry-rstack-dev/src/products.rs, prepare_breg_hooks;
+    crates/registry-rstack-dev/src/external_breg.rs, Hook, hook_key. */}
 
 ## The managed PostgreSQL server
 

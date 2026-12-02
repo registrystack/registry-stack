@@ -1334,12 +1334,16 @@ impl<Person> Plan<Person> {
             "Set issuer to the exact numeric loopback HTTP origin for an external key endpoint, or use `run` or a fixed HTTPS issuer for runner-managed keys.",
         )?;
         if let Some(bindings) = &self.external_breg {
+            let hook_only = !bindings.hooks.is_empty()
+                && bindings.review_authority.is_none()
+                && bindings.task_grant.is_none()
+                && bindings.schema_test_headers.is_empty();
             require(
-                self.jwks_uri().is_some()
+                (self.jwks_uri().is_some() || hook_only)
                     && self.products.iter().any(|p| p.product == Product::Breg),
                 "/externalBreg",
-                "External BReg connections require BReg and an external issuer.",
-                "Add BReg and externalJwksUri to this plan, or remove externalBreg.",
+                "External BReg connections require BReg. A binding other than a hook also requires an external issuer.",
+                "Add BReg to the plan, and add externalJwksUri for any bindings other than hooks.",
             )?;
             bindings.validate(root)?;
         }
@@ -2323,6 +2327,27 @@ mod tests {
             assert_eq!(error.field, "/externalJwksUri");
             assert!(error.reason.contains("numeric loopback HTTP"));
         }
+    }
+
+    #[test]
+    fn a_fixed_external_hook_may_use_the_managed_development_issuer() {
+        let (root, mut plan) = plan(json!({"id": "read", "product": "breg",
+            "as": "operator", "method": "GET", "path": "/v1/records", "expect": {"status": 200}}));
+        fs::create_dir(root.path().join("fixture")).unwrap();
+        crate::write_private(&root.path().join("fixture/key"), b"synthetic fixture").unwrap();
+        let mut external = json!({"hooks": {"events": {
+            "origin": "http://127.0.0.1:41000",
+            "path": "/events",
+            "keyRef": "secret:file/key",
+        }}});
+        plan.external_breg = Some(serde_json::from_value(external.clone()).unwrap());
+        plan.validate(root.path()).expect("hook-only attachment");
+
+        external["schemaTestHeaders"] = json!({"operator": "secret:file/key"});
+        plan.external_breg = Some(serde_json::from_value(external).unwrap());
+        let error = plan.validate(root.path()).unwrap_err();
+        assert_eq!(error.field, "/externalBreg");
+        assert!(error.reason.contains("external issuer"));
     }
 
     #[test]

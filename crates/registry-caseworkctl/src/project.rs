@@ -145,7 +145,7 @@ reviewPolicies:
 trustedProducers:
   requester:
     profile: requester
-    issuer: http://127.0.0.1:8093
+    issuer: https://identity.casework.example.test
     subject: b75315b2-5854-70f3-8867-511dd771a6da
     sourceNamespaces: [standalone]
     reviewPolicies: [decision]
@@ -315,8 +315,7 @@ fn development_plan(project: &CaseworkProject) -> Result<(String, String, String
         .iter()
         .find(|profile| profile.acts_as == CaseworkActsAs::Staff)
         .context("the template needs a staff profile for the development journey")?;
-    // A logical HTTPS issuer for the run. The starter's producer pins may
-    // identify a different teaching issuer and stay in the authored policy.
+    // The logical HTTPS issuer matches the standalone requester binding.
     let issuer = "https://identity.casework.example.test";
     let mut people = BTreeMap::new();
     let mut roles = BTreeMap::new();
@@ -1239,6 +1238,32 @@ pub(super) fn doctor(path: &Path, declared: DeclaredPosture) -> Result<Value> {
 #[cfg(test)]
 mod display_integrity_tests {
     use super::*;
+
+    #[test]
+    fn standalone_starter_pins_its_generated_development_requester() {
+        let root = crate::canonical_tempdir();
+        let project_path = root.path().join("project");
+        init(&project_path, "standalone-decision").unwrap();
+
+        let project = load_and_check_policy(&project_path).unwrap();
+        let producer = project
+            .trusted_producers
+            .iter()
+            .find(|producer| producer.profile.as_str() == "requester")
+            .expect("the standalone requester has a producer binding");
+        let plan_path = project_path.join("dev.yaml");
+        let plan = registry_platform_yaml::Reader::new(plan_path.display().to_string())
+            .scan(&fs::read(&plan_path).unwrap())
+            .unwrap()
+            .unwrap()
+            .to_json_value();
+
+        assert_eq!(plan["issuer"].as_str(), Some(producer.issuer.as_str()));
+        assert_eq!(
+            plan["people"]["requester"]["subject"].as_str(),
+            Some(producer.subject.as_str())
+        );
+    }
 
     fn assert_typed_authoring_refusal(error: anyhow::Error) {
         let (exit, diagnostic) = crate::classify_failure(crate::CommandKind::Authoring, &error);
