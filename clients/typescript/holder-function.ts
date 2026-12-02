@@ -5,13 +5,13 @@ const strongTag = /^"[\x21\x23-\x7e]{1,254}"$/u
 const maximumRequestBytes = 32_768
 const bodyTooLarge = Symbol('body too large')
 
-interface HolderSubmission<Preparation extends object> {
+export interface HolderSubmission<Preparation extends object> {
   recordId: string
   ifMatch: string
   preparation: Preparation
 }
 
-interface HolderCommand<Input extends object> {
+export interface HolderCommand<Input extends object> {
   recordId: string
   ifMatch: string
   idempotencyKey: string
@@ -20,7 +20,7 @@ interface HolderCommand<Input extends object> {
 }
 
 /** Host-owned parsing and invocation for one generated BReg Action on one existing Record and its fixed access profile. */
-interface HolderTargetBinding<Preparation extends object, Input extends object> {
+export interface HolderTargetBinding<Preparation extends object, Input extends object> {
   kind: 'target'
   path: string
   preparationTimeoutMs: number
@@ -29,11 +29,11 @@ interface HolderTargetBinding<Preparation extends object, Input extends object> 
   invoke: (credential: string, command: HolderCommand<Input>) => Promise<{ recordId: string }>
 }
 
-interface HolderCreateSubmission<Preparation extends object> {
+export interface HolderCreateSubmission<Preparation extends object> {
   preparation: Preparation
 }
 
-interface HolderCreateCommand<Input extends object> {
+export interface HolderCreateCommand<Input extends object> {
   idempotencyKey: string
   input: Input
   signal: AbortSignal
@@ -44,17 +44,17 @@ interface HolderCreateCommand<Input extends object> {
  * The submission names no target and no condition, and neither the page nor the function can
  * name the new Record's owner: the Action's own plan and row boundaries decide it.
  */
-interface HolderCreateBinding<Preparation extends object, Input extends object> {
+export interface HolderCreateBinding<Preparation extends object, Input extends object> {
   kind: 'create'
   path: string
   preparationTimeoutMs: number
   parseSubmission: (body: unknown) => HolderCreateSubmission<Preparation> | undefined
   parsePreparation: (body: unknown) => Input | undefined
-  /** Returns the created Record and its revision from the generated receipt. */
+  /** Returns the Record the Action created and its revision, from the generated receipt. */
   invoke: (credential: string, command: HolderCreateCommand<Input>) => Promise<{ recordId: string; revision: number }>
 }
 
-type HolderActionBinding<Preparation extends object, Input extends object> =
+export type HolderActionBinding<Preparation extends object, Input extends object> =
   HolderTargetBinding<Preparation, Input> | HolderCreateBinding<Preparation, Input>
 
 function reply(body: object, status: number): Response {
@@ -121,11 +121,16 @@ async function prepareInTime(run: (signal: AbortSignal) => unknown, signal: Abor
   const stopped = new Promise<never>((_resolve, reject) => { stop = reject })
   const abort = () => stop(signal.reason)
   signal.addEventListener('abort', abort, { once: true })
-  const timer = setTimeout(() => stop(expired), timeoutMs)
+  // One timer ends the race and aborts the preparation's own signal together.
+  const deadline = new AbortController()
+  const timer = setTimeout(() => {
+    deadline.abort(expired)
+    stop(expired)
+  }, timeoutMs)
   try {
     // The preparation's own signal follows the caller and the deadline, so cooperative code
     // can stop early; the race below does not depend on it.
-    const preparationSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+    const preparationSignal = AbortSignal.any([signal, deadline.signal])
     const result = await Promise.race([stopped, Promise.resolve().then(() => {
       signal.throwIfAborted()
       return run(preparationSignal)
@@ -218,8 +223,8 @@ export function createHolderActionHandler<Preparation extends object, Input exte
       try {
         const result = await create.invoke(credential, { idempotencyKey, input, signal: request.signal })
         // A Record at its first revision answers. Revision 1 shows the Record has not changed
-        // since it was created, not that this attempt created it: BReg's idempotency per subject
-        // and key gives the single effect, and a same-key replay returns the same receipt.
+        // since it was created, not that this attempt created it: BReg's idempotency per issuer,
+        // subject and key gives the single effect, and a same-key replay returns the same receipt.
         if (typeof result.recordId === 'string' && uuid.test(result.recordId) && result.revision === 1) {
           return reply({ recordId: result.recordId }, 200)
         }

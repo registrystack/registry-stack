@@ -366,8 +366,9 @@ The binding minimises arguments. It does not isolate the function: `prepare`
 runs in the host's process and can reach whatever that process can, including
 the next caller's request. Use it only for trusted, reviewed function code,
 and run unreviewed functions outside the host's process. Who owns a created
-Record comes from the host's submission parser and the BReg Action's own plan
-and row boundaries, not from this handler.
+Record comes from the host's preparation parser, which admits only the
+Action's inputs, and the BReg Action's own plan and row boundaries, not from
+this handler. BReg scopes attempt keys per issuer, subject and key.
 
 An answer with code `holder-action.outcome-unresolved` means BReg may have
 acted. Keep the original attempt key and body until a matching receipt

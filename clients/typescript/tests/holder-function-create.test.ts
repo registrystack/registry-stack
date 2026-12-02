@@ -333,6 +333,23 @@ test('a synchronous preparation that overruns its deadline makes no Action call'
   assert.equal(calls.length, 0)
 })
 
+test('the preparation signal aborts at the deadline', { timeout: 3000 }, async () => {
+  let observed: AbortSignal | undefined
+  const { handle, calls } = setup(prepareRegistration, { preparationTimeoutMs: 20 })
+  const slow = createHolderActionHandler({
+    kind: 'create', path: route, preparationTimeoutMs: 20, parseSubmission, parsePreparation,
+    async invoke() { throw new Error('No Action may be called.') },
+  }, async (value, { signal }) => {
+    observed = signal
+    await new Promise(resolve => setTimeout(resolve, 80))
+    return prepareRegistration(value)
+  })
+  assert.equal((await slow(request())).status, 502)
+  assert.equal(observed?.aborted, true)
+  assert.equal(calls.length, 0)
+  void handle
+})
+
 test('the preparation deadline removes its timer and abort listener', async () => {
   const controller = new AbortController()
   const signal = controller.signal
@@ -348,16 +365,38 @@ test('the preparation deadline removes its timer and abort listener', async () =
     if (args[0] === 'abort') removed += 1
     return removeEventListener(...args)
   }) as typeof signal.removeEventListener
-  // A long deadline: a timer left behind would keep the test process alive.
   const { handle } = setup(prepareRegistration, { preparationTimeoutMs: 600_000 })
+  // Count the timers the handler starts and clears, so a leaked timer fails here.
+  const started = new Set<unknown>()
+  const realSetTimeout = globalThis.setTimeout
+  const realClearTimeout = globalThis.clearTimeout
+  globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
+    const timer = realSetTimeout(...args)
+    if (args[1] === 600_000) started.add(timer)
+    return timer
+  }) as typeof setTimeout
+  globalThis.clearTimeout = ((timer?: Parameters<typeof clearTimeout>[0]) => {
+    started.delete(timer)
+    return realClearTimeout(timer)
+  }) as typeof clearTimeout
   // The handler reads the caller's signal from the Request; hand it the spied one.
   class SpiedRequest extends Request {
     override get signal() { return signal }
   }
-  const answer = await handle(new SpiedRequest(request()))
+  let answer: Response
+  try {
+    answer = await handle(new SpiedRequest(request()))
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+    globalThis.clearTimeout = realClearTimeout
+  }
+  // Clear any leaked timer before asserting, so a leak fails the test instead of hanging it.
+  const leaked = started.size
+  for (const timer of started) realClearTimeout(timer as Parameters<typeof clearTimeout>[0])
   assert.equal(answer.status, 200)
   assert.ok(added >= 1)
   assert.equal(removed, added)
+  assert.equal(leaked, 0, 'a deadline timer was left running')
 })
 
 test('a create preparation receives the host projection, not the raw body', async () => {

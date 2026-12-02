@@ -32,8 +32,10 @@ test('the browser package is publishable at the unified client release version',
   assert.deepEqual(manifest.files, ['dist', 'registry-generate.js', 'preview/*.mjs', 'LICENSE'])
 })
 
-test('the built holder binding is the one the package exports', async () => {
-  const built = new URL('../dist/holder-function.js', import.meta.url)
-  const { createHolderActionHandler } = await import(built.href) as typeof import('../holder-function.ts')
+test('the package builds and exports the holder binding source', async () => {
+  // CI runs the tests before the build, so check the source the export is built from.
+  const build = JSON.parse(readFileSync(new URL('../tsconfig.browser.json', import.meta.url), 'utf8'))
+  assert.ok(build.include.includes('holder-function.ts'))
+  const { createHolderActionHandler } = await import('../holder-function.ts')
   assert.equal(typeof createHolderActionHandler, 'function')
 })
