@@ -168,6 +168,7 @@ const bregRoutes = [
   'review-completions',
 ]
 const bregRoute = new RegExp('^/v1/(?:' + bregRoutes.join('|') + ')$')
+const bregIngestionRunList = new RegExp('^/v1/records/' + record + '/ingestion-runs$')
 
 // BReg leaves patch values open because they can target fields of different types.
 const bregPatchValue = new RegExp(
@@ -826,10 +827,11 @@ export function generate(source: string, settings: Settings = {}): string {
         pageNames.add(name)
         const rest = requiredOptions ? 'options: Operations[' + quote(id) + ']["input"], cursor?: string'
           : 'options: Operations[' + quote(id) + ']["input"] = {}, cursor?: string'
-        // A BReg cursor carries the query, so a continuation sends only the access profile,
-        // where the route takes one, and the cursor.
+        // Record and external-view cursors carry the query. Ingestion cursors carry only
+        // the run ID, so ingestion continuations also send the selection and page size.
         const cursorOnly = cursorName === '$skiptoken'
-          || (breg && (path.startsWith('/v1/records/') || path.startsWith('/v1/external-views/')))
+          || (breg && ((path.startsWith('/v1/records/') && !bregIngestionRunList.test(path))
+            || path.startsWith('/v1/external-views/')))
         const query = !cursorOnly ? '{ ...options.query, cursor }'
           : '{ ' + (parameterMap.has('query:accessProfile') ? 'accessProfile: options.query?.accessProfile, ' : '') +
             quote(cursorName) + ': cursor }'

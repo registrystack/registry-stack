@@ -639,6 +639,62 @@ test('BReg statistics continuation keeps the profile and effective limit', async
   assert.match(urls[1]!.search, /cursor=opaque%2B%2F%3D/u)
 })
 
+test('BReg ingestion continuations keep the selection and requested limit', async t => {
+  const path = '/v1/records/enrolments/ingestion-runs'
+  const page = {
+    type: 'object',
+    required: ['runs', 'hasMore', 'nextCursor'],
+    properties: {
+      runs: { type: 'array', items: { type: 'string' } },
+      hasMore: { type: 'boolean' },
+      nextCursor: { type: ['string', 'null'], format: 'uuid' },
+    },
+  }
+  const source = {
+    ...document({ type: 'string' }),
+    paths: { [path]: { get: {
+      operationId: 'enrolments.ingestion.listRuns',
+      'x-registry-operation': 'ingestionListRuns',
+      parameters: [
+        { in: 'query', name: 'accessProfile', schema: { type: 'string' } },
+        { in: 'query', name: 'limit', schema: { type: 'integer', minimum: 1 } },
+        { in: 'query', name: 'cursor', schema: { type: 'string', format: 'uuid' } },
+        { in: 'query', name: 'status', schema: { type: 'string', enum: ['open', 'complete', 'cancelled', 'blocked'] } },
+        { in: 'query', name: 'inputDigest', schema: { type: 'string', pattern: '^[0-9a-f]{64}$' } },
+      ],
+      responses: { 200: { description: 'Ingestion runs', content: { 'application/json': { schema: page } } } },
+    } } },
+  }
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-ingestion-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const root = dirname(fileURLToPath(new URL('../generate.ts', import.meta.url)))
+  const file = join(dir, 'client.ts')
+  writeFileSync(file, generate(JSON.stringify(source), {
+    breg: true, coreImport: join(root, 'core.ts'), schemaImport: join(root, 'schema.ts'),
+  }))
+  const { Client } = await import(file)
+  const { Transport, allPages } = await import('../core.ts')
+  const urls: URL[] = []
+  const nextCursor = '00000000-0000-4000-8000-000000000001'
+  const client = new Client(new Transport({
+    baseUrl: 'https://registry.example/tenant', token: () => 'fixture',
+    fetch: async url => {
+      urls.push(new URL(String(url)))
+      const hasMore = urls.length === 1
+      return Response.json({ runs: [hasMore ? 'first' : 'second'], hasMore, nextCursor: hasMore ? nextCursor : null })
+    },
+  }))
+  const inputDigest = 'a'.repeat(64)
+  const options = { query: { accessProfile: 'operator', status: 'complete', inputDigest, limit: 7 } }
+  const runs = await allPages(cursor => client.enrolments_ingestion_listRunsPage(options, cursor))
+  assert.deepEqual(runs, ['first', 'second'])
+  assert.deepEqual(urls.map(url => url.pathname), ['/tenant' + path, '/tenant' + path])
+  const query = { ...options.query, limit: '7' }
+  assert.deepEqual(urls.map(url => Object.fromEntries(url.searchParams)), [
+    query, { ...query, cursor: nextCursor },
+  ])
+})
+
 for (const status of ['200', '401', '403', 'default']) {
   test('refuses the empty refusal marker on ' + status, () => {
     const input = endpoint({ responses: {
