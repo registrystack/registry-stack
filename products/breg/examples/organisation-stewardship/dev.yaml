@@ -15,6 +15,13 @@ people:
     claims:
       breg: {jurisdiction: north-district}
     purposes: {breg: organisation-administration}
+  south-registrar:
+    subject: synthetic-south-registrar
+    client: registrar
+    roles: [registrar]
+    claims:
+      breg: {jurisdiction: south-district}
+    purposes: {breg: organisation-administration}
   steward:
     subject: synthetic-steward
     client: organisation-steward

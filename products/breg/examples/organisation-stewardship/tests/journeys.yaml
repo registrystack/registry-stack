@@ -38,19 +38,45 @@ journeys:
           principal: synthetic-registrar
           scopes: [registry:organisations:register]
           purpose: organisation-administration
-        request: {type: create, data: {organization: {recordCapture: organisation}, label: North depot}}
+          directClaims: {jurisdiction: north-district}
+        request: {type: create, data: {organization: {recordCapture: organisation}, label: North depot, jurisdiction: north-district}}
         expect: {outcome: success, status: 201}
         capture: facility
       - id: name-steward
         actor: registrar
-        recordType: stewardship
+        action: name-steward
         accessProfile: registrar
         claims:
           principal: synthetic-registrar
           scopes: [registry:organisations:register]
           purpose: organisation-administration
-        request: {type: create, data: {organization: {recordCapture: organisation}, principal: synthetic-steward, active: true}}
+          directClaims: {jurisdiction: north-district}
+        request: {type: invoke, idempotencyKey: name-steward, input: {organizationId: {recordCapture: organisation}, principal: synthetic-steward, jurisdiction: north-district}}
+        expect: {outcome: success, status: 200}
+      # A registrar names stewards only in their own jurisdiction.
+      - id: register-south-organisation
+        actor: south-registrar
+        recordType: organization
+        accessProfile: registrar
+        claims:
+          principal: synthetic-south-registrar
+          scopes: [registry:organisations:register]
+          purpose: organisation-administration
+          directClaims: {jurisdiction: south-district}
+        request: {type: create, data: {name: South cooperative, jurisdiction: south-district}}
         expect: {outcome: success, status: 201}
+        capture: south-organisation
+      - id: registrar-cannot-name-a-steward-elsewhere
+        actor: registrar
+        action: name-steward
+        accessProfile: registrar
+        claims:
+          principal: synthetic-registrar
+          scopes: [registry:organisations:register]
+          purpose: organisation-administration
+          directClaims: {jurisdiction: north-district}
+        request: {type: invoke, idempotencyKey: name-steward-elsewhere, input: {organizationId: {recordCapture: south-organisation}, principal: synthetic-steward, jurisdiction: north-district}}
+        expect: {outcome: refusal, status: 412, problemCode: precondition.failed}
       # The steward sees their organisation and no other.
       - id: steward-reads-their-organisation
         actor: steward
@@ -125,8 +151,8 @@ journeys:
           purpose: organisation-administration
         request: {type: get, recordCapture: facility}
         expect: {outcome: refusal, status: 404, problemCode: resource.not-found}
-      # Stewardship is per organisation: neither the steward elsewhere nor a
-      # second steward without a stewardship record can appoint here.
+      # Stewardship is per organisation: the steward cannot appoint elsewhere, and
+      # a second steward without a stewardship record cannot appoint here.
       - id: steward-cannot-appoint-into-another-organisation
         actor: steward
         action: appoint-member
