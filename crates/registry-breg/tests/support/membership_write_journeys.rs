@@ -3364,7 +3364,7 @@ async fn proposal_cannot_invalidate_its_own_membership_proof() {
             continue;
         }
         proposals.push(json!({"action":id,"operations":["get","submit","apply"],
-            "ownership":"caller","targets":action["targets"]}));
+            "party":"owner","targets":action["targets"]}));
         action["operations"] = json!(["start"]);
         action.as_object_mut().unwrap().remove("results");
     }
@@ -3410,7 +3410,7 @@ async fn automatic_worker_keeps_system_authority_and_human_apply_has_a_source_lo
     project["accessProfiles"]["human-recovery"] = json!({
         "principalClaim":"sub","actorKind":"human","requiredScopes":["proposal:recover"],
         "permissions":{"proposals":[{"action":"propose-facility","operations":["apply"],
-            "ownership":"caller","targets":targets}]}
+            "party":"owner","targets":targets}]}
     });
     let fixture = Fixture::configured(Duration::from_secs(10), project, Vec::new(), |service| {
         service

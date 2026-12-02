@@ -162,15 +162,15 @@ fn record_source() -> Value {
                             {"recordType":"programme","rowBoundaries":jurisdiction_boundary()},
                             {"recordType":"application","rowBoundaries":jurisdiction_boundary()}]}],
                     "proposals":[{"action":"rename","operations":["get","list","edit","submit","apply"],
-                        "ownership":"caller","readableInputs":["target","value"],"readableAttachments":["support"],"writableAttachments":["support"],
+                        "party":"owner","readableInputs":["target","value"],"readableAttachments":["support"],"writableAttachments":["support"],
                         "targets":[{"recordType":"application","rowBoundaries":jurisdiction_boundary()}]},
                         {"action":"enrol","operations":["get","list","edit","submit"],
-                            "ownership":"caller","readableInputs":["name","jurisdiction","programme"],"readableAttachments":["document","note"],
+                            "party":"owner","readableInputs":["name","jurisdiction","programme"],"readableAttachments":["document","note"],
                             "writableAttachments":["document","note"],"targets":[
                                 {"recordType":"programme","rowBoundaries":jurisdiction_boundary()},
                                 {"recordType":"application","rowBoundaries":jurisdiction_boundary()}]},
                         {"action":"amend","operations":["get","list","edit","submit","apply"],
-                            "ownership":"caller","readableInputs":["target","name","jurisdiction","programme"],"readableAttachments":["document"],
+                            "party":"owner","readableInputs":["target","name","jurisdiction","programme"],"readableAttachments":["document"],
                             "writableAttachments":["document"],"targets":[
                                 {"recordType":"programme","rowBoundaries":jurisdiction_boundary()},
                                 {"recordType":"application","rowBoundaries":jurisdiction_boundary()}]}]}},
@@ -2466,7 +2466,7 @@ fn overseer_source() -> Value {
     let mut source = record_source();
     source["accessProfiles"]["overseer"] = json!({"principalClaim":"sub",
         "requiredScopes":["application:oversee"],"requiredPurposes":["registry-administration"],
-        "permissions":{"proposals":[{"action":"enrol","operations":["get"],"ownership":"caller",
+        "permissions":{"proposals":[{"action":"enrol","operations":["get"],"party":"owner",
             "targets":[{"recordType":"programme","rowBoundaries":"unrestricted"},
                 {"recordType":"application","rowBoundaries":jurisdiction_boundary()}]}]}});
     source
@@ -2717,7 +2717,7 @@ fn paired_promotion_source() -> Value {
         .as_array_mut()
         .unwrap()
         .push(json!({"action":"pair",
-        "operations":["get","list","edit","submit","apply"],"ownership":"caller",
+        "operations":["get","list","edit","submit","apply"],"party":"owner",
         "readableInputs":["name","jurisdiction","programme"],
         "readableAttachments":["first","second"],"writableAttachments":["first","second"],
         "targets":targets}));

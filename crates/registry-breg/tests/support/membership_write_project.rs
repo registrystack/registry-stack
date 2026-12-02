@@ -258,7 +258,7 @@ pub(super) fn proposal_project() -> Value {
                 .push(json!({
                     "action":proposal,
                     "operations":["get","list","edit","submit","cancel","apply"],
-                    "ownership":"caller","readableInputs":inputs,"targets":targets
+                    "party":"owner","readableInputs":inputs,"targets":targets
                 }));
         }
     }

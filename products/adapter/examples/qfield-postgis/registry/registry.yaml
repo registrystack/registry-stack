@@ -174,7 +174,7 @@ accessProfiles:
         - action: propose-site
           operations: [get, submit]
           readableInputs: [source-submission-id, site-name, position, boundary, contacts]
-          ownership: caller
+          party: owner
           targets:
             - recordType: field-site
               rowBoundaries:

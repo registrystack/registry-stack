@@ -59,7 +59,7 @@ accessProfiles:
       proposals:
         - action: correct-name
           operations: [get, list, edit, submit, revise, rebase, cancel, apply]
-          ownership: caller
+          party: owner
           readableInputs: [target, value]
           readableAttachments: [support]
           writableAttachments: [support]

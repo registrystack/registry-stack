@@ -42,7 +42,7 @@ fn registry(automatic: bool) -> registry_breg::CompiledRegistry {
                 "records":[{"recordType":"contact","operations":["create","get"],"readableFields":["name","jurisdiction"],
                     "writableFields":["name","jurisdiction"],"rowBoundaries":boundary}],
                 "actions":[{"action":"correct-name","operations":["start"],"targets":targets}],
-                "proposals":[{"action":"correct-name","operations":["get","submit","apply","retry"],"ownership":"caller","targets":targets}]}}}
+                "proposals":[{"action":"correct-name","operations":["get","submit","apply","retry"],"party":"owner","targets":targets}]}}}
     });
     compile_project(
         &parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap(),

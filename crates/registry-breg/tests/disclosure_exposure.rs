@@ -216,7 +216,7 @@ fn acting(bound_by: Option<&str>) -> Value {
         {"action": "set-person-phone", "operations": ["invoke"], "targets": targets},
         {"action": "propose-person-phone", "operations": ["start"], "targets": targets}]);
     registrar["permissions"]["proposals"] = json!([
-        {"action": "propose-person-phone", "ownership": "caller",
+        {"action": "propose-person-phone", "party": "owner",
          "operations": ["get", "list", "edit", "submit", "cancel", "apply"],
          "readableInputs": ["person", "phone"], "targets": targets}]);
     value

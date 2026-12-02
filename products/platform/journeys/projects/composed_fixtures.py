@@ -307,7 +307,7 @@ def cmd_breg_project(args: argparse.Namespace) -> None:
                         {
                             "action": "correct-email",
                             "operations": ["get", "submit", "cancel"],
-                            "ownership": "caller",
+                            "party": "owner",
                             "targets": targets,
                         }
                     ],

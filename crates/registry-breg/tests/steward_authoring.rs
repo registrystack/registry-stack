@@ -379,7 +379,7 @@ fn a_two_level_chain_through_a_proposal_target_is_refused() {
          "targets":[{"recordType":"stewardship","rowBoundaries":"unrestricted"}]}
     ]);
     project["accessProfiles"][STEWARD]["permissions"]["proposals"] = json!([
-        {"action":"end-stewardship","operations":["get","submit","apply"],"ownership":"caller",
+        {"action":"end-stewardship","operations":["get","submit","apply"],"party":"owner",
          "targets":[{"recordType":"stewardship","rowBoundaries":bounded}]}
     ]);
     assert_refused_at(
@@ -401,7 +401,7 @@ fn with_organisation_write(mut project: Value, action: Value, proposal: bool) ->
         ]);
         project["accessProfiles"][STEWARD]["permissions"]["proposals"] = json!([
             {"action":"change-organisation","operations":["get","submit","apply"],
-             "ownership":"caller","targets":[{"recordType":"organization","rowBoundaries":own}]}
+             "party":"owner","targets":[{"recordType":"organization","rowBoundaries":own}]}
         ]);
     } else {
         project["accessProfiles"][STEWARD]["permissions"]["actions"] = json!([
@@ -606,7 +606,7 @@ fn a_proposal_that_reactivates_the_callers_source_is_refused() {
          "targets":[{"recordType":"membership","rowBoundaries":own.clone()}]}
     ]);
     project["accessProfiles"]["member"]["permissions"]["proposals"] = json!([
-        {"action":"change-membership","operations":["get","submit","apply"],"ownership":"caller",
+        {"action":"change-membership","operations":["get","submit","apply"],"party":"owner",
          "targets":[{"recordType":"membership","rowBoundaries":own}]}
     ]);
     assert_refused(&project, PROTECTED);
@@ -811,7 +811,7 @@ fn clerk_action(effect: Value, mode: &str) -> Value {
         ]);
         project["accessProfiles"][CLERK]["permissions"]["proposals"] = json!([
             {"action":"change-membership","operations":["get","submit","apply"],
-             "ownership":"caller","targets":targets}
+             "party":"owner","targets":targets}
         ]);
     } else {
         project["accessProfiles"][CLERK]["permissions"]["actions"] = json!([

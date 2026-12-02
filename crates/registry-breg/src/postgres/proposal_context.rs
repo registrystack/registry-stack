@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::model::{
-    CompiledActionExecution, CompiledMembershipBoundary, ProposalOperation, ProposalOwnership,
+    CompiledActionExecution, CompiledMembershipBoundary, ProposalOperation, ProposalParty,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -26,7 +26,9 @@ pub(crate) enum ProposalTargetPhase {
 pub(crate) struct ProposalAuthority {
     pub(crate) common: ActionClaimContext,
     pub(crate) operation: ProposalAuthorityOperation,
-    pub(crate) ownership: Option<ProposalOwnership>,
+    /// The party the admitting entry is bound to. `None` for an entry bound
+    /// to no party and for Start.
+    pub(crate) party: Option<ProposalParty>,
     pub(crate) readable_review_progress: bool,
     pub(crate) targets: BTreeMap<String, Vec<RowBoundaryContext>>,
     target_memberships: BTreeMap<String, Vec<CompiledMembershipBoundary>>,
@@ -71,7 +73,7 @@ impl ProposalAuthority {
         let CompiledActionExecution::Proposal { proposal } = &action.execution else {
             return Err(invalid_context());
         };
-        let ownership;
+        let party;
         let readable_review_progress;
         let expected = match operation {
             ProposalAuthorityOperation::Start => {
@@ -80,7 +82,7 @@ impl ProposalAuthority {
                     .iter()
                     .find(|p| p.profile_id == profile && p.operations.contains(&Operation::Start))
                     .ok_or_else(invalid_context)?;
-                ownership = None;
+                party = None;
                 readable_review_progress = false;
                 permission
                     .entity_target_locks()
@@ -98,7 +100,7 @@ impl ProposalAuthority {
                     .iter()
                     .find(|p| p.profile_id == profile && p.operations.contains(&operation))
                     .ok_or_else(invalid_context)?;
-                ownership = permission.ownership;
+                party = permission.party;
                 readable_review_progress = permission.readable_review_progress;
                 permission
                     .targets
@@ -140,7 +142,7 @@ impl ProposalAuthority {
                 BTreeSet::new(),
             )?,
             operation,
-            ownership,
+            party,
             readable_review_progress,
             targets,
             target_memberships,
@@ -266,7 +268,7 @@ impl ProposalAuthority {
                 BTreeSet::new(),
             )?,
             operation: ProposalAuthorityOperation::Lifecycle(ProposalOperation::Apply),
-            ownership: None,
+            party: None,
             readable_review_progress: false,
             targets,
             target_memberships: BTreeMap::new(),
@@ -525,7 +527,7 @@ impl fmt::Debug for ProposalAuthority {
         f.debug_struct("ProposalAuthority")
             .field("common", &self.common)
             .field("operation", &self.operation)
-            .field("ownership", &self.ownership)
+            .field("party", &self.party)
             .field("target_count", &self.targets.len())
             .finish()
     }

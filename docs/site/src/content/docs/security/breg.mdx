@@ -829,7 +829,7 @@ and its ancestors. Deny other write access in every posture and group write acce
     It does not prove that a real identity satisfies a profile's claims and row bounds.
     A Proposal grant without `writableInputs` leaves every declared Action input writable; name the
     inputs on every grant that is not meant to set all of them.
-    A Proposal grant's `ownership: caller` restricts which Proposal documents the caller may touch,
+    A Proposal grant's `party` restricts which Proposal documents the caller may touch,
     not the target Records, which stay bounded by the grant's `rowBoundaries`.
     Enable `readableReviewProgress` only on the applicant grants intended to receive it.
     Choose public stage codes at the review provider with the applicant audience in mind.

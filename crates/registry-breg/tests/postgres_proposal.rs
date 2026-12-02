@@ -138,7 +138,7 @@ fn registry_source(automatic: bool) -> Value {
                 "actions":[{"action":"correct-name","operations":["start"],"targets":[{"recordType":"target",
                     "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]}]}],
                 "proposals":[{"action":"correct-name","operations":["get","list","edit","submit","revise","rebase","retry","cancel","apply"],
-                    "ownership":"caller","readableInputs":["target","value"],"readableAttachments":["support"],"writableAttachments":["support"],"targets":[{"recordType":"target",
+                    "party":"owner","readableInputs":["target","value"],"readableAttachments":["support"],"writableAttachments":["support"],"targets":[{"recordType":"target",
                     "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]}]}]}}}});
     source
 }
@@ -642,7 +642,7 @@ async fn proposal_list_scans_hidden_rows_without_exposing_their_continuation() {
     source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]
         .as_object_mut()
         .unwrap()
-        .remove("ownership");
+        .remove("party");
     let fixture =
         client_http::ClientFixture::start(compile(source), claims("author", "zone-a")).await;
     let mut drafts = Vec::new();
@@ -9801,7 +9801,7 @@ async fn standing_officer_grant_revises_only_named_inputs_and_withdraws_exact_re
     source["actions"]["correct-name"]["execution"]["proposal"]["review"] = json!({"type":"required","authority":"local-review","source":"proposal-test","policy":{"id":"name-correction","version":"1","digest":format!("sha256:{}","b".repeat(64))}});
     source["accessProfiles"]["officer"]["requiredScopes"] = json!(["proposal:officer"]);
     let grant = &mut source["accessProfiles"]["officer"]["permissions"]["proposals"][0];
-    grant.as_object_mut().unwrap().remove("ownership");
+    grant.as_object_mut().unwrap().remove("party");
     grant["writableInputs"] = json!(["value"]);
     let review = std::sync::Arc::new(LocalReview {
         calls: 0.into(),

@@ -110,7 +110,6 @@
                 "operations": [
                   "get-review-status"
                 ],
-                "ownership": null,
                 "principalClaim": "registry_principal",
                 "profileId": "casework-review-status",
                 "readableAttachments": [],
@@ -137,7 +136,6 @@
                   "list",
                   "apply"
                 ],
-                "ownership": null,
                 "principalClaim": "registry_principal",
                 "profileId": "facility-correction-applier",
                 "readableAttachments": [],
@@ -178,7 +176,7 @@
                   "retry",
                   "get-review-status"
                 ],
-                "ownership": "caller",
+                "party": "owner",
                 "principalClaim": "registry_principal",
                 "profileId": "facility-correction-author",
                 "readableAttachments": [
@@ -220,7 +218,6 @@
                 "operations": [
                   "get-review-context"
                 ],
-                "ownership": null,
                 "principalClaim": "registry_principal",
                 "profileId": "proposal-reviewer",
                 "readableAttachments": [],
@@ -395,7 +392,7 @@
             }
           }
         ],
-        "migrationReviewRevision": "sha256:fdc2665cbe3d95e95b0ce1d02748f6781994ff29ad8ba7d33ef185b3be1c78e0",
+        "migrationReviewRevision": "sha256:f89bdab0a25240e9d9daba5b96f343bfcba1395894f0c740fd763bc4840e4d27",
         "permissions": [
           {
             "default": false,
@@ -561,7 +558,6 @@
                   "list",
                   "apply"
                 ],
-                "ownership": null,
                 "principalClaim": "registry_principal",
                 "profileId": "facility-correction-applier",
                 "readableAttachments": [],
@@ -602,7 +598,7 @@
                   "retry",
                   "get-review-status"
                 ],
-                "ownership": "caller",
+                "party": "owner",
                 "principalClaim": "registry_principal",
                 "profileId": "facility-correction-author",
                 "readableAttachments": [],
@@ -659,7 +655,7 @@
             }
           }
         ],
-        "migrationReviewRevision": "sha256:9357b712eb303f3e4472bdd8aa4328260f70c0a35c351b5bbbd76e93ca8089cc",
+        "migrationReviewRevision": "sha256:46a369b59a2d446c60561e60aa5ae9c6f70b4dd6e4cc5f4578373111fe089e61",
         "permissions": [
           {
             "default": false,
@@ -1664,13 +1660,13 @@
         "protocol": "id.registrystack.org/protocols/review/v1"
       }
     ],
-    "revision": "sha256:1299e3136c3c836bd427f50c437dc505ef83a5bcc7fba275bd92c68cf2a0daf0",
+    "revision": "sha256:61943afc816841ce8a1b1a9f194380934f514db2763c270c58fb20bcdc721065",
     "statisticalDatasets": []
   },
   "kind": "BRegCtlReport",
   "ok": true,
   "profile": "authoring",
-  "revision": "sha256:1299e3136c3c836bd427f50c437dc505ef83a5bcc7fba275bd92c68cf2a0daf0",
+  "revision": "sha256:61943afc816841ce8a1b1a9f194380934f514db2763c270c58fb20bcdc721065",
   "status": "complete",
   "version": "0.50.0-dev"
 }

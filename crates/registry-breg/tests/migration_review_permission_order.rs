@@ -15,7 +15,7 @@ fn proposal_grant(operations: Value, client: &str) -> Value {
         "requesterClients":[client],
         "permissions":{"records":[
             {"recordType":"case","operations":["get","list"],"readableFields":["label"],"rowBoundaries":"unrestricted"}],
-            "proposals":[{"action":"correct-case","operations":operations,"ownership":"caller",
+            "proposals":[{"action":"correct-case","operations":operations,"party":"owner",
                 "targets":[{"recordType":"case","rowBoundaries":"unrestricted"}]}]}
     })
 }

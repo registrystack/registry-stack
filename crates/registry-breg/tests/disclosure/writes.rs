@@ -84,9 +84,9 @@ fn writes_source() -> Value {
             json!({"action": "correct-person-email", "operations": ["start"], "targets": targets}),
         ]);
         permissions["proposals"].as_array_mut().unwrap().extend([
-            json!({"action": "propose-person-email", "ownership": "caller",
+            json!({"action": "propose-person-email", "party": "owner",
                 "operations": lifecycle, "targets": targets}),
-            json!({"action": "correct-person-email", "ownership": "caller",
+            json!({"action": "correct-person-email", "party": "owner",
                 "operations": lifecycle, "targets": targets}),
         ]);
     }
@@ -1166,9 +1166,9 @@ fn residence_source() -> Value {
                 "targets": targets}),
         ]);
         permissions["proposals"].as_array_mut().unwrap().extend([
-            json!({"action": "propose-residence-protection", "ownership": "caller",
+            json!({"action": "propose-residence-protection", "party": "owner",
                 "operations": proposal_lifecycle(), "targets": targets}),
-            json!({"action": "correct-residence-protection", "ownership": "caller",
+            json!({"action": "correct-residence-protection", "party": "owner",
                 "operations": proposal_lifecycle(), "targets": targets}),
         ]);
     }

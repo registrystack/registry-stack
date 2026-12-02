@@ -884,7 +884,7 @@ fn answer_source() -> Value {
     reviewer["requiredScopes"] = json!(["proposal:review"]);
     let grant = &mut reviewer["permissions"]["proposals"][0];
     grant["operations"] = json!(["get-review-context"]);
-    grant.as_object_mut().unwrap().remove("ownership");
+    grant.as_object_mut().unwrap().remove("party");
     grant["readableAttachments"] = json!([]);
     grant["writableAttachments"] = json!([]);
     source["accessProfiles"]["reviewer"] = reviewer;
@@ -2270,7 +2270,7 @@ async fn agent_answer_fixture_with_checker(
             profile["requesterClients"] = json!(["agent-client"]);
         }
         let grant = &mut profile["permissions"]["proposals"][0];
-        grant.as_object_mut().unwrap().remove("ownership");
+        grant.as_object_mut().unwrap().remove("party");
         grant["operations"] = operations;
         grant["readableInputs"] = inputs;
         grant["readableContextFields"] = json!([]);

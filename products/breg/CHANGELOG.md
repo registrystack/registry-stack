@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- BREAKING: A Proposal grant names the party it is bound to with `party: owner`, which replaces `ownership: caller`. `bregctl check` refuses the old key with `config.removed-key` and names the replacement. Packages built by an earlier release still load as predecessors with the same meaning. Migration: replace `ownership: caller` with `party: owner` in every `permissions.proposals` entry, then build a successor package.
 - Record Create, Patch, Tombstone, and Batch grants and immediate Action targets accept membership entries. A bounded write commits only while an active membership names the caller for each required key. A lock timeout returns `503 service.unavailable`. A writer may acquire a shared membership lock while a removal waits.
 - BREAKING: Generate a unique partial index over the key and principal of active membership records, so a membership source holds at most one active row per key and principal and deactivating that row always ends the access it gave. A successor package builds it for existing membership declarations. Migration: before upgrading, deactivate or tombstone all but one active row for each key and principal in every membership source. Activation refuses with `breg.membership.duplicate-live-rows`, positioned on the source, until they are repaired.
 - An idempotent replay of a Record write or Batch rechecks current membership for each written row. A member removed since the original request gets `412 precondition.failed`, not the stored response.

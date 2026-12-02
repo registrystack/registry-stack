@@ -125,7 +125,7 @@ accessProfiles:
         - answer
         readableAttachments: [supporting]
         writableAttachments: [supporting]
-        ownership: caller
+        party: owner
         readableInputs:
         - record
         - status

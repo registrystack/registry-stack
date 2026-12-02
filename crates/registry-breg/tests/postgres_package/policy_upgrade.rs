@@ -301,7 +301,7 @@ fn proposal_policy_sources(add_submitter: bool, add_optional_field: bool) -> (Ve
                 "actions": [{"action": "correct-label", "operations": ["start"],
                     "targets": [{"recordType": "asset", "rowBoundaries": "unrestricted"}]}],
                 "proposals": [{"action": "correct-label", "operations": ["get", "list", "submit"],
-                    "readableInputs": ["asset", "label"], "ownership": "caller",
+                    "readableInputs": ["asset", "label"], "party": "owner",
                     "targets": [{"recordType": "asset", "rowBoundaries": "unrestricted"}]}]
             }}
         })

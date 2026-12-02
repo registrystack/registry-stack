@@ -627,6 +627,9 @@ pub struct ProposalPolicySource {
     pub additions: Option<AdditionSlotSource>,
     #[serde(default)]
     pub review_context: Option<ProposalReviewContextSource>,
+    /// The person the Proposal is about, frozen at its first Submit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<ProposalSubjectSource>,
     /// Post-commit observers of the fixed, value-free Proposal lifecycle event.
     #[serde(
         default,
@@ -870,8 +873,29 @@ impl ProposalOperation {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum ProposalOwnership {
-    Caller,
+pub enum ProposalParty {
+    /// The caller who filed the Proposal.
+    Owner,
+    /// The person the Proposal is about, frozen at its first Submit.
+    Subject,
+}
+/// Whom a Submit may name as the Proposal's subject. Absent means only the
+/// submitter themselves.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProposalSubmitsFor {
+    Anyone,
+}
+/// Where a Proposal's subject comes from: an Action input, or a field of the
+/// Record a reference input names.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProposalSubjectSource {
+    pub input: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
 }
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -883,8 +907,12 @@ pub struct ProposalPermissionSource {
     #[serde(default, skip_serializing_if = "is_false")]
     pub readable_review_progress: bool,
     pub operations: UniqueSet<ProposalOperation>,
-    #[serde(default)]
-    pub ownership: Option<ProposalOwnership>,
+    /// Binds the grant to one party of each Proposal. Absent grants are not
+    /// bound to a party, as a reviewer's or officer's are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub party: Option<ProposalParty>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submits_for: Option<ProposalSubmitsFor>,
     #[serde(default)]
     pub targets: Vec<ProposalTargetPermissionSource>,
     #[serde(default)]
@@ -6296,7 +6324,7 @@ const HANDLER_TYPE_REPLACEMENT: &str =
 
 const CHANGE_REQUEST_REPLACEMENT: &str = "Declare one Action with `execution.mode: proposal` and its `execution.proposal` review, application and retention policy. Proposal state is owned by the Action, not a Record type. See https://docs.registrystack.org/configure/breg-proposals/.";
 const CHANGE_CONTROL_REPLACEMENT: &str = "Replace `changeControl.requiredFor` with `mutationPolicy`, setting each governed operation (`create`, `patch`, or `tombstone`) to `proposal-required`. Declare Actions with `execution.mode: proposal` for those writes; keep their review and application policy under `execution.proposal`. See https://docs.registrystack.org/configure/breg-proposals/.";
-const REQUEST_VISIBILITY_REPLACEMENT: &str = "Move Proposal authority into the profile's `permissions.proposals` entry for the Action. Use `ownership: caller` for owner-only access, and explicitly retain the required `operations` and target `rowBoundaries`. See https://docs.registrystack.org/configure/breg-proposals/.";
+const REQUEST_VISIBILITY_REPLACEMENT: &str = "Move Proposal authority into the profile's `permissions.proposals` entry for the Action. Use `party: owner` for owner-only access, and explicitly retain the required `operations` and target `rowBoundaries`. See https://docs.registrystack.org/configure/breg-proposals/.";
 const READABLE_REQUEST_FIELDS_REPLACEMENT: &str = "Declare the profile's `permissions.proposals` entry for the Action with explicit `readableInputs`, `readableAttachments`, and `readableContextFields` for the disclosure it needs. Review status uses the separate `get-review-status` operation; do not widen Record or Proposal grants. See https://docs.registrystack.org/configure/breg-proposals/.";
 const EQUALS_INPUT_REPLACEMENT: &str =
     "Rename `equalsInput` to `equalsFromInput`, keeping the same input reference.";
@@ -6380,6 +6408,10 @@ const PROJECT_REMOVED_KEYS: &[RemovedKey<'static>] = &[
     RemovedKey {
         pointer: "/recordTypes/*/accessProfiles/*/readableRequestFields",
         replacement: READABLE_REQUEST_FIELDS_REPLACEMENT,
+    },
+    RemovedKey {
+        pointer: "/accessProfiles/*/permissions/proposals/*/ownership",
+        replacement: "Replace `ownership: caller` with `party: owner`. See https://docs.registrystack.org/configure/breg-proposals/.",
     },
     RemovedKey {
         pointer: "/accessProfiles/*/permissions/records/*/requestVisibility",

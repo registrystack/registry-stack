@@ -71,13 +71,13 @@ fn source(membership: bool) -> Value {
                 {"recordType":"target","operations":["create","get"],"readableFields":["name","jurisdiction","organization"],
                     "writableFields":["name","jurisdiction","organization"],"rowBoundaries":boundary}],
                 "actions":[{"action":"correct-name","operations":["start"],"targets":targets}],
-                "proposals":[{"action":"correct-name","operations":["get","edit","submit","cancel"],"ownership":"caller","readableInputs":["target","value"],"targets":targets}]}},
+                "proposals":[{"action":"correct-name","operations":["get","edit","submit","cancel"],"party":"owner","readableInputs":["target","value"],"targets":targets}]}},
             "task-reviewer": {"principalClaim":"registry_principal","actorKind":"agent","requesterClients":["agent-client"],
                 "requiredScopes":["proposal:manage"],"requiredPurposes":["registry-administration"],
                 "taskGrant":{"sourceIssuer":"https://casework.example"},"permissions":{"records":[reader],
                     "actions":[{"action":"correct-name","operations":["start"],"targets":targets}],
                     "proposals":[{"action":"correct-name","operations":["get","edit","submit","get-review-context"],
-                        "ownership":"caller","readableInputs":["target","value"],"readableContextFields":["currentName","proposedName"],"targets":targets}]}}}});
+                        "party":"owner","readableInputs":["target","value"],"readableContextFields":["currentName","proposedName"],"targets":targets}]}}}});
     if membership {
         source["recordTypes"]["membership"]["membership"] =
             json!({"key":"organization","principal":"principal","active":"active"});
@@ -1231,7 +1231,7 @@ async fn explicit_service_assessment_preserves_scope_actor_target_and_record_dis
     service["permissions"]["proposals"][0]
         .as_object_mut()
         .unwrap()
-        .remove("ownership");
+        .remove("party");
     let mut human = service.clone();
     human["actorKind"] = json!("human");
     let mut narrow = service.clone();
@@ -1984,7 +1984,7 @@ async fn review_status_service_reads_only_its_exact_frozen_review_binding() {
         "requiredPurposes":["registry-administration"],"permissions":{"records":[{
             "recordType":"target","operations":["get"],"readableFields":["name"],"rowBoundaries":"unrestricted"
         }],"proposals":[{"action":"correct-name",
-            "operations":["get","get-task-grant-context"],"ownership":"caller",
+            "operations":["get","get-task-grant-context"],"party":"owner",
             "readableContextFields":["changes","currentName","proposedName"],
             "targets":[{"recordType":"target","rowBoundaries":[{"field":"organization","membership":"membership"}]}]}]}}));
     let fixture =
@@ -3200,7 +3200,7 @@ async fn submitted_create_membership_controls_attachments_answers_and_commands()
     ]);
     permissions["actions"][0]["targets"] = targets.clone();
     permissions["proposals"][0] = json!({
-        "action":"correct-name","ownership":"caller","targets":targets,
+        "action":"correct-name","party":"owner","targets":targets,
         "operations":["get","list","get-review-context","get-review-status","edit","submit","revise","rebase","cancel","retry","answer","add"],
         "readableInputs":["organization","value"],"readableContextFields":["proposedName"],
         "readableAttachments":["support","other"],"writableAttachments":["support","other"]
@@ -3867,7 +3867,7 @@ fn row_boundary_link_source() -> Value {
         "permissions":{"records":[
             {"recordType":"target","operations":["get","revisions"],"revisionAccess":true,
                 "readableFields":["name","jurisdiction","organization"],"rowBoundaries":"unrestricted"}],
-            "proposals":[{"action":"correct-name","operations":["get"],"ownership":"caller",
+            "proposals":[{"action":"correct-name","operations":["get"],"party":"owner",
                 "targets":[{"recordType":"target","rowBoundaries":
                     [{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]}]}]}});
     project
@@ -4288,7 +4288,7 @@ async fn proposal_target_refusals_are_identical_across_routes_and_postures() {
         .remove("records");
     alternate["permissions"]["actions"][0]["action"] = json!("alternate-name");
     alternate["permissions"]["proposals"][0] = json!({
-        "action":"alternate-name", "operations":["get"], "ownership":"caller", "targets":targets,
+        "action":"alternate-name", "operations":["get"], "party":"owner", "targets":targets,
     });
     source["accessProfiles"]["alternate"] = alternate.clone();
     alternate["permissions"]

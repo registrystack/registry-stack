@@ -505,7 +505,7 @@ fn authorize_checked_profile(
                 .ok_or(FailedCheck::AccessProfile)?;
             if standing_agent
                 && operation == ProposalOperation::Edit
-                && grant.ownership != Some(crate::model::ProposalOwnership::Caller)
+                && grant.party != Some(crate::model::ProposalParty::Owner)
             {
                 return Err(FailedCheck::Operation);
             }

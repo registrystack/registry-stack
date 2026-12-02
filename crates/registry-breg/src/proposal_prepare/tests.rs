@@ -35,7 +35,7 @@ fn source(effects: Value) -> Value {
         ],"plan":{"type":"fixed","effects":effects}}},
         "accessProfiles":{"submitter": {"default":true,"principalClaim":"sub","requiredScopes":["proposals:write"],"permissions":{
             "actions":[{"action":"change-target","operations":["start"],"targets":[{"recordType":"target","rowBoundaries":"unrestricted"}]}],
-            "proposals":[{"action":"change-target","operations":["get","submit","apply"],"ownership":"caller","targets":[{"recordType":"target","rowBoundaries":"unrestricted"}]}]
+            "proposals":[{"action":"change-target","operations":["get","submit","apply"],"party":"owner","targets":[{"recordType":"target","rowBoundaries":"unrestricted"}]}]
         }}}
     })
 }

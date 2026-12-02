@@ -13494,11 +13494,10 @@ fn push_row_reach(row_reach: &Value, lines: &mut report::Lines) {
         ];
         if reach["surface"] == "proposal_target" {
             fields.push((
-                "Proposal ownership",
-                if reach["ownerOnly"] == true {
-                    "caller only".to_owned()
-                } else {
-                    "unrestricted".to_owned()
+                "Proposal party",
+                match reach["party"].as_str() {
+                    Some(party) => format!("{party} only"),
+                    None => "unrestricted".to_owned(),
                 },
             ));
         }

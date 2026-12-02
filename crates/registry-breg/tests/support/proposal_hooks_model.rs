@@ -18,7 +18,7 @@ pub fn source(hooks: Value) -> Value {
         "accessProfiles":{"clerk": {"default":true,"principalClaim":"sub","requiredScopes":["proposal:manage"],"requiredPurposes":["registry-administration"],"permissions":{
             "records":[{"recordType":"target","operations":["create","get"],"readableFields":["name"],"writableFields":["name"],"rowBoundaries":"unrestricted"}],
             "actions":[{"action":"correct-name","operations":["start"],"targets":[{"recordType":"target","rowBoundaries":"unrestricted"}]}],
-            "proposals":[{"action":"correct-name","operations":["get","edit","submit","cancel","apply"],"ownership":"caller",
+            "proposals":[{"action":"correct-name","operations":["get","edit","submit","cancel","apply"],"party":"owner",
                 "readableInputs":["target","value"],"readableAttachments":["support"],"writableAttachments":["support"],"targets":[{"recordType":"target","rowBoundaries":"unrestricted"}]}]}}}})
 }
 

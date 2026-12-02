@@ -328,7 +328,7 @@ fn workflow_source() -> Value {
     profiles.insert(
         "proposal-clerk".to_owned(),
         clerk(json!({"proposals":[
-            {"action":"propose-person-name","ownership":"caller","operations":["get","list","apply"],
+            {"action":"propose-person-name","party":"owner","operations":["get","list","apply"],
              "targets":targets("person")}]})),
     );
     profiles.insert(

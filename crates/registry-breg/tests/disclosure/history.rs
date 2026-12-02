@@ -91,7 +91,7 @@ fn history_source() -> Value {
                 {"action": "correct-person-name", "operations": ["start"],
                  "targets": person_target.clone()}],
             "proposals": [
-                {"action": "correct-person-name", "ownership": "caller",
+                {"action": "correct-person-name", "party": "owner",
                  "operations": ["get", "list", "edit", "submit", "revise", "rebase", "retry", "cancel", "apply"],
                  "targets": person_target}]}});
     source["actions"] = json!({

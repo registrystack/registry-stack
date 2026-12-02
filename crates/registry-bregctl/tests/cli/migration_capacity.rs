@@ -83,7 +83,7 @@ fn capacity_project(profile_count: usize) -> Vec<u8> {
                     json!({
                         "action": format!("review-flow-{flow}"),
                         "operations": ["get", "list", "edit", "submit", "cancel", "apply"],
-                        "ownership": "caller", "readableInputs": readable_inputs,
+                        "party": "owner", "readableInputs": readable_inputs,
                         "targets": targets
                     })
                 })

@@ -4206,11 +4206,19 @@
       ],
       "type": "string"
     },
-    "ProposalOwnership": {
-      "enum": [
-        "caller"
-      ],
-      "type": "string"
+    "ProposalParty": {
+      "oneOf": [
+        {
+          "const": "owner",
+          "description": "The caller who filed the Proposal.",
+          "type": "string"
+        },
+        {
+          "const": "subject",
+          "description": "The person the Proposal is about, frozen at its first Submit.",
+          "type": "string"
+        }
+      ]
     },
     "ProposalPermissionSource": {
       "additionalProperties": false,
@@ -4225,8 +4233,9 @@
           "type": "array",
           "uniqueItems": true
         },
-        "ownership": {
-          "$ref": "#/$defs/ProposalOwnership"
+        "party": {
+          "$ref": "#/$defs/ProposalParty",
+          "description": "Binds the grant to one party of each Proposal. Absent grants are not\nbound to a party, as a reviewer's or officer's are."
         },
         "readableAttachments": {
           "default": [],
@@ -4257,6 +4266,9 @@
         },
         "reviewAuthority": {
           "type": "string"
+        },
+        "submitsFor": {
+          "$ref": "#/$defs/ProposalSubmitsFor"
         },
         "targets": {
           "default": [],
@@ -4323,6 +4335,10 @@
         },
         "reviewContext": {
           "$ref": "#/$defs/ProposalReviewContextSource"
+        },
+        "subject": {
+          "$ref": "#/$defs/ProposalSubjectSource",
+          "description": "The person the Proposal is about, frozen at its first Submit."
         }
       },
       "required": [
@@ -4429,6 +4445,29 @@
           "type": "object"
         }
       ]
+    },
+    "ProposalSubjectSource": {
+      "additionalProperties": false,
+      "description": "Where a Proposal's subject comes from: an Action input, or a field of the\nRecord a reference input names.",
+      "properties": {
+        "field": {
+          "type": "string"
+        },
+        "input": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "type": "object"
+    },
+    "ProposalSubmitsFor": {
+      "description": "Whom a Submit may name as the Proposal's subject. Absent means only the\nsubmitter themselves.",
+      "enum": [
+        "anyone"
+      ],
+      "type": "string"
     },
     "ProvenanceFieldSource": {
       "description": "A member of a revision's `changeContext` a profile may read. Each value\nis spelled as the member it names is (CFG-NAME-2).",

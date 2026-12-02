@@ -3276,6 +3276,10 @@
         },
         "reviewContext": {
           "$ref": "#/$defs/ProposalReviewContextSource"
+        },
+        "subject": {
+          "$ref": "#/$defs/ProposalSubjectSource",
+          "description": "The person the Proposal is about, frozen at its first Submit."
         }
       },
       "required": [
@@ -3382,6 +3386,22 @@
           "type": "object"
         }
       ]
+    },
+    "ProposalSubjectSource": {
+      "additionalProperties": false,
+      "description": "Where a Proposal's subject comes from: an Action input, or a field of the\nRecord a reference input names.",
+      "properties": {
+        "field": {
+          "type": "string"
+        },
+        "input": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "type": "object"
     },
     "ProvenanceFieldSource": {
       "description": "A member of a revision's `changeContext` a profile may read. Each value\nis spelled as the member it names is (CFG-NAME-2).",

@@ -6784,7 +6784,7 @@ fn explain_access_human_reports_profile_gates_permissions_and_target_row_reach()
         "target contact: patch",
         "results contact-email",
         "Proposal profile directory-editor",
-        "ownership caller",
+        "party owner",
         "readable inputs email, jurisdiction, name",
         "writable inputs all Action inputs",
         "Target row reach:",
@@ -6831,10 +6831,7 @@ fn explain_access_human_reports_profile_gates_permissions_and_target_row_reach()
         .iter()
         .find(|block| block.contains("surface proposal_target"))
         .unwrap_or_else(|| panic!("missing Proposal target block in {human}"));
-    assert!(
-        proposal.contains("Proposal ownership caller only"),
-        "{proposal}"
-    );
+    assert!(proposal.contains("Proposal party owner only"), "{proposal}");
 }
 
 #[test]
@@ -6855,7 +6852,7 @@ fn explain_access_human_distinguishes_proposal_ownership_and_writable_inputs() {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    assert!(baseline.contains("ownership caller"), "{baseline}");
+    assert!(baseline.contains("party owner"), "{baseline}");
     assert!(
         baseline.contains("writable inputs all Action inputs"),
         "{baseline}"
@@ -6864,7 +6861,7 @@ fn explain_access_human_distinguishes_proposal_ownership_and_writable_inputs() {
     let mut narrowed = source;
     let permission =
         &mut narrowed["accessProfiles"]["directory-editor"]["permissions"]["proposals"][0];
-    permission.as_object_mut().unwrap().remove("ownership");
+    permission.as_object_mut().unwrap().remove("party");
     permission["writableInputs"] = json!(["email"]);
     let narrowed =
         TestProject::from_registry_source(serde_norway::to_string(&narrowed).unwrap().as_bytes());
@@ -6875,7 +6872,7 @@ fn explain_access_human_distinguishes_proposal_ownership_and_writable_inputs() {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    assert!(narrowed.contains("ownership unrestricted"), "{narrowed}");
+    assert!(narrowed.contains("party unrestricted"), "{narrowed}");
     assert!(narrowed.contains("writable inputs email"), "{narrowed}");
     assert_ne!(baseline, narrowed);
 }

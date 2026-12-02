@@ -50,7 +50,7 @@ fn action_grant(action: &str, record_type: &str, context: &[&str]) -> (Value, Va
     (
         json!({"action": action, "operations": ["start"],
             "targets": [{"recordType": record_type, "rowBoundaries": "unrestricted"}]}),
-        json!({"action": action, "ownership": "caller",
+        json!({"action": action, "party": "owner",
             "operations": ["get", "list", "edit", "submit", "revise", "rebase", "retry",
                            "cancel", "apply", "get-review-context"],
             "readableAttachments": [], "writableAttachments": [],

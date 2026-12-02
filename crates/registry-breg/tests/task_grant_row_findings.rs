@@ -49,7 +49,7 @@ fn project(rows: Value, classification: &str) -> Value {
                     "actions":[
                         {"action":"relabel-note","operations":["invoke"],"targets":[{"recordType":"note","rowBoundaries":rows.clone()}],"results":["relabelled"]},
                         {"action":"correct-case","operations":["start"],"targets":[{"recordType":"case","rowBoundaries":rows.clone()}]}],
-                    "proposals":[{"action":"correct-case","operations":["get","edit"],"ownership":"caller","readableInputs":["case-ref","new-label"],"targets":[{"recordType":"case","rowBoundaries":rows}]}]}}
+                    "proposals":[{"action":"correct-case","operations":["get","edit"],"party":"owner","readableInputs":["case-ref","new-label"],"targets":[{"recordType":"case","rowBoundaries":rows}]}]}}
         }
     })
 }

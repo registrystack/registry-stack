@@ -6,7 +6,7 @@ use super::*;
 use crate::api::proposals::ReviewDocumentSource;
 use crate::api::proposals::{ProposalListQuery, ProposalMutationInput};
 use crate::api::VerifiedRequestClaims;
-use crate::model::{ProposalOperation, ProposalOwnership};
+use crate::model::{ProposalOperation, ProposalParty};
 use crate::mutation::{link_readable, CheckedProposalTaskAuthority, ProposalApplyPreflight};
 use crate::postgres::{begin_proposal_transaction, ProposalAuthority, ProposalAuthorityOperation};
 use crate::proposal_store;
@@ -630,7 +630,7 @@ impl PostgresRecordMutationService {
         authority: &ProposalAuthority,
         owner_reference: &str,
     ) -> bool {
-        authority.ownership != Some(ProposalOwnership::Caller)
+        authority.party != Some(ProposalParty::Owner)
             || self.coordinator.proposal_owner_of(&authority.common) == owner_reference
     }
 
@@ -1584,7 +1584,7 @@ impl PostgresRecordMutationService {
         let owner_references = authorities
             .iter()
             .map(|authority| {
-                (authority.ownership == Some(crate::model::ProposalOwnership::Caller))
+                (authority.party == Some(ProposalParty::Owner))
                     .then(|| self.coordinator.proposal_owner_of(&authority.common))
             })
             .collect::<Vec<_>>();

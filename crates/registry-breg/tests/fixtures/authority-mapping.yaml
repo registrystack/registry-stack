@@ -63,7 +63,7 @@ accessProfiles:
       proposals:
         - action: correction
           operations: [get, edit, submit, apply]
-          ownership: caller
+          party: owner
           readableInputs: [asset, label]
           targets:
             - recordType: asset

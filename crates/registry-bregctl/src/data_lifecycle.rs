@@ -1986,7 +1986,7 @@ mod tests {
                         json!({
                             "action": format!("review-flow-{flow}"),
                             "operations": ["get", "list", "edit", "submit", "cancel", "apply"],
-                            "ownership": "caller",
+                            "party": "owner",
                             "readableInputs": readable_inputs,
                             "targets": targets
                         })

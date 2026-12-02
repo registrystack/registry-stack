@@ -159,7 +159,7 @@ fn proposal_apply_declares_commit_evidence_failure_but_submit_does_not() {
         .unwrap()
         .remove("results");
     permissions["proposals"] = json!([{"action":"register-person","operations":["get","submit","apply"],
-        "ownership":"caller","readableInputs":["given-name","family-name","person"],
+        "party":"owner","readableInputs":["given-name","family-name","person"],
         "targets":[{"recordType":"person","rowBoundaries":"unrestricted"}]}]);
     let mut contract = contracts();
     contract["definitions"][0]["subjects"][0]["selector"]["fields"] =

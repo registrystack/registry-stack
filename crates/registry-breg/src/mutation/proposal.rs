@@ -13,7 +13,7 @@ use crate::lifecycle::{
     ProposalReviewProgress, ProposalStatus, ProposalTurn, ProposalTurnContext,
 };
 use crate::model::{
-    CompiledActionExecution, CompiledProposalReview, ProposalOperation, ProposalOwnership,
+    CompiledActionExecution, CompiledProposalReview, ProposalOperation, ProposalParty,
 };
 use crate::postgres::{
     begin_proposal_transaction, ActionClaimContext, ProposalAuthority, ProposalAuthorityOperation,
@@ -992,7 +992,7 @@ impl MutationTransaction {
             authority.common.action_id(),
             authority.proposal_scope.as_ref(),
             document.proposal_id,
-            authority.ownership,
+            authority.party,
             &document.header.owner_reference,
             || self.proposal_owner_of(&authority.common),
         ) {
@@ -3504,7 +3504,7 @@ impl MutationTransaction {
             || document.action_id != authority.common.action_id()
             || document.header.current_proposal_erased
             || !permission.targets.is_empty()
-            || permission.ownership.is_some()
+            || permission.party.is_some()
             || authority
                 .proposal_scope
                 .as_ref()
@@ -5513,7 +5513,7 @@ fn proposal_document_refusal(
     authority_action_id: &str,
     scope: Option<&BTreeSet<Uuid>>,
     proposal_id: Uuid,
-    ownership: Option<ProposalOwnership>,
+    party: Option<ProposalParty>,
     document_owner: &str,
     caller_owner: impl FnOnce() -> String,
 ) -> Option<registry_platform_authcommon::FailedCheck> {
@@ -5524,8 +5524,13 @@ fn proposal_document_refusal(
     if scope.is_some_and(|scope| !scope.contains(&proposal_id)) {
         return Some(FailedCheck::TaskGrantScope);
     }
-    if ownership == Some(ProposalOwnership::Caller) && document_owner != caller_owner() {
-        return Some(FailedCheck::Ownership);
+    match party {
+        Some(ProposalParty::Owner) if document_owner != caller_owner() => {
+            return Some(FailedCheck::Ownership);
+        }
+        // Fails closed until the subject binding is checked here.
+        Some(ProposalParty::Subject) => return Some(FailedCheck::Ownership),
+        _ => {}
     }
     None
 }
@@ -5565,7 +5570,7 @@ mod document_refusal_tests {
                 "action-a",
                 Some(&scope),
                 id,
-                Some(ProposalOwnership::Caller),
+                Some(ProposalParty::Owner),
                 "owner-b"
             ),
             Some(FailedCheck::Ownership)
@@ -5575,7 +5580,7 @@ mod document_refusal_tests {
                 "action-a",
                 Some(&scope),
                 id,
-                Some(ProposalOwnership::Caller),
+                Some(ProposalParty::Owner),
                 "owner-a"
             ),
             None

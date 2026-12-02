@@ -68,7 +68,7 @@ fn project() -> Value {
                 "proposals": [{
                     "action": "register",
                     "operations": ["apply"],
-                    "ownership": "caller",
+                    "party": "owner",
                     "targets": [{
                         "recordType": "registration",
                         "rowBoundaries": "unrestricted"

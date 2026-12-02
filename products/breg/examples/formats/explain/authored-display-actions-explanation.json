@@ -55,7 +55,7 @@
                 "submit",
                 "cancel"
               ],
-              "ownership": "caller",
+              "party": "owner",
               "principalClaim": "registry_principal",
               "profileId": "directory-editor",
               "readableAttachments": [],
@@ -162,7 +162,7 @@
           }
         }
       ],
-      "migrationReviewRevision": "sha256:0a8b66458099c77f339e79b5ae3b13792abde68b014bd226de89af94fa4546f5",
+      "migrationReviewRevision": "sha256:d03e9d47e003a8f16e6cc8642517a13f5b63846abdd1aa52b5f1ed9481521995",
       "permissions": [
         {
           "default": true,
@@ -366,7 +366,7 @@
   ],
   "registryId": "labelled-directory",
   "reviewAuthorities": [],
-  "revision": "sha256:3e6e9c8b87b447c38fd9cb691552ea3b6cbda66603fc02242a0c74a1d4053a5c",
+  "revision": "sha256:a04386a87d66cfdcd6893c4cc6ae028ad459b64982af21a8c3bb71f30dc8c961",
   "statisticalDatasets": [
     {
       "accessProfiles": {

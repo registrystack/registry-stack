@@ -1460,7 +1460,7 @@ fn applicant_review_progress_is_explicit_caller_owned_status_authority() {
         .unwrap();
     assert_eq!(original.definition_revision, action.definition_revision);
 
-    for (field, value) in [("ownership", Value::Null), ("operations", json!(["get"]))] {
+    for (field, value) in [("party", Value::Null), ("operations", json!(["get"]))] {
         let mut invalid = source.clone();
         let grant = &mut &mut invalid["accessProfiles"]["facility-correction-author"]
             ["permissions"]["proposals"][0];
@@ -1828,7 +1828,7 @@ fn retired_authoring_keys_point_to_governed_replacements() {
         ),
         (
             "/recordTypes/directory-entry/accessProfiles/reader/requestVisibility",
-            "ownership: caller",
+            "party: owner",
         ),
         (
             "/recordTypes/directory-entry/accessProfiles/reader/readableRequestFields",

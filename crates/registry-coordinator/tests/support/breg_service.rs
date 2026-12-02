@@ -210,8 +210,8 @@ impl Breg {
             }));
         }
         registry["accessProfiles"]["writer"]["permissions"]["proposals"] = json!([
-            {"action":"propose-item","operations":["get","submit","cancel"],"ownership":"caller","targets":[{"recordType":"item","rowBoundaries":[{"field":"owner","claim":"sub","operator":"equals"}]}]},
-            {"action":"manual-item","operations":["get","submit","cancel","apply"],"ownership":"caller","targets":[{"recordType":"item","rowBoundaries":[{"field":"owner","claim":"sub","operator":"equals"}]}]}
+            {"action":"propose-item","operations":["get","submit","cancel"],"party":"owner","targets":[{"recordType":"item","rowBoundaries":[{"field":"owner","claim":"sub","operator":"equals"}]}]},
+            {"action":"manual-item","operations":["get","submit","cancel","apply"],"party":"owner","targets":[{"recordType":"item","rowBoundaries":[{"field":"owner","claim":"sub","operator":"equals"}]}]}
         ]);
         let mut task_status = None;
         if let Some((citizen_project, status, status_key)) = citizen_project {

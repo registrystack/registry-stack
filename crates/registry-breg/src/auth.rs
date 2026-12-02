@@ -394,7 +394,7 @@ pub(crate) fn compiled_profile_facts(
             for grant in &proposal.permissions {
                 let entry = facts.entry(grant.profile_id.clone()).or_default();
                 let principal = grant.principal_claim.as_deref();
-                let subject_row = grant.ownership == Some(crate::model::ProposalOwnership::Caller)
+                let subject_row = grant.party.is_some()
                     || grant.targets.iter().any(|target| {
                         target
                             .row_boundaries

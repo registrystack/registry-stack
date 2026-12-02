@@ -896,6 +896,9 @@ pub struct RowReachExplanation {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub membership_boundaries: Vec<ExpandedMembershipBoundarySource>,
     pub owner_only: bool,
+    /// The Proposal party the grant is bound to, for a Proposal target.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub party: Option<crate::contract::ProposalParty>,
     /// Action target authority is enforced only while the named Action runs.
     /// It is an additional grant and never becomes ordinary Record CRUD.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -960,7 +963,7 @@ fn row_reach(
                    surface,
                    boundaries: &[RowBoundarySource],
                    memberships: Vec<ExpandedMembershipBoundarySource>,
-                   owner,
+                   party: Option<crate::contract::ProposalParty>,
                    action_target_authority| {
         reach.push(RowReachExplanation {
             entity: entity.to_owned(),
@@ -975,7 +978,8 @@ fn row_reach(
             },
             row_boundaries: boundaries.to_vec(),
             membership_boundaries: memberships,
-            owner_only: owner,
+            owner_only: party == Some(crate::contract::ProposalParty::Owner),
+            party,
             action_target_authority,
         });
     };
@@ -989,7 +993,7 @@ fn row_reach(
                 "record",
                 &profile.row_boundaries,
                 record_memberships(&profile.membership_boundaries),
-                false,
+                None,
                 None,
             );
             for grant in &profile.read_paths {
@@ -1003,7 +1007,7 @@ fn row_reach(
                     "read_path",
                     &profile.row_boundaries,
                     record_memberships(&profile.membership_boundaries),
-                    false,
+                    None,
                     None,
                 );
             }
@@ -1022,7 +1026,7 @@ fn row_reach(
                     "action_target",
                     &target.row_boundaries,
                     target_memberships(&target.membership_boundaries),
-                    false,
+                    None,
                     Some(ActionTargetAuthorityExplanation {
                         enforcement: "runtime_enforced",
                         record_grant_relationship: "additional",
@@ -1071,7 +1075,7 @@ fn row_reach(
                         "proposal_target",
                         &target.row_boundaries,
                         target_memberships(&target.membership_boundaries),
-                        grant.ownership == Some(crate::contract::ProposalOwnership::Caller),
+                        grant.party,
                         None,
                     );
                 }

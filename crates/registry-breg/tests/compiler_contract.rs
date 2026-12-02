@@ -7908,7 +7908,7 @@ fn revision_schemas_declare_the_proposal_link_only_for_a_registry_with_proposal_
         json!({"mode":"proposal","proposal":{"review":{"type":"none"},
             "application":{"mode":"manual"},"retention":{"mode":"operator-erase"}}}),
         "start",
-        json!([{"action":"correct-name","operations":["get"],"ownership":"caller","targets":targets}]),
+        json!([{"action":"correct-name","operations":["get"],"party":"owner","targets":targets}]),
     );
     let immediate = source(json!({"mode":"immediate"}), "invoke", json!([]));
     let revision_schemas = |source: &Value| {
