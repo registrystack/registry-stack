@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::{
     ActionPlanSource, ActionSource, EntitySource, ExpandedMembershipBoundarySource,
-    FieldTypeSource, MembershipBoundarySource, MembershipRowBoundarySource, Operation,
-    ProposalOperation, RegistryProject, RowBoundarySource,
+    FieldTypeSource, MembershipBoundarySource, MembershipDeclarationSource,
+    MembershipRowBoundarySource, Operation, ProposalOperation, RegistryProject, RowBoundarySource,
 };
 use crate::diagnostics::Diagnostic;
 use crate::generated_ddl::{quote_identifier, quote_literal};
@@ -126,6 +126,190 @@ pub(crate) fn validate(
         }
     }
     validate_target_entries(project, actions, entities, errors);
+    validate_source_writes(project, actions, entities, errors);
+}
+
+/// The fields a membership probe reads on its source row besides its
+/// lifecycle, which only a tombstone changes and so only removes authority.
+fn probe_fields(declaration: &MembershipDeclarationSource) -> [&str; 3] {
+    [
+        declaration.key.as_str(),
+        declaration.principal.as_str(),
+        declaration.active.as_str(),
+    ]
+}
+
+/// The membership sources any entry of `profile` bounds it through.
+fn bounding_sources<'a>(
+    project: &'a RegistryProject,
+    entities: &'a BTreeMap<String, EntitySource>,
+    profile: &str,
+) -> BTreeSet<String> {
+    let records = entities
+        .values()
+        .flat_map(|entity| &entity.access_profiles)
+        .filter(|grant| grant.id == profile)
+        .flat_map(|grant| &grant.membership_boundaries)
+        .map(|boundary| boundary.entry().membership);
+    let targets = project
+        .access_profiles
+        .iter()
+        .filter(|candidate| candidate.id == profile)
+        .flat_map(|candidate| {
+            candidate
+                .permissions
+                .actions
+                .iter()
+                .flat_map(|grant| &grant.targets)
+                .flat_map(|target| &target.membership_row_boundaries)
+                .chain(
+                    candidate
+                        .permissions
+                        .proposals
+                        .iter()
+                        .flat_map(|grant| &grant.targets)
+                        .flat_map(|target| &target.membership_row_boundaries),
+                )
+                .map(|entry| entry.membership.clone())
+        });
+    records.chain(targets).collect()
+}
+
+/// Whether a plan can give authority on `source`: create a row, or set a
+/// field its probe reads to anything but a fixed `false` on the active flag.
+fn plan_grants_authority(
+    action: &ActionSource,
+    source: &str,
+    declaration: &MembershipDeclarationSource,
+) -> bool {
+    let fields = probe_fields(declaration);
+    let targets =
+        |target: &crate::contract::ActionTargetSource| writes_target(action, target, source);
+    match &action.plan {
+        ActionPlanSource::Fixed { effects } => effects
+            .iter()
+            .filter(|effect| targets(&effect.target))
+            .any(|effect| {
+                effect.operation == Operation::Create
+                    || effect.set.iter().any(|(field, value)| {
+                        fields.contains(&field.as_str())
+                            && !(*field == declaration.active
+                                && value.from_field.is_none()
+                                && value.from_effect.is_none()
+                                && value.value == Some(serde_json::Value::Bool(false)))
+                    })
+            }),
+        ActionPlanSource::Function { writes, .. } => writes
+            .iter()
+            .filter(|ceiling| targets(&ceiling.target))
+            .any(|ceiling| {
+                ceiling.operation == Operation::Create
+                    || ceiling
+                        .fields
+                        .iter()
+                        .any(|field| fields.contains(&field.as_str()))
+            }),
+    }
+}
+
+fn refuse_source_write(location: &str, errors: &mut Vec<Diagnostic>) {
+    errors.push(Diagnostic::error(
+        "breg.access.membership-source-write",
+        location,
+        "A profile bounded through a membership source cannot create its rows or write the key, principal or active field its probe reads, unless that write is itself bounded over a different membership source. A fixed active: false, a tombstone, or a field the probe does not read only removes authority and is admitted.",
+    ));
+}
+
+/// A profile that a membership source bounds must not be able to give
+/// itself, or anyone, authority through that source.
+fn validate_source_writes(
+    project: &RegistryProject,
+    actions: &BTreeMap<String, crate::immediate_actions::CollectedActionSource>,
+    entities: &BTreeMap<String, EntitySource>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    for profile in &project.access_profiles {
+        for source_id in bounding_sources(project, entities, &profile.id) {
+            let Some((source, declaration)) = entities.get(&source_id).and_then(|source| {
+                source
+                    .membership
+                    .as_ref()
+                    .map(|declaration| (source, declaration))
+            }) else {
+                continue;
+            };
+            let fields = probe_fields(declaration);
+            if let Some(grant) = source
+                .access_profiles
+                .iter()
+                .find(|grant| grant.id == profile.id && grant.membership_boundaries.is_empty())
+            {
+                let location = format!(
+                    "recordTypes[id={}].accessProfiles[id={}]",
+                    source.id, grant.id
+                );
+                if grant.operations.iter().any(|operation| {
+                    matches!(
+                        operation,
+                        Operation::Create | Operation::Batch | Operation::Import
+                    )
+                }) {
+                    refuse_source_write(&format!("{location}.operations"), errors);
+                } else if grant.operations.contains(&Operation::Patch)
+                    && grant
+                        .writable_fields
+                        .iter()
+                        .any(|field| fields.contains(&field.as_str()))
+                {
+                    refuse_source_write(&format!("{location}.writableFields"), errors);
+                }
+            }
+            let action_grants = profile.permissions.actions.iter().map(|grant| {
+                (
+                    "actions",
+                    grant.action.as_str(),
+                    grant
+                        .targets
+                        .iter()
+                        .find(|target| target.entity == source.id)
+                        .map(|target| target.membership_row_boundaries.is_empty()),
+                )
+            });
+            let proposal_grants = profile
+                .permissions
+                .proposals
+                .iter()
+                .filter(|grant| grant.operations.iter().copied().any(is_proposal_write))
+                .map(|grant| {
+                    (
+                        "proposals",
+                        grant.action.as_str(),
+                        grant
+                            .targets
+                            .iter()
+                            .find(|target| target.record_type == source.id)
+                            .map(|target| target.membership_row_boundaries.is_empty()),
+                    )
+                });
+            for (surface, action, unbounded) in action_grants.chain(proposal_grants) {
+                // A target bounded over another source is governed by the
+                // one-level rule; a missing target is refused elsewhere.
+                if unbounded == Some(true)
+                    && actions.get(action).is_some_and(|collected| {
+                        plan_grants_authority(&collected.source, &source.id, declaration)
+                    })
+                {
+                    refuse_source_write(
+                        &format!(
+                            "accessProfiles[id={}].permissions.{surface}[action={action}].targets[recordType={}]",
+                            profile.id, source.id
+                        ),
+                        errors,
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn validate_declaration(
@@ -194,7 +378,17 @@ fn validate_declaration(
     // A membership source's own RLS must never traverse back into the
     // protected root, even through an OR arm. It may be bounded one level
     // over a different source that is itself a leaf, and no further.
+    // Consent is a probe too: a source whose grant requires consent from a
+    // consent record that membership bounds could need its own probe to
+    // evaluate the consent probe.
+    let requires_bounded_consent = entity.access_profiles.iter().any(|profile| {
+        profile
+            .require_consent
+            .iter()
+            .any(|requirement| has_membership_entries(project, entities, &requirement.record))
+    });
     if has_incoming_read_path(entities, &entity.id)
+        || requires_bounded_consent
         || entity.access_profiles.iter().any(|profile| {
             profile.membership_boundaries.iter().any(|boundary| {
                 !is_leaf_over(project, entities, &entity.id, &boundary.entry().membership)
@@ -217,6 +411,10 @@ fn validate_declaration(
 /// source, may be bounded over: a different Record type that declares
 /// membership, has no incoming read paths, and is bounded by no membership
 /// entry anywhere, as a Record grant or as an Action or Proposal target.
+/// The `source != root` and read-path checks are defence in depth: a
+/// self-reference already puts an entry on the source, and the leaf's own
+/// declaration refuses an incoming read path. Tests reach them only through
+/// those other checks.
 fn is_leaf_over(
     project: &RegistryProject,
     entities: &BTreeMap<String, EntitySource>,
@@ -272,7 +470,7 @@ fn refuse_recursive(location: &str, errors: &mut Vec<Diagnostic>) {
     errors.push(Diagnostic::error(
         "breg.access.membership-source-recursive",
         location,
-        "A Record type declaring membership must have no incoming read paths, and its membership row boundaries may only name a different membership source that has no membership row boundaries or incoming read paths.",
+        "A Record type declaring membership must have no incoming read paths, cannot require consent from a consent record that membership bounds, and its membership row boundaries may only name a different membership source that has no membership row boundaries or incoming read paths.",
     ));
 }
 
@@ -502,17 +700,28 @@ pub(crate) fn is_proposal_write(operation: ProposalOperation) -> bool {
     }
 }
 
-fn plan_writes(action: &ActionSource, entity: &str) -> bool {
-    let writes = |target: &crate::contract::ActionTargetSource, operation| {
-        is_record_write(operation) && match (&target.entity, &target.from_field) {
-            (Some(record_type), None) => record_type == entity,
-            (None, Some(input)) => action.inputs.iter().any(|candidate| {
-                candidate.id == *input && matches!(
+/// Whether an effect or write ceiling target names `entity`, directly or
+/// through a reference input.
+fn writes_target(
+    action: &ActionSource,
+    target: &crate::contract::ActionTargetSource,
+    entity: &str,
+) -> bool {
+    match (&target.entity, &target.from_field) {
+        (Some(record_type), None) => record_type == entity,
+        (None, Some(input)) => action.inputs.iter().any(|candidate| {
+            candidate.id == *input
+                && matches!(
                     &candidate.field_type, FieldTypeSource::Reference { target, .. } if target == entity
                 )
-            }),
-            _ => false,
-        }
+        }),
+        _ => false,
+    }
+}
+
+fn plan_writes(action: &ActionSource, entity: &str) -> bool {
+    let writes = |target: &crate::contract::ActionTargetSource, operation| {
+        is_record_write(operation) && writes_target(action, target, entity)
     };
     match &action.plan {
         ActionPlanSource::Fixed { effects } => effects

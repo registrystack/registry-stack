@@ -1690,11 +1690,19 @@ fn a_membership_boundary_on_a_derived_source_grant_is_a_finding() {
         ["recordTypes[id=inspection].accessProfiles[id=member].rowBoundaries"]
     );
 
-    // The membership writer's grant on the facility carries none.
-    grant("steward", &mut value, Some(&membership));
+    // A profile whose own facility grant carries none. It cannot be the
+    // membership writer: a profile bounded through a source cannot also
+    // create that source's rows.
+    let mut auditor = value["accessProfiles"]["steward"].clone();
+    auditor["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|record| record["recordType"] != "membership");
+    value["accessProfiles"]["auditor"] = auditor;
+    grant("auditor", &mut value, Some(&membership));
     assert_eq!(
         finding_paths(&withheld_source_rows(compile_with_sql(&value, sql))),
-        ["recordTypes[id=inspection].accessProfiles[id=steward].rowBoundaries"]
+        ["recordTypes[id=inspection].accessProfiles[id=auditor].rowBoundaries"]
     );
 }
 

@@ -269,6 +269,9 @@ pub(super) fn proposal_project() -> Value {
 /// the registrar (`steward` here, the unrestricted writer) writes, an
 /// `organisation-steward` profile bounded by it, and the two Actions through
 /// which that profile changes members.
+// Only the membership journeys use the steward project; postgres_proposal
+// includes this module for its Proposal project.
+#[allow(dead_code)]
 pub(super) fn steward_project() -> Value {
     let mut project = project();
     // One live appointment per person and organisation. Removal deactivates
