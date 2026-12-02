@@ -154,13 +154,7 @@ fn write_explicit_settings(
     settings: &[registry_platform_config::FoundExplicitSetting],
 ) -> std::io::Result<()> {
     for found in settings {
-        writeln!(
-            output,
-            "Explicit production setting {} at {}. {}.",
-            found.setting.code,
-            found.pointer.as_deref().unwrap_or_default(),
-            found.setting.summary
-        )?;
+        writeln!(output, "{}", found.notice())?;
     }
     Ok(())
 }

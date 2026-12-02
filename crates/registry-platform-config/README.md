@@ -131,7 +131,8 @@ accepted reference through the explicitly enabled environment or file provider.
   connections and task connections.
 - `DatabaseConfig`: `runtimeUrlRef`, `migrationUrlRef`, and an optional
   `caBundleRef`. `DatabaseMember` names each of them and reads it with the
-  rule it takes: the CA bundle as a public document, each URL as a secret.
+  rule it takes: the CA bundle as a public document that must be UTF-8 text,
+  each URL as a secret.
 - `DestinationTransport`: `verified-tls`, `loopback-plaintext` or
   `private-network-plaintext`. Only the last is an explicit production setting.
 - `PrivateRanges`: the `allowedPrivateCidrs` list of `PrivateRange` values from

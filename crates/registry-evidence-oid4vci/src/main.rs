@@ -329,13 +329,7 @@ fn check(
         OutputFormat::Human => {
             let mut output = std::io::stderr().lock();
             for found in &explicit_settings {
-                writeln!(
-                    output,
-                    "Explicit production setting {} at {}. {}.",
-                    found.code,
-                    found.pointer.as_deref().unwrap_or_default(),
-                    found.summary
-                )?;
+                writeln!(output, "{}", found.notice())?;
             }
             write!(output, "{}", report.render_human())?;
         }

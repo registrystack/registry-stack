@@ -94,13 +94,17 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
     }
     let ca_pem = match &database.ca_bundle_ref {
         Some(reference) => Some(
-            resolver
-                .resolve_public_document(reference)
-                .map_err(|_| {
+            registry_platform_config::DatabaseMember::CaBundle
+                .read(&resolver, reference)
+                .map_err(|error| {
                     vec![*refusal(
                         "/database/caBundleRef",
-                        "the referenced CA bundle could not be read",
-                        "Make the CA bundle the runtime file names available to this command.",
+                        &registry_platform_config::describe_secret_failure(
+                            "database.caBundleRef",
+                            reference,
+                            &error,
+                        ),
+                        error.suggested_action(),
                     )]
                 })?
                 .expose_secret()
@@ -164,18 +168,22 @@ fn secret_text(
     reference: &str,
     pointer: &str,
 ) -> Result<Zeroizing<String>, Box<Diagnostic>> {
-    let secret = resolver.resolve(reference).map_err(|_| {
+    let secret = resolver.resolve(reference).map_err(|error| {
         refusal(
             pointer,
-            "the referenced secret could not be read",
-            "Make the secret the runtime file names available to this command.",
+            &registry_platform_config::describe_secret_failure(
+                &pointer.trim_start_matches('/').replace('/', "."),
+                reference,
+                &error,
+            ),
+            error.suggested_action(),
         )
     })?;
     let text = std::str::from_utf8(secret.expose_secret()).map_err(|_| {
         refusal(
             pointer,
             "the referenced secret is not UTF-8 text",
-            "Supply a UTF-8 PostgreSQL URL or PEM file.",
+            "Supply a UTF-8 PostgreSQL URL.",
         )
     })?;
     Ok(Zeroizing::new(text.to_owned()))

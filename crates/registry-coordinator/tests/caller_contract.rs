@@ -651,7 +651,7 @@ fn human_check_prints_the_explicit_setting_with_its_pointer() {
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.lines().any(|line| line == format!(
-        "Explicit production setting platform.posture.jwt-access-token at {ISSUERS}/main/accessTokenType. admits access tokens typed JWT. ID tokens stay refused."
+        "Explicit production setting platform.posture.jwt-access-token at {ISSUERS}/main/accessTokenType. Admits access tokens typed JWT. ID tokens stay refused."
     )), "{stdout}");
 }
 
