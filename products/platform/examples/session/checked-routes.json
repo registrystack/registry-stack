@@ -1,0 +1,23 @@
+{
+  "apiVersion": "id.registrystack.org/formats/platform/session-route-inventory/v1alpha1",
+  "gatewayDigest": "sha256:56635e6d5a33bb8026b95d06912c4be2a9e725ce66b389126830c3c31d69bcae",
+  "kind": "PlatformSessionRouteInventory",
+  "modules": [
+    {
+      "id": "businesses",
+      "prefix": "/registry/businesses/",
+      "prefixRewrite": "/",
+      "product": "breg",
+      "signIns": [
+        "registrar"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "prefix": "/apply/",
+      "signIn": "registrar"
+    }
+  ],
+  "publicOrigin": "https://127.0.0.1:8443"
+}

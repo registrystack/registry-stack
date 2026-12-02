@@ -18,10 +18,9 @@ use std::{
     path::Path,
 };
 
-use registry_platform_config::{ListenerNetworkExposure, TlsTermination};
+use registry_platform_config::{sha256_uri, ListenerNetworkExposure, TlsTermination};
 use registry_platform_yaml::{Reader, Refusal, ScalarHook, ScalarSite, ScalarStyle};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::config::ModuleProduct;
@@ -29,6 +28,9 @@ use crate::wire::SOURCE_PROFILE_HEADER;
 
 /// The most bytes of an assembled configuration `--verify-assembled` reads.
 const MAXIMUM_ASSEMBLED_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const ROUTE_INVENTORY_API_VERSION: &str =
+    "id.registrystack.org/formats/platform/session-route-inventory/v1alpha1";
+pub(crate) const ROUTE_INVENTORY_KIND: &str = "PlatformSessionRouteInventory";
 
 const MANAGER_TYPE: &str =
     "type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager";
@@ -673,6 +675,16 @@ pub fn write_verified_route_inventory(
         ));
     }
     if config.pages.iter().any(|page| {
+        !page
+            .prefix
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/._:~-".contains(&byte))
+    }) {
+        return Err(standalone_refusal(
+            "Use checked page prefixes made of letters, digits, or /._:~-.",
+        ));
+    }
+    if config.pages.iter().any(|page| {
         config.modules.iter().any(|module| {
             lies_under(&page.prefix, &module.prefix) || lies_under(&module.prefix, &page.prefix)
         })
@@ -700,17 +712,11 @@ pub fn write_verified_route_inventory(
         .iter()
         .map(|page| json!({"prefix": page.prefix, "signIn": page.sign_in.as_str()}))
         .collect();
-    let assembly_bytes = serde_json::to_vec(&document)
-        .map_err(|_| standalone_refusal("Could not serialize the verified assembly."))?;
-    let gateway_sha256: String = Sha256::digest(assembly_bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
     let inventory = json!({
-        "apiVersion": "id.registrystack.org/formats/platform/session-route-inventory/v1alpha1",
-        "kind": "PlatformSessionRouteInventory",
+        "apiVersion": ROUTE_INVENTORY_API_VERSION,
+        "kind": ROUTE_INVENTORY_KIND,
         "publicOrigin": config.public_origin.as_str().trim_end_matches('/'),
-        "gatewaySha256": gateway_sha256,
+        "gatewayDigest": sha256_uri(&assembly_bytes),
         "modules": modules,
         "pages": pages,
     });

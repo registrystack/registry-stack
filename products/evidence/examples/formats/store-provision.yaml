@@ -1,0 +1,12 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/evidence/store-provision/store-provision.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/evidence/store-provision/v1alpha1
+kind: EvidenceStoreProvisionConfig
+store: status
+database:
+  transport: verified-tls
+  migrationUrlRef: secret:file/migration-url
+  runtimeUrlRef: secret:file/runtime-url
+  caBundleRef: secret:file/postgres-ca
+secretProviders:
+  file:
+    root: /run/evidence-store-secrets

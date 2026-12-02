@@ -7,7 +7,10 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
+import stat
 from pathlib import Path
+from urllib.parse import urlsplit
 
 SOURCE = "journey-source"
 AUTHORITY = "https://casework.journey.example"
@@ -740,6 +743,69 @@ def cmd_scheduling_project(args: argparse.Namespace) -> None:
     )
 
 
+def cmd_scheduling_managed_plan(args: argparse.Namespace) -> None:
+    root = Path(args.directory)
+    issuer = urlsplit(args.issuer)
+    jwks = urlsplit(args.jwks)
+    if (issuer.scheme != "http" or issuer.hostname != "127.0.0.1" or not issuer.port
+        or issuer.path or issuer.query or issuer.fragment or issuer.username
+        or (jwks.scheme, jwks.netloc) != (issuer.scheme, issuer.netloc)
+        or not jwks.path or jwks.query or jwks.fragment):
+        raise SystemExit("managed Scheduling requires the exact numeric loopback issuer and its same-origin JWKS")
+
+    example = root / "runtime.example.yaml"
+    example_source = example.read_text(encoding="utf-8")
+    empty_destinations = "\ndestinations: {}\n"
+    if example_source.count(empty_destinations) != 1:
+        raise SystemExit("managed Scheduling needs the starter's empty runtime destinations")
+
+    fixture = root / "fixture"
+    key_name = "scheduling-status.jwk"
+    with os.fdopen(os.open(args.status_key, os.O_RDONLY | os.O_NOFOLLOW), "rb") as source:
+        metadata = os.fstat(source.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
+            raise SystemExit("managed Scheduling needs an owner-only fixture status key")
+        fixture.mkdir(mode=0o700)
+        fd = os.open(fixture / key_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as destination:
+            shutil.copyfileobj(source, destination)
+
+    example.write_text(example_source.replace(empty_destinations, """
+destinations:
+  hooks:
+    appointment-events:
+      url: http://127.0.0.1:1/events
+      hmacSha256KeyRef: secret:file/unused-example-hook-key
+      attemptTimeoutMilliseconds: 2000
+      maximumAttempts: 5
+"""), encoding="utf-8")
+    write_json(root / "dev-journeys.yaml", {
+        "apiVersion": "id.registrystack.org/formats/rstack/journeys/v1alpha1",
+        "kind": "RStackJourneys", "journeys": [],
+    })
+    write_json(root / "dev.yaml", {
+        "apiVersion": "id.registrystack.org/formats/rstack/dev/v1alpha1",
+        "kind": "RStackDev",
+        "issuer": args.issuer,
+        "externalJwksUri": args.jwks,
+        "products": [{"product": "scheduling", "project": ".", "audience": SCHEDULING_RESOURCE}],
+        "people": {"task-agent": {
+            "subject": args.agent_subject, "client": "task-agent",
+            "grants": {"scheduling": {"profile": "reader", "scopes": ["scheduling:read"]}},
+        }},
+        "journeyFile": "dev-journeys.yaml",
+        "externalScheduling": {"taskGrant": {
+            "sourceIssuer": AUTHORITY,
+            "assertionClient": "task-agent",
+            "statusUrl": f"http://127.0.0.1:{args.casework_port}",
+            "tokenEndpoint": f"{args.issuer}/oauth2/token",
+            "statusClient": "scheduling-status",
+            "statusKeyRef": f"secret:file/{key_name}",
+            "statusResource": CASEWORK_RESOURCE,
+        }},
+    })
+
+
 def cmd_scheduling_runtime(args: argparse.Namespace) -> None:
     runtime = {
         "apiVersion": "id.registrystack.org/formats/scheduling/runtime/v1alpha1",
@@ -884,6 +950,15 @@ def main() -> None:
     p.add_argument("directory")
     p.add_argument("--day", required=True)
     p.set_defaults(func=cmd_scheduling_project)
+
+    p = sub.add_parser("scheduling-managed-plan")
+    p.add_argument("directory")
+    p.add_argument("--issuer", required=True)
+    p.add_argument("--jwks", required=True)
+    p.add_argument("--casework-port", type=int, required=True)
+    p.add_argument("--agent-subject", required=True)
+    p.add_argument("--status-key", required=True)
+    p.set_defaults(func=cmd_scheduling_managed_plan)
 
     p = sub.add_parser("scheduling-runtime")
     p.add_argument("output")

@@ -68,6 +68,29 @@ constraint the authorization server issued the token under. An authorization
 server that binds tokens to DPoP keys or client certificates must issue Evidence
 clients unbound tokens.
 
+### Provision a PostgreSQL store for qualification
+
+Use `evidencectl provision` to prepare a dedicated database and two PostgreSQL
+logins for the status ledger or the OID4VCI store. Use
+[`store-provision.yaml`](examples/formats/store-provision.yaml) as the operator
+file. Set `store` to `status` or `oid4vci` and supply secret references for the
+distinct migration and runtime login URLs. The URLs must name the same database
+on the same server. Use the `database.caBundleRef` reference when the database
+uses a private CA.
+
+Check the file with `evidencectl check --store-provision-config store-provision.yaml`.
+Use `--environment` to fill text expressions from the current environment during
+the check. The check leaves database secret references unresolved. Review the plan with
+`evidencectl provision --runtime-config store-provision.yaml --print-sql`.
+The plan reads the configured database secrets and connects to no PostgreSQL server.
+To execute it, replace `--print-sql` with `--admin-url-file <admin-url-file>`.
+You can run the same provision command again to converge the same target.
+
+Provision grants database `CREATE` to the migration login and `CONNECT` to both
+logins. On an existing database, check that the runtime login holds only the
+intended privileges. The explicit store migration and its table grants are a
+separate step. Neither served runtime selects the PostgreSQL store.
+
 ## Governed bundle and operator runtime
 
 The operator supplies one atomic bundle containing the approved YAML,
