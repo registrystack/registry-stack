@@ -470,8 +470,9 @@ The preview CI check probes the declared development gateway routes. It compares
 them with the browser API contract mounted through the checked Session and Envoy
 configuration. Session and Envoy supply the modules, prefixes and rewrites.
 The test's upstream fixtures supply methods, path templates and parameter names.
-After Session authorises the caller, the reference Envoy routes forward any
-method and path under their module prefixes.
+After Session authorises the caller, Envoy forwards requests that match each
+module's prefix. The function module uses the declared registration path as
+its prefix. The host accepts POST on the exact relayed path.
 
 Run the check from the repository root:
 
