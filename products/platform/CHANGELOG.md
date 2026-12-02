@@ -31,14 +31,71 @@
   through the shared issuer set logs it. The remedy names keys and claims,
   never a value.
 
+- Add `rstack dev export-preview PROJECT --output DIRECTORY`. It checks and builds a project's service preview without starting a service, and writes exactly the preview manifest, each compiled function and every file of the manifest's `staticOutput` into a new directory, refusing an existing path or a project without a preview. It prints the bundle digest beside the manifest's `declarationDigest`. The bundle digest is the lowercase hex SHA-256 of a compact UTF-8 JSON array of `["path","sha256"]` pairs, one per file, with the path relative to the bundle using `/` and the file's lowercase hex SHA-256, sorted by the bytes of the path. Two exports of the same source give the same bytes wherever the project and the state directory are. The business-registration reference host pins this digest, computed the same way over every bundle file.
+
+- The preview manifest leaves out `product.project`, the absolute path of the BReg project it was built from, so its bytes no longer depend on the build location. Nothing read the member.
+
+- `createHolderActionHandler` takes an optional `{ onOutcome }` hook that receives one outcome per answer: its class, its checked attempt key and its HTTP status, never a submitted or prepared value or the credential. The hook may be async; a throw or rejection is logged and leaves the answer unchanged.
+
+- BREAKING: every provision tool reads `caBundleRef` (`/database/caBundleRef`,
+  or `/store/caBundleRef` for `adapterctl job-provision`) with the one CA
+  bundle reader the runtimes and `rstack dev` use, `pem_roots` in
+  `registry-platform-postgres`, when it reads the runtime file. A bundle that
+  holds no usable certificate is refused at the member in both modes, with
+  `platform.provision.ca-bundle-no-certificate`, `ca-bundle-invalid-pem` or
+  `ca-bundle-unusable-certificate`. `--print-sql` no longer plans over such a
+  bundle, and apply reports these codes at the member where it reported
+  `platform.provision.admin-ca-invalid` with an empty path.
+  `admin-ca-invalid` remains for a TLS provider or platform root failure.
+  Migration: scripts that match `admin-ca-invalid` for a bad bundle match the
+  `ca-bundle-*` codes. The reader ignores text outside the certificate
+  blocks in any encoding, so provision now accepts a bundle with a Latin-1
+  comment, as the runtimes did. It also skips a leading byte-order mark, so
+  every runtime and provision tool now trusts the first certificate of a
+  BOM-prefixed bundle, which the runtimes refused or skipped before. Every
+  provision tool now words a secret or public-document refusal with its
+  reason and the fix the error names.
+
+- BREAKING: every `provision` tool reports a database member's secret or
+  public-document refusal with one shared code per refusal kind, at the
+  member's pointer: `platform.provision.secret-reference-invalid`,
+  `secret-provider-disabled`, `secret-providers-invalid`,
+  `secret-unavailable`, `secret-file-unsafe`, `public-document-unsafe`,
+  `public-document-private-key`,
+  `secret-unreadable` and `secret-value-invalid`, all under
+  `platform.provision.`. A URL secret that is not UTF-8 text is
+  `secret-value-invalid`, with a message that names the encoding, and a
+  secret provider refusal carries the same code at `/secretProviders`, except
+  in `bregctl`, which reports it as a refused runtime file. Migration: scripts that match these refusals by code
+  replace `config.refused` (`bregctl`, `documentsctl`, `messagingctl`,
+  `schedulingctl`, `adapterctl provision` and `adapterctl job-provision`),
+  `coordinator.runtime-config.refused` (`coordinatorctl`),
+  `casework.runtime.secret-unavailable` (`caseworkctl`), and
+  `evidence.store-provision.secret-unavailable`,
+  `evidence.store-provision.url-invalid` and
+  `evidence.store-provision.secret-provider` (`evidencectl store-provision`)
+  with the new codes. `bregctl provision` reports an unreadable database URL
+  or CA bundle at its member rather than as `breg.runtime.secret` with an
+  empty path, and `caseworkctl provision` writes the plain member pointer
+  rather than prefixing it with `runtime.yaml:`. The codes are listed in the
+  errors reference.
+
+- A `provision` tool's human output names the fix for a refused secret file
+  or public document once, on its `next:` line. The JSON `message` no longer
+  repeats the `suggestedAction`. Runtime refusals keep the fix in their one
+  message.
+
+- BREAKING for Rust callers of `registry-platform-config`: `SecretError` removes
+  `PublicDocumentNotText`. Migration: remove its arm from exhaustive matches
+  and handle invalid CA bundles through the caller's CA bundle errors.
+
+- Publish the `ghcr.io/registrystack/registry-session` container image and its candidate-bound security evidence from v0.52.0.
+
 ## 0.51.0 - 2026-12-03
 
 - `rstack dev check` refuses incompatible owner reports and mismatched identity facts.
   For Messaging it also checks the staged package, runtime input and tool around facts generation.
-- Add `rstack dev export-preview PROJECT --output DIRECTORY`. It checks and builds a project's service preview without starting a service, and writes exactly the preview manifest, each compiled function and every file of the manifest's `staticOutput` into a new directory, refusing an existing path or a project without a preview. It prints the bundle digest beside the manifest's `declarationDigest`. The bundle digest is the lowercase hex SHA-256 of a compact UTF-8 JSON array of `["path","sha256"]` pairs, one per file, with the path relative to the bundle using `/` and the file's lowercase hex SHA-256, sorted by the bytes of the path. Two exports of the same source give the same bytes wherever the project and the state directory are. The business-registration reference host pins this digest, computed the same way over every bundle file.
-- The preview manifest leaves out `product.project`, the absolute path of the BReg project it was built from, so its bytes no longer depend on the build location. Nothing read the member.
 - Add `@registrystack/client/holder-function`, a pre-1.0 subpath export of the existing `@registrystack/client` package with no new package name. A trusted host uses `createHolderActionHandler` to invoke one generated BReg Action for a signed-in person, with a declared function that only prepares the input. The function receives one projected value and a signal, never the Request, the bearer or a product client, and runs in the host's process, so the binding minimises arguments for trusted, reviewed code and does not isolate it.
-- `createHolderActionHandler` takes an optional `{ onOutcome }` hook that receives one outcome per answer: its class, its checked attempt key and its HTTP status, never a submitted or prepared value or the credential. The hook may be async; a throw or rejection is logged and leaves the answer unchanged.
 - BREAKING: `dev.yaml` declares its products with the same mapping as `service.yaml`, and `rstack dev` refuses the list form with `rstack.dev.products-list`. Migration: replace each `- {product: KIND, project: PATH, audience: AUDIENCE}` entry with `products.KIND.projects.KIND.path: PATH` for `breg`, `coordinator` and `evidence`, or `products.KIND.path: PATH` for the other products, and move the audience to `audiences.KIND: AUDIENCE`. A directory has one inventory: when its `service.yaml` declares `products`, keep only `audiences` in `dev.yaml`. `service.yaml` also accepts `adapter`, `discovery`, `documents`, `render` and `scheduling` projects.
 - The file secret provider accepts `mountPolicy: compose-native`, an explicit
   production setting that also admits a root-owned, single-link regular file
@@ -63,64 +120,26 @@
   owner-only. Migration: if `caBundleRef` named a combined certificate and
   key file, split the key into its own secret file and point
   `caBundleRef` at the certificates alone.
-- BREAKING: every provision tool reads `caBundleRef` (`/database/caBundleRef`,
-  or `/store/caBundleRef` for `adapterctl job-provision`) with the one CA
-  bundle reader the runtimes and `rstack dev` use, `pem_roots` in
-  `registry-platform-postgres`, when it reads the runtime file. A bundle that
-  holds no usable certificate is refused at the member in both modes, with
-  `platform.provision.ca-bundle-no-certificate`, `ca-bundle-invalid-pem` or
-  `ca-bundle-unusable-certificate`. `--print-sql` no longer plans over such a
-  bundle, and apply reports these codes at the member where it reported
-  `platform.provision.admin-ca-invalid` with an empty path.
-  `admin-ca-invalid` remains for a TLS provider or platform root failure.
-  Migration: scripts that match `admin-ca-invalid` for a bad bundle match the
-  `ca-bundle-*` codes. The reader ignores text outside the certificate
-  blocks in any encoding, so provision now accepts a bundle with a Latin-1
-  comment, as the runtimes did. It also skips a leading byte-order mark, so
-  every runtime and provision tool now trusts the first certificate of a
-  BOM-prefixed bundle, which the runtimes refused or skipped before. Every
-  provision tool now words a secret or public-document refusal with its
-  reason and the fix the error names.
-- BREAKING: every `provision` tool reports a database member's secret or
-  public-document refusal with one shared code per refusal kind, at the
-  member's pointer: `platform.provision.secret-reference-invalid`,
-  `secret-provider-disabled`, `secret-providers-invalid`,
-  `secret-unavailable`, `secret-file-unsafe`, `public-document-unsafe`,
-  `public-document-private-key`,
-  `secret-unreadable` and `secret-value-invalid`, all under
-  `platform.provision.`. A URL secret that is not UTF-8 text is
-  `secret-value-invalid`, with a message that names the encoding, and a
-  secret provider refusal carries the same code at `/secretProviders`, except
-  in `bregctl`, which reports it as a refused runtime file. Migration: scripts that match these refusals by code
-  replace `config.refused` (`bregctl`, `documentsctl`, `messagingctl`,
-  `schedulingctl`, `adapterctl provision` and `adapterctl job-provision`),
-  `coordinator.runtime-config.refused` (`coordinatorctl`),
-  `casework.runtime.secret-unavailable` (`caseworkctl`), and
-  `evidence.store-provision.secret-unavailable`,
-  `evidence.store-provision.url-invalid` and
-  `evidence.store-provision.secret-provider` (`evidencectl store-provision`)
-  with the new codes. `bregctl provision` reports an unreadable database URL
-  or CA bundle at its member rather than as `breg.runtime.secret` with an
-  empty path, and `caseworkctl provision` writes the plain member pointer
-  rather than prefixing it with `runtime.yaml:`. The codes are listed in the
-  errors reference.
-- A `provision` tool's human output names the fix for a refused secret file
-  or public document once, on its `next:` line. The JSON `message` no longer
-  repeats the `suggestedAction`. Runtime refusals keep the fix in their one
-  message.
+- Every provision tool refuses a CA bundle that is not UTF-8 text at its
+  `caBundleRef` member (`/database/caBundleRef`, or `/store/caBundleRef` for
+  `adapterctl job-provision`) when it reads the runtime file, so
+  `--print-sql` no longer prints a plan for a binary bundle. Apply still
+  parses the PEM and refuses a bundle without a certificate. Every provision
+  tool now words a secret or public-document refusal with its reason and the
+  fix the error names.
 - The shared runtime blocks document publishes `StrictSecretProvidersConfig`
   and `StrictFileSecretProviderConfig`, the secret providers without
   `mountPolicy`. The Evidence OID4VCI and OID4VP runtime schemas embed them,
   so the published contract does not offer a member those runtimes refuse.
 - BREAKING for Rust callers of `registry-platform-config`: `SecretError` gains
-  `UnsafePublicDocument` and `PrivateKeyInPublicDocument`, and
-  `ProvisionInput` gains `explicit_settings`.
-  Migration: add arms for the two variants to exhaustive matches (`SecretFileCheck::public_message` and
+  `UnsafePublicDocument`, `PrivateKeyInPublicDocument` and
+  `PublicDocumentNotText`, and `ProvisionInput` gains `explicit_settings`.
+  Migration: add arms for the three variants to exhaustive matches (`SecretFileCheck::public_message` and
   `public_suggested_action` give their text), and fill `explicit_settings`
   from `PostureReport::explicit_setting_notices`.
 - Numbered releases ship `registry-session` for Linux amd64, Linux arm64 and
   macOS arm64. It is a standalone release asset: `rstack` does not install it,
-  and it has no installer. Upgrade: `rstack update` from
+  and it has no installer or container image. Upgrade: `rstack update` from
   v0.44.0 to v0.50.0 refuses this release, because those `rstack` versions do
   not recognise the `registry-session` asset. Run this release's `rstack`
   installer as for a first installation, naming the components you use.
@@ -130,7 +149,6 @@
   The runner pins the checked numeric address in the generated product URLs.
   Verified TLS remains the default. Production and `provision` keep their
   existing transport rules.
-- Publish the `ghcr.io/registrystack/registry-session` container image and its candidate-bound security evidence from v0.52.0.
 
 ## 0.50.0 - 2026-12-01
 

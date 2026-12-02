@@ -1106,7 +1106,7 @@ class CiChangesTest(unittest.TestCase):
                 rust_needs, {"typescript-live", "reference-host-smoke"}
             ),
         )
-        self.assertEqual(51, len(final_needs))
+        self.assertEqual(52, len(final_needs))
         # Platform line coverage publishes from main and the nightly sweep;
         # it does not hold the merge queue.
         self.assertNotIn("platform-coverage", final_needs)
