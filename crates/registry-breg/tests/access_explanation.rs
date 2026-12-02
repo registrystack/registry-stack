@@ -91,12 +91,12 @@ fn mixed_action_target_source() -> Value {
 
 fn function_action_target_source() -> Value {
     let mut candidate = source();
-    candidate["functions"] = json!({"create-entry-plan": {"runtime":"rhai", "source":"plans/create-entry.rhai",
+    candidate["actionPlans"] = json!({"create-entry-plan": {"runtime":"rhai", "source":"plans/create-entry.rhai",
         "entrypoint":"plan", "abi":"registry.action-plan/v1"
     }});
     candidate["actions"] = json!({"create-entry": {"execution":{"mode":"immediate"},
         "inputs":[{"id":"district", "type":"string", "maximumLength":32, "required":true, "classification":"internal"}],
-        "plan":{"type":"function", "function":"create-entry-plan", "inputs":["district"], "writes":[{
+        "plan":{"type":"scripted", "actionPlan":"create-entry-plan", "inputs":["district"], "writes":[{
             "id":"entry", "target":{"recordType":"entry"}, "operation":"create", "fields":["district"]
         }]}
     }});

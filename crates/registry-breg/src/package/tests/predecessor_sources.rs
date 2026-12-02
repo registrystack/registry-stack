@@ -143,7 +143,8 @@ fn list_form_sources_read_as_a_current_package_name_the_fresh_database_path() {
     let (manifest, loaded) =
         load_verified_closure(&root, &shared, false).expect("the historical closure verifies");
 
-    let Err(refusal) = compile_package_sources(&manifest, &loaded) else {
+    let Err(refusal) = compile_package_sources(&manifest, &loaded, PackageSourceMode::Strict)
+    else {
         panic!("list-form access profiles are not read from a current package");
     };
 

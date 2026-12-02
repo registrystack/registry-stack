@@ -477,7 +477,7 @@ impl EarlierCompilerRegistry {
         });
         assert_eq!(
             load_package(root.path(), &local_context()).err(),
-            Some(PackageError::Derivation),
+            Some(PackageError::GeneratedArtifactsMismatch),
             "this runtime refuses the concrete earlier-compiler boundary"
         );
         let predecessor = load_predecessor_package(root.path(), &local_context())

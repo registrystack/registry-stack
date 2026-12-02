@@ -1,6 +1,6 @@
 # Evidence authoring reference
 
-Author one `EvidenceProject` in `evidence.yaml`, with named Sources and Functions.
+Author one `EvidenceProject` in `evidence.yaml`, with named Sources and Derivations.
 A separate `EvidenceTarget` binds that project to one environment, and an
 `EvidenceTargetAuthority` supplies complete grants for that target. These closed
 v1alpha1 formats are adopter tooling, generated from the same pure Rust model
@@ -18,7 +18,7 @@ Keys are case-sensitive, and unknown keys are refused. The current formats are:
 
 | Input | `kind` | Owns |
 | --- | --- | --- |
-| `evidence.yaml` | `EvidenceProject` | Definitions, named Sources and Functions, selectors, Outputs and package ceilings |
+| `evidence.yaml` | `EvidenceProject` | Definitions, named Sources and Derivations, selectors, Outputs and package ceilings |
 | `<target>.yaml` | `EvidenceTarget` | Project selection, target authority reference, connections and process bindings |
 | `<target>-authority.yaml` | `EvidenceTargetAuthority` | Identity profiles and complete target grants |
 | `access/clients/<id>.yaml` | `EvidenceAccessClient` | Local caller registration and access-profile membership |
@@ -27,11 +27,11 @@ Keys are case-sensitive, and unknown keys are refused. The current formats are:
 
 The schemas state each format's complete envelope. There are no separate
 question, source, selector or access-policy document formats. Sources,
-lookups and Functions are members of `evidence.yaml`.
+lookups and Derivations are members of `evidence.yaml`.
 
-Keep reviewed Function programs under `functions/`, fixture documents under
+Keep reviewed Derivation scripts under `functions/`, fixture documents under
 `fixtures/`, and referenced codelists, JSON Schemas and SQL statements as plain
-project assets. Function programs are bounded to 64 KiB. Referenced assets stay
+project assets. Derivation scripts are bounded to 64 KiB. Referenced assets stay
 inside the project and cannot traverse symbolic links. `.generated/` and
 `.evidence/` hold disposable local runtime material and request artifacts.
 A project contains no deployment credential values.
@@ -44,7 +44,7 @@ that check and inspect reports show. The optional `project.label` and
 `project.description` name and explain the project for readers; a top-level
 `label` or `description` is refused. The compiled bundle carries only the id.
 Stable identifiers connect `assertionDefinitions`, `sources`,
-`lookups` and `functions`, each a map keyed by its identifier.
+`lookups` and `derivations`, each a map keyed by its identifier.
 Optional `label` and `description` fields are presentation metadata. They do
 not change a definition's behavior revision; presentation bytes included in a
 package remain covered by its integrity digest.
@@ -60,7 +60,7 @@ credentials or source calls. URI-only requests still carry the resolved
 revision in their signed assertion.
 
 The revision covers this definition's behavior and transitive Source,
-Function, selector, Output, asset and package-ceiling dependencies. Unrelated
+Derivation, selector, Output, asset and package-ceiling dependencies. Unrelated
 definitions, presentation and target bindings do not churn it. Existing issued
 assertions keep their original revision and trust bindings.
 
@@ -97,13 +97,13 @@ rejects a fact or an item. Evidence compares the check code only after the
 Source returns a record, so a record that failed a bound, a pattern, a
 vocabulary or a required member would answer `source.unavailable` to a caller
 without the code and show that the record exists. Check content in the derive
-Function, which runs after the comparison. The rule reads the schema, not the
+Derivation, which runs after the comparison. The rule reads the schema, not the
 Source script: a hand-written script must also omit a value whose type differs
 from the schema and must not throw on one record's content. Each rule has
 its own diagnostic in `evidencectl check`. Declaring `publicCheck` opens
 nothing on its own; the target authority's `publicCheck` activation does.
 
-## Sources, acquisition and Functions
+## Sources, acquisition and Derivations
 
 Each Source selects one reviewed Adapter `pack` by id and version, one `route`
 and one named `connection`. Its `inputs` map route input names to explicit
@@ -157,9 +157,9 @@ finite operation budget and absolute deadline. The retired tagged acquisition
 kinds and Source `request`, `response`, `prepare`, `extract` and `batch` fields
 are refused rather than converted into packs.
 
-Each `functions` entry is keyed by its stable identifier and has a reviewed
-`source` asset and the `assertion-derive/v1` interface. `derive.function`
-selects that Function and `derive.parameters` carries reviewed requirement
+Each `derivations` entry is keyed by its stable identifier and has a reviewed
+`source` asset and the `assertion-derive/v1` interface. `derive.derivation`
+selects that Derivation and `derive.parameters` carries reviewed requirement
 parameters. A completed matched lookup supplies its private facts; other
 lookup outcomes stop before derivation. Derivation receives only its separately declared authorized
 selector inputs and returns the declared Outputs. It cannot authorize, choose
@@ -171,14 +171,14 @@ pack scripts use the separate Adapter exchange ABI.
 package disclosure ceiling, independently constrained by complete grants.
 It does not create a provider-side batching interface.
 
-An authored `assertion-derive/v1` Function returns an array whose entries each
+An authored `assertion-derive/v1` Derivation returns an array whose entries each
 have exactly `output` and `value`. `output` names a local Output declared by the
 calling definition, for example `#{output: "region", value: facts["residence-region"]}`.
 The compiler maps those names to the declared public concept identifiers in the
 compiled runtime ABI. Do not return runtime `concept_id` entries from an authored
-Function. Unknown, duplicate, missing or malformed outputs are refused.
+Derivation. Unknown, duplicate, missing or malformed outputs are refused.
 
-`explain` exposes Function interfaces, typed call sites, capabilities, digests
+`explain` exposes Derivation interfaces, typed call sites, capabilities, digests
 and the Source-to-Fact-to-Output flow without source values or secrets. `types`
 generates TypeScript or Python declarations from that same model. A scalar
 FactSet value does not become public merely because its type is visible.
@@ -238,9 +238,10 @@ Function to `assertion-derive/v1` does not migrate its behavior.
    `connection` and explicit selector `inputs`. Replace each definition's
    acquisition program with `acquisition: {source: <source-id>}`. Keep the
    Requirement URI, selector authority, Outputs and derivation meaning.
-3. Remove acquisition Functions from the authored `functions` list after their
-   behavior is represented in the pack. Keep requirement derivations under
-   `assertion-derive/v1`. Update the named target connection's endpoints to
+3. Replace the legacy `functions` list with a `derivations` map keyed by each
+   retained `assertion-derive/v1` Derivation's identifier. Rename each
+   `derive.function` reference to `derive.derivation`. Keep acquisition logic
+   in the reviewed pack. Update the named target connection's endpoints to
    match the pack; credentials remain target secret references. A 0.44.0
    flat connection moves its endpoint members under one entry per pack
    endpoint:
@@ -355,8 +356,7 @@ Only explicitly mapped fields enter the generated request. The generated request
 bounds. Unsupported shapes and bounds need an explicitly reviewed pack route.
 
 The generated preparation and extraction files belong to the owned Adapter
-pack and each receives the Adapter `exchange` argument. They are not Evidence
-Functions. A run
+pack and each receives the Adapter `exchange` argument. A run
 without `--map-selector` keeps the incomplete mechanical draft workflow.
 
 ## Selector and Output fields
@@ -380,10 +380,10 @@ fit that ceiling. Codelist paths name plain YAML or JSON assets under
 `codelists/`, and the declared version must match the reviewed asset.
 
 An assertion's `derive.selectorInputs` explicitly exposes selector fields to
-its named derive Function. Each entry names a subject `role` and an
+its named Derivation. Each entry names a subject `role` and an
 `alternatives` list. Each alternative names a declared selector `profile` and
 a nonempty unique `fields` list from that profile. The role and profile must
-also belong to the definition's subjects. This reference grants the Function
+also belong to the definition's subjects. This reference gives the Derivation
 access to those fields during derivation; it does not grant a caller access
 or include those private fields in the public assertion.
 
@@ -590,7 +590,7 @@ contract.
 
 ### `evidence.yaml`
 
-The normalized project document owns stable source, selector-profile, function,
+The normalized project document owns stable source, selector-profile, derivation,
 assertion-definition, and output identifiers. Presentation labels and
 descriptions remain optional metadata.
 
@@ -606,7 +606,7 @@ assertionDefinitions.*.acquisition.holderPresented.lookups[]
 assertionDefinitions.*.acquisition.holderPresented.source
 assertionDefinitions.*.acquisition.source
 assertionDefinitions.*.derive
-assertionDefinitions.*.derive.function
+assertionDefinitions.*.derive.derivation
 assertionDefinitions.*.derive.parameters
 assertionDefinitions.*.derive.selectorInputs
 assertionDefinitions.*.derive.selectorInputs[]
@@ -679,12 +679,12 @@ assertionDefinitions.*.subjects[].role
 assertionDefinitions.*.subjects[].selectors
 assertionDefinitions.*.subjects[].selectors[]
 assertionDefinitions.*.validitySeconds
-functions
-functions.*
-functions.*.description
-functions.*.interface
-functions.*.label
-functions.*.source
+derivations
+derivations.*
+derivations.*.description
+derivations.*.interface
+derivations.*.label
+derivations.*.source
 kind
 lookups
 lookups.*

@@ -578,7 +578,7 @@ fn validate_mapped_request_path(inputs: &EmitInputs) -> Result<()> {
     Ok(())
 }
 
-/// Write every named Function asset under `<project>/`, creating parent
+/// Write the draft assets under `<project>/`, creating parent
 /// directories as needed. Refuses to overwrite any existing file: if any
 /// target already exists, nothing is written and the error lists every
 /// collision so the caller can resolve them all at once.

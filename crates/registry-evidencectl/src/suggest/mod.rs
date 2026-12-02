@@ -106,7 +106,7 @@ pub struct SuggestArgs {
     /// Evidence project directory; the draft is printed when this is absent.
     ///
     /// This command needs an editable project containing evidence.yaml and its
-    /// named Function assets.
+    /// named Derivation assets.
     #[arg(value_name = "PROJECT")]
     pub project: Option<std::path::PathBuf>,
 }
@@ -599,7 +599,7 @@ fn parse_request_target(raw: &str) -> Result<RequestTarget> {
         "path" => Ok(RequestTarget::Path(value.to_owned())),
         "query" => Ok(RequestTarget::Query(value.to_owned())),
         "body" => { parse_body_pointer(value)?; Ok(RequestTarget::Body(value.to_owned())) }
-        "header" | "cookie" | "auth" | "authentication" => bail!("request target `{channel}:` is unsupported: authentication is target configuration, and generated Functions cannot set headers or cookies"),
+        "header" | "cookie" | "auth" | "authentication" => bail!("request target `{channel}:` is unsupported: suggestions map selectors to path, query, or body members, and authentication is target configuration"),
         _ => bail!("request target `{raw}` uses unknown channel `{channel}`; use path:, query:, or body:"),
     }
 }
@@ -842,7 +842,7 @@ fn validate_selector_domain(
     ] {
         if schema.get(keyword).is_some() {
             bail!(
-                "request target `{}` declares `{keyword}`, so the mapped selector domain cannot be proven compatible without a reviewed Function or narrower selector profile",
+                "request target `{}` declares `{keyword}`, so the mapped selector domain cannot be proven compatible without a reviewed Adapter pack source route or narrower selector profile",
                 display_target(target)
             );
         }

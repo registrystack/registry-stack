@@ -9063,11 +9063,11 @@ fn writable_inputs_source() -> Value {
 fn nullable_writable_inputs_registry() -> registry_breg::CompiledRegistry {
     let mut source = writable_inputs_source();
     proposal_status::require_review(&mut source);
-    source["functions"] = json!({"nullable-note-plan": {"runtime":"rhai", "source":"plans/nullable-note.rhai",
+    source["actionPlans"] = json!({"nullable-note-plan": {"runtime":"rhai", "source":"plans/nullable-note.rhai",
         "entrypoint":"plan", "abi":"registry.action-plan/v1"
     }});
     source["actions"]["correct-name"]["plan"] = json!({
-        "type":"function", "function":"nullable-note-plan", "inputs":["target","value","note"],
+        "type":"scripted", "actionPlan":"nullable-note-plan", "inputs":["target","value","note"],
         "writes":[{"id":"name","target":{"fromInput":"target"},"operation":"patch","fields":["name"]}]
     });
     let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();

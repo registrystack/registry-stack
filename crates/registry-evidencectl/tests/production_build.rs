@@ -1229,7 +1229,7 @@ fn unsafe_function_sources_refuse_inspection_before_missing_dependencies() {
     for (source, expected_code) in [
         (
             "missing/../outside.rhai",
-            "evidence.project.function-source",
+            "evidence.project.derivation-source",
         ),
         ("functions/linked.rhai", "evidence.project.asset-path"),
     ] {
@@ -1240,8 +1240,8 @@ fn unsafe_function_sources_refuse_inspection_before_missing_dependencies() {
             symlink(&outside, fixture.project.join(source)).expect("linked Function asset");
         }
         edit_json(&fixture.project.join("evidence.yaml"), |project| {
-            project["functions"]["answer"]["source"] = json!(source);
-            project["functions"]["missing"] =
+            project["derivations"]["answer"]["source"] = json!(source);
+            project["derivations"]["missing"] =
                 json!({"interface":"assertion-derive/v1","source":"functions/missing.rhai"});
         });
         let project_before = fs::read(fixture.project.join("evidence.yaml")).unwrap();
@@ -1265,7 +1265,7 @@ fn unsafe_function_sources_refuse_inspection_before_missing_dependencies() {
                             .iter()
                             .any(|diagnostic| {
                                 diagnostic["code"] == expected_code
-                                    && diagnostic["path"] == "/functions/answer/source"
+                                    && diagnostic["path"] == "/derivations/answer/source"
                                     && diagnostic["source"]["file"]
                                         .as_str()
                                         .is_some_and(|file| file.ends_with("evidence.yaml"))
@@ -2280,7 +2280,7 @@ fn project_document() -> Value {
         "apiVersion":"id.registrystack.org/formats/evidence/project/v1alpha1",
         "kind":"EvidenceProject", "project":{"id":"production-fixture","version":"1"},
         "lookups":{"subject-reference-v1":{"maximumAggregateBytes":128,"fields":{"reference":{"type":"string","minimumBytes":1,"maximumBytes":128}}}},
-        "functions":{
+        "derivations":{
             "answer":{"interface":"assertion-derive/v1","source":"functions/answer.rhai"}
         },
         "sources":{"registry":{
@@ -2300,7 +2300,7 @@ fn definition_document(id: &str) -> Value {
         "purpose":"eligibility",
         "grantCeiling":{"authorities":["statutory"],"actorKinds":["service"],"valueOrigins":["request"],"audiences":["urn:example:audience:relying"]},
         "subjects":[{"role":"subject","selectors":["subject-reference-v1"]}],
-        "acquisition":{"source":"registry"},"derive":{"function":"answer"},
+        "acquisition":{"source":"registry"},"derive":{"derivation":"answer"},
         "outputs":{"allowed":{"concept":"urn:example:concepts:allowed","type":"boolean"}},
         "validitySeconds":300,"observationTimezone":"UTC","subjectBinding":"audience-scoped","representations":["signed-jws"],
         "disclosureGuard":{"families":["urn:example:disclosure-families:allowed"]},

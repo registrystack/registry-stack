@@ -317,7 +317,7 @@ There are exactly two destinations, chosen per job by what its items need.
 | --- | --- | --- |
 | Use when | The item maps to one BReg operation with no lookup: an immediate Action, or a Proposal start and submit | The item needs a lookup, a choice between operations, a wait, a person, or a write outside BReg |
 | Adapter holds | The BReg client behind the `direct-breg` feature, and a BReg credential | One signing key per trigger, no product client and no Coordinator crate |
-| Mapping runs | In the job, as a Rhai script | In the workflow, as a Rhai Function on the same engine |
+| Mapping runs | In the job, as a Rhai script | In the workflow, as a Rhai Transform |
 | Retry identity | Command keys derived from the job, the item key and its sequence | An event ID derived from the same three |
 | Accepted means | BReg committed the Action, or the Proposal is submitted | Coordinator admitted the event and opened a Run |
 | Follow-up | None in the job; review and application are seen in BReg and the review provider | The workflow follows the outcome with `wait-for` and reaches a person when needed |

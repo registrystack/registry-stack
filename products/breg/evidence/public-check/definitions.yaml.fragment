@@ -1,4 +1,4 @@
-functions:
+derivations:
   record-check:
     interface: assertion-derive/v1
     source: functions/record-check.rhai
@@ -28,7 +28,7 @@ assertionDefinitions:
     acquisition:
       source: registry-check
     derive:
-      function: record-check
+      derivation: record-check
     outputs:
       status:
         concept: urn:example:concept:record-check:status

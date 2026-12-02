@@ -8,7 +8,7 @@ lookups:
     maximumAggregateBytes: 8
     fields:
       id: {type: string, minimumBytes: 1, maximumBytes: 8}
-functions:
+derivations:
   derive-registered-parent:
     interface: assertion-derive/v1
     source: functions/derive-registered-parent.rhai
@@ -39,7 +39,7 @@ assertionDefinitions:
       audiences: [urn:example:audience:source-recipe-validator]
     subjects: [{role: seed, selectors: [validation-seed]}]
     acquisition: {source: validation-seed}
-    derive: {function: validation-seed-derive}
+    derive: {derivation: validation-seed-derive}
     outputs:
       matched: {concept: 'urn:example:concept:source-recipe-validation-seed:v1', type: boolean}
     validitySeconds: 60

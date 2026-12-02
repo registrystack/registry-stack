@@ -110,7 +110,7 @@ Definition adult-status: urn:example:requirement:adult-status:v1
       Projection: projections/person-facts.rhai::project_facts; schema schemas/person-facts.json; digest sha256:e203f7570ea7e625e36fa155bf0b4060865b26043b8ba1dce6bcc606fca01696
       Inputs: recordId <- selector subject@record-by-id.record-id
       Facts: birth-date (string), residence-region (string)
-  Derive: Function derive-adult-status
+  Derivation: derive-adult-status
   Outputs: adult
 ```
 

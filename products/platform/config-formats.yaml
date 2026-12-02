@@ -2895,7 +2895,7 @@ formats:
       idList: none
       set: /assertionDefinitions/adult-status/representations
       reference: /assertionDefinitions/adult-status/acquisition/source
-      relativePath: /functions/derive-adult-status/source
+      relativePath: /derivations/derive-adult-status/source
     securityMembers:
       - pointer: /assertionDefinitions/*/grantCeiling/authorities
         whenOmitted: refused

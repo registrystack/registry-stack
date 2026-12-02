@@ -1023,7 +1023,7 @@ A field mapping does not establish programme membership or enable API operations
 - An ingestion direct destination mapping reads one source item and fills the destination BReg operation's input, or yields an item-scoped refusal. The generator wraps the mapped input in the job's destination shape (for a Proposal, `startInput` and `submitBody`).
 
 A failed required value, conversion or validation in an ingestion mapping becomes an item-scoped refusal under the profile's mapping problem, never a deployment-level stop.
-Mapping for a Coordinator event destination runs in a Coordinator Function and is outside this format.
+Mapping for a Coordinator event destination runs in a Coordinator Transform and is outside this format.
 The write direction (a record mapped to a source request body) uses the same model with the source request schema as the target, and is generated and checked only.
 
 ### Source fields

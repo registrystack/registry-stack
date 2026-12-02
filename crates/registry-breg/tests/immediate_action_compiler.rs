@@ -99,8 +99,8 @@ fn handler_response_schema_accepts_omitted_slots_across_overlapping_grant_result
             })
         })
         .collect::<Vec<_>>();
-    source["functions"] = json!({"contact-plan": {"runtime":"rhai","source":"scripts/handler.rhai","entrypoint":"handle","abi":"registry.action-plan/v1"}});
-    source["actions"]["register-household-contact"]["plan"] = json!({"type":"function","function":"contact-plan","inputs":["household","person-code","legal-name"],"writes":writes});
+    source["actionPlans"] = json!({"contact-plan": {"runtime":"rhai","source":"scripts/handler.rhai","entrypoint":"handle","abi":"registry.action-plan/v1"}});
+    source["actions"]["register-household-contact"]["plan"] = json!({"type":"scripted","actionPlan":"contact-plan","inputs":["household","person-code","legal-name"],"writes":writes});
 
     let mut limited = source["accessProfiles"]["contact-registrar"].clone();
     limited["default"] = json!(false);
@@ -179,9 +179,9 @@ fn the_retired_v2_abi_is_refused_and_wasm_needs_a_wasm_capable_build() {
                 bytes: br#"fn handle(ctx) { #{effects:[]} }"#.to_vec(),
             }]
         };
-        source["functions"] =
+        source["actionPlans"] =
             json!({"contact-plan": {"runtime":kind,"source":path,"entrypoint":"handle","abi":abi}});
-        source["actions"]["register-household-contact"]["plan"] = json!({"type":"function","function":"contact-plan","inputs":["household","person-code","legal-name"],"writes":writes});
+        source["actions"]["register-household-contact"]["plan"] = json!({"type":"scripted","actionPlan":"contact-plan","inputs":["household","person-code","legal-name"],"writes":writes});
         let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
         compile_project_with_assets(&project, &[], &assets, CompileProfile::Authoring)
     };
@@ -201,7 +201,7 @@ fn the_retired_v2_abi_is_refused_and_wasm_needs_a_wasm_capable_build() {
             .into_iter()
             .find(|diagnostic| diagnostic.code == "breg.action.handler-wasm-build-unsupported")
             .expect("input-only WASM handlers name the missing build capability");
-        assert_eq!(not_admitted.path, "functions[id=contact-plan].runtime");
+        assert_eq!(not_admitted.path, "actionPlans[id=contact-plan].runtime");
     }
     #[cfg(feature = "wasm")]
     {
@@ -212,7 +212,7 @@ fn the_retired_v2_abi_is_refused_and_wasm_needs_a_wasm_capable_build() {
             .into_iter()
             .find(|diagnostic| diagnostic.code == "breg.action.handler-module-asset-missing")
             .expect("an admitted WASM backend looks the declared module up");
-        assert_eq!(missing_asset.path, "functions[id=contact-plan].source");
+        assert_eq!(missing_asset.path, "actionPlans[id=contact-plan].source");
     }
 
     // One handler ABI is accepted. The identifier that used to select the
@@ -227,7 +227,7 @@ fn the_retired_v2_abi_is_refused_and_wasm_needs_a_wasm_capable_build() {
             .iter()
             .find(|diagnostic| diagnostic.code == "breg.action.handler-abi-invalid")
             .unwrap_or_else(|| panic!("{kind}: expected the ABI refusal, got {refused:?}"));
-        assert_eq!(unsupported_abi.path, "functions[id=contact-plan].abi");
+        assert_eq!(unsupported_abi.path, "actionPlans[id=contact-plan].abi");
         assert!(unsupported_abi.message.contains(ACTION_PLAN_ABI_V1));
         assert!(refused
             .iter()
@@ -1066,8 +1066,8 @@ fn current_revision_refuses_a_function_plan_that_writes_an_existing_record() {
             })
         })
         .collect::<Vec<_>>();
-    source["functions"] = json!({"contact-plan": {"runtime":"rhai","source":"scripts/handler.rhai","entrypoint":"handle","abi":"registry.action-plan/v1"}});
-    source["actions"]["register-household-contact"]["plan"] = json!({"type":"function","function":"contact-plan","inputs":["household","person-code","legal-name"],"writes":writes});
+    source["actionPlans"] = json!({"contact-plan": {"runtime":"rhai","source":"scripts/handler.rhai","entrypoint":"handle","abi":"registry.action-plan/v1"}});
+    source["actions"]["register-household-contact"]["plan"] = json!({"type":"scripted","actionPlan":"contact-plan","inputs":["household","person-code","legal-name"],"writes":writes});
     source["actions"]["register-household-contact"]["execution"] =
         json!({"mode":"immediate","concurrency":"current-revision"});
     let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();

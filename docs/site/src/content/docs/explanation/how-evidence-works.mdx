@@ -30,10 +30,10 @@ file and the scripts it names, kept in version control. It declares four things.
 - **Lookups.** A [lookup](../../reference/glossary/#lookup) bounds what a caller may send to identify a subject.
   `record-by-id` admits one string field of 1 to 64 bytes, and a route input takes its value
   only from that field.
-- **Functions.** A [Function](../../reference/glossary/#function) is a small
+- **Derivations.** A [Derivation](../../reference/glossary/#derivation) is a small
   [Rhai](../../reference/glossary/#rhai) script with the `assertion-derive/v1` interface. It turns
   the route's validated facts into declared outputs. Provider response normalisation belongs to
-  the pack. Functions run under fixed operation and size limits and cannot import code.
+  the pack. Derivations run under fixed operation and size limits and cannot import code.
 
 Evidence has no built-in domain: adult status exists only because a project declares it.
 
@@ -126,7 +126,7 @@ file, and a compiled authority; `evidence authority activate` records the author
 process serves them as read at startup, so a change means a new package or activation and a
 restart.
 
-Each request passes five stages: the selectors are checked, the source is read, the Functions
+Each request passes five stages: the selectors are checked, the source is read, the Derivations
 run, only declared outputs are accepted, and the assertion is signed with its definition's
 [`configurationRevision`](../../reference/glossary/#configuration-revision). An unsigned JSON
 answer, where the definition permits one, carries the revision without a signature.
@@ -176,7 +176,7 @@ a retained response afterwards; the
 [`evidencectl` reference](../../reference/cli/evidencectl/) lists each command.
 
 Relying services pin the `configurationRevision`. It moves when you edit what a definition does,
-such as its source, lookups, Functions, codelists, or outputs, and stays put for
+such as its source, lookups, Derivations, codelists, or outputs, and stays put for
 `question` text, fixtures, credentials, grants, and signing keys. Changing the address of a source
 connection the definition uses also moves it. A change in meaning gets a new
 Requirement URI, published beside the old one for an announced period; a clarification keeps the

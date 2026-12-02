@@ -98,14 +98,14 @@ fn wasm_project() -> Value {
               {"id":"legal-name","apiName":"legalName","type":"string","maximumLength":160,"required":true,"classification":"restricted"}
             ]
           }},
-          "functions":{"person-plan": {"runtime":"wasm","source":"wasm/handler.wasm","entrypoint":"handle","abi":"registry.action-plan/v1"}},
+          "actionPlans":{"person-plan": {"runtime":"wasm","source":"wasm/handler.wasm","entrypoint":"handle","abi":"registry.action-plan/v1"}},
           "actions":{"register-person": {"execution":{"mode":"immediate"},
             "inputs":[
               {"id":"person-code","apiName":"personCode","type":"string","maximumLength":64,"required":true,"classification":"restricted"},
               {"id":"legal-name","apiName":"legalName","type":"string","maximumLength":160,"required":true,"classification":"restricted"}
             ],
             "plan":{
-              "type":"function","function":"person-plan","inputs":["person-code","legal-name"],
+              "type":"scripted","actionPlan":"person-plan","inputs":["person-code","legal-name"],
               "writes":[{
                 "id":"person","target":{"recordType":"person"},"operation":"create",
                 "fields":["person-code","legal-name"]
@@ -240,7 +240,7 @@ fn a_missing_module_asset_reports_the_authored_path() {
         .map(|_| ())
         .expect_err("a declared module without its asset is refused");
     let diagnostic = first_code(&failure, "breg.action.handler-module-asset-missing");
-    assert_eq!(diagnostic.path, "functions[id=person-plan].source");
+    assert_eq!(diagnostic.path, "actionPlans[id=person-plan].source");
     assert!(
         diagnostic.message.contains("wasm/handler.wasm"),
         "the diagnostic names the authored path: {}",
@@ -255,7 +255,7 @@ fn a_module_over_the_structural_ceiling_is_refused_before_validation() {
         .map(|_| ())
         .expect_err("a module beyond the structural ceiling is refused");
     let diagnostic = first_code(&failure, "breg.action.handler-module-bound");
-    assert_eq!(diagnostic.path, "functions[id=person-plan].source");
+    assert_eq!(diagnostic.path, "actionPlans[id=person-plan].source");
     // The refusal names the structural ceiling: the ceiling every build and
     // package enforces, not an operator's execution-time configuration.
     assert_eq!(MAXIMUM_WASM_MODULE_BYTES, 5 * 1024 * 1024);
@@ -290,7 +290,7 @@ fn wat_text_is_not_admitted_as_a_module_binary() {
     .map(|_| ())
     .expect_err("WebAssembly text is not a module binary");
     let diagnostic = first_code(&failure, "breg.action.handler-module-invalid");
-    assert_eq!(diagnostic.path, "functions[id=person-plan].source");
+    assert_eq!(diagnostic.path, "actionPlans[id=person-plan].source");
 }
 
 #[test]
@@ -309,7 +309,7 @@ fn a_module_with_a_disallowed_import_is_refused_by_name() {
         .map(|_| ())
         .expect_err("a module with an import is refused");
     let diagnostic = first_code(&failure, "breg.action.handler-module-import-unsupported");
-    assert_eq!(diagnostic.path, "functions[id=person-plan].source");
+    assert_eq!(diagnostic.path, "actionPlans[id=person-plan].source");
     assert!(
         diagnostic.message.contains("\"env\"") && diagnostic.message.contains("\"log\""),
         "the diagnostic names the disallowed import: {}",
@@ -331,7 +331,7 @@ fn a_module_missing_a_required_export_is_refused_by_name() {
         .map(|_| ())
         .expect_err("a module missing result_len is refused");
     let diagnostic = first_code(&failure, "breg.action.handler-module-export-missing");
-    assert_eq!(diagnostic.path, "functions[id=person-plan].source");
+    assert_eq!(diagnostic.path, "actionPlans[id=person-plan].source");
     assert!(
         diagnostic.message.contains("result_len"),
         "the diagnostic names the missing export: {}",
@@ -390,7 +390,7 @@ fn wasm_handler_field_discipline_is_reported_per_backend() {
     // pairs the backend with its source reference, so the refusal arrives
     // while the project is read.
     let mut with_script = wasm_project();
-    with_script["functions"]["person-plan"]["script"] = json!("scripts/handler.rhai");
+    with_script["actionPlans"]["person-plan"]["script"] = json!("scripts/handler.rhai");
     let failure = parse_project_json(&serde_json::to_vec(&with_script).unwrap())
         .map(|_| ())
         .expect_err("a WASM handler cannot declare a Rhai script");
@@ -403,12 +403,12 @@ fn wasm_handler_field_discipline_is_reported_per_backend() {
 
     // A non-.wasm module path never reaches the asset lookup.
     let mut bad_path = wasm_project();
-    bad_path["functions"]["person-plan"]["source"] = json!("wasm/handler.txt");
+    bad_path["actionPlans"]["person-plan"]["source"] = json!("wasm/handler.txt");
     let failure = compile_with_module(bad_path, "wasm/handler.wasm", binary(MINIMAL_ABI_WAT))
         .map(|_| ())
         .expect_err("a non-wasm module path is refused");
     let diagnostic = first_code(&failure, "breg.action.handler-module-source-invalid");
-    assert_eq!(diagnostic.path, "functions[id=person-plan].source");
+    assert_eq!(diagnostic.path, "actionPlans[id=person-plan].source");
 }
 
 #[test]
@@ -427,7 +427,7 @@ fn an_evidence_declaration_stays_refused_for_wasm_handlers_under_the_feature() {
         "outputs": ["active"],
         "maximumObservationAgeSeconds": 60
     }]);
-    project["functions"]["person-plan"]["capabilities"] = json!(["evidence"]);
+    project["actionPlans"]["person-plan"]["capabilities"] = json!(["evidence"]);
     let contract = ModuleAssetSource {
         module: None,
         path: "evidence/farmer-contracts.json".to_owned(),
@@ -479,7 +479,7 @@ fn an_evidence_declaration_stays_refused_for_wasm_handlers_under_the_feature() {
     }));
 
     // The same declared capability is admitted by an input-bound Rhai plan.
-    project["functions"]["person-plan"] = json!({
+    project["actionPlans"]["person-plan"] = json!({
         "runtime":"rhai", "source":"handlers/register.rhai",
         "entrypoint":"plan", "abi":ACTION_PLAN_ABI_V1,
         "capabilities":["evidence"]
@@ -518,7 +518,7 @@ fn the_per_package_wasm_module_count_is_bounded() {
               {"id":"legal-name","type":"string","maximumLength":160,"required":true,"classification":"restricted"}
             ],
             "plan":{
-              "type":"function","function":"person-plan","inputs":["person-code","legal-name"],
+              "type":"scripted","actionPlan":"person-plan","inputs":["person-code","legal-name"],
               "writes":[{"id":"person","target":{"recordType":"person"},"operation":"create","fields":["person-code","legal-name"]}]
             }
         }));
@@ -534,7 +534,7 @@ fn the_per_package_wasm_module_count_is_bounded() {
         .map(|_| ())
         .expect_err("a package beyond the module-count ceiling is refused");
     let diagnostic = first_code(&failure, "breg.action.handler-modules-bound");
-    assert_eq!(diagnostic.path, "functions[id=person-plan].source");
+    assert_eq!(diagnostic.path, "actionPlans[id=person-plan].source");
 }
 
 /// The package closure test needs the package module, which the runtime

@@ -744,7 +744,7 @@ recordTypes:
     fields:
       - {id: person-code, apiName: personCode, type: string, required: true, maximumLength: 64, classification: restricted}
       - {id: legal-name, apiName: legalName, type: string, required: true, maximumLength: 160, classification: restricted}
-functions:
+actionPlans:
   register-person-plan:
     runtime: wasm
     source: wasm/handler.wasm
@@ -757,8 +757,8 @@ actions:
       - {id: legal-name, apiName: legalName, type: string, required: true, maximumLength: 160, classification: restricted}
     execution: {mode: immediate}
     plan:
-      type: function
-      function: register-person-plan
+      type: scripted
+      actionPlan: register-person-plan
       inputs: [person-code, legal-name]
       writes:
         - id: person

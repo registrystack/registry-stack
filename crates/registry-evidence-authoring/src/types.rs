@@ -473,11 +473,11 @@ pub fn typescript(project: &EvidenceProject, compiled: &CompiledProject) -> Stri
         }
         result.push_str("}\n");
     }
-    result.push_str("export interface FunctionBindings {\n");
+    result.push_str("export interface DerivationBindings {\n");
     for (function_id, function) in &project.functions {
         let shape = function_shape(project, compiled, function_id, function);
         result.push_str(&format!(
-            "  // evidence-function: {}\n  {}: {};\n",
+            "  // evidence-derivation: {}\n  {}: {};\n",
             function_id,
             json!(function_id),
             ts(&shape, &shape, 0)
@@ -556,13 +556,13 @@ pub fn python(project: &EvidenceProject, compiled: &CompiledProject) -> String {
     for (function_id, function) in &project.functions {
         let shape = function_shape(project, compiled, function_id, function);
         let name = renderer.shape(&shape, &shape, 0);
-        result.push_str(&format!("# evidence-function: {}\n", function_id));
+        result.push_str(&format!("# evidence-derivation: {}\n", function_id));
         result.push_str(&renderer.definitions);
         renderer.definitions.clear();
         entries.push(format!("    {}: {name},\n", json!(function_id)));
     }
     result.push_str(&format!(
-        "FunctionBindings = TypedDict(\"FunctionBindings\", {{\n{}}})\n",
+        "DerivationBindings = TypedDict(\"DerivationBindings\", {{\n{}}})\n",
         entries.join("")
     ));
     result.push_str("ASSERTION_DEFINITIONS: dict[str, str] = {\n");

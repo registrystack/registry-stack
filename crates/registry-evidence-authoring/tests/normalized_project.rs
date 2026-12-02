@@ -11,9 +11,9 @@ use std::collections::BTreeMap;
 fn project() -> project::EvidenceProject {
     serde_json::from_value(json!({
         "project":{"id":"synthetic-evidence","version":"1"}, "lookups":{"person-by-id":{"maximumAggregateBytes":64,"fields":{"person-id":{"type":"string","minimumBytes":1,"maximumBytes":64}}}},
-        "functions":{"derive-status":{"interface":"assertion-derive/v1","source":"functions/derive.rhai"}},
+        "derivations":{"derive-status":{"interface":"assertion-derive/v1","source":"functions/derive.rhai"}},
         "sources":{"person":{"pack":{"id":"synthetic-register","version":"0.1.0"},"route":"evidence-person","connection":"population","inputs":{"personId":{"selector":{"role":"person","profile":"person-by-id","field":"person-id"}}},"acquisitionPosture":"record-transformed"}},
-        "assertionDefinitions":{"active-status":{"question":"Is the person active?","semantics":{"requirement":"urn:example:requirement:active","kind":"criterion","evidenceType":"urn:example:evidence:active","referenceFrameworks":["urn:example:framework:status"]},"purpose":"status-verification","grantCeiling":{"authorities":["organizational"],"actorKinds":["service"],"valueOrigins":["request"],"audiences":["urn:example:audience:consumer"]},"subjects":[{"role":"person","selectors":["person-by-id"]}],"acquisition":{"source":"person"},"derive":{"function":"derive-status"},"outputs":{"active":{"concept":"urn:example:concept:active","type":"boolean"}},"validitySeconds":300,"subjectBinding":"audience-scoped","representations":["signed-jws"]}}
+        "assertionDefinitions":{"active-status":{"question":"Is the person active?","semantics":{"requirement":"urn:example:requirement:active","kind":"criterion","evidenceType":"urn:example:evidence:active","referenceFrameworks":["urn:example:framework:status"]},"purpose":"status-verification","grantCeiling":{"authorities":["organizational"],"actorKinds":["service"],"valueOrigins":["request"],"audiences":["urn:example:audience:consumer"]},"subjects":[{"role":"person","selectors":["person-by-id"]}],"acquisition":{"source":"person"},"derive":{"derivation":"derive-status"},"outputs":{"active":{"concept":"urn:example:concept:active","type":"boolean"}},"validitySeconds":300,"subjectBinding":"audience-scoped","representations":["signed-jws"]}}
     })).unwrap()
 }
 fn scripts() -> BTreeMap<String, String> {
@@ -96,6 +96,9 @@ fn normalized_project_compiles_sources_outputs_and_named_functions() {
     );
     let script =
         String::from_utf8(compiled.artifacts["derivations/active-status.rhai"].clone()).unwrap();
+    assert!(
+        script.starts_with("// Evidence Function derive-status interface assertion-derive/v1\n")
+    );
     assert!(script.contains("fn  authored_derive"));
     assert!(!script.contains("canary"));
     assert_eq!(
@@ -185,9 +188,12 @@ fn constructed_presentation_fields_share_display_text_validation() {
                 *label = Some(value.to_owned());
             },
         ),
-        ("/functions/derive-status/description", |project, value| {
-            project.functions.values_mut().next().unwrap().description = Some(value.to_owned());
-        }),
+        (
+            "/derivations/derive-status/description",
+            |project, value| {
+                project.functions.values_mut().next().unwrap().description = Some(value.to_owned());
+            },
+        ),
         (
             "/assertionDefinitions/active-status/label",
             |project, value| {
@@ -287,6 +293,9 @@ fn old_question_envelope_inline_source_and_disclosure_allow_are_rejected() {
 fn question_presentation_does_not_change_definition_dependencies() {
     let project = project();
     let before = compile::definition_dependencies(&project, "active-status").unwrap();
+    assert_eq!(before["definition"]["derive"]["function"], "derive-status");
+    assert!(before["definition"]["derive"].get("derivation").is_none());
+    assert_eq!(before["functions"][0]["id"], "derive-status");
     let mut after = project.clone();
     after
         .assertion_definitions
@@ -495,7 +504,7 @@ fn missing_named_dependencies_have_exact_field_paths() {
     assert!(findings
         .iter()
         .any(|finding| finding.field.to_json_pointer()
-            == "/assertionDefinitions/active-status/derive/function"));
+            == "/assertionDefinitions/active-status/derive/derivation"));
 }
 
 #[test]
@@ -570,7 +579,7 @@ fn presentation_metadata_does_not_change_compiled_semantics_or_behavior_dependen
     edited["project"]["description"] = json!("Explains the project");
     edited["project"]["version"] = json!("2");
     edited["sources"]["person"]["description"] = json!("Reviewed source explanation");
-    edited["functions"]["derive-status"]["label"] = json!("Extract a person");
+    edited["derivations"]["derive-status"]["label"] = json!("Extract a person");
     edited["lookups"]["person-by-id"]["label"] = json!("Person identifier");
     edited["assertionDefinitions"]["active-status"]["description"] = json!("Presentation only");
     edited["assertionDefinitions"]["active-status"]["outputs"]["active"]["label"] = json!("Active");
@@ -628,7 +637,7 @@ fn retired_source_batch_and_acquisition_capability_wire_is_refused() {
 #[test]
 fn colliding_local_ids_retain_distinct_artifacts_and_deterministic_output() {
     let mut value = serde_json::to_value(project()).unwrap();
-    value["functions"]["derive-extra"] =
+    value["derivations"]["derive-extra"] =
         json!({"interface":"assertion-derive/v1","source":"functions/derive-extra.rhai"});
     value["assertionDefinitions"]["active-status"]["outputs"] = json!({
         "active-extra":{
@@ -639,7 +648,7 @@ fn colliding_local_ids_retain_distinct_artifacts_and_deterministic_output() {
     });
     let mut second_definition = value["assertionDefinitions"]["active-status"].clone();
     second_definition["semantics"]["requirement"] = json!("urn:example:requirement:second");
-    second_definition["derive"]["function"] = json!("derive-extra");
+    second_definition["derive"]["derivation"] = json!("derive-extra");
     second_definition["outputs"] = json!({
         "extra":{
             "concept":"urn:example:concept:second",
@@ -768,7 +777,9 @@ fn generated_types_resolve_structured_schemas_and_exact_function_result_shapes()
             < ts.find("export interface AssertionOutputs").unwrap()
     );
     let py = project::python(&project, &compiled);
-    assert!(py.contains("SourceFacts = TypedDict") && py.contains("FunctionBindings = TypedDict"));
+    assert!(
+        py.contains("SourceFacts = TypedDict") && py.contains("DerivationBindings = TypedDict")
+    );
     assert!(py.contains("NotRequired[Literal[\"current\", \"expired\"]]"));
     assert!(py.contains("\"output\": Literal[\"details\"]"));
     let mut child=std::process::Command::new("python3").args(["-c","import ast,sys; source=sys.stdin.read(); ast.parse(source); exec(compile(source,'generated-evidence-types','exec'), {})"]).stdin(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().expect("python3 syntax checker");
@@ -797,7 +808,7 @@ fn checked_pack_facts_replace_retired_search_then_fetch_fact_closure() {
     value["sources"]["fetch"] = value["sources"]["person"].clone();
     value["sources"]["person"]["facts"] = json!({"search_only":{"type":"boolean"}});
     value["sources"]["fetch"]["facts"] = json!({"active":{"type":"boolean"}});
-    value["functions"]["extract-fetch"] =
+    value["derivations"]["extract-fetch"] =
         json!({"interface":"source-extract/v1","source":"functions/fetch.rhai"});
     value["sources"]["fetch"]["extract"] = json!({"function":"extract-fetch"});
     value["assertionDefinitions"]["active-status"]["acquisition"] =
@@ -907,7 +918,7 @@ fn retired_reused_source_functions_and_prior_fact_contexts_are_refused() {
     value["sources"]["search"] = value["sources"]["person"].clone();
     value["sources"]["search"]["facts"] = json!({"reference":{"type":"string","maximumBytes":64}});
     value["sources"]["search"]["extract"] = json!({"function":"extract-search"});
-    value["functions"]["extract-search"] =
+    value["derivations"]["extract-search"] =
         json!({"interface":"source-extract/v1","source":"functions/search.rhai"});
     value["assertionDefinitions"]["from-search"] =
         value["assertionDefinitions"]["active-status"].clone();

@@ -372,7 +372,7 @@ fn certificate_project() -> EvidenceProject {
                 "fields": {"number": {"type": "string", "minimumBytes": 4, "maximumBytes": 32}}
             }
         },
-        "functions": {
+        "derivations": {
             "derive-certificate-check": {"interface": "assertion-derive/v1", "source": "functions/derive.rhai"}
         },
         "sources": {
@@ -404,7 +404,7 @@ fn certificate_project() -> EvidenceProject {
                 },
                 "subjects": [{"role": "certificate", "selectors": ["certificate-number"]}],
                 "acquisition": {"source": "certificate-record"},
-                "derive": {"function": "derive-certificate-check"},
+                "derive": {"derivation": "derive-certificate-check"},
                 "outputs": {
                     "status": {"concept": STATUS_CONCEPT, "type": "controlled-category", "values": ["valid", "suspended", "revoked", "expired"]},
                     "printed": {"concept": PRINTED_CONCEPT, "type": "reviewed-structured-value", "schema": "schemas/printed.json", "maximumSerializedBytes": 1024},

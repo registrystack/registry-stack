@@ -68,7 +68,7 @@ subjects:
 Each role selects a record through the `record-by-id`
 [lookup](../../reference/glossary/#lookup). The `parent-record` source fetches the
 parent set with the `child` selector alone, and its response shape requires `complete: true`, so an
-incomplete set is refused before any Function runs. `outputs` declares one Boolean, `is-parent`, so
+incomplete set is refused before the Derivation runs. `outputs` declares one Boolean, `is-parent`, so
 the parent list never enters the assertion.
 
 {/* Evidence: products/evidence/examples/standalone/evidence.yaml, selectorInputs;
