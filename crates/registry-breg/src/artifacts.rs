@@ -1890,8 +1890,9 @@ fn invoke_may_refuse_write(
 
 /// Whether the plan of `action`, written as `profile_id`, may be refused as
 /// outside what the profile may write, as `operation_may_refuse_write`
-/// decides for a record route. A plan Create is refused when a bound
-/// `record` condition withholds the state it writes. A plan Patch is refused
+/// decides for a record route. A plan Create is refused when the profile's
+/// target grant for it has row boundaries, or when a bound `record`
+/// condition withholds the state it writes. A plan Patch is refused
 /// when any bound condition applies: a `record` condition that withholds the
 /// resulting state, or a `fields` or `history` condition whose mark the
 /// Patch would lift or whose withheld field it would overwrite.
@@ -1906,10 +1907,22 @@ pub(crate) fn action_may_refuse_write(
         };
         let disclosure = crate::disclosure::plan(entity, profile_id);
         match effect.operation {
-            Operation::Create => disclosure
-                .conditions()
-                .iter()
-                .any(|condition| matches!(condition.withhold, DisclosureWithhold::Record)),
+            Operation::Create => {
+                action
+                    .permissions
+                    .iter()
+                    .filter(|grant| grant.profile_id == profile_id)
+                    .flat_map(|grant| &grant.targets)
+                    .any(|target| {
+                        target.entity_id == effect.target.entity_id
+                            && target.operation == Operation::Create
+                            && !target.row_boundaries.is_empty()
+                    })
+                    || disclosure
+                        .conditions()
+                        .iter()
+                        .any(|condition| matches!(condition.withhold, DisclosureWithhold::Record))
+            }
             Operation::Patch => !disclosure.is_empty(),
             _ => false,
         }
