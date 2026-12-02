@@ -1965,6 +1965,7 @@ enum ExplainSubject {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 enum ProfileArg {
     #[default]
@@ -2224,6 +2225,7 @@ where
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct RankedProjectFinding<'a> {
     #[serde(flatten)]
     diagnostic: &'a registry_platform_yaml::Diagnostic,
@@ -10035,7 +10037,7 @@ fn generate_identity_facts(
             )
         })?;
     let facts = stated.facts;
-    identity_facts::write(&facts, &args.output).map_err(|error| {
+    let yaml = identity_facts::write(&facts, &args.output).map_err(|error| {
         fail(
             error.code(),
             &error.to_string(),
@@ -10057,7 +10059,7 @@ fn generate_identity_facts(
         artifacts: vec![artifact_report(
             &args.output.display().to_string(),
             "application/yaml",
-            facts.to_yaml().unwrap_or_default().as_bytes(),
+            yaml.as_bytes(),
         )],
         explanation: Some(json!({
             "identityFacts": {
