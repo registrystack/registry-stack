@@ -301,6 +301,52 @@ test('stopChildProcess escalates to SIGKILL when a child ignores SIGTERM and han
   }
 })
 
+test('runLiveSuite requires Deno when requested while preserving the optional local run', async () => {
+  const { root, stateDir } = makeScratch()
+  try {
+    for (const [requireDeno, deno, expectedExit] of [
+      [false, undefined, 0],
+      [true, undefined, 1],
+      [true, 'deno', 0],
+    ] as const) {
+      const testFiles: string[] = []
+      const errors: string[] = []
+      const logs: string[] = []
+      let stops = 0
+      const exitCode = await runLiveSuite({
+        checkBundle: false,
+        requireDeno,
+        signalTarget: new EventEmitter(),
+        log: message => logs.push(message),
+        errorLog: message => errors.push(message),
+        resolveDeno: async () => deno,
+        runCommand: async (_label, _command, args) => {
+          testFiles.push(args.at(-1)!)
+          return true
+        },
+        startEnvironment: async () => ({
+          manifest: {} as LiveManifest,
+          manifestPath: join(root, 'live-manifest.json'),
+          root,
+          stateDir,
+          stop: async () => { stops += 1 },
+        }),
+      })
+
+      assert.equal(exitCode, expectedExit)
+      const expectedFiles = ['tests/live/products.live.test.ts']
+      if (deno) expectedFiles.push('tests/live/deno/products.live.deno.test.ts')
+      expectedFiles.push('tests/live/browser.live.test.ts')
+      assert.deepEqual(testFiles, expectedFiles)
+      assert.equal(stops, 1)
+      assert.equal(errors.some(message => message.includes('Deno is required')), expectedExit === 1)
+      assert.equal(logs.some(message => message.includes('Skipped: deno')), !deno && !requireDeno)
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('runLiveSuite reports teardown failure visibly and exits non-zero even when all test matrices pass', async () => {
   const { root, stateDir } = makeScratch()
   const errors: string[] = []
