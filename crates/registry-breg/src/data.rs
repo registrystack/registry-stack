@@ -365,6 +365,8 @@ pub enum DataError {
     InvalidInput,
     #[error("data item is invalid")]
     InvalidItem,
+    #[error("replace recordIdentifier with recordId in the patch item")]
+    RetiredRecordIdentifier,
     #[error("one data item exceeds the compiled batch byte bound")]
     ItemTooLarge,
     #[error("data checkpoint does not match the active binding")]
@@ -665,6 +667,9 @@ fn validate_item(
             validate_create_data(entity, profile_id, data)?;
         }
         DataImportOperation::Patch => {
+            if object.contains_key("recordIdentifier") {
+                return Err(DataError::RetiredRecordIdentifier);
+            }
             require_exact_keys(object, &["operation", "recordId", "ifMatch", "patch"])?;
             if object.get("operation").and_then(Value::as_str) != Some("patch")
                 || !object

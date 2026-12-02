@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import shlex
 import subprocess
 import tomllib
 import unittest
@@ -355,9 +356,44 @@ class GateInventoryTest(unittest.TestCase):
             "python3 .github/scripts/ci_event_routing.py",
             self.workflow,
         )
-        self.assertIn(
-            "run: uv run --no-project --with PyYAML==6.0.2 python .github/scripts/test_ci_changes.py",
-            self.workflow,
+        workflow = yaml.safe_load(self.workflow)
+        steps = workflow["jobs"]["changes"]["steps"]
+        selected = [step for step in steps if self.is_classifier_test(step)]
+        self.assertEqual(len(selected), 1)
+        self.assertTrue(self.classifier_tests_are_required(workflow))
+        step = selected[0]
+        for field, suppresses_failure in (
+            ("if", "false"), ("continue-on-error", True), ("working-directory", "products/manifest"),
+        ):
+            with self.subTest(field=field):
+                step[field] = suppresses_failure
+                self.assertFalse(self.classifier_tests_are_required(workflow))
+                del step[field]
+        steps.remove(step)
+        workflow["jobs"]["unrelated"] = {"steps": [step]}
+        self.assertFalse(self.classifier_tests_are_required(workflow))
+
+    @staticmethod
+    def is_classifier_test(step: dict) -> bool:
+        command = step.get("run", "").replace("\\\n", "").strip()
+        return "\n" not in command and shlex.split(command) == [
+            "uv", "run", "--no-project", "--with", "PyYAML==6.0.2",
+            "python", ".github/scripts/test_ci_changes.py",
+        ]
+
+    def classifier_tests_are_required(self, workflow: dict) -> bool:
+        changes = workflow["jobs"]["changes"]
+        defaults = workflow.get("defaults", {}).get("run", {}) | changes.get("defaults", {}).get("run", {})
+        return (
+            changes.get("continue-on-error", False) is False
+            and changes.get("if", "success()") in ("success()", "${{ success() }}")
+            and any(
+            self.is_classifier_test(step)
+            and step.get("if", "success()") in ("success()", "${{ success() }}")
+            and step.get("continue-on-error", False) is False
+            and Path(step.get("working-directory", defaults.get("working-directory", "."))) == Path(".")
+            for step in changes["steps"]
+            )
         )
 
     def test_workflow_policy_requires_every_marker_in_the_named_workflow(self) -> None:
@@ -1663,21 +1699,35 @@ class GateInventoryTest(unittest.TestCase):
                 self.assertIn(gate, self.module.missing_gates(text))
 
     def test_structural_rust_gates_allow_equivalent_workflow_edits(self) -> None:
-        workflow = self.workflow
-        for original, equivalent in (
-            ("cargo fmt --check", "cargo fmt\n          '--check'"),
-            ("python3 .github/scripts/run_cargo_packages.py clippy",
-             "python3 .github/scripts/run_cargo_packages.py\n          'clippy'"),
-            ("python3 .github/scripts/run_cargo_packages.py test",
-             "python3 .github/scripts/run_cargo_packages.py\n          'test'"),
-        ):
-            step = f"        run: {original}"
-            self.assertIn(step, workflow)
-            workflow = workflow.replace(step, f"        run: >-\n          {equivalent}", 1)
-        workflow = workflow.replace(
-            "- name: Build the rstack dev hosts\n", "- name: Build development hosts\n", 1,
-        )
-        self.assertEqual(self.module.missing_gates(workflow), [])
+        compact = """jobs:
+  rust-quality:
+    steps:
+      - run: cargo fmt --check
+      - run: python3 .github/scripts/run_cargo_packages.py clippy
+  rust-tests:
+    steps:
+      - name: Build the rstack dev hosts
+        run: cargo build --locked --bins
+      - run: python3 .github/scripts/run_cargo_packages.py test
+"""
+        equivalent = """jobs:
+  rust-quality:
+    steps:
+      - name: Verify formatting
+        run: >-
+          cargo fmt
+          '--check'
+      - run: >-
+          python3 .github/scripts/run_cargo_packages.py
+          'clippy'
+  rust-tests:
+    steps:
+      - run: cargo build --locked --bins
+      - run: >-
+          python3 .github/scripts/run_cargo_packages.py
+          'test'
+"""
+        self.assertEqual(self.module.missing_gates(compact), self.module.missing_gates(equivalent))
 
     def test_missing_platform_coverage_threshold_is_reported(self) -> None:
         text = self.workflow.replace("--fail-under-lines 80", "--summary-only")

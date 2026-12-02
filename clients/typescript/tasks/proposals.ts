@@ -70,7 +70,7 @@ export interface ServedApplicationStatus {
   automaticRetry?: { attempts: number; maximumAttempts: number; scheduled: boolean }
   mode: 'automatic' | 'manual'
   reason?: 'package-changed' | 'dependency-outage' | 'lease-expired' | 'application-refused' | 'attempts-exhausted'
-  recovery?: 'retry' | 'rebase' | 'correct-input'
+  recovery?: 'retry' | 'rebase' | 'revise' | 'correct-input'
   state: 'awaiting-review' | 'pending' | 'applying' | 'blocked' | 'applied' | 'cancelled' | 'rejected'
 }
 
@@ -274,8 +274,11 @@ function rebaseAvailability(words: Words, served: ServedProposal): Availability 
   if (!link.available) return link
   const links = [...Object.values(served.links), ...Object.values(served.attachments ?? {}).flatMap(slot => Object.values(slot.links))]
   const changed = served.blockedReason === 'package-changed' || links.some(other => other.availability?.recovery === 'rebase')
-  // A manual Apply the register refused leaves Revise pointing at corrections, which only a rebase can make.
-  const refused = served.state === 'submitted' && served.links['revise']?.availability?.recovery === 'correct-input'
+  const application = served.applicationStatus
+  const refused = served.state === 'submitted' && (application
+    ? application.mode === 'manual' && application.state === 'blocked'
+      && application.reason === 'application-refused' && application.recovery === 'rebase'
+    : served.links['revise']?.availability?.recovery === 'correct-input')
   if (!changed && !refused) return unavailable(words, 'not-needed')
   return { available: true, message: sentence(changed ? 'rebase' : 'rebase-refused', words) }
 }

@@ -6419,6 +6419,13 @@ fn data_lifecycle_failure(
             DiagnosticArtifact::DataOperation,
             SuggestedAction::CorrectDataInput,
         ),
+        DataLifecycleError::Data(DataError::RetiredRecordIdentifier) => (
+            format!("{prefix}.item.refused"),
+            "input",
+            "replace recordIdentifier with recordId in the patch item",
+            DiagnosticArtifact::DataOperation,
+            SuggestedAction::CorrectDataInput,
+        ),
         DataLifecycleError::Data(DataError::InvalidBinding) => (
             format!("{prefix}.binding.refused"),
             "data",
@@ -17919,6 +17926,23 @@ mod tests {
             assert!(action["plan"]["function"]["scriptSource"].is_null());
             assert!(action["revision"].as_str().unwrap().starts_with("sha256:"));
         }
+    }
+
+    #[test]
+    fn a_retired_import_record_key_names_its_replacement() {
+        let report = serde_json::to_value(data_lifecycle_failure(
+            "data import",
+            "data.import",
+            DataLifecycleError::Data(DataError::RetiredRecordIdentifier),
+        ))
+        .expect("the failure report serializes");
+        let diagnostic = &report["diagnostics"][0];
+        assert_eq!(diagnostic["code"], "data.import.item.refused");
+        assert_eq!(diagnostic["path"], "input");
+        assert_eq!(
+            diagnostic["message"],
+            "replace recordIdentifier with recordId in the patch item"
+        );
     }
 
     #[test]

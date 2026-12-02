@@ -514,7 +514,11 @@ class RustGateInventoryTest(unittest.TestCase):
                 and step_condition.endswith("}}")
             ):
                 step_condition = step_condition[3:-2].strip()
-            if step_condition != condition or step.get("continue-on-error", False) is not False:
+            if (
+                not isinstance(step_condition, str)
+                or self.condition_tokens(step_condition) != self.condition_tokens(condition)
+                or step.get("continue-on-error", False) is not False
+            ):
                 continue
             directory = step.get("working-directory", defaults.get("working-directory", "."))
             if PurePosixPath(directory) != PurePosixPath(working_directory):
@@ -541,6 +545,11 @@ class RustGateInventoryTest(unittest.TestCase):
                 return steps, index
         self.fail(f"{job_id}: missing {description} with its required inputs")
 
+    @staticmethod
+    def condition_tokens(condition: str) -> list[str]:
+        # Preserve whitespace inside GitHub's single-quoted string literals.
+        return re.findall(r"'(?:''|[^'])*'|[\w.-]+|==|!=|&&|\|\||\S", condition)
+
     def step(self, gate: str) -> dict[str, Any]:
         steps, index = self.gates[gate]
         return steps[index]
@@ -561,8 +570,24 @@ class RustGateInventoryTest(unittest.TestCase):
         ):
             step = self.step(gate)
             step.update(yaml.safe_load(f"run: >-\n  {folded}\nname: Renamed {gate}"))
+        self.step("manifest")["if"] = "${{ matrix.name  ==  'manifest' }}"
+        self.step("build")["if"] = (
+            "${{ matrix.name=='developer-tools' && contains( matrix.packages , 'registry-rstack' ) }}"
+        )
         self.step("build").pop("name", None)
         self.assert_inventory(self.workflow)
+
+    def test_spacing_inside_a_shard_literal_or_a_different_host_changes_the_guard(self) -> None:
+        for gate, predicate in (
+            ("manifest", "matrix.name == 'mani fest'"),
+            ("build", "matrix.name == 'developer-tools' && contains(matrix.packages, 'registry-evidence')"),
+        ):
+            with self.subTest(gate=gate):
+                workflow = deepcopy(self.live_workflow)
+                step, index = self.assert_inventory(workflow)[gate]
+                step[index]["if"] = predicate
+                with self.assertRaisesRegex(AssertionError, "missing "):
+                    self.assert_inventory(workflow)
 
     def test_literals_in_another_job_do_not_supply_the_step(self) -> None:
         steps, index = self.gates["format"]
@@ -3600,6 +3625,19 @@ class CiChangesTest(unittest.TestCase):
             classify(self.workspace, ("docs/site/README.md",))["typescript_clients"]
         )
 
+    def test_typescript_task_fixture_contracts_select_the_client_gate(self) -> None:
+        test = Path("clients/typescript/tests/tasks-response-contracts.test.ts").read_text(
+            encoding="utf-8"
+        )
+        inputs = set(re.findall(r"readJson\('\.\./\.\./\.\./(products/[^']+)\b'\)", test))
+        self.assertEqual(inputs, {
+            "products/breg/generated/facility/generated/openapi.json",
+            "products/documents/generated/registry-documents.openapi.json",
+        })
+        for path in sorted(inputs):
+            with self.subTest(path=path):
+                self.assertTrue(classify(self.workspace, (path,))["typescript_clients"])
+
     def test_typescript_clients_run_in_every_complete_sweep(self) -> None:
         self.assertTrue(classify(self.workspace, (), run_all=True)["typescript_clients"])
         self.assertTrue(
@@ -5424,71 +5462,214 @@ class LockfileSelectionTest(unittest.TestCase):
         self.assert_full(classify(self.workspace, ("Cargo.lock",)))
 
 class ScheduledVerificationTest(unittest.TestCase):
+    evidence_cases = (
+        ("scaffold", "the_generated_openapi_starter_passes_check_and_test"),
+        ("source_recipes", "source_review_commands_accept_a_local_target_only_under_development"),
+        ("production_handoff", "production_package_accepts_the_real_package_check_digest"),
+        ("production_handoff", "offline_production_check_closes_without_target_host_mounts"),
+        ("production_handoff", "explain_refuses_unknown_source_members_without_disclosing_values"),
+        ("production_handoff", "offline_check_makes_private_staging_under_umask_022"),
+        ("production_handoff", "explicit_evidence_grade_target_applies_its_own_strict_source_rules"),
+    )
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.root = Path(__file__).resolve().parents[2]
-        cls.jobs = yaml.safe_load(
+        cls.workflow = yaml.safe_load(
             (cls.root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        )["jobs"]
+        )
+        metadata = subprocess.run(
+            ("cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"),
+            cwd=cls.root, check=True, capture_output=True, text=True,
+        )
+        cls.package_binaries = {
+            package["name"]: {target["name"] for target in package["targets"] if target["kind"] == ["bin"]}
+            for package in json.loads(metadata.stdout)["packages"]
+        }
 
-    def test_typescript_live_requires_a_scheduled_or_explicit_full_run(self) -> None:
+    def required_step(self, workflow, job_name, name, directory="."):
+        job = workflow["jobs"][job_name]
+        self.assertIs(job.get("continue-on-error", False), False, job_name)
+        steps = [step for step in job["steps"] if step.get("name") == name]
+        self.assertEqual(len(steps), 1, name)
+        step = steps[0]
+        self.assertIn(step.get("if", "success()"), ("success()", "${{ success() }}"), name)
+        self.assertIs(step.get("continue-on-error", False), False, name)
+        working_directory = "."
+        for scope in (workflow, job):
+            working_directory = scope.get("defaults", {}).get("run", {}).get(
+                "working-directory", working_directory,
+            )
+        self.assertEqual(
+            PurePosixPath(step.get("working-directory", working_directory)),
+            PurePosixPath(directory),
+            name,
+        )
+        return job, step
+
+    def assert_live_workflow(self, workflow):
         selection = (
             "github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' "
             "&& needs.changes.outputs.full_sweep == 'true')"
         )
-        live = self.jobs["typescript-live"]
-        result = self.jobs["ci-result"]
+        job_name = "typescript-live"
+        live, run = self.required_step(
+            workflow, job_name, "Run live Node, Deno and Chromium tests", "clients/typescript",
+        )
+        self.assertEqual(set(live["needs"]), {"changes", "rust-policy"})
         self.assertEqual(
             "${{ !cancelled() && needs.changes.result == 'success' "
             "&& needs.rust-policy.result == 'success' && (" + selection + ") }}",
             live["if"],
         )
-        self.assertIn("typescript-live", result["needs"])
-        self.assertEqual(result["env"]["TYPESCRIPT_LIVE_REQUIRED"], "${{ " + selection + " }}")
-        self.assertTrue(any("run test:live -- --require-deno" in step.get("run", "")
-                            for step in live["steps"]))
+        self.assertEqual(shlex.split(run["run"]), ["npm", "run", "test:live", "--", "--require-deno"])
+        _, build = self.required_step(workflow, job_name, "Build the product binaries from source")
+        _, node = self.required_step(workflow, job_name, "Setup Node")
+        _, deno = self.required_step(workflow, job_name, "Setup Deno")
+        _, package = self.required_step(
+            workflow, job_name, "Build the TypeScript package and install Chromium", "clients/typescript",
+        )
+        for prerequisite in (build, node, deno, package):
+            self.assertLess(live["steps"].index(prerequisite), live["steps"].index(run))
+        for prerequisite in (node, deno):
+            self.assertLess(live["steps"].index(prerequisite), live["steps"].index(package))
+        self.assertTrue(node["uses"].startswith("actions/setup-node@"))
+        self.assertTrue(deno["uses"].startswith("denoland/setup-deno@"))
+        self.assertEqual(package["shell"], "bash")
+        commands = [shlex.split(line) for line in package["run"].splitlines() if line.strip()]
+        self.assertEqual(commands[0], ["set", "-euo", "pipefail"])
+        for command in (
+            ["npm", "ci"],
+            ["npm", "run", "build"],
+            ["node", "node_modules/playwright-core/cli.js", "install", "--with-deps", "chromium"],
+        ):
+            self.assertIn(command, commands)
+        args = shlex.split(build["run"])
+        self.assertEqual(args[:2], ["cargo", "build"])
+        self.assertIn("--locked", args)
+        self.assertIn("--bins", args)
+        self.assertIn("registry-breg/runtime", args[args.index("--features") + 1].split(","))
+        packages = {args[index + 1] for index, value in enumerate(args) if value == "-p"}
+        built = set().union(*(self.package_binaries[package] for package in packages))
+        harness = (self.root / "clients/typescript/tests/live/harness.ts").read_text(encoding="utf-8")
+        specs = harness.split("const binarySpecs: readonly BinarySpec[] = [", 1)[1].split("]", 1)[0]
+        required = set(re.findall(r"\bname: '([^']+)'", specs))
+        self.assertTrue(required)
+        self.assertLessEqual(required, built, f"missing live binary builds: {required - built}")
 
-        # A selected job must pass. An ordinary PR or push can skip the job.
-        script = result["steps"][0]["run"]
-        for required, expected_status in (("true", 1), ("false", 0)):
-            with self.subTest(required=required):
+        result, aggregate = self.required_step(workflow, "ci-result", "Require every selected CI job")
+        self.assertEqual(result["if"], "always()")
+        self.assertIn(job_name, result["needs"])
+        self.assertEqual(result["env"]["TYPESCRIPT_LIVE_REQUIRED"], "${{ " + selection + " }}")
+        return aggregate["run"]
+
+    def assert_journey_workflow(self, workflow):
+        job, run = self.required_step(workflow, "changes", "Test the acceptance journey harness")
+        self.assertNotIn("if", job)
+        self.assertEqual(shlex.split(run["run"]), ["bash", "products/platform/journeys/test_lib.sh"])
+
+    def assert_evidence_workflow(self, workflow):
+        name = "evidence-tutorials"
+        evidence, test = self.required_step(workflow, name, "Test opt-in Evidence authoring cases")
+        self.assertEqual(evidence["needs"], "changes")
+        self.assertEqual(evidence["if"], "needs.changes.outputs.evidence_tutorial == 'true'")
+        _, build = self.required_step(workflow, name, "Build the Evidence toolset under test")
+        self.assertLess(evidence["steps"].index(build), evidence["steps"].index(test))
+        self.assertEqual(test["env"]["EVIDENCE_BIN"], "${{ github.workspace }}/target/debug/evidence")
+        self.assertEqual(test["shell"], "bash")
+        build_line = re.search(r"^cargo build [^\n]+$", build["run"].replace("\\\n", " "), re.MULTILINE)
+        self.assertIsNotNone(build_line)
+        args = shlex.split(build_line.group())
+        self.assertIn("--locked", args)
+        self.assertIn("--bins", args)
+        packages = {args[index + 1] for index, value in enumerate(args) if value == "-p"}
+        self.assertIn("registry-evidence", packages)
+        rows = re.search(r"^done <<'CASES'\n(.*?)^CASES$", test["run"], re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(rows)
+        actual = tuple(tuple(shlex.split(row)) for row in rows[1].splitlines())
+        self.assertEqual(actual, self.evidence_cases)
+        return test["run"]
+
+    def test_typescript_live_requires_a_scheduled_or_explicit_full_run(self) -> None:
+        script = self.assert_live_workflow(self.workflow)
+        for required, result, expected in (
+            ("true", "success", 0), ("true", "failure", 1),
+            ("true", "skipped", 1), ("false", "skipped", 0),
+        ):
+            with self.subTest(required=required, result=result):
                 environment = {
                     "CI_JOB_RESULTS": json.dumps({"changes": {"result": "success"},
-                                                  "typescript-live": {"result": "skipped"}}),
+                                                  "typescript-live": {"result": result}}),
                     "TYPESCRIPT_LIVE_REQUIRED": required,
                 }
                 completed = subprocess.run(
                     ("bash", "-c", script), env=environment, capture_output=True, text=True,
                 )
-                self.assertEqual(completed.returncode, expected_status, completed.stderr)
+                self.assertEqual(completed.returncode, expected, completed.stderr)
 
     def test_opt_in_evidence_and_journey_verification_are_wired(self) -> None:
-        self.assertTrue(any(
-            step.get("run") == "bash products/platform/journeys/test_lib.sh"
-            for step in self.jobs["changes"]["steps"]
-        ))
-        steps = self.jobs["evidence-tutorials"]["steps"]
-        index = next(i for i, step in enumerate(steps)
-                     if step.get("name") == "Test opt-in Evidence authoring cases")
-        step = steps[index]
-        self.assertEqual(step["env"]["EVIDENCE_BIN"], "${{ github.workspace }}/target/debug/evidence")
-        self.assertTrue(any("cargo build --locked" in earlier.get("run", "")
-                            and "-p registry-evidence " in earlier["run"] for earlier in steps[:index]))
-        for suite, case in (
-            ("scaffold", "the_generated_openapi_starter_passes_check_and_test"),
-            ("source_recipes", "source_review_commands_accept_a_local_target_only_under_development"),
-            ("production_handoff", "production_package_accepts_the_real_package_check_digest"),
-            ("production_handoff", "offline_production_check_closes_without_target_host_mounts"),
-            ("production_handoff", "explain_refuses_unknown_source_members_without_disclosing_values"),
-            ("production_handoff", "offline_check_makes_private_staging_under_umask_022"),
-            ("production_handoff", "explicit_evidence_grade_target_applies_its_own_strict_source_rules"),
-        ):
+        self.assert_journey_workflow(self.workflow)
+        script = self.assert_evidence_workflow(self.workflow)
+        for suite, case in self.evidence_cases:
             with self.subTest(suite=suite, case=case):
-                self.assertIn(f"{suite} {case}", step["run"])
                 source = (self.root / f"crates/registry-evidencectl/tests/{suite}.rs").read_text()
                 self.assertRegex(source, rf"#\[ignore[^\n]*\]\nfn {case}\(")
-        self.assertIn("-- --ignored --exact", step["run"])
-        self.assertIn("1 passed; 0 failed", step["run"])
+
+        stub = """cargo() {
+          printf '%s\\n' "$*" >>"$RUNNER_TEMP/argv"
+          case "$STUB_CASE" in
+            failure) return 7 ;;
+            empty) printf '%s\\n' 'test result: ok. 0 passed; 0 failed;' ;;
+            pass) printf '%s\\n' 'test result: ok. 1 passed; 0 failed;' ;;
+          esac
+        }
+        """
+        for answer, expected in (("pass", 0), ("empty", 1), ("failure", 7)):
+            with self.subTest(answer=answer), tempfile.TemporaryDirectory() as work:
+                completed = subprocess.run(
+                    ("bash", "-c", stub + script),
+                    env={**os.environ, "RUNNER_TEMP": work, "STUB_CASE": answer},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(completed.returncode, expected, completed.stdout + completed.stderr)
+                tested = self.evidence_cases if answer == "pass" else self.evidence_cases[:1]
+                self.assertEqual(
+                    (Path(work) / "argv").read_text().splitlines(),
+                    [f"test --locked -p registry-evidencectl --test {suite} {case} -- --ignored --exact"
+                     for suite, case in tested],
+                )
+
+    def test_disabled_advisory_or_incomplete_wiring_fails(self) -> None:
+        for job_name, step_name, check in (
+            ("typescript-live", "Run live Node, Deno and Chromium tests", self.assert_live_workflow),
+            ("changes", "Test the acceptance journey harness", self.assert_journey_workflow),
+            ("evidence-tutorials", "Test opt-in Evidence authoring cases", self.assert_evidence_workflow),
+        ):
+            for key, value in (("if", False), ("continue-on-error", True), ("working-directory", "docs")):
+                with self.subTest(job=job_name, setting=key):
+                    workflow = deepcopy(self.workflow)
+                    steps = workflow["jobs"][job_name]["steps"]
+                    step = next(step for step in steps if step.get("name") == step_name)
+                    step[key] = value
+                    with self.assertRaises(AssertionError):
+                        check(workflow)
+
+        workflow = deepcopy(self.workflow)
+        workflow["jobs"]["typescript-live"]["continue-on-error"] = True
+        with self.assertRaises(AssertionError):
+            self.assert_live_workflow(workflow)
+
+        workflow = deepcopy(self.workflow)
+        _, build = self.required_step(workflow, "typescript-live", "Build the product binaries from source")
+        build["run"] = build["run"].replace("-p registry-session", "")
+        with self.assertRaisesRegex(AssertionError, "missing live binary builds"):
+            self.assert_live_workflow(workflow)
+
+        workflow = deepcopy(self.workflow)
+        _, evidence = self.required_step(workflow, "evidence-tutorials", "Test opt-in Evidence authoring cases")
+        evidence["run"] = evidence["run"].replace("\nscaffold ", "\n# scaffold ")
+        with self.assertRaises(AssertionError):
+            self.assert_evidence_workflow(workflow)
 
 
 class EventScopedSelectionTest(unittest.TestCase):

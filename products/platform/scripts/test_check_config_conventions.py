@@ -970,6 +970,33 @@ class NameTests(ConventionsTestCase):
             self.repo.run(), "CFG-NAME-5", P, at(PROJECT_SCHEMA, "/$defs/Queue/properties/deliveryWindowHours")
         )
 
+    def test_cfg_name_5_record_ids_follow_the_maintained_convention(self) -> None:
+        report = lint.Report()
+        checker = lint.Lint(self.repo.root, report)
+        checker.convention = lint.load_convention(lint.ROOT, report)
+        self.assertEqual(report.errors, [])
+        schema = {
+            "type": "object",
+            "properties": {
+                "recordIdentifier": {"type": "string"},
+                "recordIdentifiers": {"type": "array", "items": {"type": "string"}},
+                "recordId": {"type": "string"},
+                "recordIds": {"type": "array", "items": {"type": "string"}},
+            },
+        }
+        checker.schema_rules(P, None, PROJECT_SCHEMA, schema)
+        self.assertEqual(
+            {
+                finding.pointer: finding.fix
+                for finding in checker.findings.values()
+                if finding.rule == "CFG-NAME-5"
+            },
+            {
+                "/properties/recordIdentifier": "Rename to recordId",
+                "/properties/recordIdentifiers": "Rename to recordIds",
+            },
+        )
+
     def test_cfg_name_5_refuses_to_run_without_the_table(self) -> None:
         self.repo.write(CONVENTION, CONVENTION_TEXT.replace("Refused spellings (lint)", "Refused"))
         self.assertError(self.repo.run(), "CFG-NAME-5 table")
