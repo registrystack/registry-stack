@@ -398,6 +398,7 @@ export interface ReviewTaskContext {
   context: ReviewTaskContextData
   asks?: ReadonlyArray<ReviewContextAsk>
   additionalForms?: Readonly<Record<string, string>>
+  messages?: JsonObject
 }
 export type ReviewClockCorrelation =
   | { scope: 'subject'; source: string; subjectType: string; id: string }

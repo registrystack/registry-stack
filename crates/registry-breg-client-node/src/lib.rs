@@ -3745,7 +3745,9 @@ impl BaseRegistryClient {
         review_message_result(result)
     }
 
-    #[napi]
+    #[napi(
+        ts_args_type = "proposal: BRegProposal, formId: string, input: Record<string, unknown>, key: string"
+    )]
     pub async fn add_proposal_form_entry(
         &self,
         proposal: &Proposal,
