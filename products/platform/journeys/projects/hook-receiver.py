@@ -62,7 +62,9 @@ def verify_signed_delivery(path, expected_path, headers, body, key, expected_typ
     return 204, record
 
 
-def main(port, expected_path, expected_type, key_path, receipt):
+def main(port, expected_path, expected_type, key_path, receipt, bind_address="127.0.0.1"):
+    if bind_address not in ("127.0.0.1", "0.0.0.0"):
+        raise SystemExit("receiver must bind loopback or the Compose container interface")
     key = Path(key_path).read_bytes()
     path = Path(receipt)
 
@@ -105,7 +107,7 @@ def main(port, expected_path, expected_type, key_path, receipt):
             pending.replace(path)
             self.reply(204)
 
-    with HTTPServer(("127.0.0.1", int(port)), Receiver) as server:
+    with HTTPServer((bind_address, int(port)), Receiver) as server:
         server.serve_forever()
 
 

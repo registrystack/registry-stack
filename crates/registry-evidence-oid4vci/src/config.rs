@@ -26,9 +26,10 @@ use registry_platform_config::{
     SecretProvidersConfig, SecretReference, DEFAULT_STAND_IN,
 };
 use registry_platform_httputil::client::{
-    is_loopback_host, valid_resource_uri, valid_scope_token, MAXIMUM_REQUESTED_SCOPES,
-    MAXIMUM_REQUESTED_SCOPE_BYTES, MAXIMUM_SCOPE_PARAMETER_BYTES,
+    valid_resource_uri, valid_scope_token, MAXIMUM_REQUESTED_SCOPES, MAXIMUM_REQUESTED_SCOPE_BYTES,
+    MAXIMUM_SCOPE_PARAMETER_BYTES,
 };
+use registry_platform_httputil::select::{select_credential_destination, select_destination};
 use registry_platform_yaml::{
     shape_union, BoundedU32, BoundedU64, Diagnostic, ExternalId, Invalid, Report, Severity,
     UniqueList, Url,
@@ -1328,7 +1329,7 @@ impl DeliveryDocument {
         }
         for (pointer, origin) in self.called_origins() {
             url_query_or_fragment_findings(pointer, origin, findings);
-            https_origin_findings(pointer, origin, findings);
+            https_origin_findings(pointer, origin, OutboundOriginRole::Credential, findings);
         }
         for (id, entry) in self.offers.issuers.iter() {
             let prefix = format!("{OFFER_ISSUERS}/{}", id.as_str());
@@ -1336,7 +1337,12 @@ impl DeliveryDocument {
             let issuer_path = format!("{prefix}/issuer");
             url_query_or_fragment_findings(&issuer_path, &provider.issuer, findings);
             if !provider.allow_insecure_http {
-                https_origin_findings(&issuer_path, &provider.issuer, findings);
+                https_origin_findings(
+                    &issuer_path,
+                    &provider.issuer,
+                    OutboundOriginRole::OfferMetadata,
+                    findings,
+                );
             }
             let source_path = format!("{prefix}/jwksSource");
             match &provider.jwks_source {
@@ -1344,7 +1350,12 @@ impl DeliveryDocument {
                     let pointer = format!("{source_path}/uri");
                     url_query_or_fragment_findings(&pointer, uri, findings);
                     if !provider.allow_insecure_http {
-                        https_origin_findings(&pointer, uri, findings);
+                        https_origin_findings(
+                            &pointer,
+                            uri,
+                            OutboundOriginRole::OfferMetadata,
+                            findings,
+                        );
                     }
                 }
                 _ => findings.push(Finding::error(
@@ -1692,21 +1703,31 @@ fn normalized_credential_issuer(written: &str) -> &str {
     written.trim_end_matches('/')
 }
 
-/// Require HTTPS for a called origin outside loopback.
+enum OutboundOriginRole {
+    Credential,
+    OfferMetadata,
+}
+
+/// Require protected transport for a called origin or a strict offer key source.
 /// The reader refuses URLs without a host or with embedded credentials.
-fn https_origin_findings(pointer: &str, origin: &Url, findings: &mut Vec<Finding>) {
-    if !origin.is_https()
-        && !origin
-            .to_url()
-            .host()
-            .as_ref()
-            .is_some_and(is_loopback_host)
-    {
-        let action = if pointer.starts_with(OFFER_ISSUERS) {
-            "Write an HTTPS or loopback HTTP URL, or use allowInsecureHttp: true in the issuer entry with development for HTTP beyond loopback."
-        } else {
-            "Write an HTTPS or loopback HTTP URL."
-        };
+fn https_origin_findings(
+    pointer: &str,
+    origin: &Url,
+    role: OutboundOriginRole,
+    findings: &mut Vec<Finding>,
+) {
+    let url = origin.to_url();
+    let (selected, action) = match role {
+        OutboundOriginRole::Credential => (
+            select_credential_destination(&url, None, &[]),
+            "Write an HTTPS or loopback HTTP URL.",
+        ),
+        OutboundOriginRole::OfferMetadata => (
+            select_destination(&url, None, &[]),
+            "Write an HTTPS or loopback HTTP URL, or use allowInsecureHttp: true in the issuer entry with development for HTTP beyond loopback.",
+        ),
+    };
+    if selected.is_err() {
         findings.push(Finding::error(
             HTTPS_REQUIRED,
             pointer,
@@ -2328,10 +2349,34 @@ store:
 
     #[test]
     fn posture_strict_called_origins_allow_loopback_http_only() {
-        let loopback = VALID.replace("https://evidence.example.org", "http://127.0.0.1:8080");
-        assert!(load_from(&loopback).is_ok());
-        let private = VALID.replace("https://evidence.example.org", "http://10.0.0.5");
-        assert_refused_with(&private, HTTPS_REQUIRED);
+        for (original, path, suffix) in [
+            ("https://evidence.example.org", "/evidence/baseUrl", ""),
+            (
+                "https://mint.example.org/token",
+                "/tokenClient/tokenEndpoint",
+                "/token",
+            ),
+        ] {
+            for host in ["127.0.0.1", "[::1]", "localhost"] {
+                let text = VALID.replace(original, &format!("http://{host}:8080{suffix}"));
+                assert!(load_from(&text).is_ok(), "{path} at {host}");
+                assert!(!check(&text, false)
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.severity == Severity::Error));
+            }
+            for host in ["10.0.0.5", "receiver.localhost"] {
+                let text = VALID.replace(original, &format!("http://{host}:8080{suffix}"));
+                let error = load_from(&text).expect_err("non-loopback plaintext is refused");
+                let offline = check(&text, false);
+                for diagnostics in [error.diagnostics(), offline.diagnostics.as_slice()] {
+                    assert_eq!(diagnostics.len(), 1, "{path} at {host}");
+                    assert_eq!(diagnostics[0].code, HTTPS_REQUIRED);
+                    assert_eq!(diagnostics[0].path, path);
+                    assert!(!diagnostics[0].message.contains(host));
+                }
+            }
+        }
     }
 
     #[test]

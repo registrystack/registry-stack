@@ -3,7 +3,7 @@
 Run the business-registration preview's compiled function and static page with
 Registry Session, Envoy, ThunderID, BReg and PostgreSQL. The application opens
 at `https://127.0.0.1:8443/apply/`. Use a disposable project and synthetic
-registrar. The example uses production posture and verified TLS with loopback
+registrars. The example uses production posture and verified TLS with loopback
 host bindings.
 
 The browser receives an opaque Session cookie. Envoy checks it and supplies
@@ -67,7 +67,7 @@ package receipt.
 | `thunderid/bootstrap.yaml` | A copy of [thunderid.yaml](thunderid.yaml), used once with writable backing stores |
 | `thunderid/deployment.yaml` | The same ThunderID base plus the generated store settings, used by the issuer after setup |
 | `thunderid/bootstrap-secrets/` | `DB_CONFIG_PASSWORD` and `ADMIN_PASSWORD` for the one-shot setup |
-| `thunderid/secrets/` | `DB_CONFIG_PASSWORD`, `REGISTRAR_CLIENT_SECRET`, and `REGISTRAR_PASSWORD` for serving |
+| `thunderid/secrets/` | `DB_CONFIG_PASSWORD`, `REGISTRAR_CLIENT_SECRET`, `REGISTRAR_PASSWORD`, and `SECOND_REGISTRAR_PASSWORD` for serving |
 | `thunderid/resources/`, `thunderid/front-gateway/`, `thunderid/identity-receipt.json` | Output of identity generation |
 | `gateway/envoy.json` | Reviewed complete Envoy configuration from the matching Session CLI |
 | `gateway-checked/`, `relay/`, `breg/audit/`, `session/audit/` | Empty private directories owned by the instance UID |
@@ -76,7 +76,8 @@ The Session client secret equals `REGISTRAR_CLIENT_SECRET`. Both ThunderID
 `DB_CONFIG_PASSWORD` files carry the value in `postgres/thunderid-password`.
 The PostgreSQL files must be readable by the image's UID 999 and the
 ThunderID secrets by UID 10001. Give private keys and secret files mode 0600.
-Use distinct random values for admin, registrar, database and audit credentials.
+Use distinct random values for admin, both registrar passwords, database and
+audit credentials.
 BReg URLs target `postgres:5432`; runtime and migration use different roles and
 passwords and point at the same registry database. BReg's CA file carries
 `postgres-ca.pem`. Configure the local browser to resolve
@@ -157,7 +158,8 @@ done
 ```
 
 The ThunderID setup job creates the built-in password flow first. The serving
-issuer then loads the registrar app and user from the generated resources.
+issuer then loads the registrar app and two synthetic users from the generated
+resources.
 Before BReg starts, a one-shot checks the issuer's HTTPS discovery document and
 signing keys from BReg's network namespace.
 The setup containers are for fresh state. PostgreSQL data and ThunderID signing
@@ -173,6 +175,26 @@ refusals, the sign-in redirect, and Session and origin refusals. Then open
 `https://127.0.0.1:8443/apply/`, sign in as the disposable registrar and
 register a synthetic business. The page should show its Record ID from BReg.
 Verify the Record through the same BReg route and registrar session.
+
+For the two-person browser check, use a Playwright installation with Chromium
+and set `PLAYWRIGHT_MODULE` to the absolute path of its module entry point. Set
+`REFERENCE_TEST_CHROMIUM` if you use a separately installed Chromium executable.
+Set `REFERENCE_TEST_PASSWORD_DIR` to a private directory containing owner-only
+copies of the two synthetic registrar password files. The check pins the
+fixture certificates and resolves the issuer to loopback inside Chromium.
+
+```bash
+node "$RECIPE/tests/browser.mjs" \
+  "$PLAYWRIGHT_MODULE" "$REFERENCE_CONFIG" "$REFERENCE_TEST_PASSWORD_DIR" "$BUSINESS_BUNDLE"
+```
+
+The test signs in two distinct registrars for the central office in separate
+browser contexts with one BReg audience. Each uses the frozen page to register
+a business and reads back its exact BReg Record. The test signs out the first
+registrar through a top-level form and verifies that the old session cookie
+is refused, the protected page asks for sign-in again, and the second registrar
+can still read its Record. It checks application requests for browser-sent
+Authorization headers throughout.
 
 Release-candidate smoke wiring, published Session and Coordinator images,
 and the `rstack dev` route-parity gate are v0.52 work.

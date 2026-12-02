@@ -26,3 +26,13 @@ users:
     grants:
       - product: breg
         accessProfiles: [business-registrar]
+  - id: reference-registrar-two
+    username: reference-registrar-two
+    email: reference-registrar-two@example.invalid
+    passwordRef: secret:env/SECOND_REGISTRAR_PASSWORD
+    claims:
+      registry_actor_kind: human
+      registry_office: central
+    grants:
+      - product: breg
+        accessProfiles: [business-registrar]

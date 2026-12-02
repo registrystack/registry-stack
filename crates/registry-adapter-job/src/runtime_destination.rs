@@ -24,6 +24,11 @@ use registry_platform_crypto::delivery_signature::DeliveryKeys;
 #[cfg(any(feature = "direct-breg", feature = "signed-coordinator-event"))]
 use registry_platform_crypto::delivery_signature::{distinct_delivery_keys, DeliveryKey};
 #[cfg(feature = "signed-coordinator-event")]
+use registry_platform_httputil::{
+    destination::EventDestinationPolicy,
+    select::{select_destination, TransportClass},
+};
+#[cfg(feature = "signed-coordinator-event")]
 use registry_platform_yaml::ExternalId;
 use registry_platform_yaml::{BoundedU64, LocalId, SecretReference, Url};
 use serde::Deserialize;
@@ -106,16 +111,15 @@ pub async fn activate_destination<'a>(
 ) -> Result<Box<dyn DestinationSeam + 'a>, String> {
     require_compiled_destination(&program.job.destination).map_err(not_compiled_message)?;
     let bindings = load_runtime_bindings(runtime)?;
-    #[cfg(any(feature = "direct-breg", feature = "signed-coordinator-event"))]
-    let keys = resolve_destination_keys(resolver, &bindings)?;
     match &program.job.destination {
         JobDestination::DirectBreg { binding, .. } => {
+            #[cfg(feature = "direct-breg")]
+            drop(resolve_destination_keys(resolver, &bindings)?);
             let configured = bindings
                 .get(binding)
                 .ok_or_else(|| missing_binding(binding))?;
             #[cfg(feature = "direct-breg")]
             {
-                drop(keys);
                 activate_direct(
                     program,
                     configured,
@@ -142,7 +146,7 @@ pub async fn activate_destination<'a>(
                     configured,
                     &runtime.core,
                     resolver,
-                    keys,
+                    &bindings,
                     runtime.posture.posture(),
                 )
             }
@@ -155,9 +159,8 @@ pub async fn activate_destination<'a>(
     }
 }
 
-/// Check destination feature and runtime binding shape without resolving a
-/// secret or opening a network connection. `adapter-job check` uses this
-/// before it reports success.
+/// Check the destination feature, runtime binding and signed event transport
+/// without resolving a secret or opening a network connection.
 pub fn check_destination_runtime(
     job: &AdapterJob,
     runtime: &JobRuntimeConfig,
@@ -178,14 +181,28 @@ pub fn check_destination_runtime(
                 revised_receiver, ..
             },
             RuntimeDestinationBinding::SignedCoordinatorEvent {
+                #[cfg(feature = "signed-coordinator-event")]
+                base_url,
                 revised_receiver: configured_revised,
+                #[cfg(feature = "signed-coordinator-event")]
+                tls_trust_profile,
                 ..
             },
-        ) => check_revised_receiver(
-            binding,
-            revised_receiver.is_some(),
-            configured_revised.is_some(),
-        ),
+        ) => {
+            check_revised_receiver(
+                binding,
+                revised_receiver.is_some(),
+                configured_revised.is_some(),
+            )?;
+            #[cfg(feature = "signed-coordinator-event")]
+            signed_destination_policy(
+                binding,
+                base_url,
+                &runtime.core,
+                tls_trust_profile.is_some(),
+            )?;
+            Ok(())
+        }
         _ => Err("the runtime destination kind does not match the job destination".to_string()),
     }
 }
@@ -562,18 +579,49 @@ fn take_receiver_keys(keys: &mut BTreeMap<String, DeliveryKey>, path: &str) -> D
 }
 
 #[cfg(feature = "signed-coordinator-event")]
+fn signed_destination_policy(
+    binding: &LocalId,
+    base_url: &Url,
+    core: &AdapterEndpointBindings,
+    configured_tls: bool,
+) -> Result<EventDestinationPolicy, String> {
+    let refused = "the signed-event destination policy was refused";
+    // Transport inference admits HTTPS and loopback HTTP. Source CIDRs keep
+    // their existing role in the fixed event policy's address checks.
+    let selected =
+        select_destination(&base_url.to_url(), None, &[]).map_err(|_| refused.to_owned())?;
+    let private_cidrs = core
+        .allowed_private_cidrs
+        .iter()
+        .map(registry_adapter_core::Cidr::network)
+        .collect::<Vec<_>>();
+    // The original URL must be a bare origin, and HTTPS retains its existing
+    // profile and DNS policy.
+    let policy = EventDestinationPolicy::new(
+        binding.as_str(),
+        base_url.as_str(),
+        selected.profile(),
+        &private_cidrs,
+    )
+    .map_err(|_| refused.to_owned())?;
+    if configured_tls && selected.transport() != TransportClass::VerifiedTls {
+        return Err("the signed-event destination TLS material was refused".to_owned());
+    }
+    Ok(policy)
+}
+
+#[cfg(feature = "signed-coordinator-event")]
 fn activate_signed<'a>(
     program: &'a JobProgram,
     configured: &RuntimeDestinationBinding,
     core: &AdapterEndpointBindings,
     resolver: &SecretResolver,
-    mut keys: BTreeMap<String, DeliveryKey>,
+    bindings: &BTreeMap<LocalId, RuntimeDestinationBinding>,
     posture: registry_platform_config::Posture,
 ) -> Result<Box<dyn DestinationSeam + 'a>, String> {
     use registry_adapter_connectors::coordinator_event::{
         CoordinatorEventConnector, CoordinatorEventReceiver,
     };
-    use registry_platform_httputil::destination::{DestinationProfile, EventDestinationPolicy};
 
     let JobDestination::SignedCoordinatorEvent {
         binding,
@@ -602,28 +650,18 @@ fn activate_signed<'a>(
         revised_receiver.is_some(),
         configured_revised.is_some(),
     )?;
+    let mut policy =
+        signed_destination_policy(binding, base_url, core, tls_trust_profile.is_some())?
+            .with_peer_policy(registry_platform_httputil::PeerPolicy::from_posture(
+                posture,
+            ));
+    let mut keys = resolve_destination_keys(resolver, bindings)?;
     let path = format!("destinations.{binding}");
     let primary_keys = take_receiver_keys(&mut keys, &path);
     let revised_keys = configured_revised
         .as_ref()
         .map(|_| take_receiver_keys(&mut keys, &format!("{path}.revisedReceiver")));
     drop(keys);
-    let profile = if base_url.is_https() {
-        DestinationProfile::ProductionHttps
-    } else {
-        DestinationProfile::LoopbackHttp
-    };
-    let private_cidrs = core
-        .allowed_private_cidrs
-        .iter()
-        .map(registry_adapter_core::Cidr::network)
-        .collect::<Vec<_>>();
-    let mut policy =
-        EventDestinationPolicy::new(binding.as_str(), base_url.as_str(), profile, &private_cidrs)
-            .map_err(|_| "the signed-event destination policy was refused".to_string())?
-            .with_peer_policy(registry_platform_httputil::PeerPolicy::from_posture(
-                posture,
-            ));
     if tls_trust_profile.is_some() {
         let endpoint = tls_endpoint(binding, base_url, tls_trust_profile.clone())?;
         let materials =

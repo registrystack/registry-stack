@@ -421,37 +421,52 @@ journey_at_cleanup stop_thunderid_sessions
 COMPOSED_MANAGED_RUN=''
 COMPOSED_MANAGED_ROOT=$SECRETS/scheduling-managed
 
-composed_managed_dev() {
-	RSTACK_DEV_STATE_DIR="$COMPOSED_MANAGED_ROOT/state" \
-		RSTACK_SCHEDULING_BIN="$SERVER_BIN" RSTACK_SCHEDULINGCTL_BIN="$TOOL_BIN" \
-		"$COMPOSED_RSTACK_BIN" --install-root "$COMPOSED_MANAGED_ROOT/install" --format json dev "$@"
-}
-
 stop_composed_managed_scheduling() {
-	[[ -n "$COMPOSED_MANAGED_RUN" ]] || return 0
-	composed_managed_dev stop "$COMPOSED_MANAGED_RUN" >/dev/null || return 1
+	local state=$COMPOSED_MANAGED_ROOT/state run_id=$COMPOSED_MANAGED_RUN run
+	[[ ! -L "$COMPOSED_MANAGED_ROOT" && ! -L "$state" ]] || return 1
+	if [[ -z "$run_id" ]]; then
+		# A launcher can create state before its startup report returns.
+		# This private directory belongs to this fixture alone.
+		for run in "$state/"*; do
+			[[ "${run##*/}" =~ ^[0-9a-f]{32}$ ]] || continue
+			[[ -d "$run" && ! -L "$run" && -z "$run_id" ]] || return 1
+			run_id=${run##*/}
+		done
+	fi
+	[[ -n "$run_id" ]] || return 0
+	run=$state/$run_id
+	if [[ -L "$run" ]] ||
+		! RSTACK_DEV_STATE_DIR="$state" RSTACK_SCHEDULING_BIN="$SERVER_BIN" RSTACK_SCHEDULINGCTL_BIN="$TOOL_BIN" \
+			"$COMPOSED_RSTACK_BIN" --install-root "$COMPOSED_MANAGED_ROOT/install" --format json dev stop "$run_id" >/dev/null ||
+		[[ -e "$run" || -L "$run" ]]; then
+		printf 'Managed Scheduling did not stop. Recovery state retained at %s.\n' "$run" >&2
+		return 1
+	fi
 	COMPOSED_MANAGED_RUN=''
 }
 
 cleanup_composed_managed_scheduling() {
-	stop_composed_managed_scheduling || return 1
+	if ! stop_composed_managed_scheduling; then
+		journey__cleanup_problem "managed Scheduling recovery state retained at $COMPOSED_MANAGED_ROOT"
+		return 1
+	fi
 	[[ ! -d "$COMPOSED_MANAGED_ROOT" ]] ||
 		python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1])' "$COMPOSED_MANAGED_ROOT"
 }
 journey_at_cleanup cleanup_composed_managed_scheduling
 
-composed_managed_start() (
-	unset RSTACK_DEV_DATABASE_CA
-	composed_managed_dev start "$@"
-)
-
 start_composed_managed_scheduling() {
 	local _cms_project=$1 _cms_report=$2 _cms_url=''
+	# rstack start can spend up to 60 seconds stopping its supervisor after TERM.
+	local JOURNEY_KILL_GRACE=$((JOURNEY_KILL_GRACE < 65 ? 65 : JOURNEY_KILL_GRACE))
 	IFS= read -r _cms_url <"$ADMIN_URL_FILE" || [[ -n "$_cms_url" ]] ||
 		journey_harness_failure "cannot read the disposable PostgreSQL admin URL"
-	RSTACK_DEV_DATABASE_URL="$_cms_url?sslmode=disable" \
+	# env execs rstack in the same PID watched by journey_step.
+	RSTACK_DEV_DATABASE_URL="$_cms_url?sslmode=disable" RSTACK_DEV_STATE_DIR="$COMPOSED_MANAGED_ROOT/state" \
+		RSTACK_SCHEDULING_BIN="$SERVER_BIN" RSTACK_SCHEDULINGCTL_BIN="$TOOL_BIN" \
 		journey_step hook --timeout 120 --typed "rstack dev start $_cms_project" -- \
-		composed_managed_start "$_cms_project" ||
+		env -u RSTACK_DEV_DATABASE_CA "$COMPOSED_RSTACK_BIN" --install-root "$COMPOSED_MANAGED_ROOT/install" \
+		--format json dev start "$_cms_project" ||
 		journey_harness_failure "managed Scheduling did not start; see $JOURNEY_STEP_STDERR"
 	COMPOSED_MANAGED_RUN=$(jq -er '.run_id | strings | select(test("^[0-9a-f]{32}$"))' "$JOURNEY_STEP_STDOUT") ||
 		journey_harness_failure "managed Scheduling start report has no run ID"
@@ -2196,31 +2211,6 @@ step_call() {
 	fi
 	journey_fail call "http.$JOURNEY_HTTP_STATUS.$stage"
 	CELL_OVER=1
-}
-
-# assert_signed_hook_acceptance LOG_FILE EXPECTED_PATH EXPECTED_TYPE: verify
-# the hook receiver logged one value-free acceptance record proving Standard
-# Webhooks HMAC-SHA256 receiver authority without inbound credential headers.
-assert_signed_hook_acceptance() {
-	local log_file=$1 expected_path=$2 expected_type=$3
-	# shellcheck disable=SC2016 # jq binds its own variables
-	jq -e -s --arg path "$expected_path" --arg type "$expected_type" '
-		length == 1
-		and (.[0] |
-			.event == "signed-hook-accepted"
-			and .path == $path
-			and .eventType == $type
-			and .signatureVerified == true
-			and .receiverAuthority == "standard-webhooks-hmac-sha256"
-			and .inboundCredentialHeaders == false
-			and (.headerNames | type == "array")
-			and (.headerNames | index("webhook-signature") != null)
-			and (.headerNames | index("authorization") == null)
-			and (.headerNames | index("registry-source-authorization") == null)
-			and (.headerNames | index("proxy-authorization") == null)
-			and (.headerNames | index("cookie") == null)
-		)
-	' "$log_file" >/dev/null
 }
 
 # assert_wrong_agent_grant_refused ISSUER_BIN TID_ROOT TASK_CONN CLIENT GRANT_ID:

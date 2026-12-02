@@ -1,12 +1,21 @@
 {
   "apiVersion": "id.registrystack.org/formats/platform/session-route-inventory/v1alpha1",
-  "gatewayDigest": "sha256:56635e6d5a33bb8026b95d06912c4be2a9e725ce66b389126830c3c31d69bcae",
+  "gatewayDigest": "sha256:32c5a92f7b5f7f446b196f96cfab1d856a395cb8587be13dc44de4330ea95091",
   "kind": "PlatformSessionRouteInventory",
   "modules": [
     {
       "id": "businesses",
       "prefix": "/registry/businesses/",
       "prefixRewrite": "/",
+      "product": "breg",
+      "signIns": [
+        "registrar"
+      ]
+    },
+    {
+      "id": "functions",
+      "prefix": "/api/functions/",
+      "prefixRewrite": "/functions/",
       "product": "breg",
       "signIns": [
         "registrar"
@@ -19,5 +28,7 @@
       "signIn": "registrar"
     }
   ],
-  "publicOrigin": "https://127.0.0.1:8443"
+  "publicOrigin": "https://127.0.0.1:8443",
+  "selectedModule": "businesses",
+  "signInDigest": "sha256:7c31878d23b2a2d12e0766bafa78f8c220d4d05481b1dcc36650030095552ce9"
 }
