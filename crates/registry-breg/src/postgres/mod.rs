@@ -57,9 +57,9 @@ pub use config::{
 };
 pub(crate) use context::{
     begin_action_transaction, begin_timer_action_transaction,
-    create_row_matches_request_boundaries, snapshot_matches_boundaries, ActionClaimContext,
-    ImmediateActionLinkBinding, ImmediateActionLinkContext, ImmediateActionTargetBinding,
-    ImmediateActionTargetContext,
+    create_row_matches_request_boundaries, snapshot_matches_boundaries,
+    validate_invoke_target_boundaries, ActionClaimContext, ImmediateActionLinkBinding,
+    ImmediateActionLinkContext, ImmediateActionTargetBinding, ImmediateActionTargetContext,
 };
 pub(crate) use context::{
     begin_proposal_transaction, ProposalAuthority, ProposalAuthorityOperation, ProposalTargetPhase,

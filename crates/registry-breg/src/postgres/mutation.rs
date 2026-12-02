@@ -465,7 +465,7 @@ impl PostgresRecordMutationService {
     ) -> Result<MutationOutcome, MutationError> {
         let route_id = input.route_id;
         let correlation = input.correlation;
-        let prepared = {
+        let mut prepared = {
             let client = self
                 .pool
                 .get()
@@ -489,8 +489,15 @@ impl PostgresRecordMutationService {
                 Err(receipt) => return Ok(receipt),
             }
         }; // Drop the entire pooled connection before evaluation or acquisition.
-        let mut frozen = match self.evidence_evaluator.as_ref() {
-            Some(evaluator) if prepared.action.handler.is_some() => {
+        let mut frozen = match (
+            self.evidence_evaluator.as_ref(),
+            prepared.request_plan.take(),
+        ) {
+            (Some(_), Some(outcome)) => crate::action_evidence::FrozenEvidenceEvaluation {
+                outcome,
+                acquisitions: Vec::new(),
+            },
+            (Some(evaluator), None) => {
                 let evaluation_date = crate::action_handler::trusted_evaluation_date(
                     &prepared.action,
                     &self.registry,
@@ -506,13 +513,7 @@ impl PostgresRecordMutationService {
                     )
                     .await
             }
-            Some(_) => crate::action_evidence::FrozenEvidenceEvaluation {
-                outcome: Ok(crate::action_handler::ActionHandlerOutcome::Effects(
-                    prepared.action.effects.clone(),
-                )),
-                acquisitions: Vec::new(),
-            },
-            None => crate::action_evidence::FrozenEvidenceEvaluation {
+            (None, _) => crate::action_evidence::FrozenEvidenceEvaluation {
                 outcome: Err(MutationError::Unavailable),
                 acquisitions: Vec::new(),
             },

@@ -63,7 +63,24 @@ pub(crate) fn append_proposal_openapi(
                 }
             }
             apply_may_refuse_write |= permitted(ProposalOperation::Apply)
-                && action_may_refuse_write(action, entities, &grant.profile_id);
+                && (action_may_refuse_disclosure_write(action, entities, &grant.profile_id)
+                    || grant.targets.iter().any(|target| {
+                        !target.row_boundaries.is_empty()
+                            && action.target_uses.iter().any(|effect| {
+                                effect.entity_id == target.entity_id
+                                    && match effect.operation {
+                                        Operation::Create => true,
+                                        // Apply admits the current row before checking
+                                        // the frozen after-state against the same grant.
+                                        Operation::Patch => {
+                                            target.row_boundaries.iter().any(|boundary| {
+                                                effect.fields.contains(&boundary.field)
+                                            })
+                                        }
+                                        _ => false,
+                                    }
+                            })
+                    }));
             apply_may_fill_written_slot |=
                 permitted(ProposalOperation::Apply) && !proposal.promotions.is_empty();
             let field_guard = action.requires.iter().any(|guard| !guard.field.is_empty());
@@ -378,7 +395,6 @@ pub(crate) fn append_proposal_openapi(
                 );
             }
             if operation == ProposalOperation::Apply && apply_may_refuse_write {
-                document["responses"]["403"] = json!({"description":"The application writes outside what the selected access profile may write: a disclosure condition binds it on a record type the plan patches (`write.outside-boundary`)"});
                 append_problem_codes(&mut document, &[ProblemCode::WriteOutsideBoundary]);
             }
             if operation == ProposalOperation::Apply && apply_may_fill_written_slot {

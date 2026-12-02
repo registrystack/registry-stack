@@ -23,7 +23,7 @@ use registry_breg::{
     action_evidence::ActionEvidenceEvaluator,
     api::{
         router, HttpService, ReadRuntimeIdentity, ReadinessProbe, ServiceFuture,
-        VerifiedRequestClaims,
+        VerifiedClaimValue, VerifiedRequestClaims,
     },
     compiler::{compile_project_with_assets, CompileProfile},
     contract::{parse_project_yaml, ModuleAssetSource},
@@ -253,7 +253,11 @@ async fn send(
         }
         .into()]),
         Some("land-registration".into()),
-        BTreeMap::new(),
+        BTreeMap::from([(
+            "permitted-parcels".into(),
+            VerifiedClaimValue::direct_string_set(["guarded", "new", "refused", "expired"])
+                .unwrap(),
+        )]),
     )
     .unwrap();
     let mut request = Request::builder()
@@ -361,6 +365,13 @@ async fn commit_evidence_is_guard_only_and_replay_never_reacquires() {
             "subjects":{"farmer":{"profile":"farmer-number-v1","selectors":{"farmer-number":{"type":"input","input":"farmer-number"}}}},
             "requires":[{"output":"active","equals":true}],"maximumObservationAgeSeconds":60
         })).unwrap());
+        let profile = project.access_profiles.iter_mut()
+            .find(|profile| profile.id == "landholding-registrar").unwrap();
+        profile.permissions.actions[0].targets[0].row_boundaries.push(
+            serde_json::from_value(json!({
+                "field": "parcel-code", "claim": "permitted-parcels", "operator": "in"
+            })).unwrap(),
+        );
     }).await;
     let provider = EvidenceProvider::start().await;
     let (app, _) = app(
@@ -370,6 +381,19 @@ async fn commit_evidence_is_guard_only_and_replay_never_reacquires() {
         &provider,
         None,
     );
+    let refused = send(
+        app.clone(),
+        ACTION,
+        "outside-parcel-boundary",
+        input("out-of-scope", false),
+        true,
+    )
+    .await;
+    assert_eq!(refused.0, StatusCode::FORBIDDEN, "{}", refused.1);
+    assert_eq!(refused.1["code"], "write.outside-boundary");
+    assert_eq!(provider.calls(), 0);
+    assert_eq!(counts(&database, &registry).await, vec![0; 6]);
+
     let first = send(
         app.clone(),
         ACTION,
