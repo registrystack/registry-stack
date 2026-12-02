@@ -1285,6 +1285,24 @@
               "kind"
             ],
             "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "form": {
+                "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+                "type": "string"
+              },
+              "kind": {
+                "const": "form",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "form"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -2229,6 +2247,32 @@
           }
         ]
       },
+      "ProblemReviewAskFormUnknown": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Problem"
+          },
+          {
+            "properties": {
+              "code": {
+                "const": "review.ask-form-unknown"
+              },
+              "detail": {
+                "const": "The review source does not declare the requested form."
+              },
+              "status": {
+                "const": 422
+              },
+              "title": {
+                "const": "Unknown review ask form"
+              },
+              "type": {
+                "const": "https://id.registrystack.org/problems/registry-casework/review/ask-form-unknown"
+              }
+            }
+          }
+        ]
+      },
       "ProblemReviewAskLimitReached": {
         "allOf": [
           {
@@ -3005,6 +3049,34 @@
         ],
         "type": "object"
       },
+      "ReviewAnswerFormEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "addedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "contractChanged": {
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "input": {
+            "additionalProperties": true,
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "addedAt"
+        ],
+        "type": "object"
+      },
       "ReviewAsk": {
         "additionalProperties": false,
         "description": "A reviewer's request for more from the subject's owner. The provider owns\nthe ask; the producer reads it and reports only that it was answered.",
@@ -3184,6 +3256,24 @@
             },
             "required": [
               "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "form": {
+                "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+                "type": "string"
+              },
+              "kind": {
+                "const": "form",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "form"
             ],
             "type": "object"
           }
@@ -3637,6 +3727,13 @@
           "documents": {
             "items": {
               "$ref": "#/components/schemas/ReviewAnswerDocument"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "formEntries": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewAnswerFormEntry"
             },
             "maxItems": 32,
             "type": "array"
@@ -5072,6 +5169,12 @@
       "ReviewTaskContext": {
         "additionalProperties": false,
         "properties": {
+          "additionalForms": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
           "asks": {
             "description": "The asks of the applicant on this request, oldest first.",
             "items": {
@@ -20127,11 +20230,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemRequestUnprocessable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestUnprocessable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewAskFormUnknown"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: request.unprocessable",
+            "description": "Problem: request.unprocessable, review.ask-form-unknown",
             "headers": {
               "Registry-Casework-Validation-Path": {
                 "description": "Bounded value-free JSON path of the member the request type refused; present together with the validation reason.",
