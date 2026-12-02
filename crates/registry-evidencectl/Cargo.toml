@@ -42,10 +42,12 @@ registry-cli-reference.workspace = true
 registry-platform-crypto.workspace = true
 registry-platform-httpsec = { workspace = true, features = ["server"] }
 registry-platform-loopback.workspace = true
+registry-platform-provision = { workspace = true, features = ["cli"] }
 registry-platform-yaml.workspace = true
 registry-rstack-dev.workspace = true
 registry-thunderid-tooling.workspace = true
 p256.workspace = true
+percent-encoding = "2"
 # `jwk from-pem` reads a PEM SubjectPublicKeyInfo or PKCS #1 public key.
 pkcs1.workspace = true
 pkcs8 = { workspace = true, features = ["pem"] }
@@ -66,7 +68,8 @@ schemars = { workspace = true, optional = true }
 
 [features]
 # The generator for the committed schemas of the documents this crate owns.
-schema = ["dep:schemars", "registry-evidence-authoring/schema"]
+schema = ["dep:schemars", "registry-evidence-authoring/schema", "registry-platform-config/schema"]
+postgres-test = []
 
 [[example]]
 name = "authoring-schema"
@@ -77,4 +80,5 @@ registry-adapter-engine.workspace = true
 registry-evidence.workspace = true
 registry-evidence-authoring.workspace = true
 registry-platform-crypto = { workspace = true, features = ["test-support"] }
+registry-platform-provision = { workspace = true, features = ["test-support"] }
 tower.workspace = true

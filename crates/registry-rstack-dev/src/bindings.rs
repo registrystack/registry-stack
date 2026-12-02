@@ -1464,6 +1464,7 @@ mod tests {
             issuer: "https://identity.example.test/realms/dev".to_owned(),
             external_jwks_uri: None,
             external_breg: None,
+            external_scheduling: None,
             products: vec![
                 ProductPlan {
                     product: Product::Breg,

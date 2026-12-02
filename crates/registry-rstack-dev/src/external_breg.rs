@@ -16,7 +16,8 @@ use std::{
 use zeroize::Zeroizing;
 
 use crate::plan::{
-    identifier, numeric_loopback_endpoint, require, SemanticRefusal, SemanticResult,
+    identifier, issuer_url, numeric_loopback_endpoint, require, Plan, Product, SemanticRefusal,
+    SemanticResult,
 };
 
 #[derive(Deserialize, Serialize)]
@@ -69,6 +70,111 @@ pub(super) struct TaskGrant {
     status_client: String,
     status_key_ref: SecretReference,
     status_resource: String,
+}
+
+impl TaskGrant {
+    pub(super) fn validate_for_scheduling(
+        &self,
+        root: &Path,
+        plan: &Plan,
+        audience: &str,
+    ) -> SemanticResult<()> {
+        let same_origin = |endpoint: &str| {
+            url::Url::parse(endpoint)
+                .ok()
+                .zip(url::Url::parse(&plan.issuer).ok())
+                .is_some_and(|(endpoint, issuer)| endpoint.origin() == issuer.origin())
+        };
+        require(
+            plan.jwks_uri().is_some_and(same_origin),
+            "/externalJwksUri",
+            "The Scheduling fixture issuer and its key endpoint must have the same origin.",
+            "Use the key endpoint published by the configured external issuer.",
+        )?;
+        let check = |valid, field, reason, remedy| {
+            require(
+                valid,
+                &format!("/externalScheduling/taskGrant/{field}"),
+                reason,
+                remedy,
+            )
+        };
+        check(
+            issuer_url(self.source_issuer.as_str()),
+            "sourceIssuer",
+            "The Scheduling fixture needs an exact HTTPS assertion issuer name.",
+            "Use the issuer name in the Casework task grant.",
+        )?;
+        check(
+            identifier(&self.assertion_client)
+                && plan
+                    .people
+                    .values()
+                    .filter(|person| {
+                        person.client == self.assertion_client
+                            && person.grants.contains_key(&Product::Scheduling)
+                    })
+                    .count()
+                    == 1,
+            "assertionClient",
+            "The assertion client must name exactly one planned Scheduling caller.",
+            "Use the exact external booking client in one Scheduling grant entry.",
+        )?;
+        check(
+            crate::products::is_loopback_run_issuer(self.status_url.as_str()),
+            "statusUrl",
+            "The task status connection must use a numeric loopback HTTP origin.",
+            "Use the exact Casework status service origin with its port.",
+        )?;
+        check(
+            numeric_loopback_endpoint(self.token_endpoint.as_str())
+                && same_origin(self.token_endpoint.as_str()),
+            "tokenEndpoint",
+            "The task status token endpoint must use the exact external issuer origin.",
+            "Use the token endpoint published by the configured external issuer.",
+        )?;
+        check(
+            identifier(&self.status_client) && self.status_client != self.assertion_client,
+            "statusClient",
+            "The task status client must have its own identifier.",
+            "Use a separate external client registered for task status reads.",
+        )?;
+        check(
+            registry_platform_httputil::valid_resource_uri(audience)
+                && registry_platform_httputil::valid_resource_uri(&self.status_resource)
+                && self.status_resource != audience,
+            "statusResource",
+            "The status resource must be an absolute URI distinct from the Scheduling audience.",
+            "Use the Casework status resource configured for the status client.",
+        )?;
+        check(
+            root.canonicalize()
+                .is_ok_and(|root| private_fixture(&root, &self.status_key_ref).is_ok()),
+            "statusKeyRef",
+            "The task status key must be a readable owner-only fixture file.",
+            "Use a secret:file reference to the separate status key under fixture/ with mode 0600.",
+        )
+    }
+
+    pub(super) fn configure(
+        &self,
+        store: impl FnOnce(&[u8]) -> Result<String>,
+        root: &Path,
+        issuer: &str,
+        config: &mut Value,
+    ) -> Result<()> {
+        let key = private_fixture(root, &self.status_key_ref)?;
+        let private_key_ref = store(&key)?;
+        config["authentication"]["oidc"]["issuers"]["main"]["assertionIssuers"]
+            [&self.assertion_client] = json!([self.source_issuer]);
+        config["taskGrantStatus"] = json!([{
+            "sourceIssuer": self.source_issuer, "baseUrl": self.status_url,
+            "tokenEndpoint": self.token_endpoint, "clientAssertionAudience": issuer,
+            "clientId": self.status_client, "privateKeyRef": private_key_ref,
+            "statusResource": self.status_resource
+        }]);
+        Ok(())
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -243,15 +349,12 @@ impl ExternalBreg {
             });
         }
         if let Some(grant) = &self.task_grant {
-            let key = private_fixture(root, &grant.status_key_ref)?;
-            config["authentication"]["oidc"]["issuers"]["main"]["assertionIssuers"]
-                [&grant.assertion_client] = json!([grant.source_issuer]);
-            config["taskGrantStatus"] = json!([{
-                "sourceIssuer": grant.source_issuer, "baseUrl": grant.status_url,
-                "tokenEndpoint": grant.token_endpoint, "clientAssertionAudience": issuer,
-                "clientId": grant.status_client, "privateKeyRef": store("external-task-status-key", &key)?,
-                "statusResource": grant.status_resource
-            }]);
+            grant.configure(
+                |key| store("external-task-status-key", key),
+                root,
+                issuer,
+                config,
+            )?;
         }
         Ok(())
     }

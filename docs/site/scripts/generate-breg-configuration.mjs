@@ -47,8 +47,8 @@ const DEV_CONTRACTS = [
   },
 ].map(contract('tooling', undefined, 'products/platform/generated/dev'));
 
-// Files `bregctl` reads beside a project: adopter tooling, published by the
-// `tool-schema` example under products/breg/generated/tools.
+// Adopter tooling files and saved reports, published by the `tool-schema`
+// example under products/breg/generated/tools.
 const BREG_TOOL_CONTRACTS = [
   {
     id: 'example-scenarios',
@@ -85,6 +85,12 @@ const BREG_TOOL_CONTRACTS = [
     title: 'model/selection.yaml',
     file: 'tools/model-selection.v1alpha1.schema.json',
     reference: 'reference/bregctl-publicschema-wizard.mdx',
+  },
+  {
+    id: 'ctl-report',
+    title: 'Saved identity-facts-report.json',
+    file: 'tools/ctl-report.v1alpha1.schema.json',
+    reference: 'operate/advanced/generate-identity-configuration.mdx',
   },
 ].map(contract('tooling'));
 

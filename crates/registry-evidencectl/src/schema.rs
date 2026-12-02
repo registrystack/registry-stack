@@ -14,6 +14,7 @@ use registry_evidence_authoring::schema::publish;
 use crate::source_import::{
     resolution_schema, RESOLUTION_API_VERSION, RESOLUTION_KIND, RESOLUTION_SCHEMA_ID,
 };
+use crate::store_provision::{self, StoreProvisionDocument};
 
 /// The schema for one local access client under `access/clients/`.
 pub const ACCESS_CLIENT_SCHEMA_FILE: &str = "access-client.schema.json";
@@ -23,6 +24,8 @@ pub const MOCK_PLAN_SCHEMA_FILE: &str = "mock-plan.schema.json";
 
 /// The schema for one source import resolution file.
 pub const SOURCE_RESOLUTION_SCHEMA_FILE: &str = "source-resolution.schema.json";
+/// The schema for the operator-only database provisioning input.
+pub const STORE_PROVISION_SCHEMA_FILE: &str = "store-provision.schema.json";
 
 /// Every generated schema this crate owns, keyed by the filename it is
 /// committed under.
@@ -59,6 +62,15 @@ pub fn documents() -> Result<BTreeMap<&'static str, String>, serde_json::Error> 
                 (RESOLUTION_API_VERSION, RESOLUTION_KIND),
             )?,
         ),
+        (
+            STORE_PROVISION_SCHEMA_FILE,
+            publish(
+                serde_json::to_value(schemars::schema_for!(StoreProvisionDocument))?,
+                "Evidence store provisioning config",
+                store_provision::SCHEMA_ID,
+                (store_provision::API_VERSION, store_provision::KIND),
+            )?,
+        ),
     ]))
 }
 
@@ -70,6 +82,7 @@ mod tests {
     )]
     use super::{
         documents, ACCESS_CLIENT_SCHEMA_FILE, MOCK_PLAN_SCHEMA_FILE, SOURCE_RESOLUTION_SCHEMA_FILE,
+        STORE_PROVISION_SCHEMA_FILE,
     };
 
     fn compile(file: &str) -> jsonschema::JSONSchema {
@@ -94,6 +107,7 @@ mod tests {
                 ACCESS_CLIENT_SCHEMA_FILE,
                 MOCK_PLAN_SCHEMA_FILE,
                 SOURCE_RESOLUTION_SCHEMA_FILE,
+                STORE_PROVISION_SCHEMA_FILE,
             ]
         );
         for (file, generated) in documents().expect("schemas generate") {
@@ -105,6 +119,21 @@ mod tests {
             .expect("the committed schema reads");
             assert_eq!(committed, generated, "{file} drifted from its generator");
         }
+    }
+
+    #[test]
+    fn store_provision_schema_checks_the_example_and_its_envelope() {
+        let schema = compile(STORE_PROVISION_SCHEMA_FILE);
+        let mut example: serde_json::Value = serde_norway::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../products/evidence/examples/formats/store-provision.yaml"
+        )))
+        .expect("the store provision example is YAML");
+        assert!(schema.is_valid(&example));
+        example["store"] = serde_json::json!("oid4vci");
+        assert!(schema.is_valid(&example));
+        example["apiVersion"] = serde_json::json!("wrong-version");
+        assert!(!schema.is_valid(&example));
     }
 
     #[test]

@@ -1772,6 +1772,49 @@ journey_request_contract() {
 	done
 }
 
+# The managed sink authenticates the delivery. Correlate its captured envelope
+# and signing headers to the operation, without accepting forwarded credentials.
+signed_hook_matches() {
+	local expected=$1
+	shift
+	jq -e --argjson expected "$expected" 'any(.[];
+		. as $capture | (.body | fromjson?) as $event |
+		$event.type == $expected.type and $event.data == $expected.data and
+		($expected.source == null or $event.source == $expected.source) and
+		($event.id | type == "string" and length > 0) and
+		any($capture.headers[]; .name == "webhook-id" and .value == $event.id) and
+		any($capture.headers[]; .name == "webhook-timestamp" and (.value | test("^[0-9]+$"))) and
+		any($capture.headers[]; .name == "webhook-signature" and (.value | startswith("v1,"))) and
+		all($capture.headers[]; .name != "authorization" and .name != "cookie" and
+			.name != "registry-source-authorization" and .name != "proxy-authorization"))' "$@" >/dev/null
+}
+
+signed_hook_received() {
+	curl --silent --fail --max-time 3 "$1" | signed_hook_matches "$2"
+}
+
+# Confirm one Scheduling appointment with the caller's already admitted task
+# grant. The caller supplies the hold request and chooses how to observe the
+# resulting delivery. The grant reaches HTTP by variable name.
+journey_scheduling_appointment() {
+	local origin=$1 work=$2 request=$3 bearer=$4 appointment_var=$5
+	local _js_hold='' confirm=$work/appt-request.json
+	journey_http hook --expect-status 201 --bearer "$bearer" \
+		--header 'Content-Type: application/json' \
+		--header 'Idempotency-Key: journey-comp-hold-create' \
+		--data-file "$request" --capture .holdId _js_hold \
+		POST "$origin/v1/holds" ||
+		journey_harness_failure "Scheduling hold creation failed (HTTP $JOURNEY_HTTP_STATUS, $JOURNEY_HTTP_PROBLEM_CODE)"
+	jq -cn --arg hold "$_js_hold" '{hold:$hold,admission:null}' >"$confirm" ||
+		journey_harness_failure "cannot assemble the Scheduling confirmation request"
+	journey_http hook --expect-status 201 --bearer "$bearer" \
+		--header 'Content-Type: application/json' \
+		--header 'Idempotency-Key: journey-comp-appt-confirm' \
+		--data-file "$confirm" --capture .appointmentId "$appointment_var" \
+		POST "$origin/v1/appointments" ||
+		journey_harness_failure "Scheduling appointment confirmation failed (HTTP $JOURNEY_HTTP_STATUS, $JOURNEY_HTTP_PROBLEM_CODE)"
+}
+
 # journey_http STEP [--bearer VAR] [--header 'Name: value']... [--form K=V]...
 #   [--form-secret K=SECRET]... [--data-file FILE] [--cookie-jar NAME]
 #   [--location] [--expect-status NNN] [--capture FILTER VAR]... [--capture-secret FILTER VAR]...

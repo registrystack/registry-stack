@@ -4,6 +4,8 @@ use super::*;
 
 const CASEWORK: &str =
     include_str!("../../../products/casework/examples/formats/reports/check-report.json");
+const BREG_IDENTITY_FACTS: &str =
+    include_str!("../../../products/breg/examples/formats/identity-facts-report.json");
 
 fn decode(bytes: &[u8], format: Format) -> Result<(), Diagnostic> {
     let (report, exit) = check_bytes("synthetic.json", bytes, format);
@@ -62,6 +64,53 @@ fn casework_native_u32_counts_use_the_selected_command_branch() {
     assert!(decode(&report).is_ok());
     report["claims"] = json!(u64::from(u32::MAX) + 1);
     assert_eq!(decode(&report).unwrap_err().path, "/claims");
+}
+
+#[test]
+fn breg_reads_only_completed_identity_facts_report_structure() {
+    let format = Format::BregIdentityFactsReport;
+    let mut report: Value = serde_json::from_str(BREG_IDENTITY_FACTS).unwrap();
+    report["artifacts"][0]["path"] = json!("never-open-this/identity-facts.yaml");
+    let check = |value: &Value| decode(&serde_json::to_vec(value).unwrap(), format);
+    assert!(check(&report).is_ok());
+
+    for (pointer, value) in [
+        ("/command", json!("explain")),
+        ("/status", json!("domain-refusal")),
+        ("/artifacts/0/sha256", json!("synthetic-private-digest")),
+        ("/artifacts/0/byteLength", json!(0)),
+        ("/explanation/identityFacts/claims", json!(65)),
+    ] {
+        let mut refused = report.clone();
+        *refused.pointer_mut(pointer).unwrap() = value;
+        let issue = check(&refused).unwrap_err();
+        assert_eq!(issue.path, pointer);
+        assert!(!issue.message.contains("synthetic-private-digest"));
+        assert!(issue.source.unwrap().column.is_some());
+    }
+
+    let mut wrong_kind = report;
+    wrong_kind["kind"] = json!("PlatformIdentityFacts");
+    let issue = check(&wrong_kind).unwrap_err();
+    assert_eq!(issue.path, "/kind");
+    assert!(issue.message.contains("BRegCtlReport"));
+    assert!(decode(BREG_IDENTITY_FACTS.as_bytes(), Format::CaseworkReport).is_err());
+}
+
+#[test]
+fn breg_reports_native_integer_bounds_through_diagnostic_references() {
+    let format = Format::BregIdentityFactsReport;
+    for (pointer, value) in [
+        ("/diagnostics/0/source/column", 0),
+        ("/diagnostics/0/source/line", MAXIMUM_DOCUMENT_BYTES + 2),
+    ] {
+        let mut report: Value = serde_json::from_str(BREG_IDENTITY_FACTS).unwrap();
+        *report.pointer_mut(pointer).unwrap() = json!(value);
+        let issue = decode(&serde_json::to_vec(&report).unwrap(), format).unwrap_err();
+        assert_eq!(issue.path, pointer);
+        assert_eq!(issue.code, "config.out-of-range");
+        assert!(issue.message.contains("from 1 to 1048577"));
+    }
 }
 
 #[test]

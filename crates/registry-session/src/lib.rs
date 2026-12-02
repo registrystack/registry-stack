@@ -141,7 +141,7 @@ pub fn command() -> Command {
                             Arg::new("route-inventory-out")
                                 .long("route-inventory-out")
                                 .value_name("FILE")
-                                .help("Write browser paths for the selected BReg route from a verified loopback HTTPS assembly")
+                                .help("Write browser paths for the selected Base Registry Engine route from a verified loopback HTTPS assembly")
                                 .requires_all(["verify-assembled", "checked-route"])
                                 .value_parser(value_parser!(PathBuf)),
                         )
@@ -149,7 +149,7 @@ pub fn command() -> Command {
                             Arg::new("checked-route")
                                 .long("checked-route")
                                 .value_name("ID")
-                                .help("Select the BReg product module for the browser route inventory")
+                                .help("Select the Base Registry Engine module for the browser route inventory")
                                 .requires("route-inventory-out"),
                         )
                         .arg(

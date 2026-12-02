@@ -360,6 +360,9 @@ pub(super) struct Plan<Person = TestPerson> {
     /// Explicit connections from a development BReg to external fixture services.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_breg: Option<super::external_breg::ExternalBreg>,
+    /// One external task grant and its live status provider for a Scheduling fixture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_scheduling: Option<ExternalScheduling>,
     /// The products to start, each with its project directory and token audience. List each product at most once.
     pub products: Vec<ProductPlan>,
     /// The audience that products a person calls from a page will share: an absolute URI of at most 256 characters, with no fragment or user information. Only BReg can be a member, by setting its `audience` to the same value, whether or not it checks task grants. Casework keeps its own audience, Messaging takes no person token, and Evidence cannot join yet. Declaring `personAudience` alone changes nothing at run time.
@@ -390,6 +393,13 @@ pub(super) struct Plan<Person = TestPerson> {
     /// Local browser preview for a composed service and one synthetic actor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<super::preview::Preview>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ExternalScheduling {
+    pub task_grant: super::external_breg::TaskGrant,
 }
 
 /// A generic Node application and its configuration command. All artifact paths are relative to the supplied built root.
@@ -1355,6 +1365,23 @@ impl<Person> Plan<Person> {
                 "Set issuer to the exact external issuer and externalJwksUri to its key endpoint.",
             )?;
         }
+        if let Some(binding) = &self.external_scheduling {
+            let scheduling = self
+                .products
+                .iter()
+                .find(|entry| entry.product == Product::Scheduling);
+            require(
+                self.jwks_uri().is_some() && scheduling.is_some(),
+                "/externalScheduling",
+                "An external Scheduling task grant needs Scheduling and an external issuer.",
+                "Select Scheduling and set issuer and externalJwksUri to the fixture issuer and its key endpoint.",
+            )?;
+            binding.task_grant.validate_for_scheduling(
+                root,
+                self,
+                &scheduling.expect("validated Scheduling product").audience,
+            )?;
+        }
         require(
             (self.issuer != "run"
                 || self.application.is_some()
@@ -2027,7 +2054,7 @@ impl JourneyFile {
     }
 }
 
-fn issuer_url(value: &str) -> bool {
+pub(super) fn issuer_url(value: &str) -> bool {
     value.len() <= 512
         && ParsedUrl::parse(value).is_ok_and(|url| {
             url.scheme() == "https"
@@ -2327,6 +2354,96 @@ mod tests {
             assert_eq!(error.field, "/externalJwksUri");
             assert!(error.reason.contains("numeric loopback HTTP"));
         }
+    }
+
+    #[test]
+    fn managed_scheduling_requires_the_exact_external_grant_binding() {
+        let (root, mut plan) = plan(json!({"id": "read", "product": "breg",
+            "as": "operator", "method": "GET", "path": "/v1/records", "expect": {"status": 200}}));
+        fs::write(root.path().join("scheduling.yaml"), "{}").unwrap();
+        fs::create_dir(root.path().join("fixture")).unwrap();
+        crate::write_private(
+            &root.path().join("fixture/status-key"),
+            b"synthetic fixture credential",
+        )
+        .unwrap();
+        plan.products = serde_json::from_value(json!([{
+            "product": "scheduling", "project": ".", "audience": "urn:example:journey:scheduling"
+        }]))
+        .unwrap();
+        plan.people = serde_json::from_value(json!({"booker": {
+            "subject": "booker", "client": "task-agent",
+            "grants": {"scheduling": {"profile": "booker", "scopes": ["scheduling:write"]}}
+        }}))
+        .unwrap();
+        plan.issuer = "http://127.0.0.1:41000".to_owned();
+        plan.external_jwks_uri = Some("http://127.0.0.1:41000/oauth2/jwks".to_owned());
+        let binding = json!({"taskGrant": {
+            "sourceIssuer": "https://casework.journey.example",
+            "assertionClient": "task-agent",
+            "statusUrl": "http://127.0.0.1:41001",
+            "tokenEndpoint": "http://127.0.0.1:41000/oauth2/token",
+            "statusClient": "scheduling-status",
+            "statusKeyRef": "secret:file/status-key",
+            "statusResource": "urn:example:journey:casework"
+        }});
+        plan.external_scheduling = Some(serde_json::from_value(binding.clone()).unwrap());
+        plan.validate(root.path())
+            .expect("fixed external Scheduling grant");
+        let mut runtime = json!({"authentication": {"oidc": {"issuers": {"main": {
+            "allowedClients": ["task-agent"], "issuer": plan.issuer
+        }}}}});
+        plan.external_scheduling
+            .as_ref()
+            .unwrap()
+            .task_grant
+            .configure(
+                |_| Ok("secret:file/run-task-status-key".to_owned()),
+                &root.path().canonicalize().unwrap(),
+                &plan.issuer,
+                &mut runtime,
+            )
+            .unwrap();
+        assert_eq!(
+            runtime["authentication"]["oidc"]["issuers"]["main"]["assertionIssuers"],
+            json!({"task-agent": ["https://casework.journey.example"]})
+        );
+        assert_eq!(
+            runtime["taskGrantStatus"],
+            json!([{
+                "sourceIssuer": "https://casework.journey.example",
+                "baseUrl": "http://127.0.0.1:41001",
+                "tokenEndpoint": "http://127.0.0.1:41000/oauth2/token",
+                "clientAssertionAudience": "http://127.0.0.1:41000",
+                "clientId": "scheduling-status",
+                "privateKeyRef": "secret:file/run-task-status-key",
+                "statusResource": "urn:example:journey:casework"
+            }])
+        );
+
+        for (field, value) in [
+            ("sourceIssuer", "http://127.0.0.1:41001"),
+            ("assertionClient", "another-agent"),
+            ("statusUrl", "http://127.0.0.1:41001/arbitrary"),
+            ("tokenEndpoint", "http://127.0.0.1:41002/oauth2/token"),
+            ("statusClient", "task-agent"),
+            ("statusKeyRef", "secret:file/missing"),
+            ("statusResource", "urn:example:journey:scheduling"),
+        ] {
+            let mut mutated = binding.clone();
+            mutated["taskGrant"][field] = json!(value);
+            plan.external_scheduling = Some(serde_json::from_value(mutated).unwrap());
+            assert_eq!(
+                plan.validate(root.path()).unwrap_err().field,
+                format!("/externalScheduling/taskGrant/{field}")
+            );
+        }
+        plan.external_scheduling = Some(serde_json::from_value(binding).unwrap());
+        plan.external_jwks_uri = Some("http://127.0.0.1:41002/oauth2/jwks".to_owned());
+        assert_eq!(
+            plan.validate(root.path()).unwrap_err().field,
+            "/externalJwksUri"
+        );
     }
 
     #[test]

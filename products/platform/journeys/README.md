@@ -180,6 +180,12 @@ without the optional scope and checks the refusal against the response's
 trace ID. The foreign caller also gets a fresh token for its exact-record
 assertion.
 
+The managed BReg launcher creates a separate rehearsal package root before `bregctl test`.
+The own-provider runner uses the separate rehearsal package and database for both issuers.
+Strict Keycloak run `20261201182016-4bf3` passed all ten steps with same-source binaries.
+It verified the no-mapper claim refusal, signed delivery, exact editor read and foreign read
+refusal. The paired strict promotion run `20261201182055-d29b` verified clean teardown.
+
 The BReg setup records `fixtureOnlyProducts: ["breg"]` in
 `own-provider.json`. Promotion reports `journey.promote.no-input` for this
 fixture. A passing BReg input directory that predates the marker is refused as

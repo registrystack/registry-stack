@@ -1108,7 +1108,12 @@ mod tests {
         let evidencectl_check = find_command(&catalog.binaries, "evidencectl check");
         assert!(evidencectl_check.constraints.iter().any(|constraint| {
             constraint.kind == ConstraintKind::RequiredExactlyOne
-                && constraint.arguments == ["[PROJECT]", "--file <FILE>"]
+                && constraint.arguments
+                    == [
+                        "[PROJECT]",
+                        "--file <FILE>",
+                        "--store-provision-config <FILE>",
+                    ]
         }));
 
         let mock_serve = find_command(&catalog.binaries, "evidencectl source mock serve");
