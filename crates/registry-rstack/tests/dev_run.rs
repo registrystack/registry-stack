@@ -1139,7 +1139,9 @@ fn start_with_casework_tool(
 }
 
 // The synthetic Casework helper projects the known reviewer profile and
-// echoes the issuer and audience in the runner's facts-only input.
+// echoes the issuer and audience in the runner's facts-only input. Its receipt
+// is the complete owner report an offline check requires, counting the facts
+// it wrote.
 const CASEWORK_FACTS_COMMAND: &str = concat!(
     r#"if [[ $3 == generate ]]; then"#,
     "\n",
@@ -1161,7 +1163,7 @@ const CASEWORK_FACTS_COMMAND: &str = concat!(
     "\n",
     r#"  printf '{"apiVersion":"id.registrystack.org/formats/platform/identity-facts/v1","kind":"PlatformIdentityFacts","product":"casework","issuer":"%s","audience":"%s","allowedClients":"unrestricted","claims":{"registry_actor_kind":"string"},"accessProfiles":[{"id":"reviewer","scopes":["casework:review"],"actorKind":"human"}]}\n' "$issuer" "$audience" >"$9""#,
     "\n",
-    r#"  printf '%s\n' '{"ok":true}'"#,
+    r#"  printf '{"ok":true,"command":"generate-identity-facts","status":"complete","apiVersion":"id.registrystack.org/formats/casework/report/v1alpha2","kind":"CaseworkReport","accessProfiles":1,"assertionIssuers":0,"claims":1,"output":"%s","product":"casework","posture":{"value":"development","source":"environment"},"diagnostics":[]}\n' "$9""#,
     "\n",
     "  exit 0\n",
     "fi\n",
