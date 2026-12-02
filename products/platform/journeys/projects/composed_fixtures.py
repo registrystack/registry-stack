@@ -783,15 +783,20 @@ destinations:
         "apiVersion": "id.registrystack.org/formats/rstack/journeys/v1alpha1",
         "kind": "RStackJourneys", "journeys": [],
     })
+    write_json(root / "service.yaml", {
+        "apiVersion": "id.registrystack.org/formats/rstack/service/v1alpha1",
+        "kind": "RStackService",
+        "roles": {"reader": {"actorKind": "service", "accessProfiles": {"scheduling": ["reads"]}}},
+    })
     write_json(root / "dev.yaml", {
         "apiVersion": "id.registrystack.org/formats/rstack/dev/v1alpha1",
         "kind": "RStackDev",
         "issuer": args.issuer,
         "externalJwksUri": args.jwks,
-        "products": [{"product": "scheduling", "project": ".", "audience": SCHEDULING_RESOURCE}],
+        "products": {"scheduling": {"path": "."}},
+        "audiences": {"scheduling": SCHEDULING_RESOURCE},
         "people": {"task-agent": {
-            "subject": args.agent_subject, "client": "task-agent",
-            "grants": {"scheduling": {"profile": "reader", "scopes": ["scheduling:read"]}},
+            "subject": args.agent_subject, "client": "task-agent", "roles": ["reader"],
         }},
         "journeyFile": "dev-journeys.yaml",
         "externalScheduling": {"taskGrant": {

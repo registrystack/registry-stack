@@ -1851,11 +1851,17 @@ class HookReceiverAndAdapterSource(unittest.TestCase):
             subprocess.run(command, check=True, capture_output=True)
             plan = json.loads((project / "dev.yaml").read_text(encoding="utf-8"))
             self.assertEqual(plan["externalJwksUri"], jwks)
-            self.assertEqual(plan["products"], [{"product": "scheduling", "project": ".",
-                                                 "audience": "urn:example:journey:scheduling"}])
+            self.assertEqual(plan["products"], {"scheduling": {"path": "."}})
+            self.assertEqual(plan["audiences"], {"scheduling": "urn:example:journey:scheduling"})
+            # The task agent holds only the reader role, which the service
+            # inventory declares as Scheduling's read profile.
             self.assertEqual(plan["people"], {"task-agent": {
-                "subject": "fixture-agent", "client": "task-agent",
-                "grants": {"scheduling": {"profile": "reader", "scopes": ["scheduling:read"]}},
+                "subject": "fixture-agent", "client": "task-agent", "roles": ["reader"],
+            }})
+            service = json.loads((project / "service.yaml").read_text(encoding="utf-8"))
+            self.assertEqual(service["kind"], "RStackService")
+            self.assertEqual(service["roles"], {"reader": {
+                "actorKind": "service", "accessProfiles": {"scheduling": ["reads"]},
             }})
             self.assertEqual(plan["externalScheduling"], {"taskGrant": {
                 "sourceIssuer": "https://casework.journey.example", "assertionClient": "task-agent",

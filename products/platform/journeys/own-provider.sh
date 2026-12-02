@@ -2888,7 +2888,7 @@ JSON
 		jq -e --slurpfile plan "$bound_plan" '
 			$plan[0].externalScheduling.taskGrant as $binding |
 			.authentication.oidc.issuers.main as $issuer |
-			$issuer.issuer == $plan[0].issuer and $issuer.audience == $plan[0].products[0].audience and
+			$issuer.issuer == $plan[0].issuer and $issuer.audience == $plan[0].audiences.scheduling and
 			$issuer.allowedClients == [$binding.assertionClient] and
 			$issuer.assertionIssuers == {($binding.assertionClient): [$binding.sourceIssuer]} and
 			(.taskGrantStatus | type == "array" and length == 1) and
