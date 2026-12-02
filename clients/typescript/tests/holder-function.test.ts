@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import { Transport, type Operation } from '../core.ts'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test, { after } from 'node:test'
+import { pathToFileURL } from 'node:url'
+import { Transport, type CallOptions, type Operation } from '../core.ts'
+import { generateFile } from '../generate.ts'
 import { createHolderActionHandler } from '../holder-function.ts'
 
 const route = '/api/functions/renew'
@@ -12,11 +17,14 @@ const ifMatch = '"reviewed-revision"'
 const otherIfMatch = '"other-reviewed-revision"'
 const attemptId = '08114403-75d2-48d3-961a-5d4fb8b19687'
 const holderAuthorization = 'Bearer synthetic-holder'
+const traceId = '11111111111111111111111111111111'
+const traceparent = `00-${traceId}-2222222222222222-01`
 const submission = { licenceId, reviewedExpiresOn, preconditions: { licenceId: { ifMatch } } }
 const holder = { subject: 'person-a', holderRef: 'holder-a', actor: 'human', client: 'licence-holder',
   profile: 'licence-holder', audience: 'licences' }
 const identities = new Map([
   [holderAuthorization, holder],
+  ['Bearer synthetic-holder-renewed', holder],
   ['Bearer synthetic-other-subject', { ...holder, subject: 'person-b', holderRef: 'holder-b' }],
   ['Bearer synthetic-agent', { ...holder, actor: 'agent' }],
   ['Bearer synthetic-officer', { ...holder, profile: 'licence-officer' }],
@@ -31,8 +39,33 @@ const renewal: Operation = {
   method: 'POST', path: '/v1/actions/renew', product: 'breg',
   accessProfileParameter: true, accessProfileRequired: true,
   keyed: true, mutating: true, requestMediaType: 'application/json',
-  problemValidators: { default: value => exactObject(value, ['code', 'detail', 'status']) },
+  problemValidators: { default: value => exactObject(value, ['code', 'detail', 'status', 'title', 'traceId', 'type']) },
   responses: { 200: [{ mode: 'json', mediaType: 'application/json' }] },
+}
+
+type RenewalInput = { licenceId: string; newExpiresOn: string }
+type RenewalOptions = CallOptions & { accessProfile: 'licence-holder'; preconditions: { licenceId: { ifMatch: string } } }
+type RenewalReceipt = { results: { licence?: { recordId: string } } }
+type RenewalClient = {
+  invoke(action: 'renew', input: RenewalInput, options: RenewalOptions): Promise<{ data: RenewalReceipt }>
+}
+
+let renewalClient = (transport: Transport): RenewalClient => ({
+  invoke(_action, input, { accessProfile, preconditions, ...options }) {
+    return transport.call<RenewalReceipt>(renewal, { ...options, query: { accessProfile }, body: { input, preconditions } })
+  },
+})
+
+// Re-run the same synthetic transport cases using a client generated from the medical project's OpenAPI.
+const medicalOpenApi = process.env.REGISTRY_HOLDER_TEST_OPENAPI
+if (medicalOpenApi) {
+  const scratch = mkdtempSync(join(tmpdir(), 'registry-holder-openapi-'))
+  after(() => rmSync(scratch, { recursive: true }))
+  writeFileSync(join(scratch, 'package.json'), '{"type":"module"}\n')
+  const output = join(scratch, 'medical-renewal.ts')
+  generateFile(medicalOpenApi, output, false, true, [], true)
+  const { Client } = await import(pathToFileURL(output).href) as { Client: new (transport: Transport) => RenewalClient }
+  renewalClient = transport => new Client(transport)
 }
 
 function exactObject(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
@@ -56,14 +89,14 @@ function parsePreparation(value: unknown) {
   return { newExpiresOn: value.newExpiresOn }
 }
 
-function request(options: { path?: string; authorization?: string | null; body?: unknown; key?: string } = {}) {
-  const { path = route, authorization = holderAuthorization, body = submission, key = attemptId } = options
+function request(options: { path?: string; authorization?: string | null; body?: unknown; key?: string; signal?: AbortSignal } = {}) {
+  const { path = route, authorization = holderAuthorization, body = submission, key = attemptId, signal } = options
   const headers = new Headers({
     'Content-Type': 'application/json', 'Idempotency-Key': key,
     'Registry-Client': 'page', Cookie: 'synthetic-cookie', 'X-Actor': 'synthetic-spoofed-actor',
   })
   if (authorization !== null) headers.set('Authorization', authorization)
-  return new Request('https://service.test' + path, { method: 'POST', headers, body: JSON.stringify(body) })
+  return new Request('https://service.test' + path, { method: 'POST', headers, body: JSON.stringify(body), signal })
 }
 
 function prepareRenewal({ reviewedExpiresOn }: { reviewedExpiresOn: string }) {
@@ -72,11 +105,16 @@ function prepareRenewal({ reviewedExpiresOn }: { reviewedExpiresOn: string }) {
 }
 
 function setup(prepare: (input: { reviewedExpiresOn: string }) => unknown = prepareRenewal,
-  { loseFirstReceipt = false, parse = parseSubmission, receiptRecordId = '' } = {},
+  { loseFirstReceipt = false, parse = parseSubmission, receiptRecordId = '', preparationTimeoutMs = 1000,
+    replayProblem, omitReceiptRevision = false }: { loseFirstReceipt?: boolean; parse?: typeof parseSubmission;
+      receiptRecordId?: string | null; preparationTimeoutMs?: number; omitReceiptRevision?: boolean;
+      replayProblem?: 'idempotency.key-reused' | 'idempotency.expired' | 'mutation.conflict' } = {},
 ) {
   const preparations: unknown[][] = []
+  const preparationSignals: AbortSignal[] = []
   const calls: { url: string; method: string | undefined; headers: Record<string, string>; body: unknown }[] = []
   const writes: string[] = []
+  const verifiedApplicantIds: string[] = []
   const committed = new Map<string, string>()
 
   const fetchProduct: typeof fetch = async (target, options) => {
@@ -87,46 +125,62 @@ function setup(prepare: (input: { reviewedExpiresOn: string }) => unknown = prep
     if (url.pathname !== renewal.path || options?.method !== 'POST' || url.searchParams.get('accessProfile') !== 'licence-holder') {
       throw new Error('The caller changed the checked Action contract.')
     }
-    const refuse = (status: number, code = 'synthetic.refusal') => Response.json({ status, code, detail: 'product-only detail' },
-      { status, headers: { 'Content-Type': 'application/problem+json' } })
+    const refuse = (status: number, code: string) => Response.json({
+      status, code, detail: 'product-only detail', title: 'BReg refused the request.', traceId,
+      type: 'https://id.registrystack.org/problems/registry-breg/' + code.replaceAll('.', '/'),
+    }, { status, headers: { 'Content-Type': 'application/problem+json', 'Cache-Control': 'no-store', traceparent } })
+    const receipt = () => Response.json({ action: 'renew', applicationId: attemptId,
+      results: receiptRecordId === null ? {} : { licence: { recordId: receiptRecordId || body.input.licenceId,
+        recordType: 'licence', revision: omitReceiptRevision ? undefined : 2 } },
+    }, { headers: { 'Cache-Control': 'no-store', traceparent } })
     const identity = identities.get(headers.get('authorization') ?? '')
-    if (!identity || identity.audience !== 'licences') return refuse(401)
-    if (identity.actor !== 'human' || identity.client !== 'licence-holder' || identity.profile !== 'licence-holder') return refuse(403)
+    if (!identity || identity.audience !== 'licences') return refuse(401, 'authentication.refused')
+    if (identity.actor !== 'human' || identity.client !== 'licence-holder' || identity.profile !== 'licence-holder') {
+      return refuse(403, 'profile.not-authorized')
+    }
     const record = records.get(body.input.licenceId)
-    if (record?.holderRef !== identity.holderRef || body.preconditions.licenceId.ifMatch !== record.ifMatch) return refuse(412)
-    if (body.input.newExpiresOn !== newExpiresOn) return refuse(412, 'synthetic.guard')
+    if (record?.holderRef !== identity.holderRef || body.preconditions.licenceId.ifMatch !== record.ifMatch) {
+      return refuse(412, 'precondition.failed')
+    }
+    if (body.input.newExpiresOn !== newExpiresOn) return refuse(412, 'action.guard-failed')
     const receiptKey = identity.subject + ':' + headers.get('idempotency-key')
     const command = JSON.stringify(body)
     if (committed.has(receiptKey)) {
-      if (committed.get(receiptKey) !== command) return refuse(409)
-      return Response.json({ recordId: body.input.licenceId })
+      if (replayProblem) return refuse(replayProblem === 'idempotency.expired' ? 410 : 409, replayProblem)
+      if (committed.get(receiptKey) !== command) return refuse(409, 'idempotency.key-reused')
+      return receipt()
     }
     committed.set(receiptKey, command)
     writes.push(body.input.licenceId)
+    verifiedApplicantIds.push(identity.holderRef)
     if (loseFirstReceipt && writes.length === 1) throw new Error('Simulated lost product receipt')
-    return Response.json({ recordId: receiptRecordId || body.input.licenceId, detail: 'product-only detail' })
+    return receipt()
   }
 
   const handle = createHolderActionHandler({
+    kind: 'target',
     path: route,
+    preparationTimeoutMs,
     parseSubmission: parse,
     parsePreparation,
     async invoke(credential, command) {
       const { recordId, ifMatch, input, idempotencyKey, signal } = command
-      const client = new Transport({ baseUrl: 'https://licences.test', token: () => credential, fetch: fetchProduct })
-      const { data } = await client.call<{ recordId: string }>(renewal, {
-        query: { accessProfile: 'licence-holder' },
-        body: { input: { licenceId: recordId, newExpiresOn: input.newExpiresOn }, preconditions: { licenceId: { ifMatch } } },
+      const client = renewalClient(new Transport({ baseUrl: 'https://licences.test', token: () => credential, fetch: fetchProduct }))
+      const { data } = await client.invoke('renew', { licenceId: recordId, newExpiresOn: input.newExpiresOn }, {
+        accessProfile: 'licence-holder', preconditions: { licenceId: { ifMatch } },
         idempotencyKey,
         signal,
       })
-      return data
+      const receivedRecordId = data.results.licence?.recordId
+      if (!receivedRecordId) throw new Error('BReg returned no licence receipt.')
+      return { recordId: receivedRecordId }
     },
-  }, (...args) => {
-    preparations.push(args)
-    return prepare(...args)
+  }, (value, options) => {
+    preparations.push([value])
+    preparationSignals.push(options.signal)
+    return prepare(value)
   })
-  return { handle, preparations, calls, writes }
+  return { handle, preparations, preparationSignals, calls, writes, verifiedApplicantIds }
 }
 
 test('preparation receives one projected value and the checked Action receives the holder command', async () => {
@@ -157,6 +211,7 @@ test('a missing caller or request outside the declared binding never reaches pre
     [request({ body: { ...submission, product: 'other' } }), 400],
     [request({ body: { ...submission, accessProfile: 'licence-officer' } }), 400],
     [request({ body: { ...submission, subject: 'other' } }), 400],
+    [request({ body: { ...submission, applicantId: 'holder-b' } }), 400],
     [request({ body: { ...submission, licenceId: licenceId.toUpperCase() } }), 400],
     [request({ key: 'wrong' }), 400],
   ] as const
@@ -169,6 +224,52 @@ test('a preparation result outside its projection cannot substitute the target o
   const { handle, preparations, calls } = setup(() => ({ newExpiresOn, licenceId: otherLicenceId }))
   assert.equal((await handle(request())).status, 502)
   assert.deepEqual(preparations, [[{ reviewedExpiresOn }]])
+  assert.deepEqual(calls, [])
+})
+
+test('a preparation result naming an applicant is refused before BReg', async () => {
+  // The function cannot choose the person: an applicant ID it hard-codes fails the
+  // strict projection, so no Action is dispatched and BReg keeps the holder's authority.
+  const { handle, preparations, calls, writes } = setup(() => ({ newExpiresOn, applicantId: 'holder-b' }))
+  const result = await handle(request())
+  assert.equal(result.status, 502)
+  assert.deepEqual(preparations, [[{ reviewedExpiresOn }]])
+  assert.deepEqual(calls, [])
+  assert.deepEqual(writes, [])
+})
+
+test('cancellation before preparation admits no preparation or Action dispatch', async () => {
+  const { handle, preparations, calls } = setup()
+  const response = await handle(request({ signal: AbortSignal.abort() }))
+  assert.equal(response.status, 502)
+  assert.deepEqual(preparations, [])
+  assert.deepEqual(calls, [])
+})
+
+test('cancellation during preparation returns without waiting for the result or dispatching an Action', { timeout: 3000 }, async t => {
+  const caller = new AbortController()
+  let finish: ((result: unknown) => void) | undefined
+  t.after(() => finish?.({ newExpiresOn }))
+  const { handle, preparations, calls } = setup(() => new Promise(resolve => {
+    finish = resolve
+    caller.abort()
+  }), { preparationTimeoutMs: 10_000 })
+  assert.equal((await handle(request({ signal: caller.signal }))).status, 502)
+  assert.deepEqual(preparations, [[{ reviewedExpiresOn }]])
+  finish?.({ newExpiresOn })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(calls, [])
+})
+
+test('a late preparation result cannot dispatch an Action after the deadline', { timeout: 3000 }, async () => {
+  let finish: ((result: unknown) => void) | undefined
+  const { handle, preparations, calls } = setup(() => new Promise(resolve => { finish = resolve }), {
+    preparationTimeoutMs: 20,
+  })
+  assert.equal((await handle(request())).status, 502)
+  assert.deepEqual(preparations, [[{ reviewedExpiresOn }]])
+  finish?.({ newExpiresOn })
+  await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(calls, [])
 })
 
@@ -212,7 +313,7 @@ test('ambiguous request JSON is refused before the submission parser', async () 
   assert.deepEqual(calls, [])
 })
 
-test('the owning product refuses a wrong subject, actor, role, client, audience, target, or condition', async () => {
+test('synthetic product refusals for subject, actor, role, client, audience, target, or condition stay refusals', async () => {
   const { handle, calls, writes } = setup()
   const refusals = [
     [request({ authorization: 'Bearer synthetic-other-subject' }), 412],
@@ -256,24 +357,88 @@ test('a product refusal of the prepared value stays a refusal', async () => {
   assert.deepEqual(writes, [])
 })
 
-test('a product receipt for a different record leaves the original attempt unconfirmed', async () => {
-  const { handle, calls } = setup(prepareRenewal, { receiptRecordId: otherLicenceId })
-  const response = await handle(request())
-  assert.equal(response.status, 502)
-  assert.doesNotMatch(await response.text(), new RegExp(otherLicenceId, 'u'))
-  assert.equal(calls.length, 1)
+test('a product receipt missing the exact record leaves the original attempt unresolved', async () => {
+  for (const receiptRecordId of [otherLicenceId, null]) {
+    const { handle, calls } = setup(prepareRenewal, { receiptRecordId })
+    const response = await handle(request())
+    assert.equal(response.status, 502)
+    assert.deepEqual(await response.json(), {
+      code: 'holder-action.outcome-unresolved', message: 'The Action outcome is unconfirmed. Keep the original attempt.',
+    })
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0]?.headers['idempotency-key'], attemptId)
+  }
 })
 
-test('after a lost product receipt the same renewal prepares the same command and reads back one effect', async () => {
+if (medicalOpenApi) {
+  test('the generated client refuses a receipt that names the exact record without the required revision', async () => {
+    const { handle, calls } = setup(prepareRenewal, { omitReceiptRevision: true })
+    const response = await handle(request())
+    assert.equal(response.status, 502)
+    assert.deepEqual(await response.json(), {
+      code: 'holder-action.outcome-unresolved', message: 'The Action outcome is unconfirmed. Keep the original attempt.',
+    })
+    assert.equal(calls.length, 1)
+  })
+}
+
+test('after a lost product receipt the renewed holder credential reuses the same command and reads back one effect', async () => {
   const { handle, calls, preparations, writes } = setup(prepareRenewal, { loseFirstReceipt: true })
   const first = await handle(request())
   assert.equal(first.status, 502)
   assert.doesNotMatch(await first.text(), /Simulated/u)
-  const retry = await handle(request())
+  const retry = await handle(request({ authorization: 'Bearer synthetic-holder-renewed' }))
   assert.equal(retry.status, 200)
   assert.deepEqual(await retry.json(), { recordId: licenceId })
   assert.equal(calls.length, 2)
-  assert.deepEqual(calls[0], calls[1])
+  const [firstCall, secondCall] = calls
+  assert.ok(firstCall && secondCall)
+  assert.equal(firstCall.headers.authorization, holderAuthorization)
+  assert.deepEqual(secondCall, { ...firstCall, headers: { ...firstCall.headers, authorization: 'Bearer synthetic-holder-renewed' } })
   assert.deepEqual(preparations, [[{ reviewedExpiresOn }], [{ reviewedExpiresOn }]])
   assert.deepEqual(writes, [licenceId])
+})
+
+test('a spent key leaves the original attempt unresolved without dispatching with a new key', async () => {
+  for (const [status, replayProblem] of [[409, 'idempotency.key-reused'], [410, 'idempotency.expired']] as const) {
+    const { handle, calls, writes } = setup(prepareRenewal, { loseFirstReceipt: true, replayProblem })
+    const first = await handle(request())
+    assert.equal(first.status, 502)
+    const retry = await handle(request({ authorization: 'Bearer synthetic-holder-renewed' }))
+    assert.equal(retry.status, status)
+    assert.deepEqual(await retry.json(), {
+      code: 'holder-action.outcome-unresolved', message: 'The Action outcome is unconfirmed. Keep the original attempt.',
+    })
+    assert.deepEqual(calls.map(call => call.headers['idempotency-key']), [attemptId, attemptId])
+    assert.deepEqual(writes, [licenceId])
+  }
+})
+
+test('an ordinary product conflict keeps its refusal response', async () => {
+  const { handle, writes } = setup(prepareRenewal, { replayProblem: 'mutation.conflict' })
+  assert.equal((await handle(request())).status, 200)
+  const conflict = await handle(request())
+  assert.equal(conflict.status, 409)
+  assert.deepEqual(await conflict.json(), { message: 'BReg refused the request.' })
+  assert.deepEqual(writes, [licenceId])
+})
+
+test('a target submission needs a string UUID record and a strong condition', async () => {
+  for (const [name, parse] of [
+    ['weak condition', (value: unknown) => ({ ...parseSubmission(value)!, ifMatch: 'W/"reviewed-revision"' })],
+    ['unquoted condition', (value: unknown) => ({ ...parseSubmission(value)!, ifMatch: 'reviewed-revision' })],
+    // A one-element array stringifies to a valid value, so only the type check refuses it.
+    ['array record', (value: unknown) => {
+      const parsed = parseSubmission(value)!
+      return { ...parsed, recordId: [parsed.recordId] as unknown as string }
+    }],
+    ['array condition', (value: unknown) => {
+      const parsed = parseSubmission(value)!
+      return { ...parsed, ifMatch: [parsed.ifMatch] as unknown as string }
+    }],
+  ] as const) {
+    const { handle, preparations, calls } = setup(prepareRenewal, { parse })
+    assert.equal((await handle(request())).status, 400, name)
+    assert.deepEqual([preparations.length, calls.length], [0, 0], name)
+  }
 })
