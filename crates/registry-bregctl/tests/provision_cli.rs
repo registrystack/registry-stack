@@ -295,7 +295,10 @@ fn a_missing_runtime_url_secret_is_refused() {
     std::fs::remove_file(directory.path().join("secrets/runtime-database-url")).unwrap();
     assert_eq!(
         loader_refusal(&runtime),
-        ("breg.runtime.secret".to_owned(), String::new())
+        (
+            "platform.provision.secret-unavailable".to_owned(),
+            "/database/runtimeUrlRef".to_owned()
+        )
     );
 }
 
@@ -307,7 +310,10 @@ fn a_runtime_url_that_is_not_utf8_is_refused() {
     std::fs::write(&secret, [0xff, 0xfe, 0xfd]).unwrap();
     assert_eq!(
         loader_refusal(&runtime),
-        ("breg.runtime.secret".to_owned(), String::new())
+        (
+            "platform.provision.secret-value-invalid".to_owned(),
+            "/database/runtimeUrlRef".to_owned()
+        )
     );
 }
 
@@ -339,7 +345,10 @@ fn a_missing_ca_bundle_is_refused() {
     std::fs::write(&runtime, with_ca).unwrap();
     assert_eq!(
         loader_refusal(&runtime),
-        ("breg.runtime.secret".to_owned(), String::new())
+        (
+            "platform.provision.secret-unavailable".to_owned(),
+            "/database/caBundleRef".to_owned()
+        )
     );
 }
 

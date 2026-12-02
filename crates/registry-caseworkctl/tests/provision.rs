@@ -269,7 +269,7 @@ fn a_missing_runtime_url_secret_is_refused_without_printing_a_password() {
     fs::remove_file(deployment.root.join("secrets/runtime-url")).unwrap();
     assert_loader_refusal(
         &refused_print(&deployment.runtime),
-        "casework.runtime.secret-unavailable",
+        "platform.provision.secret-unavailable",
         "/database/runtimeUrlRef",
     );
 }
@@ -287,7 +287,7 @@ fn a_missing_migration_url_secret_is_refused_without_printing_a_password() {
     fs::remove_file(deployment.root.join("secrets/migration-url")).unwrap();
     assert_loader_refusal(
         &refused_print(&deployment.runtime),
-        "casework.runtime.secret-unavailable",
+        "platform.provision.secret-unavailable",
         "/database/migrationUrlRef",
     );
 }
@@ -306,7 +306,7 @@ fn a_runtime_url_secret_that_is_not_text_is_refused() {
     fs::write(&file, [0xff, 0xfe, 0xfd]).unwrap();
     assert_loader_refusal(
         &refused_print(&deployment.runtime),
-        "casework.runtime.secret-unavailable",
+        "platform.provision.secret-value-invalid",
         "/database/runtimeUrlRef",
     );
 }
@@ -329,7 +329,7 @@ fn a_ca_bundle_that_is_not_text_is_refused_with_its_reason() {
     let refused = refused_print(&deployment.runtime);
     assert_loader_refusal(
         &refused,
-        "casework.runtime.secret-unavailable",
+        "platform.provision.public-document-not-text",
         "/database/caBundleRef",
     );
     assert!(refused.2.contains("not UTF-8 text"), "{}", refused.2);
@@ -350,7 +350,7 @@ fn a_missing_ca_bundle_secret_is_refused() {
     fs::remove_file(deployment.root.join("secrets/ca")).unwrap();
     assert_loader_refusal(
         &refused_print(&deployment.runtime),
-        "casework.runtime.secret-unavailable",
+        "platform.provision.secret-unavailable",
         "/database/caBundleRef",
     );
 }
