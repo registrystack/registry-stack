@@ -820,7 +820,7 @@ fn runtime_yaml(binding: &DatabaseBinding, query_kind: SourceQuery) -> String {
         "id": "ledger-job-test",
         "endpoints": [],
         "sources": {"postgres": postgres_sources},
-        "allowedPrivateCidrs": ["127.0.0.0/8"],
+        "allowedPrivateCidrs": [],
         "store": {
             "runtimeUrlRef": "secret:env/JOB_TEST_DB",
             "transport": "loopback-plaintext"
