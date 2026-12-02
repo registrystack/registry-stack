@@ -103,35 +103,42 @@ pub(crate) fn schema() -> schemars::Schema {
     audiences.insert("minProperties".to_owned(), 1.into());
     audiences.insert(
         "description".to_owned(),
-        "Token audiences keyed by the product IDs declared in service.yaml.".into(),
+        "Token audiences keyed by project ID: the member name under projects, or the product kind for a single path.".into(),
+    );
+    let mut products =
+        registry_platform_config::service_compiler::product_inventory_schema(&mut generator);
+    products.insert(
+        "description".to_owned(),
+        "The products to start, as in service.yaml. Leave it out when a sibling service.yaml declares products.".into(),
     );
     let mut schema = generator.into_root_schema_for::<Plan<super::roles::AuthoredPerson>>();
-    // The composed reader projects audiences into products before decoding Plan.
-    schema
+    // The composed reader projects products and audiences into the native
+    // product list before decoding Plan.
+    let properties = schema
         .get_mut("properties")
         .and_then(Value::as_object_mut)
-        .expect("Plan has a properties mapping")
-        .insert("audiences".to_owned(), audiences.to_value());
+        .expect("Plan has a properties mapping");
+    properties.insert("products".to_owned(), products.to_value());
+    properties.insert("audiences".to_owned(), audiences.to_value());
+    // The native product list item is internal once products is the mapping.
     schema
+        .get_mut("$defs")
+        .and_then(Value::as_object_mut)
+        .expect("Plan has definitions")
+        .remove("ProductPlan");
+    let required = schema
         .get_mut("required")
         .and_then(Value::as_array_mut)
-        .expect("Plan has required properties")
-        .retain(|property| property != "products");
-    schema.insert(
-        "oneOf".to_owned(),
-        serde_json::json!([
-            {"required": ["products"]},
-            {"required": ["audiences"]}
-        ]),
-    );
+        .expect("Plan has required properties");
+    required.retain(|property| property != "products");
+    required.push("audiences".into());
     schema.insert(
         "allOf".to_owned(),
         serde_json::json!([{
             "if": {"required": ["preview"]},
             "then": {
-                "required": ["audiences"],
                 "properties": {"issuer": {"const": "run"}},
-                "not": {"required": ["application"]}
+                "not": {"anyOf": [{"required": ["application"]}, {"required": ["products"]}]}
             }
         }]),
     );
@@ -1076,10 +1083,8 @@ fn read_plan(root: &Path, offline_check: bool) -> Result<(AuthoredPlan, Authored
             super::preview::verify_native_source(source, expected)?;
         }
     }
-    let (value, service) = resolved.map_err(|error| match error.downcast::<SemanticRefusal>() {
-        Ok(refusal) => source_refusal_report(&document, sources.as_ref(), &refusal).into(),
-        Err(error) => error,
-    })?;
+    let (value, service) =
+        resolved.map_err(|error| authored_error(&document, sources.as_ref(), error))?;
     Ok((
         AuthoredPlan {
             value,
@@ -1110,34 +1115,57 @@ fn decode_authored_plan(
             remedy: WRITE_THE_VALUE,
         })
         .read(&bytes, &Expect::one(&FORMAT))?;
-    if document.span_of("/audiences").is_none() {
-        let value = document.decode()?;
-        return Ok((
-            AuthoredPlan {
-                value,
-                document,
-                sources: None,
-            },
-            digest,
-        ));
-    }
     let projection = registry_platform_config::service_compiler::development_plan(root, &document)?;
     let bytes = serde_json::to_vec(&projection.native)?;
     let decoded = Reader::new(&name)
         .decode::<Plan<super::roles::AuthoredPerson>>(&bytes, &Expect::one(&FORMAT))
         .map_err(|mut report| {
+            // The reader positioned these diagnostics in the projected JSON.
+            // Keep its choice of key, value or whole file, and place each one
+            // and its related notes in the authored file.
+            let projected = Reader::new(&name).read(&bytes, &Expect::one(&FORMAT)).ok();
             for diagnostic in report.diagnostics_mut() {
+                let original = diagnostic
+                    .source
+                    .as_ref()
+                    .map(|source| (source.line, source.column));
+                let at_key = projected
+                    .as_ref()
+                    .and_then(|json| json.key_span_of(&diagnostic.path))
+                    .is_some_and(|span| {
+                        original == Some((Some(span.start.line), Some(span.start.column)))
+                    });
                 let (source, path) = projection.sources.locate(&document, &diagnostic.path);
-                let authored = source.diagnostic_at_value(
+                let place = if at_key {
+                    Document::diagnostic_at_key
+                } else {
+                    Document::diagnostic_at_value
+                };
+                let mut authored = place(
+                    source,
                     diagnostic.severity,
                     &diagnostic.code,
                     path,
                     &diagnostic.message,
                     &diagnostic.suggested_action,
                 );
+                if original.is_some_and(|(line, _)| line.is_none()) {
+                    if let Some(authored) = authored.source.as_mut() {
+                        authored.line = None;
+                        authored.column = None;
+                    }
+                }
                 diagnostic.path = authored.path;
                 diagnostic.source = authored.source;
                 diagnostic.artifact = authored.artifact;
+                for related in &mut diagnostic.related {
+                    let (source, path) = projection.sources.locate(&document, &related.path);
+                    let position = source.span_of(path).map(|span| span.start);
+                    related.file = source.file().to_owned();
+                    related.line = position.map(|position| position.line);
+                    related.column = position.map(|position| position.column);
+                    related.path = path.to_owned();
+                }
             }
             report
         })?;
@@ -1153,6 +1181,35 @@ fn decode_authored_plan(
 
 fn refusal_report<Person>(decoded: &AuthoredPlan<Person>, refusal: &SemanticRefusal) -> Report {
     source_refusal_report(&decoded.document, decoded.sources.as_ref(), refusal)
+}
+
+/// A plan refusal, or an unavailable product helper, at the authored location
+/// of its native plan field. Other errors pass through unchanged.
+fn authored_error(
+    document: &Document,
+    sources: Option<&DevelopmentSources>,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    let error = match error.downcast::<SemanticRefusal>() {
+        Ok(refusal) => return source_refusal_report(document, sources, &refusal).into(),
+        Err(error) => error,
+    };
+    match error.downcast::<super::products::InspectionUnavailable>() {
+        Ok(unavailable) => {
+            let (source, field) = sources.map_or((document, unavailable.field()), |sources| {
+                sources.locate(document, unavailable.field())
+            });
+            let position = source.span_of(field).map(|span| span.start);
+            let located = registry_platform_yaml::Source {
+                file: source.file().to_owned(),
+                line: position.map(|position| position.line),
+                column: position.map(|position| position.column),
+            };
+            let field = field.to_owned();
+            unavailable.at(&field, located).into()
+        }
+        Err(error) => error,
+    }
 }
 
 fn source_refusal_report(
@@ -1236,10 +1293,11 @@ pub(crate) fn check(root: &Path) -> Result<Report> {
     let inspection = match inspection {
         Ok(inspection) => inspection,
         Err(error) => {
-            return match error.downcast::<SemanticRefusal>() {
-                Ok(refusal) => Err(refusal_report(&decoded, &refusal).into()),
-                Err(error) => Err(error),
-            }
+            return Err(authored_error(
+                &decoded.document,
+                decoded.sources.as_ref(),
+                error,
+            ))
         }
     };
     validate_application_authority(&decoded.value, &inspection)
@@ -1269,7 +1327,15 @@ fn preview_plan(
     let Some(preview) = &decoded.value.preview else {
         return Ok(None);
     };
-    let build = preview.build_plan(root, &decoded.value, decoded.sources.is_some());
+    if decoded.document.span_of("/products").is_some() {
+        let refusal = SemanticRefusal::new(
+            "/products",
+            "A browser preview takes its products from the sibling service.yaml.",
+            "Declare the one BReg project under products in service.yaml and keep only audiences in dev.yaml.",
+        );
+        return Err(refusal_report(decoded, &refusal).into());
+    }
+    let build = preview.build_plan(root, &decoded.value);
     match build {
         Ok(build) => {
             anyhow::ensure!(
@@ -2256,6 +2322,7 @@ mod tests {
     #[test]
     fn authored_role_and_fixture_errors_point_to_the_offending_item_or_key() {
         let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("registry.yaml"), "fixture").unwrap();
         for (person, code, path) in [
             (
                 "roles: [reader, reader]",
@@ -2271,7 +2338,7 @@ mod tests {
             fs::write(
                 root.path().join("dev.yaml"),
                 format!(
-                    "apiVersion: {API_VERSION}\nkind: {KIND}\nissuer: run\nproducts: []\npeople: {{reader: {{subject: reader, client: reader, {person}}}}}\njourneyFile: dev-journeys.yaml\n"
+                    "apiVersion: {API_VERSION}\nkind: {KIND}\nissuer: run\nproducts: {{breg: {{projects: {{breg: {{path: .}}}}}}}}\naudiences: {{breg: urn:test:breg}}\npeople: {{reader: {{subject: reader, client: reader, {person}}}}}\njourneyFile: dev-journeys.yaml\n"
                 ),
             )
             .unwrap();
@@ -2294,11 +2361,13 @@ mod tests {
         fs::write(project.path().join("registry.yaml"), "fixture").unwrap();
         fs::write(project.path().join("dev-journeys.yaml"), "fixture").unwrap();
         fs::write(project.path().join("dev.yaml"), format!(
-            "apiVersion: {API_VERSION}\nkind: {KIND}\nissuer: https://issuer.example.test\nproducts: [{{product: breg, project: ., audience: urn:test:breg}}]\njourneyFile: dev-journeys.yaml\npeople: {{reader: {{subject: reader, client: reader, roles: [reader]}}}}\n"
+            "apiVersion: {API_VERSION}\nkind: {KIND}\nissuer: https://issuer.example.test\nproducts: {{breg: {{projects: {{breg: {{path: .}}}}}}}}\naudiences: {{breg: urn:test:breg}}\njourneyFile: dev-journeys.yaml\npeople: {{reader: {{subject: reader, client: reader, roles: [reader]}}}}\n"
         )).unwrap();
+        // The inventory reader opens service.yaml first and refuses the link.
         let error = load(project.path()).err().unwrap().to_string();
+        assert!(error.contains("rstack.service.read"), "{error}");
         assert!(
-            error.contains("resolves outside the development project"),
+            !error.contains(&outside.path().display().to_string()),
             "{error}"
         );
     }
@@ -2967,7 +3036,8 @@ journeys: []
             .unwrap();
         let valid = json!({
             "issuer": "https://issuer.example.invalid",
-            "products": [{"product": "breg", "project": ".", "audience": "registry"}],
+            "products": {"breg": {"projects": {"breg": {"path": "."}}}},
+            "audiences": {"breg": "registry"},
             "people": {"operator": {
                 "subject": "operator", "client": "operator-client",
                 "roles": ["operator"]

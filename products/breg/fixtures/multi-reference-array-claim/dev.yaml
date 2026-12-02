@@ -6,7 +6,12 @@ kind: RStackDev
 # allowed_jurisdictions claim, so each refusal step names its person.
 issuer: https://identity.permits.example.test
 products:
-  - {product: breg, project: ., audience: "urn:example:permit-registry"}
+  breg:
+    projects:
+      breg:
+        path: .
+audiences:
+  breg: "urn:example:permit-registry"
 people:
   reference-loader:
     subject: synthetic-reference-loader

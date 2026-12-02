@@ -113,42 +113,55 @@ fn the_plan_schema_names_the_rstack_dev_format() {
 }
 
 #[test]
-fn the_dev_schema_accepts_either_native_products_or_service_audiences() {
+fn the_dev_schema_takes_the_service_inventory_and_requires_audiences() {
     let documents = documents().expect("the development schemas generate");
     let schema = compile(&documents["dev.v1alpha1.schema.json"]);
-    let native = example(EXAMPLES[0].1);
-    assert!(schema.is_valid(&native));
+    let plan = example(EXAMPLES[0].1);
+    assert!(schema.is_valid(&plan));
 
-    let mut composed = native;
-    let products = composed
+    let mut without_audiences = plan.clone();
+    without_audiences
         .as_object_mut()
         .expect("the development example is a mapping")
-        .remove("products")
-        .expect("the native development example declares its products");
-    assert!(!schema.is_valid(&composed));
-
-    let audiences = json!({"licences": "urn:example:licences", "casework": "urn:example:casework"});
-    composed["audiences"] = audiences.clone();
+        .remove("audiences");
     assert!(
-        schema.is_valid(&composed),
-        "the runner accepts service audiences"
+        !schema.is_valid(&without_audiences),
+        "audiences are required"
     );
 
+    let mut service_owned = plan.clone();
+    service_owned
+        .as_object_mut()
+        .expect("the development example is a mapping")
+        .remove("products");
+    assert!(
+        schema.is_valid(&service_owned),
+        "a sibling service.yaml may own the inventory"
+    );
+
+    for products in [
+        json!([{"product": "breg", "project": "registry", "audience": "urn:example:licences"}]),
+        json!({"unknown": {"path": "registry"}}),
+        json!({"casework": {"projects": {"casework": {"path": "casework"}}}}),
+    ] {
+        let mut changed = plan.clone();
+        changed["products"] = products;
+        assert!(!schema.is_valid(&changed), "{changed}");
+    }
+
+    let audiences = plan["audiences"].clone();
+    let mut changed = plan;
     for invalid in [
         json!({}),
         json!({"licences.branch": "urn:example:licences"}),
         json!({"licences": ""}),
         json!({"licences": null}),
     ] {
-        composed["audiences"] = invalid;
-        assert!(!schema.is_valid(&composed), "{composed}");
+        changed["audiences"] = invalid;
+        assert!(!schema.is_valid(&changed), "{changed}");
     }
-    composed["audiences"] = audiences;
-    composed["products"] = products;
-    assert!(
-        !schema.is_valid(&composed),
-        "the two product sources are exclusive"
-    );
+    changed["audiences"] = audiences;
+    assert!(schema.is_valid(&changed));
 }
 
 #[test]
@@ -417,12 +430,10 @@ fn the_preview_examples_satisfy_the_composed_dev_and_service_schemas() {
         settings["issuer"] = json!("https://example.invalid");
         assert!(!dev.is_valid(&settings), "a preview uses the run issuer");
         settings["issuer"] = json!("run");
-        settings.as_object_mut().unwrap().remove("audiences");
-        settings["products"] =
-            json!([{"product":"breg", "project":"project", "audience":"urn:test:preview"}]);
+        settings["products"] = json!({"breg": {"projects": {"businesses": {"path": "project"}}}});
         assert!(
             !dev.is_valid(&settings),
-            "a preview needs a composed service"
+            "a preview takes its products from service.yaml"
         );
     }
 }

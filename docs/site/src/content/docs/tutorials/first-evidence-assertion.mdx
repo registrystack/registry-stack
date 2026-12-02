@@ -161,7 +161,12 @@ apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
 kind: RStackDev
 issuer: run
 products:
-  - {product: evidence, project: ., audience: "urn:example:resource:standalone-evidence"}
+  evidence:
+    projects:
+      evidence:
+        path: .
+audiences:
+  evidence: "urn:example:resource:standalone-evidence"
 people:
   caller:
     subject: "urn:registrystack:evidence:local:client:example-caller"
