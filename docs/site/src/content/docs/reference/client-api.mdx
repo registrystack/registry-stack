@@ -450,7 +450,9 @@ Python raises `discovery.DiscoveryClientError` and Node throws the same named cl
 `protocol`, and `client`. Rust returns the matching `DiscoveryClientError` variants.
 
 For kind `problem`, `problem` is one of `invalid-request`, `not-found`, `result-bound-exceeded`,
-`unavailable`, or `unknown`.
+`unavailable`, or `unknown`. A problem type newer than the client leaves `problem` unset and
+carries its type (`problemType` in Node, `problem_type` in Python) and, when the server supplied
+one, its `code`.
 
 {/* Evidence: crates/registry-stack-client-node/discovery/client.d.ts,
     crates/registry-discovery-client-py/python/registry_discovery_client/__init__.pyi,
