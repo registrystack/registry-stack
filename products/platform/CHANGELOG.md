@@ -17,7 +17,12 @@
 
 - PostgreSQL URLs accept `sslmode=verify-full` for transports that verify the server certificate chain and hostname. Unsupported modes, including `verify-ca`, receive a value-free diagnostic naming `sslmode` and the accepted values.
 
-- Configuration posture summaries now start with an uppercase letter and omit the final period in JSON reports. Settings retain their existing codes and pointers.
+- BREAKING: Generated configuration posture summaries in JSON reports now use
+  sentence wording, starting with an uppercase letter and omitting the final
+  period. Migration: replace matches on the `summary` text with exact matches
+  on the setting's stable `code` field. For example, match `code` equal to
+  `platform.posture.jwt-access-token` in `explicitProductionSettings`.
+  Use `summary` for display and `pointer` to locate the setting.
 
 ## 0.51.0 - 2026-12-03
 
