@@ -74,7 +74,7 @@ jsonschema.workspace = true
 # The composed journey test serves the citizen review page beside the gateway;
 # the gateway itself never links the page.
 registry-breg-review.workspace = true
-registry-platform-testing = { workspace = true, features = ["test-authorization-server"] }
+registry-platform-testing = { workspace = true, features = ["test-authorization-server", "token-fixtures"] }
 reqwest.workspace = true
 registry-mcp-edge = { workspace = true, features = ["test-support"] }
 # The test client reaches the gateway over plain loopback HTTP. rmcp's

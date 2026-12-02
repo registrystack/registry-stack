@@ -5533,11 +5533,29 @@
       "description": "Base Registry Engine tool-file JSON Schemas at version v1alpha1.",
       "source": {
         "path": "crates/registry-bregctl/src/tool_schema.rs",
-        "sha256": "7b301a42961b96b2ba696f0c6a412275ed7dc21fb03e18d42e66a57e7c05440a"
+        "sha256": "d9192db9db98a1242472bbc5002b6998a3dec17dfb05d7fbd2068d1353a52684"
       },
       "artifact": {
         "path": "products/breg/generated/tools/backup-binding.v1alpha1.schema.json",
         "sha256": "f52ad0028a6479717062d38de052df5c1d8e1b0c8b63c478980a3897cc2675cd",
+        "mediaType": "application/schema+json"
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/schemas/breg/ctl-report/ctl-report.v1alpha1.schema.json",
+      "kind": "schema",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "breg",
+      "title": "Completed BReg identity facts command report",
+      "description": "Base Registry Engine tool-file JSON Schemas at version v1alpha1.",
+      "source": {
+        "path": "crates/registry-bregctl/src/tool_schema.rs",
+        "sha256": "d9192db9db98a1242472bbc5002b6998a3dec17dfb05d7fbd2068d1353a52684"
+      },
+      "artifact": {
+        "path": "products/breg/generated/tools/ctl-report.v1alpha1.schema.json",
+        "sha256": "6513298c7020104c036804abd150c61f28d18b7b38113a489b84f67335dc40ef",
         "mediaType": "application/schema+json"
       }
     },
@@ -5587,7 +5605,7 @@
       "description": "Base Registry Engine tool-file JSON Schemas at version v1alpha1.",
       "source": {
         "path": "crates/registry-bregctl/src/tool_schema.rs",
-        "sha256": "7b301a42961b96b2ba696f0c6a412275ed7dc21fb03e18d42e66a57e7c05440a"
+        "sha256": "d9192db9db98a1242472bbc5002b6998a3dec17dfb05d7fbd2068d1353a52684"
       },
       "artifact": {
         "path": "products/breg/generated/tools/example-scenarios.v1alpha1.schema.json",
@@ -5605,7 +5623,7 @@
       "description": "Base Registry Engine tool-file JSON Schemas at version v1.",
       "source": {
         "path": "crates/registry-bregctl/src/tool_schema.rs",
-        "sha256": "7b301a42961b96b2ba696f0c6a412275ed7dc21fb03e18d42e66a57e7c05440a"
+        "sha256": "d9192db9db98a1242472bbc5002b6998a3dec17dfb05d7fbd2068d1353a52684"
       },
       "artifact": {
         "path": "products/breg/generated/tools/journeys.v1.schema.json",
@@ -5659,7 +5677,7 @@
       "description": "Base Registry Engine tool-file JSON Schemas at version v1alpha1.",
       "source": {
         "path": "crates/registry-bregctl/src/tool_schema.rs",
-        "sha256": "7b301a42961b96b2ba696f0c6a412275ed7dc21fb03e18d42e66a57e7c05440a"
+        "sha256": "d9192db9db98a1242472bbc5002b6998a3dec17dfb05d7fbd2068d1353a52684"
       },
       "artifact": {
         "path": "products/breg/generated/tools/migration-descriptor.v1alpha1.schema.json",
@@ -5695,7 +5713,7 @@
       "description": "Base Registry Engine tool-file JSON Schemas at version v1alpha1.",
       "source": {
         "path": "crates/registry-bregctl/src/tool_schema.rs",
-        "sha256": "7b301a42961b96b2ba696f0c6a412275ed7dc21fb03e18d42e66a57e7c05440a"
+        "sha256": "d9192db9db98a1242472bbc5002b6998a3dec17dfb05d7fbd2068d1353a52684"
       },
       "artifact": {
         "path": "products/breg/generated/tools/model-selection.v1alpha1.schema.json",
@@ -5717,7 +5735,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-module.schema.json",
-        "sha256": "543316774c84e783eda4a79f87a037ecc2c94d2df14a906feaacdd9552cfc7e0",
+        "sha256": "135e6f4fb68281ce84ad8a15ad87ad464d96722e37a89ad2bd697fc382bcbca9",
         "mediaType": "application/schema+json"
       }
     },
@@ -5735,7 +5753,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-project.schema.json",
-        "sha256": "940c6e30dadf260f209ad059d9bc21239f43fe7d3b58fdbc9f941bf91aa28822",
+        "sha256": "cc701340565561324fb44b9db9f65b0f08f137e4a0754ba86c19ef9502fb9c76",
         "mediaType": "application/schema+json"
       }
     },
@@ -5839,7 +5857,7 @@
       "description": "Base Registry Engine tool-file JSON Schemas at version v1.",
       "source": {
         "path": "crates/registry-bregctl/src/tool_schema.rs",
-        "sha256": "7b301a42961b96b2ba696f0c6a412275ed7dc21fb03e18d42e66a57e7c05440a"
+        "sha256": "d9192db9db98a1242472bbc5002b6998a3dec17dfb05d7fbd2068d1353a52684"
       },
       "artifact": {
         "path": "products/breg/generated/tools/schema-test-credentials.v1.schema.json",
