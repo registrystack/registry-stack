@@ -64,13 +64,16 @@ struct CtlReport {
     errors: usize,
     warnings: usize,
     diagnostics: serde_json::Value,
+    /// Each explicit production setting the file states: a fact for review,
+    /// not a diagnostic.
+    explicit_production_settings: Vec<serde_json::Value>,
 }
 
 /// Run `registry-session check` and report every finding (CFG-DIAG-4): exit 0 when
 /// nothing was refused, 1 when something was or a warning was reported under
 /// `--deny-warnings`, and 3 when the file could not be read.
 pub fn run(request: &CheckRequest<'_>, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
-    let (mut diagnostics, mut unavailable) =
+    let (mut diagnostics, mut unavailable, settings) =
         check_runtime_file(request.runtime, request.environment, request.posture);
     if let (Some(receipt), false) = (request.identity_receipt, diagnostics.iter().any(is_error)) {
         let (found, unreadable) = receipt_diagnostics(
@@ -107,6 +110,10 @@ pub fn run(request: &CheckRequest<'_>, stdout: &mut dyn Write, stderr: &mut dyn 
                 errors: report.error_count(),
                 warnings: report.warning_count(),
                 diagnostics: report.to_json_value(),
+                explicit_production_settings: settings
+                    .iter()
+                    .map(|found| setting_line(found, request.runtime))
+                    .collect(),
             };
             let written = serde_json::to_writer_pretty(&mut *stdout, &document)
                 .map_err(std::io::Error::other)
@@ -116,6 +123,11 @@ pub fn run(request: &CheckRequest<'_>, stdout: &mut dyn Write, stderr: &mut dyn 
             }
         }
         OutputFormat::Human if exit == 0 => {
+            for found in &settings {
+                if writeln!(stderr, "{}", found.notice()).is_err() {
+                    return OPERATIONAL_FAILURE_EXIT;
+                }
+            }
             if stdout.write_all(report.render_human().as_bytes()).is_err() {
                 return OPERATIONAL_FAILURE_EXIT;
             }
@@ -134,14 +146,40 @@ pub fn run(request: &CheckRequest<'_>, stdout: &mut dyn Write, stderr: &mut dyn 
     exit
 }
 
+/// One explicit production setting as the JSON report lists it, with the
+/// members every check report uses for it.
+fn setting_line(
+    found: &registry_platform_config::FoundExplicitSetting,
+    runtime: &Path,
+) -> serde_json::Value {
+    let mut line = serde_json::json!({
+        "code": found.setting.code,
+        "file": runtime.display().to_string(),
+        "summary": found.setting.summary,
+    });
+    if let Some(pointer) = &found.pointer {
+        line["pointer"] = pointer.as_str().into();
+    }
+    if let Some(position) = found.position {
+        line["line"] = position.line.into();
+        line["column"] = position.column.into();
+    }
+    line
+}
+
 /// Check the runtime file at `path` as given: the loader needs an absolute,
 /// lexically normal path, and every diagnostic names the file as given.
-/// Returns the findings and whether the file could not be read at all.
+/// Returns the findings, whether the file could not be read at all, and the
+/// explicit production settings it states.
 fn check_runtime_file(
     path: &Path,
     environment: bool,
     posture: DeclaredPosture,
-) -> (Vec<Diagnostic>, bool) {
+) -> (
+    Vec<Diagnostic>,
+    bool,
+    Vec<registry_platform_config::FoundExplicitSetting>,
+) {
     let given = path.display().to_string();
     let Some(absolute) = absolute_lexical(path) else {
         let mut diagnostic = Diagnostic::error(
@@ -155,7 +193,7 @@ fn check_runtime_file(
             line: None,
             column: None,
         });
-        return (vec![diagnostic], true);
+        return (vec![diagnostic], true, Vec::new());
     };
     let checked = crate::config::check_runtime(&absolute, environment, posture);
     let absolute = absolute.display().to_string();
@@ -176,7 +214,7 @@ fn check_runtime_file(
             diagnostic
         })
         .collect();
-    (diagnostics, checked.unavailable)
+    (diagnostics, checked.unavailable, checked.explicit_settings)
 }
 
 /// `path` made absolute against the working directory, with `.` and `..`

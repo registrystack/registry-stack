@@ -217,6 +217,13 @@ rules only.
     crates/registry-render/src/pdf_signature.rs
     sealable_holds_pdf_a_1_2_and_3_to_their_string_length_limits. */}
 
+Secret files follow the [hardening checklist](../hardening-checklist/#secret-files). The
+explicit `secretProviders.file.mountPolicy: compose-native` setting lets every user in the
+container read root-owned `0444` secret mounts. Write it only for a container that runs this
+service alone under one runtime identity.
+
+{/* Evidence: crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}
+
 ## How refusals are recorded
 
 For OIDC bearer requests, Render matches the exact entry in `authentication.oidc.issuers`.

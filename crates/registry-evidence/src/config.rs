@@ -2496,6 +2496,9 @@ pub const RUNTIME_PACKAGE_CODE: &str = "evidence.runtime.invalid-package";
 pub const RUNTIME_LISTENER_CODE: &str = "evidence.runtime.invalid-listener";
 pub const RUNTIME_METRICS_LISTENER_CODE: &str = "evidence.runtime.invalid-metrics-listener";
 pub const RUNTIME_SECRET_PROVIDERS_CODE: &str = "evidence.runtime.invalid-secret-providers";
+/// The remedy when an Evidence runtime states `mountPolicy`: its frozen
+/// Version 1 rule never lets other users read a key file.
+pub const COMPOSE_NATIVE_REFUSED_ACTION: &str = "Remove mountPolicy. Stage each secret file owned by the runtime user with mode 0400 or 0600, or owned by root with no bits outside 0640.";
 pub const RUNTIME_SIGNER_CODE: &str = "evidence.runtime.invalid-signer";
 pub const RUNTIME_AUDIT_CODE: &str = "evidence.runtime.invalid-audit";
 pub const RUNTIME_OUTBOUND_TLS_CODE: &str = "evidence.runtime.invalid-outbound-tls";
@@ -2841,6 +2844,17 @@ impl RuntimeConfig {
                     ABSOLUTE_PATH_ACTION,
                 ));
             }
+        }
+        if self.secret_providers.compose_native_mounts() {
+            findings.push(RuntimeFinding::at_value(
+                RUNTIME_SECRET_PROVIDERS_CODE,
+                "/secretProviders/file/mountPolicy",
+                ConfigError::InvalidField(
+                    "Evidence keeps the Version 1 secret file rule, so it does not accept mountPolicy",
+                    "secretProviders.file.mountPolicy",
+                ),
+                COMPOSE_NATIVE_REFUSED_ACTION,
+            ));
         }
         self.signer
             .findings(&self.secret_providers, providers_enabled, &mut findings);
@@ -10924,6 +10938,40 @@ outboundTls:
             source.line.expect("a line"),
             source.column.expect("a column"),
         )
+    }
+
+    #[test]
+    fn a_compose_native_secret_mount_is_refused_under_the_version_1_key_rule() {
+        let findings = |text: &str| {
+            RuntimeConfig::decode_yaml_with(
+                text.as_bytes(),
+                DeclaredPosture {
+                    posture: Posture::Production,
+                    source: PostureSource::Default,
+                },
+                |_| None,
+            )
+            .expect("the shared reader accepts the member")
+            .config
+            .findings()
+        };
+        let stated = LOADER_RUNTIME_DOCUMENT.replace(
+            "file: {root: /run/secrets/registry-evidence}",
+            "file: {root: /run/secrets/registry-evidence, mountPolicy: compose-native}",
+        );
+        assert_ne!(stated, LOADER_RUNTIME_DOCUMENT, "the member is written");
+        let refused = findings(&stated);
+        assert!(
+            refused
+                .iter()
+                .any(|finding| finding.code == RUNTIME_SECRET_PROVIDERS_CODE
+                    && finding.pointer == "/secretProviders/file/mountPolicy"
+                    && finding.action == COMPOSE_NATIVE_REFUSED_ACTION),
+            "{refused:?}"
+        );
+        assert!(!findings(LOADER_RUNTIME_DOCUMENT)
+            .iter()
+            .any(|finding| finding.pointer == "/secretProviders/file/mountPolicy"));
     }
 
     #[test]

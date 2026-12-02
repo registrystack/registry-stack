@@ -192,6 +192,45 @@ fn print_sql_writes_the_script_and_no_password() {
 }
 
 #[test]
+fn a_world_readable_ca_bundle_loads_and_the_mount_policy_is_noticed() {
+    let directory = scratch();
+    let runtime = write_runtime(directory.path());
+    // A CA bundle is a public document: a mode 0644 file loads, where a
+    // secret at that mode is refused.
+    let ca = directory.path().join("secrets").join("database-ca.pem");
+    std::fs::write(
+        &ca,
+        "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&ca, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let text = std::fs::read_to_string(&runtime).unwrap();
+    let stated = text
+        .replace(
+            "  migrationUrlRef: secret:file/migration-database-url\n",
+            "  migrationUrlRef: secret:file/migration-database-url\n  caBundleRef: secret:file/database-ca.pem\n",
+        )
+        .replace(
+            "secretProviders:\n  file:\n",
+            "secretProviders:\n  file:\n    mountPolicy: compose-native\n",
+        );
+    assert_eq!(stated.matches("caBundleRef").count(), 1, "{stated}");
+    assert!(stated.contains("mountPolicy"), "{stated}");
+    std::fs::write(&runtime, stated).unwrap();
+
+    let output = ctl(&["provision", "--runtime-config", &runtime, "--print-sql"]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "Explicit production setting platform.posture.compose-native-secret-mount at /secretProviders/file/mountPolicy."
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn print_sql_as_json_reports_nothing_executed() {
     let directory = scratch();
     let runtime = write_runtime(directory.path());

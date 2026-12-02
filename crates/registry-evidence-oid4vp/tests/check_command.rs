@@ -204,3 +204,28 @@ fn an_explicitly_empty_claims_list_is_refused() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert_eq!(json(&output)["ok"], false);
 }
+
+#[test]
+fn compose_native_secret_mounts_are_refused_under_the_version_1_key_rule() {
+    let text = example().replace(
+        "    root: /run/secrets/evidence-oid4vp\n",
+        "    root: /run/secrets/evidence-oid4vp\n    mountPolicy: compose-native\n",
+    );
+    assert_ne!(text, example(), "the member is written");
+    let (_root, path) = write(&text);
+
+    let output = check(&path, &["--format", "json"]);
+    assert_eq!(output.status.code(), Some(1));
+    let document = json(&output);
+    assert!(
+        document["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(
+                |diagnostic| diagnostic["code"] == "evidence.oid4vp.secret-providers"
+                    && diagnostic["path"] == "/secretProviders/file/mountPolicy"
+            ),
+        "{document}"
+    );
+}

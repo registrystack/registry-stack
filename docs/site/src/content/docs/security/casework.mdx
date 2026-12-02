@@ -299,6 +299,13 @@ The residuals refer to these obligations by number.
     (`CASEWORK-SEC-16`).
     Producer profiles, which are services, share one claim among themselves.
 
+Secret files follow the [hardening checklist](../hardening-checklist/#secret-files). The
+explicit `secretProviders.file.mountPolicy: compose-native` setting lets every user in the
+container read root-owned `0444` secret mounts. Write it only for a container that runs this
+service alone under one runtime identity.
+
+{/* Evidence: crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}
+
 ## Accepted residuals
 
 Each residual lists the condition, the consequence, the mitigation, and the related matrix

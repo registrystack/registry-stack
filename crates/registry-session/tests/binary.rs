@@ -118,6 +118,43 @@ async fn the_offline_check_passes_a_good_file_and_reports_json() {
 }
 
 #[tokio::test]
+async fn the_offline_check_reports_the_explicit_production_settings() {
+    let harness = Harness::start().await;
+    let runtime = runtime_file(&harness);
+    let (code, stdout, stderr) = run(&runtime, &["--format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).expect("json report");
+    assert_eq!(report["explicitProductionSettings"], json!([]));
+
+    let text = std::fs::read_to_string(&runtime).expect("runtime file");
+    let stated = text.replacen(
+        "secretProviders:\n  file:\n",
+        "secretProviders:\n  file:\n    mountPolicy: compose-native\n",
+        1,
+    );
+    assert_ne!(stated, text, "the member is written");
+    std::fs::write(&runtime, stated).expect("rewrite the runtime file");
+    let (code, stdout, stderr) = run(&runtime, &["--format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).expect("json report");
+    let settings = report["explicitProductionSettings"].as_array().unwrap();
+    assert!(
+        settings.iter().any(|setting| setting["code"]
+            == "platform.posture.compose-native-secret-mount"
+            && setting["pointer"] == "/secretProviders/file/mountPolicy"),
+        "{report}"
+    );
+    let (code, _, stderr) = run(&runtime, &[]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains(
+            "Explicit production setting platform.posture.compose-native-secret-mount at /secretProviders/file/mountPolicy."
+        ),
+        "{stderr}"
+    );
+}
+
+#[tokio::test]
 async fn a_receipt_that_matches_passes_and_a_typo_fails_naming_the_kind() {
     let harness = Harness::start().await;
     let runtime = runtime_file(&harness);

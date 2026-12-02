@@ -311,7 +311,7 @@
       "properties": {
         "mountPolicy": {
           "$ref": "#/$defs/SecretMountPolicy",
-          "description": "`compose-native` also accepts a root-owned regular file with one hard\nlink and mode exactly 0444, the shape of a Docker Compose secret mount.\nEvery user in the container can read such a file. Startup and `check`\nreport this explicit production setting. Absent, the stricter rule\nabove applies.",
+          "description": "`compose-native` also accepts a root-owned regular file with one hard\nlink and mode exactly 0444, the shape of a Docker Compose secret mount.\nEvery user in the container can read such a file. Startup and `check`\nreport this explicit production setting. Without it, only the file\nshapes `root` describes are accepted.",
           "x-registry-explicit-production": [
             "platform.posture.compose-native-secret-mount"
           ]

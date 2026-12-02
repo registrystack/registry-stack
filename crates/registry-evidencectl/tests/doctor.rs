@@ -85,6 +85,37 @@ fn doctor_passes_a_frozen_project_and_leaves_the_public_key_beside_it_alone() {
 }
 
 #[test]
+fn doctor_refuses_the_compose_mount_policy_as_the_runtime_does() {
+    let workspace = tempfile::tempdir().expect("tempdir");
+    let project = workspace.path().join("project");
+    provision(&project);
+    provision_bearer_token(&project);
+    set_mode(&project.join("secrets"), 0o750);
+    let runtime = project.join("runtime.yaml");
+    let text = fs::read_to_string(&runtime).expect("runtime fixture");
+    let stated = text.replace(
+        "    root: secrets\n",
+        "    root: secrets\n    mountPolicy: compose-native\n",
+    );
+    assert_ne!(stated, text, "the member is written");
+    fs::write(&runtime, stated).expect("runtime fixture");
+
+    freeze(&project);
+    let output = doctor(&project, &[]);
+    unfreeze(&project);
+
+    let stdout = stdout_of(&output);
+    assert!(
+        !output.status.success(),
+        "doctor passed a mount policy the runtime refuses:\n{stdout}"
+    );
+    assert!(
+        stdout.contains("/secretProviders/file/mountPolicy"),
+        "{stdout}"
+    );
+}
+
+#[test]
 fn doctor_names_every_artifact_whose_mode_the_runtime_refuses() {
     let workspace = tempfile::tempdir().expect("tempdir");
     let project = workspace.path().join("project");
