@@ -33,7 +33,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let request = BRegGeoJsonListRequest::default()
         .options(options)
         .bbox(bbox)
-        .top(20)?;
+        .limit(20)?;
     let mut page = client.list_geojson_records(&route, &request).await?;
     loop {
         println!("{}", serde_json::to_string(&page.value.value)?);

@@ -895,6 +895,7 @@ export interface ListRequest extends CallOptions {
   orderBy?: string
   select?: readonly string[]
   count?: boolean
+  limit?: number
   top?: number
 }
 
@@ -1001,11 +1002,17 @@ export function listQuery(rules: ListRules, options: ListRequest, cursor?: strin
     if (new Set(options.select).size !== options.select.length) throw new TypeError('`select` names a property twice')
     query.$select = options.select.join(',')
   }
-  if (options.top !== undefined) {
-    if (!Number.isSafeInteger(options.top) || options.top < 1 || options.top > profile.maximumPageSize) {
-      throw new TypeError('`top` must be a whole number from 1 to ' + profile.maximumPageSize + under)
+  const sizeOption = rules.paginationParameters?.size ?? 'top'
+  const retiredSizeOption = sizeOption === 'limit' ? 'top' : 'limit'
+  if (options[retiredSizeOption] !== undefined) {
+    throw new TypeError('This list takes `' + sizeOption + '` for page size')
+  }
+  const pageSize = options[sizeOption]
+  if (pageSize !== undefined) {
+    if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > profile.maximumPageSize) {
+      throw new TypeError('`' + sizeOption + '` must be a whole number from 1 to ' + profile.maximumPageSize + under)
     }
-    query[rules.paginationParameters?.size ?? '$top'] = options.top
+    query[rules.paginationParameters?.size ?? '$top'] = pageSize
   }
   if (options.count !== undefined) {
     if (typeof options.count !== 'boolean') throw new TypeError('`count` must be true or false')

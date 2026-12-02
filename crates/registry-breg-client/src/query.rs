@@ -234,7 +234,7 @@ impl fmt::Debug for BRegBoundingBox {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct BRegListRequest {
     options: BRegRecordOptions,
-    top: Option<u32>,
+    limit: Option<u32>,
     filter: Option<String>,
     orderby: Option<String>,
     count: Option<bool>,
@@ -250,13 +250,13 @@ impl BRegListRequest {
     }
 
     /// Set the requested page size, from one through the BReg maximum of 100.
-    pub fn top(mut self, value: u32) -> Result<Self, BRegRequestError> {
+    pub fn limit(mut self, value: u32) -> Result<Self, BRegRequestError> {
         if !(1..=MAX_TOP).contains(&value) {
             return Err(BRegRequestError::new(
-                "Base Registry Engine $top must be between 1 and 100",
+                "Base Registry Engine limit must be between 1 and 100",
             ));
         }
-        self.top = Some(value);
+        self.limit = Some(value);
         Ok(self)
     }
 
@@ -299,8 +299,8 @@ impl BRegListRequest {
         if let Some(value) = &self.orderby {
             pairs.push(("$orderby".into(), value.clone()));
         }
-        if let Some(value) = self.top {
-            pairs.push(("$top".into(), value.to_string()));
+        if let Some(value) = self.limit {
+            pairs.push(("limit".into(), value.to_string()));
         }
         if let Some(value) = self.count {
             pairs.push(("$count".into(), value.to_string()));
@@ -323,7 +323,7 @@ impl fmt::Debug for BRegListRequest {
         formatter
             .debug_struct("BRegListRequest")
             .field("options", &self.options)
-            .field("top", &self.top)
+            .field("limit", &self.limit)
             .field("filter_present", &self.filter.is_some())
             .field("orderby_present", &self.orderby.is_some())
             .field("count", &self.count)
@@ -453,8 +453,9 @@ impl fmt::Debug for BRegLookupRequest {
 pub struct BRegContinuationProjection {
     /// Logical Base Registry Engine record route segment.
     pub route: String,
-    /// Opaque Base Registry Engine `$skiptoken`.
-    pub skiptoken: String,
+    /// Opaque Base Registry Engine `cursor`.
+    #[serde(alias = "skiptoken")]
+    pub cursor: String,
     /// Representation selected for the original page.
     pub format: BRegRecordFormat,
     /// Access profile selected for the original page, when explicit.
@@ -473,7 +474,7 @@ impl fmt::Debug for BRegContinuationProjection {
         formatter
             .debug_struct("BRegContinuationProjection")
             .field("route", &"<redacted>")
-            .field("skiptoken", &"<redacted>")
+            .field("cursor", &"<redacted>")
             .field("format", &self.format)
             .field("access_profile_present", &self.access_profile.is_some())
             .field("collection_binding", &"<redacted>")
@@ -485,12 +486,12 @@ impl fmt::Debug for BRegContinuationProjection {
 /// and first-page collection identity.
 ///
 /// Only continuation operations consume this type. It intentionally exposes no
-/// `$select`, `$filter`, `$orderby`, `$top`, or `$count` setters, preventing a
+/// `$select`, `$filter`, `$orderby`, `limit`, or `$count` setters, preventing a
 /// cursor from being mixed with first-page facts.
 #[derive(Clone, Eq, PartialEq)]
 pub struct BRegContinuation {
     route: String,
-    skiptoken: String,
+    cursor: String,
     format: BRegRecordFormat,
     access_profile: Option<String>,
     registry_identifier: String,
@@ -501,14 +502,14 @@ pub struct BRegContinuation {
 impl BRegContinuation {
     pub(crate) fn try_from_parts(
         route: impl Into<String>,
-        skiptoken: impl Into<String>,
+        cursor: impl Into<String>,
         format: BRegRecordFormat,
         access_profile: Option<String>,
         meta: &RegistryRecordMeta,
     ) -> Result<Self, BRegRequestError> {
         Self::try_from_projection(BRegContinuationProjection {
             route: route.into(),
-            skiptoken: skiptoken.into(),
+            cursor: cursor.into(),
             format,
             access_profile,
             registry_identifier: meta.registry_id.clone(),
@@ -524,7 +525,7 @@ impl BRegContinuation {
         if !valid_compiled_identifier(&value.route) {
             return Err(BRegRequestError::new(INVALID_ROUTE));
         }
-        validate_skiptoken(&value.skiptoken)?;
+        validate_skiptoken(&value.cursor)?;
         if let Some(profile) = &value.access_profile {
             validate_access_profile(profile)?;
         }
@@ -540,7 +541,7 @@ impl BRegContinuation {
         }
         Ok(Self {
             route: value.route,
-            skiptoken: value.skiptoken,
+            cursor: value.cursor,
             format: value.format,
             access_profile: value.access_profile,
             registry_identifier: value.registry_identifier,
@@ -554,7 +555,7 @@ impl BRegContinuation {
     pub fn projection(&self) -> BRegContinuationProjection {
         BRegContinuationProjection {
             route: self.route.clone(),
-            skiptoken: self.skiptoken.clone(),
+            cursor: self.cursor.clone(),
             format: self.format,
             access_profile: self.access_profile.clone(),
             registry_identifier: self.registry_identifier.clone(),
@@ -592,7 +593,7 @@ impl BRegContinuation {
         if let Some(value) = &self.access_profile {
             pairs.push(("accessProfile".into(), value.clone()));
         }
-        pairs.push(("$skiptoken".into(), self.skiptoken.clone()));
+        pairs.push(("cursor".into(), self.cursor.clone()));
         ensure_query_bound(&pairs)?;
         Ok(pairs)
     }
@@ -603,7 +604,7 @@ impl fmt::Debug for BRegContinuation {
         formatter
             .debug_struct("BRegContinuation")
             .field("route", &"<redacted>")
-            .field("skiptoken", &"<redacted>")
+            .field("cursor", &"<redacted>")
             .field("format", &self.format)
             .field("access_profile_present", &self.access_profile.is_some())
             .field("collection_binding", &"<redacted>")
@@ -1067,13 +1068,13 @@ mod tests {
             .unwrap()
             .orderby("openedOn desc")
             .unwrap()
-            .top(50)
+            .limit(50)
             .unwrap()
             .count(false);
         let query = breg_encoded_query(&request.query_pairs().unwrap());
         assert_eq!(
             query,
-            "accessProfile=caseworker&$select=caseCode%2Cstatus&$filter=status%20eq%20%27open%27&$orderby=openedOn%20desc&$top=50&$count=false"
+            "accessProfile=caseworker&$select=caseCode%2Cstatus&$filter=status%20eq%20%27open%27&$orderby=openedOn%20desc&limit=50&$count=false"
         );
         assert_eq!(
             request.record_options().format_value().media_type(),
@@ -1083,10 +1084,10 @@ mod tests {
 
     #[test]
     fn list_bounds_top_and_opaque_query_members_without_parsing_their_grammar() {
-        assert!(BRegListRequest::default().top(1).is_ok());
-        assert!(BRegListRequest::default().top(MAX_TOP).is_ok());
-        assert!(BRegListRequest::default().top(0).is_err());
-        assert!(BRegListRequest::default().top(MAX_TOP + 1).is_err());
+        assert!(BRegListRequest::default().limit(1).is_ok());
+        assert!(BRegListRequest::default().limit(MAX_TOP).is_ok());
+        assert!(BRegListRequest::default().limit(0).is_err());
+        assert!(BRegListRequest::default().limit(MAX_TOP + 1).is_err());
         assert!(BRegListRequest::default().filter("not parsed here").is_ok());
         assert!(BRegListRequest::default().filter("").is_err());
         assert!(BRegListRequest::default().filter("field\nvalue").is_err());
@@ -1203,13 +1204,13 @@ mod tests {
         assert_eq!(continuation.access_profile(), Some("caseworker.v1"));
         assert_eq!(
             breg_encoded_query(&continuation.query_pairs().unwrap()),
-            "accessProfile=caseworker.v1&$skiptoken=opaque%2B%2F%3Dtoken"
+            "accessProfile=caseworker.v1&cursor=opaque%2B%2F%3Dtoken"
         );
         assert_eq!(
             serde_json::to_value(&continuation).unwrap(),
             json!({
                 "route": "case-files",
-                "skiptoken": "opaque+/=token",
+                "cursor": "opaque+/=token",
                 "format": "json-ld",
                 "accessProfile": "caseworker.v1",
                 "registryIdentifier": "business-registry",
@@ -1217,6 +1218,16 @@ mod tests {
                 "recordTypeIdentifier": "company"
             })
         );
+        let mut legacy = serde_json::to_value(&continuation).unwrap();
+        let fields = legacy.as_object_mut().unwrap();
+        let cursor = fields.remove("cursor").unwrap();
+        fields.insert("skiptoken".to_owned(), cursor.clone());
+        assert_eq!(
+            serde_json::from_value::<BRegContinuation>(legacy.clone()).unwrap(),
+            continuation
+        );
+        legacy["cursor"] = cursor;
+        assert!(serde_json::from_value::<BRegContinuation>(legacy).is_err());
     }
 
     #[test]
@@ -1241,7 +1252,7 @@ mod tests {
         .is_err());
         assert!(serde_json::from_value::<BRegContinuation>(json!({
             "route": "cases",
-            "skiptoken": "token",
+            "cursor": "token",
             "format": "json",
             "registryIdentifier": "business-registry",
             "datasetIdentifier": "legal-entities",

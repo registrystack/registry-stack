@@ -69,8 +69,8 @@ impl BRegGeoJsonListRequest {
         self
     }
 
-    pub fn top(mut self, value: u32) -> Result<Self, BRegRequestError> {
-        self.list = self.list.top(value)?;
+    pub fn limit(mut self, value: u32) -> Result<Self, BRegRequestError> {
+        self.list = self.list.limit(value)?;
         Ok(self)
     }
 
@@ -227,7 +227,8 @@ pub struct BRegGeoJsonPage {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct BRegGeoJsonContinuationProjection {
     pub route: String,
-    pub skiptoken: String,
+    #[serde(alias = "skiptoken")]
+    pub cursor: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access_profile: Option<String>,
 }
@@ -241,12 +242,12 @@ pub struct BRegGeoJsonContinuation {
 impl BRegGeoJsonContinuation {
     pub(crate) fn try_from_parts(
         route: &str,
-        skiptoken: &str,
+        cursor: &str,
         access_profile: Option<String>,
     ) -> Result<Self, BRegRequestError> {
         Self::try_from_projection(BRegGeoJsonContinuationProjection {
             route: route.to_owned(),
-            skiptoken: skiptoken.to_owned(),
+            cursor: cursor.to_owned(),
             access_profile,
         })
     }
@@ -256,7 +257,7 @@ impl BRegGeoJsonContinuation {
     ) -> Result<Self, BRegRequestError> {
         let placeholder = BRegContinuationProjection {
             route: value.route,
-            skiptoken: value.skiptoken,
+            cursor: value.cursor,
             format: BRegRecordFormat::Json,
             access_profile: value.access_profile,
             registry_identifier: "geojson".to_owned(),
@@ -273,7 +274,7 @@ impl BRegGeoJsonContinuation {
         let projection = self.collection.projection();
         BRegGeoJsonContinuationProjection {
             route: projection.route,
-            skiptoken: projection.skiptoken,
+            cursor: projection.cursor,
             access_profile: projection.access_profile,
         }
     }

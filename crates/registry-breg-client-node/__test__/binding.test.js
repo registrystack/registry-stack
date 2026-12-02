@@ -149,7 +149,7 @@ test('invalid request graphs fail before I/O with a stable kind', async () => {
   assert.throws(() => client.continueList(cyclic), (error) => (
     error instanceof BaseRegistryClientError && error.kind === 'invalid-request'
   ));
-  await assert.rejects(client.listRecords('people', { top: 0 }), (error) => (
+  await assert.rejects(client.listRecords('people', { limit: 0 }), (error) => (
     error instanceof BaseRegistryClientError && error.kind === 'invalid-request'
   ));
 });
@@ -159,7 +159,7 @@ test('nullable record options use request defaults', async () => {
     select: null,
     accessProfile: null,
     format: null,
-    top: null,
+    limit: null,
     filter: null,
     orderby: null,
     count: null,

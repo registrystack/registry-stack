@@ -44,7 +44,7 @@ class BaseRegistryEngineHarnessTests(unittest.TestCase):
         steady = (loadtest / "profiles/steady.js").read_text(encoding="utf-8")
         runner = (loadtest / "run.sh").read_text(encoding="utf-8")
         self.assertIn("body.pageInfo.nextCursor", workload)
-        self.assertIn("$skiptoken=", workload)
+        self.assertIn("cursor=", workload)
         self.assertIn("executor: 'constant-arrival-rate'", sweep)
         self.assertNotIn("ramping-arrival-rate", sweep)
         self.assertIn("recovery:", burst)
@@ -145,7 +145,7 @@ class BaseRegistryEngineHarnessTests(unittest.TestCase):
             thread.join(timeout=5)
         self.assertEqual(len(requests), 2)
         self.assertIn("$filter", requests[0])
-        self.assertEqual(requests[1], {"accessProfile": ["business-operator"], "$skiptoken": ["cursor-value"]})
+        self.assertEqual(requests[1], {"accessProfile": ["business-operator"], "cursor": ["cursor-value"]})
 
     def test_load_environment_prepares_one_dev_client_and_preserves_existing_output(self) -> None:
         fixture = REPOSITORY / "products/breg/acceptance/business-establishments"

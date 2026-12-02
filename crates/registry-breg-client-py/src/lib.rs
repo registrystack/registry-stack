@@ -326,7 +326,7 @@ fn record_options(
 #[allow(clippy::too_many_arguments)]
 fn list_request(
     py: Python<'_>,
-    top: Option<u32>,
+    limit: Option<u32>,
     select: Option<Vec<String>>,
     access_profile: Option<String>,
     format: &str,
@@ -337,9 +337,9 @@ fn list_request(
 ) -> PyResult<BRegListRequest> {
     let mut request =
         BRegListRequest::default().options(record_options(py, select, access_profile, format)?);
-    if let Some(value) = top {
+    if let Some(value) = limit {
         request = request
-            .top(value)
+            .limit(value)
             .map_err(|error| invalid(py, error.to_string()))?;
     }
     if let Some(value) = filter {
@@ -365,7 +365,7 @@ fn list_request(
 }
 
 struct ScalarListArguments {
-    top: Option<u32>,
+    limit: Option<u32>,
     select: Option<Vec<String>>,
     access_profile: Option<String>,
     format: String,
@@ -383,9 +383,9 @@ macro_rules! configure_scalar_list {
             arguments.access_profile,
             &arguments.format,
         )?);
-        if let Some(value) = arguments.top {
+        if let Some(value) = arguments.limit {
             request = request
-                .top(value)
+                .limit(value)
                 .map_err(|error| invalid($py, error.to_string()))?;
         }
         if let Some(value) = arguments.filter {
@@ -422,9 +422,9 @@ fn geojson_list_request(
             .map_err(|error| invalid(py, error.to_string()))?;
     }
     let mut request = BRegGeoJsonListRequest::default().options(options);
-    if let Some(value) = arguments.top {
+    if let Some(value) = arguments.limit {
         request = request
-            .top(value)
+            .limit(value)
             .map_err(|error| invalid(py, error.to_string()))?;
     }
     if let Some(value) = arguments.filter {
@@ -2203,13 +2203,13 @@ impl BaseRegistryClient {
         complete_value(py, &value.value, &value.metadata)
     }
 
-    #[pyo3(signature = (record_route, *, top=None, select=None, access_profile=None, filter=None, orderby=None, count=None, bbox=None))]
+    #[pyo3(signature = (record_route, *, limit=None, select=None, access_profile=None, filter=None, orderby=None, count=None, bbox=None))]
     #[allow(clippy::too_many_arguments)]
     fn list_geojson_records<'py>(
         &self,
         py: Python<'py>,
         record_route: &str,
-        top: Option<u32>,
+        limit: Option<u32>,
         select: Option<Vec<String>>,
         access_profile: Option<String>,
         filter: Option<String>,
@@ -2220,7 +2220,7 @@ impl BaseRegistryClient {
         let request = geojson_list_request(
             py,
             ScalarListArguments {
-                top,
+                limit,
                 select,
                 access_profile,
                 format: "json".to_owned(),
@@ -2337,13 +2337,13 @@ impl BaseRegistryClient {
         raw_value(py, &value.value, &value.metadata)
     }
 
-    #[pyo3(signature = (record_route, *, top=None, select=None, access_profile=None, format="json", filter=None, orderby=None, count=None, bbox=None))]
+    #[pyo3(signature = (record_route, *, limit=None, select=None, access_profile=None, format="json", filter=None, orderby=None, count=None, bbox=None))]
     #[allow(clippy::too_many_arguments)]
     fn list_records<'py>(
         &self,
         py: Python<'py>,
         record_route: &str,
-        top: Option<u32>,
+        limit: Option<u32>,
         select: Option<Vec<String>>,
         access_profile: Option<String>,
         format: &str,
@@ -2354,7 +2354,7 @@ impl BaseRegistryClient {
     ) -> PyResult<Bound<'py, PyAny>> {
         let request = list_request(
             py,
-            top,
+            limit,
             select,
             access_profile,
             format,
@@ -2372,13 +2372,13 @@ impl BaseRegistryClient {
         page_value(py, value)
     }
 
-    #[pyo3(signature = (record_route, *, top=None, select=None, access_profile=None, format="json", filter=None, orderby=None, count=None))]
+    #[pyo3(signature = (record_route, *, limit=None, select=None, access_profile=None, format="json", filter=None, orderby=None, count=None))]
     #[allow(clippy::too_many_arguments)]
     fn list_current_records<'py>(
         &self,
         py: Python<'py>,
         record_route: &str,
-        top: Option<u32>,
+        limit: Option<u32>,
         select: Option<Vec<String>>,
         access_profile: Option<String>,
         format: &str,
@@ -2390,7 +2390,7 @@ impl BaseRegistryClient {
             py,
             BRegCurrentListRequest::default(),
             ScalarListArguments {
-                top,
+                limit,
                 select,
                 access_profile,
                 format: format.to_owned(),
@@ -2436,14 +2436,14 @@ impl BaseRegistryClient {
         )
     }
 
-    #[pyo3(signature = (record_route, as_of, *, top=None, select=None, access_profile=None, format="json", filter=None, orderby=None, count=None))]
+    #[pyo3(signature = (record_route, as_of, *, limit=None, select=None, access_profile=None, format="json", filter=None, orderby=None, count=None))]
     #[allow(clippy::too_many_arguments)]
     fn list_records_as_of<'py>(
         &self,
         py: Python<'py>,
         record_route: &str,
         as_of: &str,
-        top: Option<u32>,
+        limit: Option<u32>,
         select: Option<Vec<String>>,
         access_profile: Option<String>,
         format: &str,
@@ -2457,7 +2457,7 @@ impl BaseRegistryClient {
             py,
             request,
             ScalarListArguments {
-                top,
+                limit,
                 select,
                 access_profile,
                 format: format.to_owned(),
@@ -2503,7 +2503,7 @@ impl BaseRegistryClient {
         )
     }
 
-    #[pyo3(signature = (record_route, *, snapshot=None, valid_at=None, top=None, select=None, access_profile=None, format="json", filter=None, orderby=None, count=None))]
+    #[pyo3(signature = (record_route, *, snapshot=None, valid_at=None, limit=None, select=None, access_profile=None, format="json", filter=None, orderby=None, count=None))]
     #[allow(clippy::too_many_arguments)]
     fn list_snapshot_records<'py>(
         &self,
@@ -2511,7 +2511,7 @@ impl BaseRegistryClient {
         record_route: &str,
         snapshot: Option<String>,
         valid_at: Option<String>,
-        top: Option<u32>,
+        limit: Option<u32>,
         select: Option<Vec<String>>,
         access_profile: Option<String>,
         format: &str,
@@ -2523,7 +2523,7 @@ impl BaseRegistryClient {
             py,
             BRegSnapshotListRequest::default(),
             ScalarListArguments {
-                top,
+                limit,
                 select,
                 access_profile,
                 format: format.to_owned(),
@@ -2593,7 +2593,7 @@ impl BaseRegistryClient {
         Ok(result)
     }
 
-    #[pyo3(signature = (record_route, record_id, path_route, *, top=None, select=None, access_profile=None, format="json", filter=None, orderby=None, count=None))]
+    #[pyo3(signature = (record_route, record_id, path_route, *, limit=None, select=None, access_profile=None, format="json", filter=None, orderby=None, count=None))]
     #[allow(clippy::too_many_arguments)]
     fn list_relationship_records<'py>(
         &self,
@@ -2601,7 +2601,7 @@ impl BaseRegistryClient {
         record_route: &str,
         record_id: &str,
         path_route: &str,
-        top: Option<u32>,
+        limit: Option<u32>,
         select: Option<Vec<String>>,
         access_profile: Option<String>,
         format: &str,
@@ -2613,7 +2613,7 @@ impl BaseRegistryClient {
             py,
             BRegRelationshipListRequest::default(),
             ScalarListArguments {
-                top,
+                limit,
                 select,
                 access_profile,
                 format: format.to_owned(),

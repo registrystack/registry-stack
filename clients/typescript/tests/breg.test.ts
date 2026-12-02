@@ -10,7 +10,7 @@ const input = { contactId: id, email: 'alice@example.org' }
 const meta = { datasetId: 'directory', recordTypeId: 'contact', registryId: 'local-directory' }
 const json = (body: unknown) => Response.json(body)
 
-test('BReg continuation keeps the same route and just the profile and skiptoken', async () => {
+test('BReg continuation keeps the same route and just the profile and cursor', async () => {
   let count = 0
   const client = make(Client, {
     baseUrl: 'http://localhost', token: () => 'fixture',
@@ -18,16 +18,16 @@ test('BReg continuation keeps the same route and just the profile and skiptoken'
       const parsed = new URL(String(url))
       assert.equal(parsed.pathname, '/v1/records/contacts')
       if (++count === 1) {
-        assert.equal(parsed.searchParams.get('$top'), '1')
+        assert.equal(parsed.searchParams.get('limit'), '1')
         assert.equal(parsed.searchParams.get('$filter'), "name eq 'Alice'")
       } else {
-        assert.deepEqual([...parsed.searchParams], [['accessProfile', 'directory-editor'], ['$skiptoken', 'opaque+/=']])
+        assert.deepEqual([...parsed.searchParams], [['accessProfile', 'directory-editor'], ['cursor', 'opaque+/=']])
       }
       return json({ items: [], meta, pageInfo: { nextCursor: count === 1 ? 'opaque+/=' : null } })
     },
   })
   await allPages(cursor => client.records_contact_listPage({
-    query: { accessProfile: 'directory-editor', $top: 1, $filter: "name eq 'Alice'" },
+    query: { accessProfile: 'directory-editor', limit: 1, $filter: "name eq 'Alice'" },
   }, cursor))
   assert.equal(count, 2)
 })

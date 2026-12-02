@@ -179,7 +179,7 @@ selection is inert metadata that grants no access.
 The [HTTP problem and recovery contract](../errors/)
 defines the common fields, bodyless Casework result states, Scheduling concealment,
 meaningful Retry-After intervals and portable idempotency guidance. BReg keeps
-`$top`/`$skiptoken`; Casework, Scheduling and Coordinator use `limit`/`cursor`.
+`limit`/`cursor`, as do Casework, Scheduling and Coordinator.
 
 Use Python `from registry_client.auth import PrivateKeyJwt` for a product-neutral
 provider. The compatibility `breg.PrivateKeyJwt` is the same native class. Construct
@@ -762,8 +762,8 @@ shape is refused at construction with kind `configuration`.
     crates/registry-breg-client-node/client.d.ts, attemptTimeoutMilliseconds,
     crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi, attempt_timeout_seconds */}
 
-Python's `top` list argument produces BReg's `$top` query parameter. Continue with the
-returned `$skiptoken` contract. Treat `metadata.operations` identifiers as opaque
+Python's `limit` list argument sets the maximum page size. Pass the returned
+continuation to the matching continuation method. Treat `metadata.operations` identifiers as opaque
 metadata selected from the compiled registry contract; do not construct or parse
 identifiers using an undocumented spelling.
 

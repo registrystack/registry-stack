@@ -158,7 +158,7 @@ verifyHookDelivery({ headers: {}, body: '{}', key: Buffer.alloc(32) })
 // @ts-expect-error Header values must be exact strings.
 verifyHookDelivery({ headers: { 'webhook-id': 1 }, body: Buffer.from('{}'), key: Buffer.alloc(32) })
 
-const options: ListOptions = { top: 25, filter: 'status eq active', count: true, bbox: ['100.1', '13.1', '100.2', '13.2'] }
+const options: ListOptions = { limit: 25, filter: 'status eq active', count: true, bbox: ['100.1', '13.1', '100.2', '13.2'] }
 client.listRecords('people', options)
 client.recordSchema('person')
 // @ts-expect-error The entity-named schema method is retired.
@@ -278,7 +278,7 @@ client.continueList({ ...continuation, select: ['name'] })
 // @ts-expect-error Continuations must preserve the complete collection binding.
 client.continueList({
   route: 'records',
-  skiptoken: 'opaque',
+  cursor: 'opaque',
   format: 'json',
   datasetIdentifier: 'people',
   recordTypeIdentifier: 'person',
@@ -289,7 +289,7 @@ record.data.lifecycleState.toUpperCase()
 client.createRecordJson(create, '{"wide":9007199254740992}', 'exact-create')
 client.patchRecordJson(patch, '9f6973f9-10b3-4c58-b41b-494cba26796f', '"breg-1"', '[{"op":"remove","field":"name"}]', 'exact-patch')
 client.getRecordJson('people', '9f6973f9-10b3-4c58-b41b-494cba26796f').then(result => result.valueJson.toUpperCase())
-client.listRecordsJson('people').then(result => result.continuation?.skiptoken.toUpperCase())
+client.listRecordsJson('people').then(result => result.continuation?.cursor.toUpperCase())
 client.lookupRecordJson('people', 'identifier', '{"name":"Ada"}')
 metadata.operations.map(operation => operation.query?.filterableFields.map(field => field.apiName))
 metadata.operations.map(operation => operation.request.allowCreate === false)

@@ -531,7 +531,7 @@ async fn list_page_advances_only_until_the_caller_bound() {
     };
     mock.push(page(json!("token-1")));
     mock.push(page(Value::Null));
-    let request = BRegListRequest::default().top(2).expect("page size");
+    let request = BRegListRequest::default().limit(2).expect("page size");
     let outcome = mock
         .connector
         .reads()

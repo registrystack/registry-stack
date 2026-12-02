@@ -136,7 +136,7 @@ pub fn openapi_document() -> Value {
                     "400": oauth_error_response("The response was refused"),
                     "408": problem_response("The configured request deadline elapsed"),
                     "413": problem_response("The body exceeds the response size limit"),
-                    "429": oauth_retry_response("Responses are arriving too quickly"),
+                    "429": oauth_rate_limit_response(),
                     "503": oauth_retry_response("The audit destination is stopped, the response is being recorded, or holding the presentation would pass the held-presentation byte budget")
                 }
             }
@@ -333,6 +333,13 @@ fn oauth_retry_response(description: &str) -> Value {
     response
 }
 
+fn oauth_rate_limit_response() -> Value {
+    let mut response = oauth_retry_response("Responses are arriving too quickly");
+    response["content"]["application/json"]["schema"] =
+        json!({"$ref": "#/components/schemas/OAuthRateLimit"});
+    response
+}
+
 fn schemas() -> Value {
     json!({
         "HealthResponse": {
@@ -367,9 +374,13 @@ fn schemas() -> Value {
         },
         "OAuthError": {
             "type": "object", "additionalProperties": false, "required": ["error"],
+            "properties": {"error": {"enum": ["invalid_request", "temporarily_unavailable"]}}
+        },
+        "OAuthRateLimit": {
+            "type": "object", "additionalProperties": false, "required": ["error"],
             "properties": {
-                "error": {"enum": ["invalid_request", "temporarily_unavailable"]},
-                "failedCheck": {"type": "string", "description": "The check that refused the request, included only in development."}
+                "error": {"const": "temporarily_unavailable"},
+                "failedCheck": {"const": "rate-limit", "description": "The check that refused the request, included only in development."}
             }
         },
         "CreateSessionRequest": {

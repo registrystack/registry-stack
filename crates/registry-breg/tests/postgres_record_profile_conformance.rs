@@ -611,7 +611,7 @@ async fn exercise_breg_client(
             "public-units",
             &BRegListRequest::default()
                 .options(public_options)
-                .top(1)
+                .limit(1)
                 .expect("one is a valid BReg page size"),
         )
         .await

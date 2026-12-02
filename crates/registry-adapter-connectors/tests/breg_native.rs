@@ -187,7 +187,7 @@ async fn direct_create_and_patch_honor_preconditions() {
         .reads()
         .list_page(
             &registry_breg_client::BRegListRequest::default()
-                .top(10)
+                .limit(10)
                 .expect("page"),
             10,
         )

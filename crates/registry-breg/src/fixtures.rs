@@ -4536,7 +4536,7 @@ fn fixture_query_options(
         parameters.push(("$select", fields.join(",")));
     }
     if let Some(top) = top {
-        parameters.push(("$top", top.to_string()));
+        parameters.push(("limit", top.to_string()));
     }
     if count {
         parameters.push(("$count", "true".to_owned()));

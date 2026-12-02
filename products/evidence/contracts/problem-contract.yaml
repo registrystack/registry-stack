@@ -3,7 +3,7 @@ status: frozen
 media_type: application/problem+json
 body:
   exact_members: [type, title, status, detail, code, traceId]
-  development_refusal_member: In the development posture only, HTTP 401, 403, and 429 problem responses additionally carry failedCheck naming the failed check without revealing hidden requirement existence or protected values. In the production posture, every problem body carries only exact_members.
+  development_refusal_member: In the development posture, HTTP 401, 403, and 429 refusal responses can carry failedCheck. An issuer key-source outage can return service.unavailable (503) with failedCheck set to key-source-unavailable. In production, every problem body carries only exact_members.
   detail: Static, value-free text selected only by the service's closed problem code.
   traceId: Lowercase 32-hex W3C trace identifier for caller correlation; it is not an audit operation identifier.
   prohibited:

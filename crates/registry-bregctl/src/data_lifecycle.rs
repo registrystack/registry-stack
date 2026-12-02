@@ -972,6 +972,9 @@ fn map_ingestion_error(error: BRegIngestionError) -> DataLifecycleError {
         BRegIngestionError::EmptyChunk
         | BRegIngestionError::InvalidItem
         | BRegIngestionError::BodyEncoding => DataLifecycleError::Data(DataError::InvalidItem),
+        BRegIngestionError::RetiredRecordIdentifier => {
+            DataLifecycleError::Data(DataError::RetiredRecordIdentifier)
+        }
         BRegIngestionError::BodyTooLarge => DataLifecycleError::Data(DataError::ItemTooLarge),
         BRegIngestionError::InvalidDigest
         | BRegIngestionError::UnsupportedChunkAlgorithm

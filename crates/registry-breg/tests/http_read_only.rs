@@ -695,14 +695,7 @@ async fn snapshot_route_requires_its_own_current_authority_and_never_calls_live_
     assert_eq!(
         operation["request"]["queryParameters"],
         json!([
-            "$count",
-            "$filter",
-            "$orderby",
-            "$select",
-            "$skiptoken",
-            "$top",
-            "snapshot",
-            "validAt"
+            "$count", "$filter", "$orderby", "$select", "cursor", "limit", "snapshot", "validAt"
         ])
     );
     for (suffix, claims) in [
@@ -2054,15 +2047,19 @@ async fn derived_fields_are_discoverable_as_read_only_response_properties() {
 async fn continuation_requests_refuse_query_overrides_before_record_io() {
     let harness = Harness::new(true);
     let before = harness.records.calls();
-    let response = harness
-        .send(
-            Method::GET,
-            "/v1/records/cases?$skiptoken=opaque-token&$select=label",
-            Some(public_claims()),
-        )
-        .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(body_json(response).await["code"], "query.invalid");
+    for parameter in ["cursor", "$skiptoken"] {
+        let response = harness
+            .send(
+                Method::GET,
+                &format!("/v1/records/cases?{parameter}=opaque-token&$select=label"),
+                Some(public_claims()),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let problem = body_json(response).await;
+        assert_eq!(problem["code"], "query.invalid");
+        assert_eq!(problem["fieldPath"], parameter);
+    }
     assert_eq!(harness.records.calls(), before);
 }
 
@@ -2107,7 +2104,6 @@ async fn legacy_query_keys_are_not_accepted() {
         "/v1/records/cases?filter=label:equals:Visible",
         "/v1/records/cases?sort=label",
         "/v1/records/cases?pageSize=25",
-        "/v1/records/cases?cursor=opaque-token",
     ] {
         let response = harness.send(Method::GET, uri, Some(public_claims())).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
@@ -2122,34 +2118,34 @@ fn retired_proposal_history_query_name_is_not_advertised() {
 }
 
 #[tokio::test]
-async fn record_list_limit_refusal_names_limit_and_guides_top() {
+async fn record_list_accepts_limit_and_top_and_refuses_ambiguous_sizes() {
     let harness = Harness::new(true);
-    let response = harness
-        .send(
-            Method::GET,
-            "/v1/records/cases?limit=1",
-            Some(public_claims()),
-        )
-        .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let problem = body_json(response).await;
-    assert_eq!(problem["code"], "query.invalid", "{problem}");
-    assert_eq!(problem["fieldPath"], "limit", "{problem}");
-    assert!(
-        problem["detail"].as_str().unwrap().contains("`$top`"),
-        "{problem}"
-    );
+    for query in ["limit=0", "$top=1&limit=1"] {
+        let response = harness
+            .send(
+                Method::GET,
+                &format!("/v1/records/cases?{query}"),
+                Some(public_claims()),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+        let problem = body_json(response).await;
+        assert_eq!(problem["code"], "query.invalid", "{problem}");
+        assert_eq!(problem["fieldPath"], "limit", "{problem}");
+    }
     assert_eq!(harness.records.calls(), 0);
 
-    let accepted = harness
-        .send(
-            Method::GET,
-            "/v1/records/cases?$top=1",
-            Some(public_claims()),
-        )
-        .await;
-    assert_eq!(accepted.status(), StatusCode::OK);
-    assert_eq!(harness.records.last_request().maximum_records, 2);
+    for query in ["limit=1", "$top=1"] {
+        let accepted = harness
+            .send(
+                Method::GET,
+                &format!("/v1/records/cases?{query}"),
+                Some(public_claims()),
+            )
+            .await;
+        assert_eq!(accepted.status(), StatusCode::OK, "{query}");
+        assert_eq!(harness.records.last_request().maximum_records, 2);
+    }
 }
 
 #[tokio::test]
@@ -2454,12 +2450,14 @@ async fn continuation_keeps_the_criteria_and_cannot_drop_them() {
     let first_query = request_query(&first_request);
     let token = required_filters_cursor(first_query);
 
-    let next = required_filters_list(&harness, &format!("&$skiptoken={token}")).await;
-    assert_eq!(next.status(), StatusCode::OK);
-    let next_request = harness.records.last_request();
-    let next_query = request_query(&next_request);
-    assert!(next_query.continuation.is_some());
-    assert_eq!(single_filter_predicate(next_query).field_id, "label");
+    for parameter in ["cursor", "$skiptoken"] {
+        let next = required_filters_list(&harness, &format!("&{parameter}={token}")).await;
+        assert_eq!(next.status(), StatusCode::OK, "{parameter}");
+        let next_request = harness.records.last_request();
+        let next_query = request_query(&next_request);
+        assert!(next_query.continuation.is_some());
+        assert_eq!(single_filter_predicate(next_query).field_id, "label");
+    }
 
     // The same cursor without its filter no longer matches its own binding.
     let mut stripped = serde_json::to_value(&first_query.cursor_query).expect("query serializes");
@@ -3362,10 +3360,10 @@ async fn discovery_surfaces_share_caller_filtered_routes_and_fields() {
             "$filter",
             "$orderby",
             "$select",
-            "$skiptoken",
-            "$top",
             "Accept",
             "accessProfile",
+            "cursor",
+            "limit",
             "traceparent",
         ]
     );
@@ -3394,8 +3392,8 @@ async fn discovery_surfaces_share_caller_filtered_routes_and_fields() {
         .as_array()
         .expect("query parameters are rendered")
         .iter()
-        .find(|parameter| parameter["name"] == "$top")
-        .expect("$top parameter is rendered");
+        .find(|parameter| parameter["name"] == "limit")
+        .expect("limit parameter is rendered");
     assert_eq!(page_size["required"], false);
     assert_eq!(
         page_size["schema"],
@@ -3902,7 +3900,7 @@ async fn real_router_serves_only_authorized_explicit_revision_routes() {
     let extra_query = send_to(
         &app,
         Method::GET,
-        &format!("{list_path}?accessProfile=caseworker&$top=1"),
+        &format!("{list_path}?accessProfile=caseworker&limit=1"),
         Some(caseworker_claims("case-management")),
     )
     .await;
@@ -3911,7 +3909,7 @@ async fn real_router_serves_only_authorized_explicit_revision_routes() {
     assert_eq!(extra_query["code"], "query.invalid");
     // A revision route takes no read query option; the first one sent, in a
     // fixed order, is named.
-    assert_eq!(extra_query["fieldPath"], "$top");
+    assert_eq!(extra_query["fieldPath"], "limit");
     assert_eq!(revisions.calls.load(Ordering::SeqCst), 0);
 
     // A query string that is not `name=value` pairs has no single parameter
@@ -4522,14 +4520,7 @@ async fn workspace_metadata_keeps_route_fields_selectors_and_query_capabilities_
     );
     assert_eq!(
         path["request"]["queryParameters"],
-        json!([
-            "$count",
-            "$filter",
-            "$orderby",
-            "$select",
-            "$skiptoken",
-            "$top"
-        ])
+        json!(["$count", "$filter", "$orderby", "$select", "cursor", "limit"])
     );
     assert_eq!(
         path["query"]["maximumPageSize"],

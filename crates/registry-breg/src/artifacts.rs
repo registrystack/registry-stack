@@ -3238,7 +3238,7 @@ fn read_query_parameters(
             "One compiled sortable property, ascending only.",
         ),
         query_parameter(
-            "$top",
+            "limit",
             false,
             false,
             json!({"type": "integer", "minimum": 1, "maximum": max_page_size(route, query, access_profiles)}),
@@ -3252,7 +3252,7 @@ fn read_query_parameters(
             "Request count when the selected compiled query profile allows it.",
         ),
         query_parameter(
-            "$skiptoken",
+            "cursor",
             false,
             false,
             json!({"type": "string", "maxLength": crate::query::MAX_CURSOR_TOKEN_BYTES}),
@@ -3284,7 +3284,7 @@ fn read_query_parameters(
             false,
             false,
             json!({"type": "string", "maxLength": 256, "example": "100.4,13.6,100.6,13.8"}),
-            "Inclusive west,south,east,north CRS84 bounds within the selected profile's maximum spans. Finite decimal or exponent coordinates only; zero spans are valid. No crossing, 3D, alternate CRS or temporal queries. ANDed with $filter. Continuations carry only $skiptoken and routing/profile context.",
+            "Inclusive west,south,east,north CRS84 bounds within the selected profile's maximum spans. Finite decimal or exponent coordinates only; zero spans are valid. No crossing, 3D, alternate CRS or temporal queries. ANDed with $filter. Continuations carry only cursor and routing/profile context.",
         ));
     }
     parameters
@@ -4745,6 +4745,7 @@ fn problem_schema() -> Value {
                 "if": {"properties": {"code": {"const": "access-profile.ambiguous"}}},
                 "then": {
                     "required": ["accessProfiles"],
+                    "not": {"required": ["failedCheck"]},
                     "properties": {"status": {"const": 400}},
                     // The enclosing Problem schema owns all other members.
                     "additionalProperties": true

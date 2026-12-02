@@ -357,17 +357,33 @@ impl Harness {
     }
 
     async fn with_registry(registry: Arc<CompiledRegistry>) -> Self {
+        Self::with_registry_and_posture(registry, registry_platform_config::Posture::Production)
+            .await
+    }
+
+    async fn with_registry_and_posture(
+        registry: Arc<CompiledRegistry>,
+        posture: registry_platform_config::Posture,
+    ) -> Self {
         let idp = MockIdp::start().await;
         let authenticator = authenticator(&registry, &idp, authority_claims())
             .expect("authentication config is valid");
         let records = Arc::new(RecordingReadService::default());
-        let service = Arc::new(HttpService::new(
-            Arc::clone(&registry),
-            read_identity(),
-            records.clone(),
-            Arc::new(Ready),
-            cursor_codec(),
-        ));
+        let service = Arc::new(
+            HttpService::new(
+                Arc::clone(&registry),
+                read_identity(),
+                records.clone(),
+                Arc::new(Ready),
+                cursor_codec(),
+            )
+            .with_declared_posture_for_test(
+                registry_platform_config::DeclaredPosture {
+                    posture,
+                    source: registry_platform_config::PostureSource::Default,
+                },
+            ),
+        );
         let authenticator = Arc::new(authenticator);
         let app = authenticated_router(service, Arc::clone(&authenticator));
         Self {
@@ -3191,7 +3207,11 @@ async fn an_ambiguous_route_answers_400_with_the_admitted_profile_ids() {
         .entries
         .iter()
         .all(|entry| entry.default_profile_id.is_none()));
-    let harness = Harness::with_registry(registry).await;
+    let harness = Harness::with_registry_and_posture(
+        registry,
+        registry_platform_config::Posture::Development,
+    )
+    .await;
     let token = harness.valid_token();
     let path = "/v1/records/cases/00000000-0000-4000-8000-000000000001";
     let response = harness.send(path, &[bearer(&token)], None).await;
@@ -3205,6 +3225,19 @@ async fn an_ambiguous_route_answers_400_with_the_admitted_profile_ids() {
         "ambiguity is not counted as an authority refusal"
     );
     let body = body_json(response).await;
+    let document: Value = serde_json::from_str(include_str!(
+        "../../../products/breg/generated/facility/generated/openapi.json"
+    ))
+    .unwrap();
+    let problem = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&document["components"]["schemas"]["Problem"])
+        .unwrap();
+    assert!(body.get("failedCheck").is_none());
+    assert!(problem.is_valid(&body), "{body}");
+    let mut incorrectly_tagged = body.clone();
+    incorrectly_tagged["failedCheck"] = json!("access-profile");
+    assert!(!problem.is_valid(&incorrectly_tagged));
     assert_eq!(body["code"], "access-profile.ambiguous");
     assert_eq!(
         body["type"],
