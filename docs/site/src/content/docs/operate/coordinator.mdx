@@ -56,7 +56,14 @@ curl -fsSL "https://github.com/registrystack/registry-stack/releases/download/${
 ```
 
 The installer keeps the macOS FIPS libraries beside their executables.
-The binary release does not imply that the Coordinator container image has been released; its image-specific security evidence is a separate gate.
+For v0.52.0 and later, use `ghcr.io/registrystack/coordinator` pinned to the
+digest in your verified release manifest. Mount your runtime configuration at
+`/etc/registry-coordinator/runtime.yaml`, supply its referenced secrets and
+packages, and mount the audit directory writable by UID 65532. The image
+includes `coordinatorctl`, available by overriding the entrypoint.
+
+{/* Evidence: release/scripts/release_roster.py COORDINATOR_FIRST_RELEASE;
+    release/docker/Dockerfile.coordinator. */}
 Install `coordinator` and `coordinatorctl` from one source version, at absolute paths.
 
 {/* Evidence: release/scripts/release_roster.py COORDINATOR_BINARY_FIRST_RELEASE;

@@ -100,13 +100,30 @@ class ReleaseRosterTest(TestCase):
             self.assertFalse(release_roster.coordinator_client_in_release((0, 41, 99)))
             self.assertTrue(release_roster.coordinator_client_in_release((0, 42, 0)))
 
-    def test_coordinator_runtime_is_held_until_release_prerequisites_are_ready(self) -> None:
-        self.assertIsNone(release_roster.COORDINATOR_FIRST_RELEASE)
-        for version in ((0, 41, 0), (0, 42, 0), (1, 0, 0)):
+    def test_host_images_join_the_numbered_roster_from_v0_52(self) -> None:
+        for version in ((0, 50, 0), (0, 51, 0), (0, 51, 99)):
             self.assertFalse(release_roster.coordinator_in_release(version))
-        with mock.patch.object(release_roster, "COORDINATOR_FIRST_RELEASE", (0, 42, 0)):
-            self.assertFalse(release_roster.coordinator_in_release((0, 41, 99)))
-            self.assertTrue(release_roster.coordinator_in_release((0, 42, 0)))
+            self.assertFalse(release_roster.session_image_in_release(version))
+        for version in ((0, 52, 0), (0, 52, 1), (1, 0, 0)):
+            self.assertTrue(release_roster.coordinator_in_release(version))
+            self.assertTrue(release_roster.session_image_in_release(version))
+
+    def test_coordinator_image_is_held_out_of_nightlies_until_its_baseline_is_reviewed(
+        self,
+    ) -> None:
+        self.assertIsNone(release_roster.COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE)
+        for version in ((0, 51, 0), (0, 52, 0), (1, 0, 0)):
+            self.assertFalse(release_roster.coordinator_nightly_image_in_release(version))
+        with mock.patch.object(
+            release_roster, "COORDINATOR_NIGHTLY_IMAGE_FIRST_RELEASE", (0, 52, 1)
+        ):
+            self.assertFalse(release_roster.coordinator_nightly_image_in_release((0, 52, 0)))
+            self.assertTrue(release_roster.coordinator_nightly_image_in_release((0, 52, 1)))
+            # A nightly never carries the image ahead of the numbered release.
+            with mock.patch.object(release_roster, "COORDINATOR_FIRST_RELEASE", None):
+                self.assertFalse(
+                    release_roster.coordinator_nightly_image_in_release((0, 52, 1))
+                )
 
     def test_document_store_is_held_out_of_every_release(self) -> None:
         self.assertIsNone(release_roster.DOCUMENTS_FIRST_RELEASE)
