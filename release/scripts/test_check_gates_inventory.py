@@ -357,7 +357,7 @@ class GateInventoryTest(unittest.TestCase):
             self.workflow,
         )
         workflow = yaml.safe_load(self.workflow)
-        steps = workflow["jobs"]["changes"]["steps"]
+        steps = workflow["jobs"]["repository-checks"]["steps"]
         selected = [step for step in steps if self.is_classifier_test(step)]
         self.assertEqual(len(selected), 1)
         self.assertTrue(self.classifier_tests_are_required(workflow))
@@ -382,17 +382,17 @@ class GateInventoryTest(unittest.TestCase):
         ]
 
     def classifier_tests_are_required(self, workflow: dict) -> bool:
-        changes = workflow["jobs"]["changes"]
-        defaults = workflow.get("defaults", {}).get("run", {}) | changes.get("defaults", {}).get("run", {})
+        repository_checks = workflow["jobs"]["repository-checks"]
+        defaults = workflow.get("defaults", {}).get("run", {}) | repository_checks.get("defaults", {}).get("run", {})
         return (
-            changes.get("continue-on-error", False) is False
-            and changes.get("if", "success()") in ("success()", "${{ success() }}")
+            repository_checks.get("continue-on-error", False) is False
+            and repository_checks.get("if", "success()") in ("success()", "${{ success() }}")
             and any(
             self.is_classifier_test(step)
             and step.get("if", "success()") in ("success()", "${{ success() }}")
             and step.get("continue-on-error", False) is False
             and Path(step.get("working-directory", defaults.get("working-directory", "."))) == Path(".")
-            for step in changes["steps"]
+            for step in repository_checks["steps"]
             )
         )
 
