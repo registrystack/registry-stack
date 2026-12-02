@@ -218,6 +218,15 @@ def literal_assignments(path: Path) -> dict[str, Any]:
     return values
 
 
+# The service previews start these products: BReg in every example, and
+# Casework and the Coordinator in permit-review.
+SERVICE_PREVIEW_PRODUCT_PACKAGES = frozenset({
+    "registry-breg",
+    "registry-bregctl",
+    "registry-casework",
+    "registry-caseworkctl",
+    "registry-coordinator",
+})
 # The shared dependency gate owns the list of development runner hosts; it
 # is read as data, and test_ci_changes.py holds it equal to the gate's own.
 _dev_runner_gate = literal_assignments(
@@ -1876,7 +1885,7 @@ def classify(
 
     service_previews = (
         complete
-        or bool(affected & (RSTACK_DEV_HARNESS_PACKAGES | {"registry-breg", "registry-bregctl"}))
+        or bool(affected & (RSTACK_DEV_HARNESS_PACKAGES | SERVICE_PREVIEW_PRODUCT_PACKAGES))
         or any(matches(path, *SERVICE_PREVIEW_INPUTS) for path in paths)
     )
 
