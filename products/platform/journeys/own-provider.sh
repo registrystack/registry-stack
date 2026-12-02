@@ -1623,36 +1623,35 @@ breg_schema_test_credentials() {
 	fi
 	write_own_secret breg-schema-token breg_schema_token
 	write_own_secret breg-foreign-schema-token breg_foreign_schema_token
-	journey_write_file "$credentials_file" --concepts client,grant,scopes,secret-file < <(
-		perl -MJSON::PP -e '
-			my ($path) = @ARGV;
-			open my $fh, "<", $path or die "cannot read $path: $!\n";
-			my ($journey, $step, @bindings);
-			while (my $line = <$fh>) {
-				if ($line =~ /^  - id: (\S+)/) {
-					$journey = $1;
-					$step = undef;
-				} elsif (defined $journey && $line =~ /^      - id: (\S+)/) {
-					$step = $1;
-					push @bindings, {
-						journeyId => $journey,
-						stepId => $step,
-						credential => {
-							type => "bearer",
-							tokenRef => "secret:file/breg-schema-token",
-						},
-					};
-				} elsif (@bindings && $line =~ /jurisdiction:\s*zone-b/) {
-					$bindings[-1]{credential}{tokenRef} = "secret:file/breg-foreign-schema-token";
-				}
+	perl -MJSON::PP -e '
+		my ($path) = @ARGV;
+		open my $fh, "<", $path or die "cannot read $path: $!\n";
+		my ($journey, $step, @bindings);
+		while (my $line = <$fh>) {
+			if ($line =~ /^  - id: (\S+)/) {
+				$journey = $1;
+				$step = undef;
+			} elsif (defined $journey && $line =~ /^      - id: (\S+)/) {
+				$step = $1;
+				push @bindings, {
+					journeyId => $journey,
+					stepId => $step,
+					credential => {
+						type => "bearer",
+						tokenRef => "secret:file/breg-schema-token",
+					},
+				};
+			} elsif (@bindings && $line =~ /jurisdiction:\s*zone-b/) {
+				$bindings[-1]{credential}{tokenRef} = "secret:file/breg-foreign-schema-token";
 			}
-			die "no journey steps found in $path\n" unless @bindings;
-			print JSON::PP->new->utf8->canonical->pretty->encode({
-				apiVersion => "id.registrystack.org/formats/breg/schema-test-credentials/v1",
-				kind => "BRegSchemaTestCredentials",
-				bindings => \@bindings,
-			});' "$PROJECT/tests/journeys.yaml"
-	)
+		}
+		die "no journey steps found in $path\n" unless @bindings;
+		print JSON::PP->new->utf8->canonical->pretty->encode({
+			apiVersion => "id.registrystack.org/formats/breg/schema-test-credentials/v1",
+			kind => "BRegSchemaTestCredentials",
+			bindings => \@bindings,
+		});' "$PROJECT/tests/journeys.yaml" >"$credentials_file" ||
+		journey_harness_failure "cannot prepare the BReg schema test credentials"
 }
 
 # database_step STEP TYPED -- COMMAND...: a database step and its blockers.
@@ -2053,7 +2052,7 @@ check_wrong_kind() {
 			token_has_scalar_audience WRONG_KIND_TOKEN "$AUDIENCE" ||
 				journey_harness_failure "the Documents wrong-kind ThunderID token lacks string scalar audience $AUDIENCE"
 		else
-			journey_http call --form grant_type=client_credentials --form client_id=case-portal \
+			journey_http call --typed '' --form grant_type=client_credentials --form client_id=case-portal \
 				--form-secret client_secret=client-documents-wrong-kind \
 				--capture-secret .access_token WRONG_KIND_TOKEN POST "$token_url" ||
 				journey_harness_failure "Keycloak refused the Documents wrong-kind service credentials"
@@ -2063,7 +2062,7 @@ check_wrong_kind() {
 		;;
 	*) return 0 ;;
 	esac
-	journey_http call --bearer WRONG_KIND_TOKEN --expect-status 403 GET "http://127.0.0.1:$PORT$path" &&
+	journey_http call --typed '' --bearer WRONG_KIND_TOKEN --expect-status 403 GET "http://127.0.0.1:$PORT$path" &&
 		[[ "$JOURNEY_HTTP_PROBLEM_CODE" == "$problem" ]] ||
 		journey_harness_failure "$CELL returned HTTP $JOURNEY_HTTP_STATUS ($JOURNEY_HTTP_PROBLEM_CODE) for the wrong-kind service account"
 }
@@ -2072,6 +2071,7 @@ check_wrong_kind() {
 # must refuse closed on missing bearer and on a real ThunderID token minted for
 # a different audience.
 check_thunderid_negative_auth() {
+	local trace
 	local -a options=()
 	case "$CELL" in
 	messaging)
@@ -2086,10 +2086,20 @@ check_thunderid_negative_auth() {
 			--data-file "$WORK/adapter-call-body.json")
 		;;
 	esac
-	journey_http call --expect-status 401 "${options[@]+"${options[@]}"}" "$CALL_METHOD" "http://127.0.0.1:$PORT$CALL_PATH" ||
+	journey_http call --typed '' --expect-status 401 "${options[@]+"${options[@]}"}" "$CALL_METHOD" "http://127.0.0.1:$PORT$CALL_PATH" ||
 		journey_harness_failure "$CELL did not refuse a missing bearer with HTTP 401 (got HTTP $JOURNEY_HTTP_STATUS)"
-	journey_http call --bearer WRONG_AUDIENCE_TOKEN --expect-status 401 "${options[@]+"${options[@]}"}" "$CALL_METHOD" "http://127.0.0.1:$PORT$CALL_PATH" ||
+	journey_http call --typed '' --bearer WRONG_AUDIENCE_TOKEN --expect-status 401 "${options[@]+"${options[@]}"}" "$CALL_METHOD" "http://127.0.0.1:$PORT$CALL_PATH" ||
 		journey_harness_failure "$CELL did not refuse a wrong-audience ThunderID token with HTTP 401 (got HTTP $JOURNEY_HTTP_STATUS)"
+	journey_count errors-that-say-what-to-change 0
+	trace=$(jq -er '.traceId | strings | select(test("^[0-9a-f]{32}$"))' "$JOURNEY_STEP_STDOUT") || return 0
+	if journey_poll 5 -- thunderid_audience_logged "$trace"; then
+		journey_count errors-that-say-what-to-change
+	fi
+}
+
+thunderid_audience_logged() {
+	refresh_server_log
+	journey_audience_remedy_at_trace "$1" "$SERVER_LOG_OUT" "$SERVER_LOG_ERR"
 }
 
 # Match the claims check to the trace from the control's HTTP response.
@@ -2106,7 +2116,7 @@ breg_no_mapper_control() {
 	breg_keycloak_token "$CLIENT" client-breg control_token
 	breg_keycloak_token_matches control_token "$CLIENT" "$BREG_EDITOR_SUBJECT" '' '' ||
 		journey_harness_failure "Keycloak did not issue the exact stock BReg scope and caller for the no-mapper control"
-	journey_http call --expect-status 401 --bearer control_token GET "http://127.0.0.1:$PORT$CALL_PATH" &&
+	journey_http call --typed '' --expect-status 401 --bearer control_token GET "http://127.0.0.1:$PORT$CALL_PATH" &&
 		[[ "$JOURNEY_HTTP_PROBLEM_CODE" == authentication.refused ]] ||
 		journey_harness_failure "BReg's no-mapper control returned HTTP $JOURNEY_HTTP_STATUS ($JOURNEY_HTTP_PROBLEM_CODE)"
 	trace=$(jq -er '.traceId | strings | select(test("^[0-9a-f]{32}$"))' "$JOURNEY_STEP_STDOUT") ||
@@ -2291,14 +2301,13 @@ assert_casework_task_grant_binding_refusal() {
 documents_hook() {
 	local receipt=$WORK/document-hook.json fixture=$WORK/rejected.pdf
 	local origin=http://127.0.0.1:$PORT upload document version digest receiver_out=''
-	journey_write_file "$fixture" < <(printf '%%PDF-1.7\n%%%%EOF\n')
+	printf '%%PDF-1.7\n%%%%EOF\n' >"$fixture"
 	digest=$(perl -MDigest::SHA -e 'print Digest::SHA->new(256)->addfile($ARGV[0], "b")->hexdigest' "$fixture")
-	journey_write_file "$WORK/reserve.json" < <(
-		jq -cn --arg subject "$DOCUMENTS_SUBJECT" --arg digest "sha256:$digest" \
-			--argjson length "$(wc -c <"$fixture")" \
-			'{policyId:"institutional-custody", custodian:{subject:$subject},
-			 expectedDigest:$digest, length:$length, mediaType:"application/pdf"}'
-	)
+	jq -cn --arg subject "$DOCUMENTS_SUBJECT" --arg digest "sha256:$digest" \
+		--argjson length "$(wc -c <"$fixture")" \
+		'{policyId:"institutional-custody", custodian:{subject:$subject},
+		 expectedDigest:$digest, length:$length, mediaType:"application/pdf"}' >"$WORK/reserve.json" ||
+		journey_harness_failure "cannot prepare the document reservation"
 	journey_start hook receiver -- python3 "$PROJECTS_DIR/documents-receiver.py" "$DOCUMENTS_RECEIVER_PORT" "$fixture" \
 		"$SECRETS/documents-content-verifier-authorization" "$SECRETS/documents-owning-system-events-hmac" "$receipt" ||
 		journey_harness_failure "the Documents verifier and hook receiver exited"
@@ -3035,6 +3044,7 @@ walk_product() {
 		journey_cell_end
 		return 0
 	fi
+	journey_read_recipe own-provider "$ISSUER_KIND" "$product"
 	journey_workdir "$product" WORK
 	PROJECT=$WORK/$product
 	recipe "$product"
