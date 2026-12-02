@@ -3258,12 +3258,13 @@ class CiChangesTest(unittest.TestCase):
         )
         self.assertTrue(outputs["deployment"])
 
-    def test_reference_host_binding_sources_run_the_deployment_tests(self) -> None:
+    def test_reference_host_binding_inputs_run_the_deployment_tests(self) -> None:
         for path in (
             "clients/typescript/holder-function.ts",
             "clients/typescript/core.ts",
             "clients/typescript/version.ts",
             "clients/typescript/generated-client-version.ts",
+            "clients/typescript/package.json",
         ):
             with self.subTest(path=path):
                 outputs = classify(self.workspace, (path,), pull_request=True)
