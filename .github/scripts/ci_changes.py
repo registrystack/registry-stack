@@ -2000,6 +2000,8 @@ def classify(
         or any(matches(
             path,
             "deploy/examples/business-registration/**",
+            "clients/typescript/*.ts",
+            "clients/typescript/tsconfig*.json",
             "products/casework/examples/standalone-decision/**",
             "products/platform/scripts/prepare-service-preview-locks.mjs",
             ".github/workflows/ci.yml",
