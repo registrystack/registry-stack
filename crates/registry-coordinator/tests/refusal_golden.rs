@@ -270,7 +270,39 @@ async fn production_caller_refusals_match_the_golden() {
         ("action-without-policy", good.expose(), forbidden),
     ] {
         let credential = format!("Bearer {token}");
-        answers.insert(name.into(), answer(&app, Some(&credential), status).await);
+        use tracing::instrument::WithSubscriber as _;
+        let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
+        let response = answer(&app, Some(&credential), status)
+            .with_subscriber(logs.subscriber())
+            .await;
+        if let Some((check, guidance)) = match name {
+            "wrong-audience" => Some(("token-audience", "aud claim")),
+            "expired" => Some(("token-time", "exp claim")),
+            "missing-scope" => Some(("scope", "coordinator:start")),
+            _ => None,
+        } {
+            let text = logs.text();
+            assert!(
+                text.lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .any(|line| {
+                        let fields = &line["fields"];
+                        let actionable = if check == "scope" {
+                            fields["scope_claim"] == "scope" && fields["required_scope"] == guidance
+                        } else {
+                            fields["remedy"]
+                                .as_str()
+                                .is_some_and(|remedy| remedy.contains(guidance))
+                        };
+                        fields["decision"] == "refused"
+                            && fields["failed_check"] == check
+                            && fields["trace_id"] == "0af7651916cd43dd8448eb211c80319c"
+                            && actionable
+                    }),
+                "{name}: diagnostic lacked {guidance}"
+            );
+        }
+        answers.insert(name.into(), response);
     }
 
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/refusal_answers.json");

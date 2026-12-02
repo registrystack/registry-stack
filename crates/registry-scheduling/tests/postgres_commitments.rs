@@ -892,6 +892,68 @@ fn token(mut claims: Value) -> String {
     jsonwebtoken::encode(&header, &claims, &EncodingKey::from_secret(SECRET)).unwrap()
 }
 
+#[tokio::test]
+async fn catalogue_fault_controls_name_the_claim_or_setting_to_change() {
+    use tracing::instrument::WithSubscriber as _;
+    let fixture = fixture().await;
+    let app = fixture.http_declared(registry_platform_config::Posture::Development);
+    for (field, value, status, check, guidance) in [
+        (
+            "aud",
+            json!("urn:other"),
+            401,
+            "token-audience",
+            "aud claim",
+        ),
+        ("exp", json!(1), 401, "token-time", "exp claim"),
+        (
+            "registry_scopes",
+            json!("unrelated"),
+            403,
+            "scope",
+            "scheduling-read",
+        ),
+    ] {
+        let mut claims = json!({
+            "sub": "principal-read",
+            "azp": CLIENT,
+            "registry_scopes": "scheduling-read",
+            "registry_actor_kind": "service",
+        });
+        claims[field] = value;
+        let logs = registry_platform_testing::CapturedDiagnosticLogs::default();
+        let (actual, body) = send(
+            app.clone(),
+            "GET".into(),
+            "/v1/locations".into(),
+            token(claims),
+            None,
+            None,
+        )
+        .with_subscriber(logs.subscriber())
+        .await;
+        assert_eq!(actual.as_u16(), status, "{field}");
+        assert_eq!(body["failedCheck"], check, "{field}");
+        let text = logs.text();
+        let records: Vec<Value> = text
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|record| record["fields"]["decision"] == "refused")
+            .collect();
+        assert_eq!(records.len(), 1, "{field}");
+        let fields = &records[0]["fields"];
+        assert_eq!(fields["trace_id"], body["traceId"], "{field}");
+        assert_eq!(fields["failed_check"], check, "{field}");
+        if check == "scope" {
+            assert_eq!(fields["required_scope"], guidance);
+        } else {
+            assert!(fields["remedy"]
+                .as_str()
+                .is_some_and(|remedy| remedy.contains(guidance)));
+        }
+    }
+}
+
 fn reader_token() -> String {
     token(json!({
         "sub": "principal-read",

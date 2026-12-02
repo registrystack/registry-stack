@@ -3246,6 +3246,11 @@ mod tests {
                 ),
             ),
             (
+                "expired access token",
+                FailedCheck::TokenTime,
+                request("GET", message, bearer(&claims_with("exp", json!(1))), None),
+            ),
+            (
                 "other issuer",
                 FailedCheck::TokenIssuer,
                 request(
@@ -3384,6 +3389,15 @@ mod tests {
             let logs = captured.finish();
             assert!(response.status().is_client_error(), "{name}");
             assert_counted_under(&metrics, &logs, check, name);
+            let guidance = match check {
+                FailedCheck::TokenAudience => Some("aud claim"),
+                FailedCheck::TokenTime => Some("exp claim"),
+                FailedCheck::Scope => Some("required_scope="),
+                _ => None,
+            };
+            if let Some(guidance) = guidance {
+                assert!(logs.contains(guidance), "{name}: {logs}");
+            }
         }
     }
 
