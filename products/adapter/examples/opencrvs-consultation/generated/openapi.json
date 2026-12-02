@@ -35,6 +35,10 @@
             "minItems": 1,
             "type": "array"
           },
+          "failedCheck": {
+            "description": "The check that refused the request, included only in development.",
+            "type": "string"
+          },
           "status": {
             "maximum": 599,
             "minimum": 400,

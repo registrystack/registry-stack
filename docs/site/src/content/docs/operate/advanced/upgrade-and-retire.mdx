@@ -650,7 +650,7 @@ in this sequence.
 
 ### Retire Casework
 
-1. Stop new producer submissions and staff mutations. Finish pending review rounds, or cancel them
+1. Stop new producer submissions and staff mutations. Finish pending ReviewRequests, or cancel them
    through each bound producer's supported interface. Confirm that consumers have correlated the
    terminal results before removing their review authority.
 2. Preserve the retained results and accountability your institution requires. A final `pg_dump`
@@ -666,8 +666,8 @@ in this sequence.
 
 1. Stop every consumer, then close the import authorities still open with
    `bregctl import-authority close`.
-2. Export what must outlive the registry. `bregctl data export` exports one entity through one
-   access profile, checkpointed; a final `pg_dump` is the only complete copy. See
+2. Export what must outlive the registry. `bregctl data export` exports one Record type through one
+   access profile with a checkpoint. Only a final `pg_dump` gives you a complete copy. See
    [Export with a checkpoint](../../breg-data/#export-with-a-checkpoint).
 3. Erase what your policy does not let you keep, before that final backup: see
    [Erase retained history](../../breg-retention/#erase-retained-history) and

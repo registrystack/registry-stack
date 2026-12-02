@@ -15,6 +15,9 @@ from typing import Any
 
 
 BASE_URL = "https://id.registrystack.org"
+PROBLEM_CODE_SEGMENT = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+# The published OID4VP contract uses unqualified codes in its own namespace.
+OID4VP_PROBLEM_URI_PREFIX = f"{BASE_URL}/problems/registry-evidence-oid4vp/"
 # Discovery's published type URIs predate its qualified problem codes.
 # Pin these pairs while other products retain the usual URI derivation.
 DISCOVERY_PROBLEM_URI_SUFFIXES = {
@@ -439,17 +442,31 @@ def problem_entries(
     source = source_record(repo_root, repo_root / source_config["sourcePath"])
     entries: list[dict[str, Any]] = []
     expected = {"uri", "code", "title", "description", "httpStatuses"}
+    uri_prefix = source_config["uriPrefix"]
     for index, entry in enumerate(raw_entries):
         if not isinstance(entry, dict) or set(entry) != expected:
             raise CatalogError(
                 f"{source_config['owner']} problem entry {index} has an invalid shape"
             )
-        suffix = entry["code"].replace(".", "/")
-        if source_config["uriPrefix"] == f"{BASE_URL}/problems/registry-discovery/":
-            suffix = DISCOVERY_PROBLEM_URI_SUFFIXES.get(entry["code"])
-        if suffix is None or entry["uri"] != source_config["uriPrefix"] + suffix:
+        code = entry["code"]
+        if not isinstance(code, str):
+            raise CatalogError(
+                f"{source_config['owner']} problem entry {index} has an invalid problem code"
+            )
+        segments = code.split(".")
+        suffix = "/".join(segments)
+        if uri_prefix == f"{BASE_URL}/problems/registry-discovery/":
+            suffix = DISCOVERY_PROBLEM_URI_SUFFIXES.get(code)
+        if suffix is None or entry["uri"] != uri_prefix + suffix:
             raise CatalogError(
                 f"{source_config['owner']} problem URI and code disagree: {entry}"
+            )
+        if (
+            (len(segments) == 1 and uri_prefix != OID4VP_PROBLEM_URI_PREFIX)
+            or any(PROBLEM_CODE_SEGMENT.fullmatch(segment) is None for segment in segments)
+        ):
+            raise CatalogError(
+                f"{source_config['owner']} problem entry {index} has an invalid problem code {code!r}"
             )
         entries.append(
             {
@@ -462,7 +479,7 @@ def problem_entries(
                 "description": entry["description"],
                 "source": source,
                 "problem": {
-                    "code": entry["code"],
+                    "code": code,
                     "httpStatuses": entry["httpStatuses"],
                 },
             }

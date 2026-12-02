@@ -4628,6 +4628,7 @@ fn problem_schema() -> Value {
             "status": {"type": "integer", "minimum": 400, "maximum": 599},
             "detail": {"type": "string", "maxLength": 256},
             "traceId": {"type": "string", "minLength": 32, "maxLength": 32, "pattern": "^[0-9a-f]{32}$"},
+            "failedCheck": {"type": "string", "description": "The check that refused the request, included only in development."},
             "fieldPath": {"type": "string", "maxLength": 256},
             "refusalCode": {"type": "string", "minLength": 1, "maxLength": 128},
             "guardReason": {"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}$"},
@@ -4690,7 +4691,7 @@ fn problem_schema() -> Value {
                 "if": {"properties": {"code": {"const": write_outside_boundary.code()}}},
                 "then": {
                     "propertyNames": {"enum": [
-                        "type", "title", "status", "detail", "code", "traceId"
+                        "type", "title", "status", "detail", "code", "traceId", "failedCheck"
                     ]},
                     "properties": {
                         "type": {"const": write_outside_boundary.type_uri()},
