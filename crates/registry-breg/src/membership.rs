@@ -127,6 +127,155 @@ pub(crate) fn validate(
     }
     validate_target_entries(project, actions, entities, errors);
     validate_source_writes(project, actions, entities, errors);
+    validate_source_key_writes(project, actions, entities, errors);
+}
+
+fn refuse_source_key_write(location: &str, errors: &mut Vec<Diagnostic>) {
+    errors.push(Diagnostic::error(
+        "breg.access.membership-source-key-write",
+        location,
+        "Change a membership source's key or principal through an Action whose reference target grant is bounded, or through an unrestricted grant.",
+    ));
+}
+
+/// Whether a plan can set `source`'s key or principal without the key coming
+/// from a reference input, whose target grant BReg checks: a function
+/// ceiling over either field, a key set any other way, or a principal set on
+/// an existing row.
+fn plan_sets_key_unchecked(
+    action: &ActionSource,
+    source: &str,
+    declaration: &MembershipDeclarationSource,
+) -> bool {
+    let reference_input = |input: &str| {
+        action.inputs.iter().any(|candidate| {
+            candidate.id == input
+                && matches!(candidate.field_type, FieldTypeSource::Reference { .. })
+        })
+    };
+    match &action.plan {
+        ActionPlanSource::Fixed { effects } => effects
+            .iter()
+            .filter(|effect| writes_target(action, &effect.target, source))
+            .any(|effect| {
+                effect.set.iter().any(|(field, value)| {
+                    if *field == declaration.key {
+                        !(value.from_field.as_deref().is_some_and(reference_input)
+                            || value.from_effect.is_some())
+                    } else {
+                        *field == declaration.principal && effect.operation != Operation::Create
+                    }
+                })
+            }),
+        ActionPlanSource::Function { writes, .. } => writes
+            .iter()
+            .filter(|ceiling| writes_target(action, &ceiling.target, source))
+            .any(|ceiling| {
+                ceiling
+                    .fields
+                    .iter()
+                    .any(|field| *field == declaration.key || *field == declaration.principal)
+            }),
+    }
+}
+
+/// Whether a grant is bounded only by claims: not unrestricted, and with no
+/// membership entry that would check the key it writes.
+fn claim_bounded(rows: &[RowBoundarySource], membership_entries: usize) -> bool {
+    !rows.is_empty() && membership_entries == 0
+}
+
+/// A grant bounded only by claims on a membership source's own row cannot
+/// choose which key, or for whom, that row grants authority.
+fn validate_source_key_writes(
+    project: &RegistryProject,
+    actions: &BTreeMap<String, crate::immediate_actions::CollectedActionSource>,
+    entities: &BTreeMap<String, EntitySource>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    for source in entities.values() {
+        let Some(declaration) = &source.membership else {
+            continue;
+        };
+        for grant in &source.access_profiles {
+            if !claim_bounded(&grant.row_boundaries, grant.membership_boundaries.len()) {
+                continue;
+            }
+            let location = format!(
+                "recordTypes[id={}].accessProfiles[id={}]",
+                source.id, grant.id
+            );
+            if grant.operations.iter().any(|operation| {
+                matches!(
+                    operation,
+                    Operation::Create | Operation::Batch | Operation::Import
+                )
+            }) {
+                refuse_source_key_write(&format!("{location}.operations"), errors);
+            } else if grant.operations.contains(&Operation::Patch)
+                && grant
+                    .writable_fields
+                    .iter()
+                    .any(|field| *field == declaration.key || *field == declaration.principal)
+            {
+                refuse_source_key_write(&format!("{location}.writableFields"), errors);
+            }
+        }
+        for profile in &project.access_profiles {
+            let action_grants = profile.permissions.actions.iter().map(|grant| {
+                (
+                    "actions",
+                    grant.action.as_str(),
+                    grant
+                        .targets
+                        .iter()
+                        .find(|target| target.entity == source.id)
+                        .map(|target| {
+                            claim_bounded(
+                                &target.row_boundaries,
+                                target.membership_row_boundaries.len(),
+                            )
+                        }),
+                )
+            });
+            let proposal_grants = profile
+                .permissions
+                .proposals
+                .iter()
+                .filter(|grant| grant.operations.iter().copied().any(is_proposal_write))
+                .map(|grant| {
+                    (
+                        "proposals",
+                        grant.action.as_str(),
+                        grant
+                            .targets
+                            .iter()
+                            .find(|target| target.record_type == source.id)
+                            .map(|target| {
+                                claim_bounded(
+                                    &target.row_boundaries,
+                                    target.membership_row_boundaries.len(),
+                                )
+                            }),
+                    )
+                });
+            for (surface, action, bounded) in action_grants.chain(proposal_grants) {
+                if bounded == Some(true)
+                    && actions.get(action).is_some_and(|collected| {
+                        plan_sets_key_unchecked(&collected.source, &source.id, declaration)
+                    })
+                {
+                    refuse_source_key_write(
+                        &format!(
+                            "accessProfiles[id={}].permissions.{surface}[action={action}].targets[recordType={}]",
+                            profile.id, source.id
+                        ),
+                        errors,
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// The fields a membership probe reads on its source row besides its
