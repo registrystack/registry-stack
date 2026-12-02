@@ -211,6 +211,98 @@ async function actorCall(origin, path, init = {}) {
   return { status: response.status, body: await response.json().catch(() => null) }
 }
 
+async function permitRetry(page, applicantUrl) {
+  const calls = { application: [], workflow: [], start: [], poll: [] }
+  const route = (path, stage, respond) => page.route('**/registry/' + path, async requestRoute => {
+    const request = requestRoute.request()
+    const headers = await request.allHeaders()
+    assert.equal(headers.authorization, undefined)
+    assert.equal(headers['registry-client'], 'page')
+    calls[stage].push({ key: headers['idempotency-key'], body: request.postData() })
+    await respond(requestRoute, calls[stage].length)
+  })
+  let releaseApplication
+  const applicationPending = new Promise(resolve => { releaseApplication = resolve })
+  await route('permits/v1/actions/submit-application', 'application', async (r, count) => {
+    if (count === 3) await applicationPending
+    if (count <= 2) await r.abort()
+    else await r.fulfill({ json: { results: { application: { recordId: 'application-1' } } } })
+  })
+  await route('permit-flow/v1/workflows/permit-flow', 'workflow', (r, count) =>
+    count <= 2 ? r.fulfill({ status: 503 }) : r.fulfill({ json: { workflowRevision: 'revision-' + count } }))
+  await route('permit-flow/v1/runs', 'start', (r, count) =>
+    count <= 2 ? r.abort() : r.fulfill({ json: { runId: 'run-1' } }))
+  await route('permit-flow/v1/runs/run-1', 'poll', (r, count) => {
+    if (count === 1) return r.abort()
+    if (count === 2) return r.fulfill({ status: 503, json: { state: 'finished' } })
+    if (count === 3) return r.fulfill({ json: {} })
+    return r.fulfill({ json: { state: 'finished', step: 'record', outcome: 'approved', output: { assessment: 'standard' } } })
+  })
+
+  await page.goto(applicantUrl.href)
+  await page.getByLabel('Activity').fill('Evening survey')
+  await page.getByLabel('Site').fill('South road')
+  const submit = page.getByRole('button', { name: 'Submit application' })
+  const error = page.locator('#error')
+  const waitForError = () => error.filter({ hasText: /could not/i }).waitFor()
+  await submit.click()
+  await waitForError()
+  await page.getByLabel('Activity').fill(' Evening survey ')
+  await submit.click()
+  await waitForError()
+  assert.equal(calls.application[1].key, calls.application[0].key, 'Application retry changed the attempt key.')
+
+  try {
+    await Promise.all([
+      page.waitForRequest('**/registry/permits/v1/actions/submit-application'),
+      submit.click(),
+    ])
+    // Synthetic submit events can bypass a disabled button.
+    await page.locator('#application').dispatchEvent('submit')
+  } finally {
+    releaseApplication()
+  }
+  await waitForError()
+  for (let retry = 0; retry < 3; retry++) {
+    await submit.click()
+    await waitForError()
+  }
+  assert.equal(calls.application.length, 3)
+  assert.match(calls.application[0].key, uuid)
+  assert.ok(calls.application.every(call => call.key === calls.application[0].key && call.body === calls.application[0].body))
+  assert.deepEqual(JSON.parse(calls.application[0].body), { input: { activity: 'Evening survey', site: 'South road' } })
+  assert.equal(calls.workflow.length, 3)
+  assert.equal(calls.start.length, 2)
+
+  await submit.click()
+  await page.getByRole('heading', { name: 'Application under review' }).waitFor()
+  await waitForError()
+  assert.equal(await page.locator('#application-id').textContent(), 'application-1')
+  assert.equal(await page.locator('#run-id').textContent(), 'run-1')
+  await page.locator('#application').dispatchEvent('submit')
+  const refresh = page.getByRole('button', { name: 'Retry status' })
+  for (let retry = 0; retry < 2; retry++) {
+    await refresh.click()
+    await waitForError()
+  }
+  await refresh.click()
+  await page.locator('#run-outcome').getByText('approved', { exact: true }).waitFor()
+  assert.equal(await error.textContent(), '')
+  assert.equal(await page.locator('#run-assessment').textContent(), 'standard')
+  assert.equal(await submit.isVisible(), false)
+  assert.equal(await refresh.isVisible(), false)
+  assert.equal(calls.application.length, 3)
+  assert.equal(calls.workflow.length, 3)
+  assert.equal(calls.start.length, 3)
+  assert.match(calls.start[0].key, uuid)
+  assert.notEqual(calls.start[0].key, calls.application[0].key)
+  assert.ok(calls.start.every(call => call.key === calls.start[0].key && call.body === calls.start[0].body))
+  assert.deepEqual(JSON.parse(calls.start[0].body), {
+    workflow: 'permit-flow', workflowRevision: 'revision-3', input: { applicationId: 'application-1' },
+  })
+  assert.equal(calls.poll.length, 4)
+}
+
 // The applicant and the officer on two browser contexts, each on its own
 // actor origin over the same built page. The applicant starts a Coordinator
 // run that names only its application; the Coordinator reads it, Casework
@@ -252,6 +344,12 @@ async function permitReview(browser, url, report) {
       if (path.startsWith('/registry/') || path.startsWith('/_rstack/actor')) requests.push(request)
     })
     return { context, page }
+  }
+  const retry = await open()
+  try {
+    await permitRetry(retry.page, applicantUrl)
+  } finally {
+    await retry.context.close()
   }
   const applicant = await open()
   const officer = await open()
