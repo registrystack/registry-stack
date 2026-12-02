@@ -6124,7 +6124,7 @@
       },
       "artifact": {
         "path": "products/casework/generated/project/project.schema.json",
-        "sha256": "046d67a79c31a867499c61e681913002dcd1ac50c3e1cad2585feb5f1f1619af",
+        "sha256": "aab7b69e1dafb5eb660177e7e6c2a6aa2401e50754355c4c934e2dbbde1eb007",
         "mediaType": "application/schema+json"
       }
     },

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- BREAKING: A Record hook that declares a proposal `principal` must bind a
+  project access profile with unrestricted scopes and no live caller
+  requirements. Use a dedicated compatible profile for the hook's permitted
+  Actions. Omit `principal` for a notification-only hook.
+- PublicSchema derivation classifies application and decision subject
+  references as restricted in their respective Record types. Review the
+  `reader` permissions of existing derived projects before redeploying.
 - Record and read-path permissions can select stored fields with
   `readableFields.upToClassification`. Consent-gated permissions require
   explicit fields.
