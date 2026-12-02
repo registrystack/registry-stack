@@ -3964,6 +3964,8 @@ class RegistryReleaseTest(TestCase):
                 inventory.update({"rstack": version, "rstack-installer": version})
             if module.release_roster.language_server_in_release(version_tuple):
                 inventory["registry-language-server"] = version
+            if module.release_roster.session_in_release(version_tuple):
+                inventory["registry-session"] = version
             if module.release_roster.scheduling_installer_in_release(version_tuple):
                 inventory["scheduling-installer"] = version
             if version_tuple >= (0, 39, 0):
@@ -4088,6 +4090,8 @@ class RegistryReleaseTest(TestCase):
                 inventory.update({"rstack": version, "rstack-installer": version})
             if roster.language_server_in_release(version_tuple):
                 inventory["registry-language-server"] = version
+            if roster.session_in_release(version_tuple):
+                inventory["registry-session"] = version
             if roster.scheduling_installer_in_release(version_tuple):
                 inventory["scheduling-installer"] = version
             inventory.update({f"{name}-installer": version for name in module.release_roster.additional_installers(version_tuple)})
@@ -4120,11 +4124,13 @@ class RegistryReleaseTest(TestCase):
         before_session = released("0.50.0")
         at_session = released("0.51.0")
         session = "registry-session"
-        with mock.patch.object(module.release_roster, "SESSION_FIRST_RELEASE", (0, 51, 0)):
-            self.assertEqual([], module.artifact_inventory_errors("0.50.0", before_session))
-            self.assertTrue(module.artifact_inventory_errors("0.50.0", before_session | {session: "0.50.0"}))
-            self.assertTrue(module.artifact_inventory_errors("0.51.0", at_session))
-            self.assertEqual([], module.artifact_inventory_errors("0.51.0", at_session | {session: "0.51.0"}))
+        self.assertNotIn(session, before_session)
+        self.assertEqual("0.51.0", at_session[session])
+        self.assertEqual([], module.artifact_inventory_errors("0.50.0", before_session))
+        self.assertTrue(module.artifact_inventory_errors("0.50.0", before_session | {session: "0.50.0"}))
+        self.assertEqual([], module.artifact_inventory_errors("0.51.0", at_session))
+        without_session = {name: value for name, value in at_session.items() if name != session}
+        self.assertTrue(module.artifact_inventory_errors("0.51.0", without_session))
 
         # Holding the image does not hold the independently released binaries.
         with mock.patch.object(
@@ -4255,6 +4261,8 @@ class RegistryReleaseTest(TestCase):
                         current.update({"rstack": version, "rstack-installer": version})
                     if module.release_roster.language_server_in_release(version_tuple):
                         current["registry-language-server"] = version
+                    if module.release_roster.session_in_release(version_tuple):
+                        current["registry-session"] = version
                     if module.release_roster.scheduling_installer_in_release(version_tuple):
                         current["scheduling-installer"] = version
                     current.update({f"{name}-installer": version for name in module.release_roster.additional_installers(version_tuple)})
@@ -6212,6 +6220,8 @@ def write_manifest(
         artifacts["rstack-installer"] = version
     if load_release_roster().language_server_in_release(version_tuple):
         artifacts["registry-language-server"] = version
+    if load_release_roster().session_in_release(version_tuple):
+        artifacts["registry-session"] = version
     if load_release_roster().scheduling_installer_in_release(version_tuple):
         artifacts["scheduling-installer"] = version
     if version_tuple >= (0, 39, 0):

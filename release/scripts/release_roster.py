@@ -69,7 +69,8 @@ script builds, stages, or publishes them yet, so the product stays held until
 it is releasable.
 
 ``SESSION_FIRST_RELEASE`` decides which numbered release first includes the
-``registry-session`` binary in the native platform builds. Its image and
+``registry-session`` binary in the native platform builds, from v0.51.0. It is
+a standalone release asset that ``rstack`` does not install. Its image and
 the frozen nightly inventories are independent of this gate.
 
 ``PYTHON_311_ABI_FIRST_RELEASE`` is the single place that decides which
@@ -113,7 +114,7 @@ COORDINATOR_FIRST_RELEASE: tuple[int, int, int] | None = None
 
 DOCUMENTS_FIRST_RELEASE: tuple[int, int, int] | None = None
 
-SESSION_FIRST_RELEASE: tuple[int, int, int] | None = None
+SESSION_FIRST_RELEASE: tuple[int, int, int] | None = (0, 51, 0)
 
 COORDINATOR_BINARY_FIRST_RELEASE: tuple[int, int, int] = (0, 44, 0)
 
