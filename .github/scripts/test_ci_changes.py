@@ -475,7 +475,10 @@ class CiChangesTest(unittest.TestCase):
         # contracts-journeys lane: they replace the longest serial integration
         # jobs, so the pool trades extra directly-eligible slots for the
         # shorter critical path.
-        # Each reference-host browser profile uses its own runner.
+        # The deployment and Evidence doctor jobs each use one runner.
+        # The two reference-host profiles each need a runner because their
+        # Compose stacks bind the same fixed loopback ports.
+        self.assertLessEqual(slots, 23)
         self.assertEqual(23, slots)
 
     def test_deferred_ci_work_keeps_its_selector_and_explicit_status_guard(
@@ -3882,6 +3885,9 @@ on:
     def test_reference_host_changes_require_both_browser_profiles(self) -> None:
         for path in (
             "deploy/examples/business-registration/casework/compose.yaml",
+            "clients/typescript/browser.ts",
+            "clients/typescript/core.ts",
+            "clients/typescript/tsconfig.browser.json",
             "crates/registry-session/src/signin.rs",
             "crates/registry-casework/src/lib.rs",
             "crates/registry-breg/src/lib.rs",
@@ -3894,6 +3900,10 @@ on:
         self.assertIn("needs.changes.outputs.reference_host_smoke", job["if"])
         self.assertEqual(job["strategy"]["matrix"]["profile"], ["breg", "casework"])
         self.assertIn("reference-host-smoke", self.workflow_jobs["ci-result"]["needs"])
+        run = next(step for step in job["steps"] if step.get("name") ==
+                   "Run the reference host and verify its browser receipt")
+        self.assertRegex(run["run"], r'(?m)^bash "\$recipe/tests/run-reference\.sh" ')
+        self.assertIn('"$RUNNER_TEMP/reference-host-receipt.json"', run["run"])
 
     def test_service_preview_inputs_select_installed_browser_proof(self) -> None:
         for path in (
