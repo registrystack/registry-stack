@@ -13,7 +13,7 @@ services:
     image: ${CANDIDATE_BREG_IMAGE:?Set the verified BReg candidate image reference}
     entrypoint: [/usr/local/bin/bregctl]
     volumes: !override
-      - ${REFERENCE_CONFIG}/breg/admin:/run/breg:ro
+      - ${CANDIDATE_BREG_ADMIN_DIR:?Set the BReg admin input directory}:/run/breg:ro
       - ${REFERENCE_CONFIG}/breg/audit:/var/lib/breg
       - ${REFERENCE_CONFIG}/trust:/run/trust:ro
   application:
