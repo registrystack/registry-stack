@@ -4,7 +4,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { cp, mkdtemp, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -573,6 +573,44 @@ async function exercise(browser, url, journey) {
   }
 }
 
+async function exportBundle({ rstack, devArgs, env, project, output, state }) {
+  await mkdir(state, { recursive: true, mode: 0o700 })
+  const report = JSON.parse(await command(rstack, devArgs('export-preview', project, '--output', output),
+    { ...env, RSTACK_DEV_STATE_DIR: state }))
+  assert.equal(report.status, 'exported')
+  assert.equal(report.output, output)
+  assert.match(report.bundleDigest, /^[0-9a-f]{64}$/u)
+  assert.deepEqual(await readdir(state), [], 'The export left its build directory behind.')
+  return report
+}
+
+async function exportPageOnlyPreview({ rstack, devArgs, env, project, scratch }) {
+  const before = await treeDigest(project)
+  const output = join(scratch, 'export-page-only')
+  const state = join(scratch, 'export-page-only-state')
+  const report = await exportBundle({ rstack, devArgs, env, project, output, state })
+  const manifest = JSON.parse(await readFile(join(output, 'manifest.json'), 'utf8'))
+  const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
+  assert.deepEqual(manifest.functions, [])
+  assert.equal(manifest.declarationDigest, sha256(await readFile(join(project, 'service.yaml'))))
+  assert.equal(manifest.declarationDigest, report.declarationDigest)
+  const staticOutput = 'project/web/dist'
+  assert.equal(manifest.staticOutput, staticOutput)
+  const files = ['manifest.json', ...['app.js', 'index.html', 'service.css'].map(name => `${staticOutput}/${name}`)]
+  assert.deepEqual(report.files, files)
+  const entries = (await readdir(output, { recursive: true, withFileTypes: true })).map(entry => {
+    const path = relative(output, join(entry.parentPath, entry.name))
+    assert.ok(files.includes(path) ? entry.isFile() : entry.isDirectory(), `Unexpected bundle entry type for ${path}.`)
+    return path
+  })
+  assert.deepEqual(entries.sort(), [...files, 'project', 'project/web', staticOutput].sort())
+  // The bundle digest hashes the compact JSON array of file hashes in path byte order.
+  const hashes = await Promise.all(files.map(async file => [file, sha256(await readFile(join(output, file)))]))
+  assert.equal(sha256(JSON.stringify(hashes)), report.bundleDigest)
+  assert.equal(await treeDigest(project), before, 'The export modified the authored project.')
+  return { exported: true, bundleDigest: report.bundleDigest }
+}
+
 // Export the business-registration preview twice, from two copies of the
 // project at different paths and from state directories at different depths,
 // and require identical bytes, one digest, no host path in any exported file,
@@ -585,14 +623,8 @@ export async function exportPreview({ rstack, devArgs, env, project, copy, scrat
     ['first', project, join(scratch, 'export-first-state')],
     ['second', copy, join(scratch, 'export', 'deeper', 'second-state')],
   ]) {
-    await mkdir(state, { recursive: true, mode: 0o700 })
     const output = join(scratch, `export-${name}`)
-    const report = JSON.parse(await command(rstack, devArgs('export-preview', source, '--output', output),
-      { ...env, RSTACK_DEV_STATE_DIR: state }))
-    assert.equal(report.status, 'exported')
-    assert.equal(report.output, output)
-    assert.match(report.bundleDigest, /^[0-9a-f]{64}$/u)
-    assert.deepEqual(await readdir(state), [], 'The export left its build directory behind.')
+    const report = await exportBundle({ rstack, devArgs, env, project: source, output, state })
     exports.push({ output, report })
   }
   const [first, second] = exports
@@ -751,7 +783,7 @@ async function main() {
 
   try {
     await mkdir(state, { mode: 0o700 })
-    let pageOnlyRun
+    let pageOnlyResult
     if (!managed) {
       const pageOnly = await installProject('business-registration', 'function-free-business-registration')
       const service = join(pageOnly, 'service.yaml')
@@ -762,7 +794,9 @@ async function main() {
         '  functions: [register-business]', '    post: [/v1/actions/register-business]\n  functions: []',
       ))
       await writeFile(join(pageOnly, 'web', 'src', 'page.ts'), 'document.title = "Function-free registration"\n')
-      pageOnlyRun = await runProject(pageOnly, null, null, undefined, functionFreeBusiness)
+      const exported = await exportPageOnlyPreview({ rstack, devArgs, env, project: pageOnly, scratch })
+      const { result } = await runProject(pageOnly, null, null, undefined, functionFreeBusiness)
+      pageOnlyResult = { name: 'function-free-business-registration', ...result, ...exported }
     }
     const medicalProject = await installProject('medical-renewal')
     const businessProject = await installProject('business-registration')
@@ -810,7 +844,7 @@ async function main() {
       exported,
     ]
 
-    if (pageOnlyRun) results.push({ name: 'function-free-business-registration', ...pageOnlyRun.result })
+    if (pageOnlyResult) results.push(pageOnlyResult)
 
     if (!managed) {
       const entry = join(businessProject, 'functions', 'register-business', 'index.ts')
