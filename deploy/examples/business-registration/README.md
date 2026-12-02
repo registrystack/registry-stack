@@ -251,7 +251,7 @@ distinct private first hops.
 | Session route | Upstream | Rewrite |
 | --- | --- | --- |
 | `/registry/businesses/` | `registry=127.0.0.1:8100` | `/` |
-| `/api/functions/` | `functions=127.0.0.1:8300` | `/functions/` |
+| `/api/functions/register-business` | `functions=127.0.0.1:8300` | `/functions/register-business` |
 | `/apply/` | `pages=127.0.0.1:8200` | `/` |
 
 ```bash
@@ -265,6 +265,21 @@ session=("$REFERENCE_ARTIFACTS/registry-session" --runtime-config "$RECIPE/sessi
   --verify-assembled "$REFERENCE_CONFIG/gateway/envoy.json" \
   --route-inventory-out "$REFERENCE_CONFIG/gateway/route-inventory.json" --checked-route businesses
 ```
+
+The gateway forwards only the browser function the preview declares: the
+`functions` module carries exactly `register-business`, the list in the
+preview's `dev.yaml` that the development gateway relays.
+`tests/prepare-inputs.mjs` refuses to stage a `session.yaml` that forwards any
+other function, and `tests/routes.test.mjs` checks the two files against each
+other. An undeclared function path answers 404.
+
+The `businesses` module stays at the BReg product root (`/registry/businesses/`
+rewritten to `/`), so it forwards more BReg routes than the browser uses (the
+two record reads the preview declares). Session's checked product-client
+binding requires a BReg module that rewrites to the product root, and Session
+modules match path prefixes, not methods or exact routes. BReg still decides
+every request through the registrar's access profile. The module narrows to
+the declared reads when Session can carry exact routes on a checked module.
 
 Only the `businesses` module supplies the browser's product-client route
 inventory. At startup, Compose runs the strict export for `businesses` against

@@ -2,6 +2,7 @@ import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import { chmod, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { functionRouteDifferences } from './routes.mjs'
 
 const [profile, root, yamlPath, previewProject] = process.argv.slice(2)
 const { parse, stringify } = await import(pathToFileURL(yamlPath))
@@ -102,6 +103,10 @@ await yaml('breg/rehearsal/credentials.yaml', {
 const identity = await read(new URL('identity-deployment.yaml', recipe))
 const service = await read(new URL('service.yaml', recipe))
 const session = await read(new URL('session.yaml', recipe))
+const routeDifferences = functionRouteDifferences(session, await read(join(previewProject, '..', 'dev.yaml')))
+if (routeDifferences.length) {
+  throw new Error('session.yaml must forward exactly the declared browser functions: ' + routeDifferences.join('; '))
+}
 if (profile === 'casework') {
   const runtime = await read(new URL('casework/runtime.yaml', recipe))
   await runtimeFiles('casework', 'admin', 'reference_casework', runtime)
