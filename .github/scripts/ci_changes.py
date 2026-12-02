@@ -1806,6 +1806,10 @@ def classify(
         matches(path, *PROVISION_JOURNEY_INPUTS) for path in paths
     )
     breg_integration = integration and breg_contracts
+    adapter_contracts = bool(affected & (ADAPTER_PACKAGES | RSTACK_DEV_HARNESS_PACKAGES))
+    # The payment host's real OpenBao Transit signing proof is heavy
+    # integration: review leaves it to the merge queue and `ci:full`.
+    adapter_openbao = integration and adapter_contracts
     bregctl_wasm_in_rust = (
         breg_integration
         and any(
@@ -1868,9 +1872,8 @@ def classify(
         "messaging_postgres": bool(affected & MESSAGING_PACKAGES),
         "documents_contracts": bool(affected & DOCUMENTS_PACKAGES),
         "documents_postgres": bool(affected & DOCUMENTS_POSTGRES_PACKAGES),
-        "adapter_contracts": bool(
-            affected & (ADAPTER_PACKAGES | RSTACK_DEV_HARNESS_PACKAGES)
-        ),
+        "adapter_contracts": adapter_contracts,
+        "adapter_openbao": adapter_openbao,
         "coordinator": "registry-coordinator" in affected,
         "release_tool": release_tool,
         "release_source_proof": release_source_proof,

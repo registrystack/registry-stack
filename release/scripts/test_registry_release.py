@@ -2623,6 +2623,7 @@ class RegistryReleaseTest(TestCase):
                 "documents-postgres",
                 "adapter-contracts",
                 "adapter-postgres",
+                "adapter-openbao",
                 "coordinator-postgres",
                 "config-conformance",
             },
