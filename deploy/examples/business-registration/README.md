@@ -46,6 +46,49 @@ Other reach is wider than the function needs:
   sockets directly. BReg still verifies every token, so such a caller gains no
   registry authority.
 
+## Run the browser smoke on a disposable host
+
+Use the automated runner when you want to verify this recipe from a source
+checkout. It compiles the business preview with the matching client, runs the
+BReg schema test against its own TLS-backed database, and activates the
+sealed package in a second database. It generates temporary certificates and
+synthetic identities, starts the reference host, checks the browser receipt,
+and tears down its uniquely named Compose project and volumes. The fixed
+loopback ports require you to run one profile at a time.
+
+Use Node.js 24, Python 3 and the Linux prerequisites below. Build from the repository
+root on Ubuntu 24.04, which matches the native runner image:
+
+```bash
+cargo build --locked --release --bins --features registry-breg/runtime \
+  -p registry-rstack -p registry-session -p registry-breg -p registry-bregctl \
+  -p registry-casework -p registry-caseworkctl
+client="$PWD/clients/typescript"
+npm --prefix "$client" ci --ignore-scripts --no-audit --no-fund
+npm --prefix "$client" run build
+node "$client/node_modules/playwright-core/cli.js" install --with-deps chromium
+
+recipe="$PWD/deploy/examples/business-registration"
+bash "$recipe/tests/run-reference.sh" casework "$PWD/target/release" \
+  "$client/node_modules/playwright-core/index.mjs" \
+  "$client/node_modules/yaml/dist/index.js" "$PWD/reference-casework-receipt.json"
+```
+
+With `breg` as the first argument, the driver checks the original
+two-registrar BReg sign-ins, exact reads, logout, and stale-cookie refusal.
+With `casework`, the [Compose overlay](casework/compose.yaml) adds Casework to
+the private upstream namespace with its own database roles and package.
+The browser checks that a reviewer can read a newly registered business and
+the exact seeded review task through one Session sign-in. It compares the
+Session subject and cookie across both reads, requires Casework to refuse
+the reviewer on an administrator route and the BReg-only citizen on a staff
+route, and checks browser requests for Authorization headers. A separate
+administrator staffs the queue and a machine client seeds the synthetic work.
+
+The runner writes only the checked receipt to the path you supply. On a
+failure it prints the disposable scratch directory for diagnosis. Keep that
+directory private because it holds the fixture credentials and TLS keys.
+
 ## Prepare the deployment inputs
 
 Use Linux amd64 with Docker Engine, the Compose v2 plugin, `openssl`, `curl`,
@@ -341,7 +384,7 @@ because some files belong to UIDs 999 and 10001. Also delete `REFERENCE_CA`,
 `RSTACK_DEV_STATE_DIR`.
 
 Release-candidate smoke wiring and published Session and Coordinator images are
-v0.52 work.
+tracked separately.
 
 ## Check browser route parity
 
