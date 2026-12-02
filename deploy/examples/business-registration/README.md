@@ -133,10 +133,22 @@ two-person browser check needs Playwright.
 Set `RECIPE` to the absolute path of this directory and prepare a fresh private
 directory for `REFERENCE_CONFIG`.
 
-Use Registry Stack v0.52.0 or later. From v0.51.0, numbered releases ship
-`registry-session` as a standalone asset beside the `rstack` installer. Stage
-`breg`, `bregctl` and `registry-session` from the same release in
-`REFERENCE_ARTIFACTS`, and verify each against the release manifest.
+Use Registry Stack v0.52.0 or later. Stage `breg`, `bregctl` and the
+standalone `registry-session` executable from the same release in
+`REFERENCE_ARTIFACTS`, and verify each against the release manifest. The
+standalone Session executable generates and checks the Envoy configuration.
+
+Set `REFERENCE_SESSION_DIGEST` to the Session image digest from the same
+verified release manifest. To extract the digest, run
+`jq -er '.images[] | select(.name == "registry-session") | .digest' < "$RELEASE_MANIFEST"`,
+where `RELEASE_MANIFEST` points to the verified release manifest JSON.
+Compose requires the digest and uses it to pull the image.
+
+For development with a locally built Session executable, add
+`--file "$RECIPE/compose.local.yaml"` after `compose.yaml` in the Compose
+command below. For this overlay, set `REFERENCE_SESSION_DIGEST` to
+`sha256:` followed by 64 zeros to satisfy interpolation and prevent the base
+recipe from pulling a real image if the overlay is omitted.
 
 Set these inputs in your shell and in a Compose environment file. Use absolute
 paths. Set `REFERENCE_UID` and `REFERENCE_GID` if the nonroot owner of these
@@ -147,6 +159,7 @@ per host: the host ports 8443 and 9443 are fixed.
 | --- | --- |
 | `REFERENCE_CONFIG` | Private directory with the layout below |
 | `REFERENCE_ARTIFACTS` | Directory with the verified executables |
+| `REFERENCE_SESSION_DIGEST` | `sha256:` digest of the `registry-session` image in the verified release manifest |
 | `BUSINESS_BUNDLE` | Build output of the business-registration preview |
 | `BUSINESS_BUNDLE_SHA256` | Bundle digest `rstack dev export-preview` printed for the reviewed export |
 | `REFERENCE_HOST_CLIENT` | Generated `host-client.mjs` and its `host-client.json` record |

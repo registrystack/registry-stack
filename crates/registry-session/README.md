@@ -11,7 +11,9 @@ pending sign-ins live only in memory, in one replica. A restart loses them.
 Numbered releases ship the binary for Linux amd64, Linux arm64 and macOS arm64
 from v0.51.0, as `SESSION_FIRST_RELEASE` in
 `release/scripts/release_roster.py` sets. It is a standalone release asset:
-`rstack` does not install it, and it has no installer or container image.
+`rstack` does not install it.
+The numbered image roster includes `ghcr.io/registrystack/registry-session`
+from v0.52.0. Use the digest from the verified release manifest.
 
 ## Configuration and commands
 

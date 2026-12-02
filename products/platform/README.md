@@ -19,7 +19,8 @@ Platform also owns the [session service](../../crates/registry-session/README.md
 Envoy gateway's per-call check. It uses only platform workspace dependencies,
 and no product crate depends on it. Sessions live in memory in one replica.
 The check listener is private to the gateway. Numbered releases ship its
-binary from v0.51.0, as `SESSION_FIRST_RELEASE` sets.
+binary from v0.51.0 and its image from v0.52.0, as `SESSION_FIRST_RELEASE` and
+`SESSION_IMAGE_FIRST_RELEASE` set.
 
 ## Crates
 

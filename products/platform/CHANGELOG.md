@@ -120,7 +120,7 @@
   from `PostureReport::explicit_setting_notices`.
 - Numbered releases ship `registry-session` for Linux amd64, Linux arm64 and
   macOS arm64. It is a standalone release asset: `rstack` does not install it,
-  and it has no installer or container image. Upgrade: `rstack update` from
+  and it has no installer. Upgrade: `rstack update` from
   v0.44.0 to v0.50.0 refuses this release, because those `rstack` versions do
   not recognise the `registry-session` asset. Run this release's `rstack`
   installer as for a first installation, naming the components you use.
@@ -130,6 +130,7 @@
   The runner pins the checked numeric address in the generated product URLs.
   Verified TLS remains the default. Production and `provision` keep their
   existing transport rules.
+- Publish the `ghcr.io/registrystack/registry-session` container image and its candidate-bound security evidence from v0.52.0.
 
 ## 0.50.0 - 2026-12-01
 

@@ -19,6 +19,7 @@ product authorisation. Keep its check listener private to
 the gateway and run one replica. `SESSION_FIRST_RELEASE` in
 `release/scripts/release_roster.py` adds its binary to numbered releases from
 v0.51.0.
+`SESSION_IMAGE_FIRST_RELEASE` adds its container image from v0.52.0.
 
 Platform also owns [the configuration conventions](CONFIG-CONVENTIONS.md),
 the rules every product's configuration formats follow, and the shared reader

@@ -142,7 +142,10 @@ def rosters(
             ]
         )
     if nightly_tag is None and release_roster.session_in_release(parsed):
-        common.append(f"registry-session-{tag}-linux-amd64")
+        session = f"registry-session-{tag}-linux-amd64"
+        common.append(session)
+        if release_roster.session_image_in_release(parsed):
+            image_bins.append(("registry-session", session))
     if release_roster.adapter_in_release(parsed):
         common.extend(
             [
@@ -165,7 +168,12 @@ def rosters(
         image_bins.append(
             ("registry-render", f"registry-render-{tag}-linux-amd64")
         )
-    if release_roster.coordinator_in_release(parsed):
+    coordinator_image = (
+        release_roster.coordinator_in_release(parsed)
+        if nightly_tag is None
+        else release_roster.coordinator_nightly_image_in_release(parsed)
+    )
+    if coordinator_image:
         for binary in ("coordinator", "coordinatorctl"):
             image_bins.append((binary, f"{binary}-{tag}-linux-amd64"))
     if release_roster.adapter_image_in_release(parsed):

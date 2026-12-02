@@ -44,6 +44,7 @@ PUBLIC_PACKAGES = (
     "evidence",
     "evidence-oid4vci",
     "registry-render",
+    "registry-session",
     "mint",
     "breg",
     "breg-mcp",

@@ -3416,6 +3416,7 @@ class RegistryReleaseTest(TestCase):
                 "scheduling",
                 "messaging",
                 "coordinator",
+                "registry-session",
             )
         }
 
@@ -3441,6 +3442,7 @@ class RegistryReleaseTest(TestCase):
             "scheduling",
             "messaging",
             "coordinator",
+            "registry-session",
         ):
             self.assertIn(
                 f"cp target/release/{name} dist/image-bin/{name}",
@@ -3479,6 +3481,7 @@ class RegistryReleaseTest(TestCase):
             "scheduling",
             "messaging",
             "coordinator",
+            "registry-session",
         ):
             self.assertIn(
                 "--mount=type=bind,source=THIRD_PARTY_NOTICES,"
@@ -3492,7 +3495,7 @@ class RegistryReleaseTest(TestCase):
             )
         self.assertNotIn("THIRD_PARTY_NOTICES", release_dockerfiles["discovery"])
         self.assertIn(
-            "discovery|evidence|evidence-oid4vci|registry-render|breg|breg-mcp|breg-review|casework|scheduling|messaging|coordinator|adapter)",
+            "discovery|evidence|evidence-oid4vci|registry-render|breg|breg-mcp|breg-review|casework|scheduling|messaging|coordinator|adapter|registry-session)",
             image_recipe,
         )
         self.assertNotIn("registry-relay)", image_recipe)
