@@ -87,8 +87,9 @@ Proposal reviews. Finish or cancel Coordinator runs that submit reviews on
 that release. BReg names unfinished requests using the earlier initiator
 format at startup, plan and apply. Coordinator holds runs sealed with the
 earlier Review operation binding before dispatch.
-Record any needed historical BReg review status before upgrading. Reading
-this status afterward requires a pre-upgrade backup and its matching release.
+Record any needed BReg review status for older reviews with a named initiator
+before upgrading. Reading this status afterward requires a pre-upgrade backup
+and its matching release.
 
 Update the Casework producer pin and any authored initiator mapping, then
 recheck and package with the target release. Follow the Casework release notes
