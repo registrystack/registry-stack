@@ -102,8 +102,7 @@ fn bundle_paths(built: &Path, manifest: &[u8]) -> Result<(String, Vec<String>)> 
         .to_owned();
     let functions = manifest["functions"]
         .as_array()
-        .filter(|functions| !functions.is_empty())
-        .context("the preview manifest names no compiled function")?;
+        .context("the preview manifest must declare functions as an array")?;
     let static_output = manifest["staticOutput"]
         .as_str()
         .filter(|path| inside(Path::new(path)))
@@ -288,6 +287,29 @@ mod tests {
         built
     }
 
+    fn built_page_only_preview(root: &Path) -> PathBuf {
+        let built = root.join("application-preview");
+        let static_output = built.join("project/web/dist");
+        fs::create_dir_all(&static_output).unwrap();
+        fs::write(static_output.join("index.html"), "<h1>Licences</h1>\n").unwrap();
+        fs::write(
+            built.join(MANIFEST),
+            r#"{
+  "version": "registry-preview test",
+  "declarationDigest": "1111111111111111111111111111111111111111111111111111111111111111",
+  "product": {"id":"licenses","member":"licenses","audience":"urn:example:licenses","profile":"holder"},
+  "routeProducts": [],
+  "preview": {"page":"/","breg":{},"functions":[]},
+  "functions": [],
+  "staticOutput": "project/web/dist"
+}
+"#,
+        )
+        .unwrap();
+        fs::write(built.join("run.mjs"), "run").unwrap();
+        built
+    }
+
     fn copy_tree(source: &Path, destination: &Path) {
         fs::create_dir_all(destination).unwrap();
         for entry in fs::read_dir(source).unwrap() {
@@ -390,6 +412,83 @@ mod tests {
     }
 
     #[test]
+    fn exports_a_page_only_preview_with_an_explicitly_empty_function_inventory() {
+        let scratch = tempfile::tempdir().unwrap();
+        let built = built_page_only_preview(scratch.path());
+        let output = scratch.path().join("bundle");
+
+        let exported = export_bundle(&built, &output).unwrap();
+
+        assert_eq!(
+            exported.digest,
+            "52e4b8b65027937769916cd627da2131db4051f752119825f2dd148985171465"
+        );
+        assert_eq!(exported.declaration_digest, "1".repeat(64));
+        let files = [MANIFEST, "project/web/dist/index.html"];
+        assert_eq!(exported.files, files);
+        for file in files {
+            assert_eq!(
+                fs::read(output.join(file)).unwrap(),
+                fs::read(built.join(file)).unwrap(),
+                "{file}"
+            );
+        }
+        assert_eq!(
+            tree(&output),
+            [
+                (MANIFEST.to_owned(), 0o644),
+                ("project".to_owned(), 0o755),
+                ("project/web".to_owned(), 0o755),
+                ("project/web/dist".to_owned(), 0o755),
+                ("project/web/dist/index.html".to_owned(), 0o644),
+            ]
+        );
+    }
+
+    #[test]
+    fn refuses_missing_or_malformed_function_inventories_before_creating_output() {
+        let scratch = tempfile::tempdir().unwrap();
+        let built = built_page_only_preview(scratch.path());
+        let output = scratch.path().join("bundle");
+        for inventory in [
+            None,
+            Some(serde_json::Value::Null),
+            Some(serde_json::json!({})),
+            Some(serde_json::json!("register-business")),
+            Some(serde_json::json!([7])),
+        ] {
+            manifest(&built, |value| match &inventory {
+                None => {
+                    assert!(value.as_object_mut().unwrap().remove("functions").is_some());
+                }
+                Some(inventory) => value["functions"] = inventory.clone(),
+            });
+            let message = refusal(&built, &output);
+            assert!(message.contains("function"), "{inventory:?}: {message}");
+            assert!(!output.exists(), "{inventory:?}: {message}");
+        }
+    }
+
+    #[test]
+    fn refuses_a_page_only_manifest_over_the_byte_limit_before_creating_output() {
+        let scratch = tempfile::tempdir().unwrap();
+        let built = built_page_only_preview(scratch.path());
+        let output = scratch.path().join("bundle");
+        let path = built.join(MANIFEST);
+        let mut bytes = fs::read(&path).unwrap();
+        bytes.resize(MAXIMUM_MANIFEST_BYTES as usize + 1, b' ');
+        fs::write(path, bytes).unwrap();
+
+        let message = refusal(&built, &output);
+
+        assert!(
+            message.contains(&format!("exceeds {MAXIMUM_MANIFEST_BYTES} bytes")),
+            "{message}"
+        );
+        assert!(!output.exists(), "{message}");
+    }
+
+    #[test]
     fn hashes_every_chunk_of_an_auxiliary_file_as_exported() {
         let scratch = tempfile::tempdir().unwrap();
         let built = built_preview(scratch.path());
@@ -473,7 +572,6 @@ mod tests {
                 json_edit("functions", serde_json::json!(["../escape"])),
                 "function",
             ),
-            (json_edit("functions", serde_json::json!([])), "function"),
             (
                 json_edit("declarationDigest", serde_json::json!(7)),
                 "declarationDigest",
