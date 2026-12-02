@@ -252,7 +252,7 @@ evidence-oid4vp openapi --output evidence-oid4vp.openapi.json
 Your portal creates a session at `POST /v1/sessions` with an applicant token and shows the returned
 wallet link; the wallet fetches the request object and posts its encrypted response; Evidence reads
 the result. The [wallet presentation API reference](../../reference/apis/evidence-oid4vp/) renders
-the same contract. `GET /v1/sessions/{reference}` reports `pending`, `received`, or `failed`, and
+the same contract. `GET /v1/sessions/{sessionReference}` reports `pending`, `received`, or `failed`, and
 adds a `failureCategory` when the wallet reported an error; it never returns presented content.
 The token issuers and their key sets can use loopback HTTP in either posture. HTTP beyond loopback requires development and `allowInsecureHttp: true`.
 A successful `/ready` response includes `posture` and `developmentSettings` alongside `status`.

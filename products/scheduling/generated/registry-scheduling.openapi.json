@@ -3974,7 +3974,7 @@
         "x-scheduling-authority": "reads-scope"
       }
     },
-    "/v1/appointments/{appointment_id}": {
+    "/v1/appointments/{appointmentId}": {
       "get": {
         "description": "An ordinary booking requires its retained actor owner and reads scope, or a current appointment.read task grant for its retained service/location. A source-managed booking additionally requires the signed source-manager binding to match its retained manager. Both grant paths require fresh online grant status, need no general reads scope, and grant no catalogue, list or history access. The grant is scoped to service/location (and manager where applicable), not to an appointment identifier. A booking outside that authority, a hold, and an unknown identifier are all operation.not-authorized, so existence outside the caller's authority is never disclosed.",
         "operationId": "getAppointment",
@@ -3991,7 +3991,7 @@
           {
             "description": "The appointment's identifier.",
             "in": "path",
-            "name": "appointment_id",
+            "name": "appointmentId",
             "required": true,
             "schema": {
               "format": "uuid",
@@ -4163,7 +4163,7 @@
         "x-scheduling-authority": "appointment-detail"
       }
     },
-    "/v1/appointments/{appointment_id}/attendance": {
+    "/v1/appointments/{appointmentId}/attendance": {
       "put": {
         "description": "Requires attendance.record for the appointment's stored service and location. Both observedAppointmentRevision and observedRevision must match the locked current visit; observedRevision is zero before that visit's first observation. Corrections advance the attendance revision without changing the booking revision or capacity. Rescheduling starts a new visit; cancellation preserves the existing visit and permits later observations. observedAt cannot be in the future. The observation applies to the appointment, including a resource-only booking, and never invents a person count. Neither ownership, a read scope, nor an operational profile authorizes this write. Exact idempotent replay returns the original observation.",
         "operationId": "recordAttendance",
@@ -4192,7 +4192,7 @@
           {
             "description": "The appointment's identifier.",
             "in": "path",
-            "name": "appointment_id",
+            "name": "appointmentId",
             "required": true,
             "schema": {
               "format": "uuid",
@@ -4465,7 +4465,7 @@
         "x-scheduling-authority": "task-grant"
       }
     },
-    "/v1/appointments/{appointment_id}/cancel": {
+    "/v1/appointments/{appointmentId}/cancel": {
       "post": {
         "description": "Releases the appointment's capacity and records the reason, under the task grant that names appointment.cancel. It is guarded by observedRevision and the offering's cancellation cutoff, never by the policy revision, so an appointment is always cancellable under the policy that currently governs its offering.",
         "operationId": "cancelAppointment",
@@ -4494,7 +4494,7 @@
           {
             "description": "The appointment's identifier.",
             "in": "path",
-            "name": "appointment_id",
+            "name": "appointmentId",
             "required": true,
             "schema": {
               "format": "uuid",
@@ -4777,7 +4777,7 @@
         "x-scheduling-authority": "task-grant"
       }
     },
-    "/v1/appointments/{appointment_id}/history": {
+    "/v1/appointments/{appointmentId}/history": {
       "get": {
         "description": "Newest first, one bounded page at a time. Each step carries the booking revision, the pseudonymized actor reference when it had one, and the detail the store recorded. An attendance-observed entry retains that booking revision and carries attendanceRevision, state, observedAt and recordedAt in detail. Earlier visit observations remain in history after a reschedule. Existence is never disclosed: another caller's appointment answers operation.not-authorized.",
         "operationId": "listAppointmentHistory",
@@ -4794,7 +4794,7 @@
           {
             "description": "The appointment's identifier.",
             "in": "path",
-            "name": "appointment_id",
+            "name": "appointmentId",
             "required": true,
             "schema": {
               "format": "uuid",
@@ -5013,7 +5013,7 @@
         "x-scheduling-authority": "reads-scope"
       }
     },
-    "/v1/appointments/{appointment_id}/reschedule": {
+    "/v1/appointments/{appointmentId}/reschedule": {
       "post": {
         "description": "Re-books the appointment under the task grant that names appointment.reschedule, with a fresh admission evaluation while retaining its original externalReferences; supplying externalReferences is request.unprocessable. The appointment it replaces is excluded from the conflict checks, so a reschedule never competes with itself. The policy guard wins over the revision guard: a caller whose observed revision is also stale learns the policy moved first.",
         "operationId": "rescheduleAppointment",
@@ -5042,7 +5042,7 @@
           {
             "description": "The appointment's identifier.",
             "in": "path",
-            "name": "appointment_id",
+            "name": "appointmentId",
             "required": true,
             "schema": {
               "format": "uuid",
@@ -6501,7 +6501,7 @@
         "x-scheduling-authority": "task-grant"
       }
     },
-    "/v1/holds/{hold_id}": {
+    "/v1/holds/{holdId}": {
       "delete": {
         "description": "Gives a hold's capacity back before it expires, under the task grant that names hold.release. The hold's own identifier is the idempotency key, so a retried release answers as the first one did; a receipt retained past its window is idempotency.expired. A claim that is not an active hold is hold.released, whether unknown, already confirmed, or already released, and a grant naming another holder is operation.not-authorized.",
         "operationId": "releaseHold",
@@ -6518,7 +6518,7 @@
           {
             "description": "The hold's identifier.",
             "in": "path",
-            "name": "hold_id",
+            "name": "holdId",
             "required": true,
             "schema": {
               "format": "uuid",

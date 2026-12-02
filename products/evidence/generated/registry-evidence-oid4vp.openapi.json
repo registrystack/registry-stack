@@ -1114,14 +1114,14 @@
         "summary": "Release the presentation a wallet returned, to Evidence"
       }
     },
-    "/v1/requests/{request_id}": {
+    "/v1/requests/{requestId}": {
       "get": {
         "description": "Anonymous; the request identifier is a bearer capability. The object is a JWT signed under the policy's client identifier.",
         "operationId": "fetchRequestObject",
         "parameters": [
           {
             "in": "path",
-            "name": "request_id",
+            "name": "requestId",
             "required": true,
             "schema": {
               "type": "string"
@@ -1295,14 +1295,14 @@
         "summary": "Serve the signed OpenID4VP request object to the wallet"
       }
     },
-    "/v1/responses/{request_id}": {
+    "/v1/responses/{requestId}": {
       "post": {
         "description": "Anonymous; the request identifier is a bearer capability. The form carries one encrypted `response` JWE, or a plain OAuth `error`. Answers use the OAuth error shape and never carry a description.",
         "operationId": "receiveWalletResponse",
         "parameters": [
           {
             "in": "path",
-            "name": "request_id",
+            "name": "requestId",
             "required": true,
             "schema": {
               "type": "string"
@@ -1802,13 +1802,13 @@
         "summary": "Start one presentation exchange for the authenticated applicant"
       }
     },
-    "/v1/sessions/{reference}": {
+    "/v1/sessions/{sessionReference}": {
       "get": {
         "operationId": "readSessionStatus",
         "parameters": [
           {
             "in": "path",
-            "name": "reference",
+            "name": "sessionReference",
             "required": true,
             "schema": {
               "type": "string"

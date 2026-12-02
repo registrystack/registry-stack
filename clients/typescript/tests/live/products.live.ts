@@ -296,7 +296,7 @@ export function registerServerLiveMatrix(
     assert.ok(created.data.reference.length > 0)
 
     const status = await client.call('readSessionStatus', {
-      path: { reference: created.data.reference },
+      path: { sessionReference: created.data.reference },
     })
     assert.equal(status.status, 200)
     assert.equal(status.data.status, 'pending')
@@ -337,11 +337,11 @@ export function registerServerLiveMatrix(
     })
     assert.equal(receipt.data.id, submitted.data.id)
 
-    const fetched = await client.call('getMessage', { path: { message_id: submitted.data.id } })
+    const fetched = await client.call('getMessage', { path: { messageId: submitted.data.id } })
     assert.equal(fetched.data.id, submitted.data.id)
 
     const anon = new MessagingClient(new Transport({ baseUrl: manifest.products.messaging, token: () => undefined }))
-    await expectUnauthorized(anon.call('getMessage', { path: { message_id: submitted.data.id } }))
+    await expectUnauthorized(anon.call('getMessage', { path: { messageId: submitted.data.id } }))
   })
 
   register(`${tag} Scheduling: read offerings and availability, task-grant refusal on keyed hold, and 401 refusal`, async () => {
@@ -421,7 +421,7 @@ export function registerServerLiveMatrix(
       },
     }
     const rendered = await client.call('postV1RenderByType', {
-      path: { type: manifest.metadata.renderDocumentType },
+      path: { documentType: manifest.metadata.renderDocumentType },
       body: renderBody,
       accept: 'application/json',
     })
@@ -430,7 +430,7 @@ export function registerServerLiveMatrix(
     assert.ok('pdfDigest' in rendered.data)
 
     const replayed = await client.call('postV1RenderByType', {
-      path: { type: manifest.metadata.renderDocumentType },
+      path: { documentType: manifest.metadata.renderDocumentType },
       body: renderBody,
       accept: 'application/json',
       idempotencyKey: rendered.idempotencyKey,
@@ -485,7 +485,7 @@ export function registerServerLiveMatrix(
     assert.equal(contract.data.digest, manifest.adapter.contractDigest)
 
     const person = await reader.call('records-get.person', {
-      path: { record_id: manifest.adapter.personRecordId },
+      path: { recordId: manifest.adapter.personRecordId },
       headers: { 'x-registry-adapter-contract': contract.data.digest },
     })
     assert.equal(person.status, 200)
@@ -552,7 +552,7 @@ export function registerServerLiveMatrix(
     assert.ok(tools.some(tool => tool.name === manifest.metadata.mcpToolName))
 
     const result = await mcp.callTool(manifest.metadata.mcpToolName, {
-      path: { record_id: manifest.adapter.personRecordId },
+      path: { recordId: manifest.adapter.personRecordId },
     })
     assert.ok(result.structuredContent && typeof result.structuredContent === 'object')
     const structured = result.structuredContent as {

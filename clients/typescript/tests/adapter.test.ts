@@ -99,7 +99,7 @@ test('Adapter acquires a fresh bearer per call, reads the effective contract and
   assert.equal(contract.data.contract.protocolProblems.problems[1].code, 'adapter.contract.unavailable')
 
   const person = await client.call('records-get.person', {
-    path: { record_id: 'person-1' },
+    path: { recordId: 'person-1' },
     headers: { 'x-registry-adapter-contract': digest },
   })
   assert.equal(person.data.data.recordId, 'person-1')
@@ -157,7 +157,7 @@ test('Adapter writes send generated or caller-supplied Idempotency-Key and optio
   assert.equal(replayed.idempotencyKey, created.idempotencyKey)
 
   const updated = await client.call('records-update.person', {
-    path: { record_id: 'person-1' },
+    path: { recordId: 'person-1' },
     body,
     idempotencyKey: 'caller-update-key',
   })
@@ -215,7 +215,7 @@ test('Adapter decodes profile and protocol problem+json failures into RegistryEr
   }))
 
   await assert.rejects(
-    client.call('records-get.person', { path: { record_id: 'missing' } }),
+    client.call('records-get.person', { path: { recordId: 'missing' } }),
     (error: unknown) => error instanceof RegistryError
       && error.kind === 'refused'
       && error.status === 404
@@ -241,7 +241,7 @@ test('Adapter decodes profile and protocol problem+json failures into RegistryEr
 
   await assert.rejects(
     client.call('records-get.person', {
-      path: { record_id: 'person-1' },
+      path: { recordId: 'person-1' },
       headers: { 'x-registry-adapter-contract': digest },
     }),
     (error: unknown) => error instanceof RegistryError
@@ -261,7 +261,7 @@ test('Adapter decodes profile and protocol problem+json failures into RegistryEr
   )
 
   await assert.rejects(
-    client.call('records-get.person', { path: { record_id: 'person-1' } }),
+    client.call('records-get.person', { path: { recordId: 'person-1' } }),
     (error: unknown) => error instanceof RegistryError
       && error.kind === 'unreachable'
       && error.status === 503
@@ -357,7 +357,7 @@ test('Adapter readOnly POST classifies dispatch failures and 5xx answers as know
 function typeChecks(client: Client) {
   // @ts-expect-error operation IDs come from the Adapter project contract.
   client.call('records-delete.person')
-  // @ts-expect-error record_id is required on records-get.person.
+  // @ts-expect-error recordId is required on records-get.person.
   client.call('records-get.person')
   // @ts-expect-error org_unit is required by the person record schema.
   client.call('records-create.person', { body: { data: { recordId: 'p-1', domainData: { tracked_entity_type: 'person' } } } })

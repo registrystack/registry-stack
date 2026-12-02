@@ -593,6 +593,41 @@ impl AdapterProfile {
     pub fn is_govstack_consultation(&self) -> bool {
         self.origin == ProfileOrigin::BuiltInGovStack
     }
+
+    /// Name a parameter in a generated contract. The native Registry Record
+    /// profile uses a lower-camel public name for its authored capture alias.
+    #[must_use]
+    pub fn published_path_parameter<'a>(
+        &self,
+        operation: &ProfileOperation,
+        name: &'a str,
+    ) -> &'a str {
+        if self.id.as_str() == "breg-records"
+            && self.version == "1"
+            && operation.path == "/v1/records/{type}/{record_id}"
+            && operation.record_id_parameter.as_ref().map(LocalId::as_str) == Some("record_id")
+            && name == "record_id"
+        {
+            "recordId"
+        } else {
+            name
+        }
+    }
+
+    /// Project the native parameter spelling after the record type is bound.
+    #[must_use]
+    pub fn published_operation_path(
+        &self,
+        operation: &ProfileOperation,
+        concrete: String,
+    ) -> String {
+        let name = self.published_path_parameter(operation, "record_id");
+        if name == "record_id" {
+            concrete
+        } else {
+            concrete.replace("{record_id}", &format!("{{{name}}}"))
+        }
+    }
 }
 
 /// A path-parameter list is omitted from the wire when empty, the shape

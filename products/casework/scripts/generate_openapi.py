@@ -393,11 +393,41 @@ def problem_table(existing: str, contract: dict) -> str:
         lines.append("    - ["+", ".join(map(scalar,["`"+entry["code"]+"`",statuses,entry["description"]]))+"]")
     return existing[:table.start()]+"\n".join(lines)+"\n"+existing[table.end():]
 
+def publish_path_parameters(openapi: dict) -> None:
+    # Source verification keys routes by their literal Rust templates. Expose
+    # the public parameter names once the runtime and example checks pass.
+    names = {
+        "policy_id": "policyId",
+        "request_id": "requestId",
+        "ask_id": "askId",
+        "task_id": "taskId",
+        "grant_id": "grantId",
+        "event_id": "eventId",
+        "team_id": "teamId",
+        "absence_id": "absenceId",
+    }
+    paths = {}
+    for path, operations in openapi["paths"].items():
+        path_names = names
+        if path == "/v1/directory/holidays/{id}/revisions/{revision}":
+            path_names = {"id": "holidayId", "revision": "holidayRevision"}
+        for authored, published in path_names.items():
+            path = path.replace("{" + authored + "}", "{" + published + "}")
+        for operation in operations.values():
+            for parameter in operation.get("parameters", []):
+                if parameter["in"] == "path":
+                    name = parameter["name"]
+                    parameter["name"] = path_names.get(name, name)
+        paths[path] = operations
+    openapi["paths"] = paths
+
+
 def main() -> int:
     parser=argparse.ArgumentParser();parser.add_argument("--check",action="store_true");args=parser.parse_args()
     try:
         wire=load_wire_schemas(ROOT);contract=load_rust_contract(ROOT);openapi=document(contract,wire)
         verify_source(ROOT,openapi);validate_wire_examples(ROOT,openapi,contract["reviewWireExamples"])
+        publish_path_parameters(openapi)
         files={OUTPUT:json.dumps(openapi,indent=2,sort_keys=True)+"\n"}
         for name,content in wire["projectDocuments"].items():files[ROOT/"products/casework/generated/project"/name]=content
         for name,content in wire["offlineDocuments"].items():files[ROOT/"products/casework/generated"/name]=content

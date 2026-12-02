@@ -1123,13 +1123,13 @@ fn the_openapi_document_declares_what_the_seal_route_answers() {
         include_bytes!("../../../products/render/generated/registry-render.openapi.json");
     assert_eq!(reply.body.as_slice(), contract);
     let openapi = reply.json();
-    let operation = &openapi["paths"]["/v1/seal/{type}"]["post"];
+    let operation = &openapi["paths"]["/v1/seal/{documentType}"]["post"];
     assert!(operation["parameters"]
         .as_array()
         .unwrap()
         .iter()
         .any(|parameter| {
-            parameter["name"] == "type"
+            parameter["name"] == "documentType"
                 && parameter["in"] == "path"
                 && parameter["required"] == true
         }));
@@ -1454,7 +1454,7 @@ fn without_signing_the_seal_route_and_signing_readiness_do_not_exist() {
         serde_json::json!({"status":"ready","posture":"development","developmentSettings":[{"code":"render.posture.seals-not-served","pointer":"/signing"}]})
     );
     let openapi = request(server.port, "GET", "/openapi.json", &[], None).json();
-    assert!(openapi["paths"].get("/v1/seal/{type}").is_none());
+    assert!(openapi["paths"].get("/v1/seal/{documentType}").is_none());
 }
 
 #[test]
@@ -1654,7 +1654,7 @@ fn readiness_reports_each_seal_and_never_requests_a_timestamp() {
     }
     assert_eq!(tsa.requests.load(Ordering::SeqCst), 0);
     let openapi = request(server.port, "GET", "/openapi.json", &[], None).json();
-    let seal = &openapi["paths"]["/v1/seal/{type}"]["post"];
+    let seal = &openapi["paths"]["/v1/seal/{documentType}"]["post"];
     assert!(seal["security"][0]["bearerAuth"].is_array());
     for status in ["200", "400", "401", "403", "429", "502", "503"] {
         assert!(seal["responses"].get(status).is_some(), "{status}");

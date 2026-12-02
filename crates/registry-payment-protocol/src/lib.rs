@@ -5,6 +5,24 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+const PAYMENT_PROBLEM_TYPE_BASE: &str = "https://id.registrystack.org/problems/registry-adapter/";
+const LEGACY_PAYMENT_PROBLEM_TYPE_BASE: &str = "urn:registry:problem:";
+// Freeze the suffixes emitted before the HTTPS migration. A future problem
+// code has no legacy alias unless the released wire contract emitted it.
+const LEGACY_PAYMENT_PROBLEM_CODES: &[&str] = &[
+    "adapter.payment.authentication-required",
+    "adapter.payment.forbidden",
+    "adapter.payment.invalid-request",
+    "adapter.payment.conflict",
+    "adapter.payment.not-found",
+    "adapter.payment.receipt-unresolved",
+    "adapter.payment.receipt-expired",
+    "adapter.payment.recovery-held",
+    "adapter.payment.outcome-unknown",
+    "adapter.payment.unavailable",
+    "adapter.payment.provider-protocol",
+];
+
 /// Maximum exact integer shared with JSON consumers and the synthetic provider.
 pub const MAX_MINOR_UNITS: u64 = 9_007_199_254_740_991;
 
@@ -37,6 +55,21 @@ pub enum PaymentProblemCode {
 }
 
 impl PaymentProblemCode {
+    /// The closed inventory served by the payment host.
+    pub const ALL: &'static [Self] = &[
+        Self::Unauthenticated,
+        Self::Forbidden,
+        Self::InvalidRequest,
+        Self::Conflict,
+        Self::NotFound,
+        Self::ReceiptUnresolved,
+        Self::ReceiptExpired,
+        Self::RecoveryHeld,
+        Self::OutcomeUnknown,
+        Self::Unavailable,
+        Self::ProviderProtocol,
+    ];
+
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -70,7 +103,45 @@ impl PaymentProblemCode {
 
     #[must_use]
     pub fn type_uri(self) -> String {
-        format!("urn:registry:problem:{}", self.as_str())
+        format!("{PAYMENT_PROBLEM_TYPE_BASE}{}", self.as_str())
+    }
+
+    /// Match the canonical URI or the previous URI for this exact code.
+    /// Callers also validate the status and title against the same code.
+    #[must_use]
+    pub fn recognizes_type(self, uri: &str) -> bool {
+        let code = self.as_str();
+        uri.strip_prefix(PAYMENT_PROBLEM_TYPE_BASE) == Some(code)
+            || (uri.strip_prefix(LEGACY_PAYMENT_PROBLEM_TYPE_BASE) == Some(code)
+                && LEGACY_PAYMENT_PROBLEM_CODES.contains(&code))
+    }
+
+    /// Value-free resolver description. The payment wire body has no detail member.
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Unauthenticated => "The payment caller credential is missing or refused.",
+            Self::Forbidden => "The verified caller is not admitted for this payment operation.",
+            Self::InvalidRequest => {
+                "The request does not meet the payment operation's input contract."
+            }
+            Self::Conflict => {
+                "The requested operation conflicts with the current payment binding or state."
+            }
+            Self::NotFound => "The payment resource is absent or not visible to the caller.",
+            Self::ReceiptUnresolved => "The original request has no confirmed acceptance receipt.",
+            Self::ReceiptExpired => "The original acceptance receipt is past its recovery window.",
+            Self::RecoveryHeld => {
+                "The original payment attempt requires reconciliation before it can proceed."
+            }
+            Self::OutcomeUnknown => {
+                "The outcome of the original payment attempt could not be established."
+            }
+            Self::Unavailable => "The payment operation was unavailable.",
+            Self::ProviderProtocol => {
+                "The provider's response did not meet the payment protocol contract."
+            }
+        }
     }
 }
 
@@ -100,6 +171,29 @@ impl From<PaymentProblemCode> for PaymentProblem {
             failed_check: None,
         }
     }
+}
+
+/// Schema of newly emitted problem answers. Clients validate earlier peers
+/// separately against the closed legacy type for the same tuple.
+#[cfg(feature = "schema")]
+#[must_use]
+pub fn payment_problem_schema() -> schemars::Schema {
+    use serde_json::json;
+    let mut schema = schemars::schema_for!(PaymentProblem);
+    let variants: Vec<_> = PaymentProblemCode::ALL
+        .iter()
+        .copied()
+        .map(|code| {
+            json!({"properties": {
+                "type": {"const": code.type_uri()},
+                "title": {"const": code.as_str()},
+                "status": {"const": code.status()},
+                "code": {"const": code.as_str()}
+            }})
+        })
+        .collect();
+    schema.insert("oneOf".to_owned(), json!(variants));
+    schema
 }
 
 /// A refused wire value. Messages never contain caller or provider values.

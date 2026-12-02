@@ -10,7 +10,7 @@
 //! served OpenAPI document omits it, and `/ready` carries no `signing`
 //! member, so a deployment that does not seal is unchanged. It requires the
 //! `render:seal` scope, which `render:render` does not imply, and a client
-//! the seal's `allowedClients` names; the legacy API key never seals.
+//! the seal's `allowedClients` names; the shared API key never seals.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -497,9 +497,9 @@ fn seal_scope_guidance(service: &Service) -> &'static str {
         _ => SEAL_SCOPE_GUIDANCE,
     }
 }
-/// The caller guidance the legacy API key receives on the seal route.
+/// The caller guidance the shared API key receives on the seal route.
 const LEGACY_KEY_GUIDANCE: &str =
-    "The legacy API key cannot seal; present an OIDC resource credential with the render:seal scope.";
+    "The shared API key cannot seal; present an OIDC resource credential with the render:seal scope.";
 
 async fn require_render_bearer(
     State(service): State<Arc<Service>>,
@@ -600,10 +600,10 @@ async fn require_bearer(
             return response;
         }
     };
-    // The legacy API key never seals. The runtime already refuses a signing
+    // The shared API key never seals. The runtime already refuses a signing
     // block without OIDC, so this holds even if that check is bypassed.
     if route == Route::Seal && service.oidc.is_none() {
-        let problem = RenderProblem::new(ProblemKind::Forbidden, "the legacy API key cannot seal")
+        let problem = RenderProblem::new(ProblemKind::Forbidden, "the shared API key cannot seal")
             .with_public_detail(LEGACY_KEY_GUIDANCE);
         let (path, headers) = (request.uri().path(), request.headers());
         return refuse_access(
@@ -695,7 +695,7 @@ struct Caller {
     /// The credential fingerprint, the only caller value the audit records.
     fingerprint: String,
     /// The verified OIDC client, for a seal's `allowedClients`; never
-    /// audited. `None` for the legacy API key or a token naming no client.
+    /// audited. `None` for the shared API key or a token naming no client.
     client_id: Option<String>,
 }
 
@@ -2796,7 +2796,7 @@ pub(crate) mod tests {
         assert_ne!(drawn, crate::audit::correlation());
     }
 
-    /// The legacy API key never reaches the seal route, even on a service
+    /// The shared API key never reaches the seal route, even on a service
     /// that loaded a seal without OIDC: the bearer layer refuses it before
     /// the handler, with the guidance it needs, as one refusal entry.
     #[tokio::test]
@@ -2938,13 +2938,13 @@ pub(crate) mod tests {
     /// The service a refusal case runs against.
     #[derive(Clone, Copy)]
     enum Mode {
-        /// The legacy API key.
+        /// The shared API key.
         Legacy,
         /// An OIDC verifier over a static key set.
         Oidc,
         /// An OIDC verifier whose issuer declares service actor kind.
         OidcDeclaredService,
-        /// The legacy API key on a service that loaded a seal.
+        /// The shared API key on a service that loaded a seal.
         LegacySealed,
         /// An OIDC verifier and a seal that allows a different client.
         OidcSealed,
@@ -3502,7 +3502,7 @@ pub(crate) mod tests {
         );
 
         // Verify OpenAPI documents 401, 403, and 503 on GET /v1/document-types and
-        // non-scope-only 403 descriptions on /v1/render/{type} and /v1/seal/{type}.
+        // non-scope-only 403 descriptions on the render and seal OpenAPI operations.
         let openapi: serde_json::Value =
             serde_json::from_str(crate::openapi::OPENAPI_JSON).unwrap();
         let documents_responses = &openapi["paths"]["/v1/document-types"]["get"]["responses"];
@@ -3510,13 +3510,13 @@ pub(crate) mod tests {
         assert!(documents_responses.get("403").is_some());
         assert!(documents_responses.get("503").is_some());
         assert!(
-            openapi["paths"]["/v1/render/{type}"]["post"]["responses"]["403"]["description"]
+            openapi["paths"]["/v1/render/{documentType}"]["post"]["responses"]["403"]["description"]
                 .as_str()
                 .unwrap()
                 .contains("admitted")
         );
         assert!(
-            openapi["paths"]["/v1/seal/{type}"]["post"]["responses"]["403"]["description"]
+            openapi["paths"]["/v1/seal/{documentType}"]["post"]["responses"]["403"]["description"]
                 .as_str()
                 .unwrap()
                 .contains("admitted")

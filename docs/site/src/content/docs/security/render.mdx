@@ -241,8 +241,8 @@ Render counts every refused request by the check that refused it, in
 `metricsListener` is set. Without it the counter still counts and the log line is the only signal.
 The `check` label is a closed set of 45 names, every one published at zero, and no caller value
 becomes a label.
-The counter covers a missing or malformed credential, a legacy API key mismatch, a token the
-verifier refuses, a key source Render cannot reach or use, a missing scope, the legacy key presented to the seal
+The counter covers a missing or malformed credential, a shared API key mismatch, a token the
+verifier refuses, a key source Render cannot reach or use, a missing scope, the shared key presented to the seal
 route, and a client that the seal's `allowedClients` does not list.
 Each refusal also writes one `request refused` log line with `failed_check` and the request's trace
 id when it has one, at most five lines per check per minute, with `suppressed` counting what a

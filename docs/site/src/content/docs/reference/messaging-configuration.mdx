@@ -323,7 +323,7 @@ The provider example contains the installation steps and links to AWS's maintain
 
 ## Provider callbacks
 
-An `http` provider whose package declares `receipts: callback` reports delivery to `POST /v1/provider-callbacks/{provider_id}` on the public listener, or, for `path-token`, to `POST /v1/provider-callbacks/{provider_id}/{token}`.
+An `http` provider whose package declares `receipts: callback` reports delivery to `POST /v1/provider-callbacks/{providerId}` on the public listener, or, for `path-token`, to `POST /v1/provider-callbacks/{providerId}/{token}`.
 These routes take no bearer token.
 The connection's `callbackVerifier` authenticates each callback, and is one of these:
 

@@ -1327,13 +1327,13 @@
         ]
       }
     },
-    "/v1/records/household/{record_id}": {
+    "/v1/records/household/{recordId}": {
       "get": {
         "operationId": "records-get.household",
         "parameters": [
           {
             "in": "path",
-            "name": "record_id",
+            "name": "recordId",
             "required": true,
             "schema": {
               "type": "string"

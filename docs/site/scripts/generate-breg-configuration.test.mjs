@@ -161,12 +161,23 @@ test('Proposal list query keys come from the client capability inventory', async
   assert.deepEqual(document.client_proposal_query.keys.map((entry) => entry.key),
     ['action', 'owner', 'target', 'state', 'cursor', 'limit', 'turn', 'pendingManualApplication']);
   for (const entry of document.client_proposal_query.keys) {
+    if (['cursor', 'limit'].includes(entry.key)) continue;
     assert.deepEqual(entry, { key: entry.key, ...inventory.queryOptionBindings[entry.key] });
+  }
+  for (const key of ['cursor', 'limit']) {
+    assert.ok(inventory.queryOptionBindings[key].rust.length > 1, `${key} is shared with record lists`);
+    assert.deepEqual(document.client_proposal_query.keys.find((entry) => entry.key === key), {
+      key, rust: [`BRegProposalQuery.${key}`], node: ['BaseRegistryClient.listProposals.query'],
+      python: ['BaseRegistryClient.list_proposals.query'],
+    });
   }
   assert.throws(() => proposalQueryKeys({}), /queryOptionBindings/);
   assert.throws(() => proposalQueryKeys({ queryOptionBindings: {
     accessProfile: { rust: ['BRegRecordOptions.access_profile'], node: [], python: [] },
   } }), /no Proposal list query key/);
+  assert.throws(() => proposalQueryKeys({ queryOptionBindings: {
+    limit: { rust: ['BRegProposalQuery.limit'], node: ['ListOptions.limit'], python: [] },
+  } }), /limit lacks the Proposal list query binding/);
 });
 
 test('schema defaults preserve false, null, collections, and referenced defaults', () => {

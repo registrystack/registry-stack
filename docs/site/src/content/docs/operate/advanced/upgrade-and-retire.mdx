@@ -217,7 +217,7 @@ so a binary that cannot run leaves the installed toolset selected.
    `authentication.oidc.issuers` entry and replace `tokenTypes: [at+jwt]` with
    `accessTokenType: at+jwt`. Keep principal, tag, audience-claim, and scope settings on the outer
    OIDC block. Review any changed source bindings. Check and test the copied project with
-   `evidencectl check --target TARGET --production PROJECT` and
+   `evidencectl check --target TARGET --posture production --require-deployment-closure PROJECT` and
    `evidencectl test --target TARGET PROJECT`. Retired split authoring documents need the
    normalised project form.
    Use `evidencectl package --target TARGET --output CANDIDATE PROJECT` and install the rebuilt

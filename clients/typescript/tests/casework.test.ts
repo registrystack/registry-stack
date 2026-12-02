@@ -4,8 +4,8 @@ import { Transport } from '../core.ts'
 import { Client } from '../generated/casework.ts'
 
 const id = '00000000-0000-4000-8000-000000000001'
-const request = { request_id: id }
-const ask = { ...request, ask_id: id }
+const request = { requestId: id }
+const ask = { ...request, askId: id }
 const traceId = '0123456789abcdef0123456789abcdef'
 const traceparent = '00-' + traceId + '-0123456789abcdef-01'
 
@@ -26,7 +26,7 @@ const calls = [
       subject: { digest: 'sha256:' + '0'.repeat(64), id, source: 'fixture', type: 'fixture', version: '1' },
     },
   })],
-  ['getReviewDecisionDraft', 404, (c: Client) => c.call('getReviewDecisionDraft', { path: { task_id: id } })],
+  ['getReviewDecisionDraft', 404, (c: Client) => c.call('getReviewDecisionDraft', { path: { taskId: id } })],
   ['getReviewResult', 404, (c: Client) => c.call('getReviewResult', { path: request })],
   ['getReviewResult', 410, (c: Client) => c.call('getReviewResult', { path: request })],
 ] as const

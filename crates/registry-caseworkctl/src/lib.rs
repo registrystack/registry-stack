@@ -14,7 +14,7 @@ mod selected_binary;
 mod templates;
 use anyhow::Result;
 use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand, ValueEnum};
-use registry_platform_config::{declared, DeclaredPosture};
+use registry_platform_config::{declared, DeclaredPosture, Posture};
 use serde_json::{json, Value};
 use std::{
     ffi::OsString,
@@ -273,9 +273,12 @@ struct CheckArgs {
     /// Existing authored Casework project directory.
     #[arg(value_name = "PROJECT")]
     project: PathBuf,
-    /// Check the exact package closure required for production.
-    #[arg(long)]
+    /// Compatibility shorthand for production posture and package closure.
+    #[arg(long, hide = true)]
     production: bool,
+    /// Require exact package input closure. Requires production posture.
+    #[arg(long)]
+    require_package_closure: bool,
     /// Refuse authored warnings as well as errors.
     /// Development posture listings do not count.
     #[arg(long)]
@@ -384,7 +387,24 @@ fn main_entry_with_posture_resolver(
     let command_posture = match command.posture_flag() {
         Some(Err(diagnostic)) => return posture_usage(diagnostic, format, stdout, stderr),
         Some(Ok(flag)) => match resolve(flag) {
-            Ok(value) => Some(value),
+            Ok(value) => {
+                if matches!(&command, Command::Check(args) if args.require_package_closure)
+                    && value.posture != Posture::Production
+                {
+                    return posture_usage(
+                        registry_platform_yaml::Diagnostic::error(
+                            "platform.posture.conflict",
+                            "posture",
+                            "--require-package-closure requires production posture",
+                            "Declare production posture or omit --require-package-closure.",
+                        ),
+                        format,
+                        stdout,
+                        stderr,
+                    );
+                }
+                Some(value)
+            }
             Err(error) => {
                 return posture_usage(
                     registry_platform_yaml::Diagnostic::error(
@@ -802,10 +822,15 @@ fn run(command: Command, posture: Option<DeclaredPosture>) -> Result<Value> {
             project, template, ..
         } => project::init(&project, &template),
         Command::Check(args) => {
+            let require_package_closure = args.require_package_closure || args.production;
             let mut result = if args.runtime_config.is_some() {
-                project::check(&args.project, args.production, false)
+                project::check(&args.project, require_package_closure, false)
             } else {
-                project::check_with_acceptances(&args.project, args.production, args.deny_warnings)
+                project::check_with_acceptances(
+                    &args.project,
+                    require_package_closure,
+                    args.deny_warnings,
+                )
             };
             if let Some(runtime) = args.runtime_config {
                 result = project::check_runtime_config(
@@ -1237,6 +1262,43 @@ mod tests {
     use super::*;
 
     struct ClosedOutput;
+
+    #[test]
+    fn package_closure_is_explicit_and_preserves_the_legacy_request() {
+        let temporary = canonical_tempdir();
+        let project_path = temporary.path().join("unpaired");
+        project::init(&project_path, "canonical-review").unwrap();
+        let check = |options: &[&str]| {
+            let mut args = vec![
+                "caseworkctl".into(),
+                "--format".into(),
+                "json".into(),
+                "check".into(),
+                project_path.as_os_str().to_owned(),
+            ];
+            args.extend(options.iter().map(OsString::from));
+            let (mut output, mut errors) = (Vec::new(), Vec::new());
+            let exit = main_entry_with_posture_resolver(args, &mut output, &mut errors, |flag| {
+                registry_platform_config::declared_from(flag, None)
+            });
+            assert!(errors.is_empty(), "{}", String::from_utf8_lossy(&errors));
+            (exit, serde_json::from_slice::<Value>(&output).unwrap())
+        };
+        assert_eq!(check(&["--posture", "production"]).0, ExitCode::SUCCESS);
+        let explicit = check(&["--posture", "production", "--require-package-closure"]);
+        assert_eq!(explicit.0, ExitCode::from(DOMAIN_REFUSAL_EXIT));
+        assert_eq!(
+            explicit.1["diagnostics"][0]["code"],
+            "casework.context-provider.missing-description"
+        );
+        assert_eq!(explicit, check(&["--production"]));
+        let development = check(&["--posture", "development", "--require-package-closure"]);
+        assert_eq!(development.0, ExitCode::from(report::USAGE_EXIT));
+        assert_eq!(
+            development.1["diagnostics"][0]["code"],
+            "platform.posture.conflict"
+        );
+    }
 
     impl Write for ClosedOutput {
         fn write(&mut self, _: &[u8]) -> io::Result<usize> {

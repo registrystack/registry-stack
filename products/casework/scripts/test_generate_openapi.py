@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -21,9 +22,28 @@ def contract():
     return {"entries":entries,"operations":operations,"frameworkProblems":[],"reviewWireExamples":{}}
 
 class PublishedReleaseContractTests(unittest.TestCase):
+    def test_public_path_names_match_required_parameters(self):
+        document = json.loads(GEN.OUTPUT.read_text())
+        expected_names = {
+            "policyId", "requestId", "askId", "taskId", "grantId", "eventId",
+            "teamId", "absenceId", "holidayId", "holidayRevision",
+        }
+        actual_names = set()
+        for path, operations in document["paths"].items():
+            names = re.findall(r"\{([^}]+)\}", path)
+            actual_names.update(names)
+            for operation in operations.values():
+                parameters = [item for item in operation.get("parameters", []) if item["in"] == "path"]
+                self.assertEqual([(item["name"], item["required"]) for item in parameters],
+                                 [(name, True) for name in names], path)
+        self.assertEqual(actual_names, expected_names)
+        holiday = document["paths"]["/v1/directory/holidays/{holidayId}/revisions/{holidayRevision}"]["get"]
+        self.assertEqual([item["schema"]["type"] for item in holiday["parameters"] if item["in"] == "path"],
+                         ["string", "integer"])
+
     def test_release_refuses_source_headers_without_advertising_source_reads(self):
         document = json.loads(GEN.OUTPUT.read_text())
-        release = document["paths"]["/v1/review-tasks/{task_id}/release"]["post"]
+        release = document["paths"]["/v1/review-tasks/{taskId}/release"]["post"]
         headers = {parameter["name"] for parameter in release["parameters"] if parameter["in"] == "header"}
         self.assertEqual(headers, {"If-Match", "Idempotency-Key", "traceparent"})
         queries = {parameter["name"]: parameter for parameter in release["parameters"] if parameter["in"] == "query"}

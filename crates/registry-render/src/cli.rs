@@ -310,6 +310,10 @@ pub enum Command {
     #[command(subcommand)]
     Generate(GenerateCommand),
     /// Serve the HTTP rendering API (see the runtime YAML).
+    ///
+    /// Configure OIDC authentication with authentication.oidc, or shared API
+    /// key authentication with authentication.apiKeyRef for unsigned rendering.
+    /// Sealing requires OIDC.
     Serve {
         /// Runtime configuration file.
         #[arg(long = "runtime-config", value_name = "ABSOLUTE_FILE")]
@@ -501,7 +505,7 @@ fn run_inner(cli: Cli) -> Result<i32, RenderProblem> {
             if seal {
                 return Err(RenderProblem::new(
                     crate::problem::ProblemKind::InvalidArgument,
-                    "`check --seal` was the old way to build a package: run `registry-render check`, then build a deployment package with `registry-render package --bundle <source> --output <directory>`. To seal documents with a PAdES signature, declare `signing.seals` in the runtime file and call `POST /v1/seal/{type}`.",
+                    "`check --seal` was the old way to build a package: run `registry-render check`, then build a deployment package with `registry-render package --bundle <source> --output <directory>`. To seal documents with a PAdES signature, declare `signing.seals` in the runtime file and call `POST /v1/seal/{documentType}`.",
                 ));
             }
             let declaration = if production && posture.as_deref() == Some("development") {

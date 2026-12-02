@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- BREAKING: Generated Scheduling clients use `holdId` and `appointmentId` in
+  `path` arguments. Replace `hold_id` and `appointment_id` when calling the
+  generated methods. Operation names and concrete HTTP URLs stay the same.
+
 ## 0.49.0 - 2026-12-01
 
 - Signed reminders require HTTPS or loopback HTTP in either posture. The
