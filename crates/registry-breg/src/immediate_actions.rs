@@ -2653,6 +2653,7 @@ fn validate_permission_access_requirements(
             require_access_reason: profile.require_access_reason,
             operations: [Operation::Invoke].into(),
             readable_fields: Default::default(),
+            readable_fields_ceiling: None,
             readable_attachments: Default::default(),
             writable_fields: Default::default(),
             filterable_fields: Default::default(),
