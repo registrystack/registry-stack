@@ -24,6 +24,10 @@ pub struct CoordinatorError {
     pub(crate) refusal_detail: Option<Box<RefusalDetail>>,
     /// Whether this refusal rejected a development-marked token in production.
     pub(crate) development_assertion: bool,
+    /// Whether `diagnostics` is this error's own diagnostic, built only to
+    /// carry related locations, and so rebuilt when its position or remedy
+    /// changes.
+    pub(crate) related_only: bool,
 }
 
 #[derive(Debug)]
@@ -48,6 +52,7 @@ impl CoordinatorError {
             check: None,
             refusal_detail: None,
             development_assertion: false,
+            related_only: false,
         }
     }
     /// Preserve all shared-reader findings and their authored positions.
@@ -83,6 +88,7 @@ impl CoordinatorError {
             check: None,
             refusal_detail: None,
             development_assertion: false,
+            related_only: false,
         }
     }
     /// Name the check that refused the caller.
@@ -166,13 +172,54 @@ impl CoordinatorError {
         }
         Report::new(vec![diagnostic])
     }
-    pub fn at(mut self, file: impl Into<PathBuf>, field: impl Into<String>) -> Self {
-        self.file = Some(Box::new(file.into()));
-        self.field = Some(field.into().into_boxed_str());
-        self
+    pub fn at(self, file: impl Into<PathBuf>, field: impl Into<String>) -> Self {
+        self.keeping_related(|error| {
+            error.file = Some(Box::new(file.into()));
+            error.field = Some(field.into().into_boxed_str());
+        })
     }
-    pub fn suggest(mut self, action: impl Into<String>) -> Self {
-        self.suggested_action = Some(action.into().into_boxed_str());
+    pub fn suggest(self, action: impl Into<String>) -> Self {
+        self.keeping_related(|error| {
+            error.suggested_action = Some(action.into().into_boxed_str());
+        })
+    }
+    /// Apply `change` and keep any related locations already named.
+    fn keeping_related(mut self, change: impl FnOnce(&mut Self)) -> Self {
+        let related = if self.related_only {
+            self.related_only = false;
+            let diagnostics = std::mem::take(&mut self.diagnostics);
+            diagnostics
+                .into_vec()
+                .into_iter()
+                .next()
+                .map(|diagnostic| diagnostic.related)
+        } else {
+            None
+        };
+        change(&mut self);
+        related.into_iter().flatten().fold(self, |error, related| {
+            error.related(&related.file, &related.path, related.message)
+        })
+    }
+    /// Name another location that takes part in this refusal. It is reported
+    /// with the refusal whatever position or remedy is set before or after.
+    #[must_use]
+    pub(crate) fn related(mut self, file: &str, pointer: &str, message: impl Into<String>) -> Self {
+        if self.diagnostics.is_empty() {
+            self.diagnostics = self.report().diagnostics().to_vec().into();
+            self.related_only = true;
+        }
+        let mut diagnostics = std::mem::take(&mut self.diagnostics).into_vec();
+        if let Some(first) = diagnostics.first_mut() {
+            first.related.push(registry_platform_yaml::Related {
+                file: file.to_owned(),
+                line: None,
+                column: None,
+                path: pointer.to_owned(),
+                message: message.into(),
+            });
+        }
+        self.diagnostics = diagnostics.into();
         self
     }
     fn render(&self) -> String {
@@ -197,3 +244,26 @@ impl CoordinatorError {
 }
 
 pub type Result<T> = std::result::Result<T, CoordinatorError>;
+
+#[cfg(test)]
+mod related_tests {
+    use super::*;
+
+    #[test]
+    fn a_related_location_survives_any_later_position_or_remedy() {
+        let error = CoordinatorError::new("workflow-binding", "the function is not bound")
+            .related(
+                "runtime.yaml",
+                "/connections/notices/function",
+                "the bound function",
+            )
+            .at("workflow.yaml", "/operations/draft/serviceFunction")
+            .suggest("Bind the function.");
+        let report = error.report();
+        let diagnostic = &report.diagnostics()[0];
+        assert_eq!(diagnostic.path, "/operations/draft/serviceFunction");
+        assert_eq!(diagnostic.suggested_action, "Bind the function.");
+        assert_eq!(diagnostic.related.len(), 1);
+        assert_eq!(diagnostic.related[0].path, "/connections/notices/function");
+    }
+}

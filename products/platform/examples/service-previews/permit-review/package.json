@@ -1,0 +1,8 @@
+{
+  "name": "permit-review",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@registrystack/client": "file:registry-preview-client.tgz"
+  }
+}

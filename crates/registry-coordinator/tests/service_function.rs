@@ -908,6 +908,45 @@ fn rotating_the_host_key_keeps_the_binding_and_changing_the_credential_kind_does
 }
 
 #[test]
+fn a_binary_key_elsewhere_in_the_runtime_does_not_stop_a_function_host_from_starting() {
+    // Binary key files hold random bytes, NUL included. Comparing the
+    // function host key with them must read them as bytes, not as text.
+    let mut document = host_key_document("http://127.0.0.1:9020/");
+    document["connections"]
+        .as_object_mut()
+        .unwrap()
+        .remove("registry");
+    document["connections"]["review"] = json!({
+        "type":"casework-review-producer", "baseUrl":"http://127.0.0.1:9022",
+        "profile":"coordinator-producer", "producer":"coordinator",
+        "authorization":{
+            "tokenEndpoint":"http://127.0.0.1:9999/token",
+            "clientAssertionAudience":"http://127.0.0.1:9999",
+            "clientId":"coordinator-producer",
+            "signingKeyRef":"secret:file/review-client-key",
+            "resource":"urn:example:review",
+            "scopes":["casework:review"]
+        },
+        "completion":{
+            "recipientBinding":"coordinator-v1",
+            "hmacSha256KeyRef":"secret:file/review-completion-key"
+        }
+    });
+    let (_root, config) = with_secrets(
+        &document,
+        &[
+            ("function-host-key", "synthetic-function-host-key-canary"),
+            ("review-client-key", KEY),
+            (
+                "review-completion-key",
+                "binary\0completion-key-0123456789abcdef",
+            ),
+        ],
+    );
+    registry_coordinator::adapters::HttpAdapters::new(&config).unwrap();
+}
+
+#[test]
 fn the_same_host_key_or_jwk_under_another_form_is_refused_at_startup() {
     const HOST_KEY: &str = "synthetic-function-host-key-canary";
     let mut document = host_key_document("http://127.0.0.1:9020/");
@@ -923,6 +962,22 @@ fn the_same_host_key_or_jwk_under_another_form_is_refused_at_startup() {
     let error = registry_coordinator::adapters::HttpAdapters::new(&config)
         .err()
         .expect("one host key behind two references is refused");
+    assert!(error.message.contains("decide"), "{error:?}");
+
+    // The host key is sent without its trailing newline, so a file that
+    // differs only by that newline holds the same key.
+    let host_key_line = format!("{HOST_KEY}\n");
+    let (_root, config) = with_secrets(
+        &document,
+        &[
+            ("function-host-key", &host_key_line),
+            ("decision-token", HOST_KEY),
+            ("registry-client-key", KEY),
+        ],
+    );
+    let error = registry_coordinator::adapters::HttpAdapters::new(&config)
+        .err()
+        .expect("a host key and the same key without its newline are refused");
     assert!(error.message.contains("decide"), "{error:?}");
 
     // The same JWK written again with its members in another order and
