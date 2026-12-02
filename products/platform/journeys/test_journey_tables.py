@@ -507,7 +507,12 @@ class ProductionOutcome(unittest.TestCase):
             ("messaging", "started", 0, "", "compatible"),
             ("scheduling", "started", 0, "", "compatible"),
             ("coordinator", "started", 0, "", "compatible"),
-            ("render", "started", 0, "", "missing-refusal"),
+            ("render", "started", 0, "", "compatible"),
+            ("adapter", "started", 0, "", "compatible"),
+            ("adapter", "refused", 1, "config.refused", "remediate"),
+            ("adapter", "started", 1, "", "invalid"),
+            ("render", "refused", 1, "render.config.refused", "remediate"),
+            ("breg", "started", 0, "", "missing-refusal"),
             ("messaging", "started", 1, "", "invalid"),
             ("scheduling", "refused", 1, "", "invalid"),
             ("coordinator", "refused", 1, "config.dev-only", "remediate"),
@@ -827,6 +832,179 @@ class ProviderSelectionAndPromoteGuard(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertIn("keycloak", result.stderr)
+
+
+class CaseworkProducerFixture(unittest.TestCase):
+    def test_binds_either_standalone_starter_issuer(self):
+        script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
+        functions = []
+        for name in ("harness_edit", "bind_casework_producer"):
+            match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.M | re.S)
+            self.assertIsNotNone(match, name)
+            functions.append(match.group(0))
+        driver = r"""
+journey_harness_failure() { printf '%s\n' "$1" >&2; exit 3; }
+edit() { harness_edit "$1" "$2" "$3"; }
+bind_casework_producer "$1" http://127.0.0.1:19000/realms/registry fixture-subject
+"""
+        for issuer in ("http://127.0.0.1:8093", "https://identity.casework.example.test"):
+            with self.subTest(issuer=issuer), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "casework.yaml"
+                path.write_text(
+                    "trustedProducers:\n  requester:\n    profile: requester\n"
+                    f"    issuer: {issuer}\n    subject: b75315b2-5854-70f3-8867-511dd771a6da\n"
+                    "    sourceNamespaces: [standalone]\n", encoding="utf-8",
+                )
+                result = subprocess.run(
+                    ["bash", "-eu", "-c", "\n".join(functions) + driver, "casework-producer", str(path)],
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(yaml.safe_load(path.read_text(encoding="utf-8"))["trustedProducers"]["requester"], {
+                    "profile": "requester", "issuer": "http://127.0.0.1:19000/realms/registry",
+                    "subject": "fixture-subject", "sourceNamespaces": ["standalone"],
+                })
+
+
+class LocalHookWalk(unittest.TestCase):
+    def walk(self, product, delivered):
+        script = (TABLES / "rstack-dev.sh").read_text(encoding="utf-8")
+        functions = []
+        for name in ("walk_product", "recipe", "hook_received", "breg_hook_matches"):
+            match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.M | re.S)
+            self.assertIsNotNone(match, name)
+            functions.append(match.group(0))
+        driver = r"""
+source "$1/lib.sh"
+scratch=$2 product=$3 delivered=$4
+trace=$scratch/trace
+LIVE_RUNS=''
+printf '{"authentication":{"oidc":{"issuers":{"fixture":{}}}},"audit":{"path":"%s/audit.jsonl"}}\n' \
+    "$scratch" >"$scratch/runtime.json"
+: >"$scratch/audit.jsonl"
+: >"$scratch/audit.schedulingctl.jsonl"
+init_command() { INIT_COMMAND=(true); }
+add_contact_hook() { :; }
+start_run() {
+    local result=passed
+    [[ "$1" != keep ]] || result=skipped
+    RUN=$1-run
+    START_FILE=$scratch/$1.json
+    jq -n --arg product "$CELL" --arg runtime "$scratch/runtime.json" --arg result "$result" '
+        {runtimeConfigs: {($product): $runtime}, scenarios: [{id: "starter", result: $result}],
+         bregHookSink: {receivedUrl: "http://127.0.0.1:49191/received"}}' >"$START_FILE"
+    LIVE_RUNS+="$RUN"$'\n'
+}
+run_url() { printf '%s\n' 'http://127.0.0.1:49192'; }
+issue_token() { :; }
+write_keep() {
+    KEEP_PERSON=$PERSON
+    KEEP_PATH=/retained
+    KEEP_EXPECT=retained-id
+    printf 'write %s\n' "$1" >>"$trace"
+}
+sink_response() {
+    local record
+    case "$delivered" in
+    yes | missing-on-read) record=retained-id ;;
+    wrong-record) record=other-id ;;
+    *) printf '%s\n' '[]'; return ;;
+    esac
+    jq -nc --arg record "$record" '[{body: ({type: "contact-created", data: {
+        recordId: $record, values: {name: "A retained contact"}}} | tojson)}]'
+}
+curl() {
+    [[ "${!#}" == http://127.0.0.1:49191/received ]]
+    printf '%s\n' 'poll sink' >>"$trace"
+    sink_response
+}
+journey_poll() {
+    # One deterministic poll attempt runs the real predicate and models a timeout on failure.
+    shift 2
+    "$@"
+}
+journey_http() {
+    JOURNEY_STEP_STDOUT=$scratch/response.json
+    case "$1" in
+    call) printf '%s\n' '{}' >"$JOURNEY_STEP_STDOUT" ;;
+    hook)
+        [[ "${!#}" == http://127.0.0.1:49191/received ]]
+        printf '%s\n' 'read sink' >>"$trace"
+        if [[ "$delivered" == missing-on-read ]]; then
+            printf '%s\n' '[]' >"$JOURNEY_STEP_STDOUT"
+        else
+            sink_response >"$JOURNEY_STEP_STDOUT"
+        fi
+        ;;
+    keep)
+        printf '%s\n' 'read retained record' >>"$trace"
+        printf '%s\n' '{"recordId":"retained-id"}' >"$JOURNEY_STEP_STDOUT"
+        ;;
+    *) return 1 ;;
+    esac
+}
+rstack_dev() { :; }
+state_is_empty() { :; }
+edit_for_restart() { :; }
+audit_was_appended() { :; }
+attach_database() { journey_pass attach; }
+run_containers() { printf '%s\n' 'fake-container'; }
+journey_check_absent() { :; }
+
+journey_init rstack-dev -- --product "$product" --out "$scratch/run"
+if [[ "$delivered" == terminal-step ]]; then
+    journey_cell_begin "$product"
+    journey_unexercised stop
+else
+    walk_product "$product"
+fi
+journey_finish
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            scratch = Path(directory)
+            result = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", "\n".join(functions) + driver,
+                 "local-hook-walk", str(TABLES), directory, product, delivered],
+                env={**os.environ, "JOURNEY_TABLES_DIR": str(TABLES)},
+                capture_output=True, text=True, timeout=15,
+            )
+            cells = (scratch / "run" / "cells.tsv").read_text(encoding="utf-8")
+            outcomes = [tuple(row.split("\t")[1:3]) for row in cells.splitlines()[1:]]
+            trace_file = scratch / "trace"
+            trace = trace_file.read_text(encoding="utf-8").splitlines() if trace_file.exists() else []
+            return result, outcomes, trace
+
+    def test_scheduling_reports_unexercised_and_keeps_walking(self):
+        result, outcomes, trace = self.walk("scheduling", "no")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([row for row in outcomes if row[0] == "hook"], [("hook", "unexercised")])
+        self.assertIn("scheduling hook: unexercised", result.stderr)
+        self.assertEqual(outcomes[-3:], [("keep", "pass"), ("attach", "pass"), ("stop", "pass")])
+        self.assertEqual(trace, ["write scheduling", "read retained record"])
+
+    def test_breg_passes_hook_after_payload_arrives(self):
+        result, outcomes, trace = self.walk("breg", "yes")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([row for row in outcomes if row[0] == "hook"], [("hook", "pass")])
+        self.assertEqual(outcomes[-3:], [("keep", "pass"), ("attach", "pass"), ("stop", "pass")])
+        self.assertEqual(trace, ["write breg", "poll sink", "read sink", "read retained record"])
+
+    def test_breg_does_not_pass_hook_without_payload(self):
+        for delivered in ("no", "wrong-record", "missing-on-read"):
+            with self.subTest(delivered=delivered):
+                result, outcomes, trace = self.walk("breg", delivered)
+                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+                self.assertFalse(any(step in {"hook", "keep", "stop"} for step, _ in outcomes))
+                expected = ["write breg", "poll sink"]
+                if delivered == "missing-on-read":
+                    expected.append("read sink")
+                self.assertEqual(trace, expected)
+
+    def test_final_step_cannot_be_unexercised(self):
+        result, outcomes, _ = self.walk("scheduling", "terminal-step")
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("the final step of scheduling cannot be marked unexercised", result.stderr)
+        self.assertEqual(outcomes, [])
 
 
 class HookReceiverAndAdapterSource(unittest.TestCase):
