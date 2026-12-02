@@ -30,6 +30,7 @@ from test_signed_delivery import (
     timestamp_authority,
     verify_delivery,
     write_fixture,
+    write_private,
 )
 
 OPENBAO = "ghcr.io/openbao/openbao@sha256:09f1eaaee351c329d75a5a89654d6e1ad4792998650c3cbf0c3513a76d9d9b6e"
@@ -154,8 +155,8 @@ listener "tcp" {{
         })
         role = request("GET", "auth/approle/role/render-seal/role-id", 200)
         secret = request("POST", "auth/approle/role/render-seal/secret-id", 200)
-        (directory / "role-id").write_text(role["data"]["role_id"])
-        (directory / "secret-id").write_text(secret["data"]["secret_id"])
+        write_private(directory / "role-id", role["data"]["role_id"])
+        write_private(directory / "secret-id", secret["data"]["secret_id"])
         unix_socket = directory / "bao.sock"
         agent = directory / "agent.hcl"
         agent.write_text(f"""
@@ -214,6 +215,7 @@ def tsa_tls(directory):
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
     ))
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(chain, private)
     return context, root.public_bytes(serialization.Encoding.PEM)
 
