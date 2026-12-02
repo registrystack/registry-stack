@@ -63,6 +63,16 @@ The scaffold compiles offline out of the box: the binary embeds a baseline
 Latin font set. Scripts beyond Latin (Arabic, Hebrew, …) need a bundle font
 (see `registry-render init`'s note) and `registry-render check` names the gap.
 
+## Qualify signed delivery
+
+Check development B-B and B-T delivery from the repository root with
+`uv run --script products/render/scripts/test_signed_delivery.py`.
+Pass `--render <verified-binary>` and `--scratch <private-directory>`.
+Use the same arguments with `products/render/scripts/test_transit_delivery.py`
+to check production-posture B-T through OpenBao Transit and an HTTPS timestamp
+authority. The Transit check needs a local Linux Docker engine and the
+OpenBao image pinned in the script.
+
 ## Where to read next
 
 - [Deploy Registry Render](https://docs.registrystack.org/operate/registry-render/): install,

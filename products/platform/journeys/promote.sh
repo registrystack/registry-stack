@@ -21,8 +21,8 @@
 #                        production check and the list from the start. The two
 #                        lists must be equal, or the run stops as a harness
 #                        failure. The explicit production-compatible cases can continue
-#                        with zero diagnostics. The count goes to refusalsMet
-#                        in summary.json.
+#                        with zero diagnostics. The number of distinct matched
+#                        codes goes to productionRefusals in summary.json.
 #   fix                  each refusal is fixed by the function fix_<code>. A
 #                        code with no function is a harness failure that names
 #                        it, so a new refusal is looked at and never recorded
@@ -36,7 +36,8 @@
 #                        http.<status>.<stage>.
 #   same-contract        the request line, the headers other than the token
 #                        and the token's claim names equal the original authenticated
-#                        call's recorded contract and claim names.
+#                        call's recorded contract and claim names. Adapter also
+#                        replays the original HTTP 201 response with the source stopped.
 #
 # The input. --from RUN_DIR is a run directory of own-provider.sh that ended
 # with --keep, under the same JOURNEY_CONTAINER_PREFIX. Without --from this run
@@ -211,6 +212,12 @@ recipe() {
 	case "$product" in
 	breg | coordinator) SERVE_COMMAND=("$SERVER_BIN" --runtime-config "$RUNTIME_FILE") ;;
 	casework | messaging | scheduling | documents) SERVE_COMMAND=("$SERVER_BIN" --runtime-config "$RUNTIME_FILE" serve) ;;
+	adapter)
+		SERVE_COMMAND=("$SERVER_BIN" serve --runtime-config "$RUNTIME_FILE"
+			--project "$PROJECT"
+			--profile "$JOURNEY_ROOT/products/adapter/profiles/breg-records/profile.yaml"
+			--pack "$PROJECT/pack.yaml")
+		;;
 	render) SERVE_COMMAND=("$SERVER_BIN" serve --runtime-config "$RUNTIME_FILE") ;;
 	*) journey_harness_failure "no start recipe is written for $product; add one to recipe in promote.sh" ;;
 	esac
@@ -319,7 +326,7 @@ production_outcome() {
 		printf '%s\n' remediate
 	elif [[ "$state" == started && "$status" == 0 && -z "$codes" ]]; then
 		case "$product" in
-		casework | messaging | scheduling | documents | coordinator) printf '%s\n' compatible ;;
+		casework | messaging | scheduling | documents | coordinator | render | adapter) printf '%s\n' compatible ;;
 		*) printf '%s\n' missing-refusal ;;
 		esac
 	else
@@ -378,6 +385,16 @@ call_recipe() {
 	coordinator)
 		CLIENT="coordinator-producer"
 		CALL_PATH=/v1/workflows/coordinator
+		;;
+	adapter)
+		CLIENT=registry-adapter-example-client
+		CALL_METHOD=POST
+		CALL_PATH=/v1/records/person
+		[[ -f "$FROM/work/adapter/adapter-call-body.json" ]] ||
+			journey_harness_failure "the Adapter input holds no request body"
+		CALL_OPTIONS=(--header 'Content-Type: application/json'
+			--header 'Idempotency-Key: journey-adapter-first-call'
+			--data-file "$FROM/work/adapter/adapter-call-body.json")
 		;;
 	render)
 		CLIENT="portal"
@@ -463,7 +480,7 @@ promote_call_failure() {
 }
 
 walk_product() {
-	local product=$1 tier outcome count code dev_claims dev_contract check_status production_case
+	local product=$1 tier outcome count=0 code dev_claims dev_contract check_status production_case
 	journey_product_field "$product" tier tier
 	CELL=$product
 	journey_cell_begin "$product"
@@ -515,20 +532,17 @@ walk_product() {
 	invalid)
 		journey_harness_failure "the production check of $product returned status $check_status for diagnostic codes [$CHECK_CODES]; see $JOURNEY_STEP_STDERR"
 		;;
-	missing-refusal)
-		journey_fail refusals journey.promote.nothing-refused
-		journey_cell_end
-		return 0
-		;;
-	compatible)
-		count=0
-		printf 'promote: %s passed the production check with zero diagnostics; no remediation required\n' "$product"
-		;;
 	remediate)
 		count=$(printf '%s\n' "$CHECK_CODES" | wc -l | tr -d ' ')
 		;;
 	esac
-	journey_count refusals "$count"
+	journey_count production-refusals "$count"
+	printf 'promote: %s measured %s production refusal(s)\n' "$product" "$count"
+	if [[ "$production_case" == missing-refusal ]]; then
+		journey_fail refusals journey.promote.nothing-refused
+		journey_cell_end
+		return 0
+	fi
 	journey_pass refusals
 
 	# fix: first the contract as the development files give it (the claim names
@@ -544,6 +558,9 @@ walk_product() {
 			journey_harness_failure "the issuer's claim names differ from the recorded development token for $product"
 	elif [[ "$production_case" == compatible ]]; then
 		journey_harness_failure "the production-compatible case for $product requires the original development request and claim names; rerun own-provider"
+	fi
+	if [[ "$product" == adapter && ! -s "$recorded/call.response" ]]; then
+		journey_harness_failure "Adapter promotion requires the recorded development response; rerun own-provider"
 	fi
 	if [[ "$production_case" == remediate ]]; then
 		while IFS= read -r code; do
@@ -586,6 +603,12 @@ walk_product() {
 		journey_harness_failure "the token claims of $product differ between the development files and the production start"
 	fi
 	[[ "$(journey_request_contract "$CALL_METHOD" "$CALL_PATH" "${CALL_OPTIONS[@]+"${CALL_OPTIONS[@]}"}")" == "$dev_contract" ]] || journey_harness_failure "the request of $product changed between the development files and the production start"
+	if [[ "$product" == adapter ]]; then
+		[[ "$JOURNEY_HTTP_STATUS" == 201 ]] ||
+			journey_harness_failure "the promoted Adapter returned HTTP $JOURNEY_HTTP_STATUS instead of 201"
+		cmp -s -- "$recorded/call.response" "$JOURNEY_STEP_STDOUT" ||
+			journey_harness_failure "the promoted Adapter response differs from the development response"
+	fi
 	journey_stop same-contract server || journey_harness_failure "the server of $product ignored SIGTERM"
 	journey_pass same-contract
 	journey_cell_end
