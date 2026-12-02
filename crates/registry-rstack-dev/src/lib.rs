@@ -1258,8 +1258,11 @@ fn start(
 /// the build `start` runs, in a private directory under the state directory,
 /// and starts no service.
 fn export_preview(project: &Path, output: &Path) -> Result<Value> {
-    preview_export::require_new_output(output)?;
     let output = env::current_dir()?.join(output);
+    let report_output = output
+        .to_str()
+        .context("the preview bundle output path must be UTF-8")?;
+    preview_export::require_new_output(&output)?;
     let project = project.canonicalize().with_context(|| {
         format!(
             "cannot open the development project directory {}",
@@ -1344,14 +1347,14 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         )
     })?;
     let cleanup = fs::remove_dir_all(&root);
-    Ok(export_report(&output, exported, &root, cleanup))
+    Ok(export_report(report_output, exported, &root, cleanup))
 }
 
 /// The export report. The bundle is complete once written, so a build
 /// directory that cannot be removed is reported beside the digest rather than
 /// as a failure that hides it.
 fn export_report(
-    output: &Path,
+    output: &str,
     exported: preview_export::Exported,
     root: &Path,
     cleanup: std::io::Result<()>,
@@ -4780,11 +4783,12 @@ EOF
             files: vec!["manifest.json".to_owned()],
         };
         let root = Path::new("/state/preview-export-run");
-        let clean = export_report(Path::new("/out/bundle"), exported(), root, Ok(()));
+        let clean = export_report("/out/bundle", exported(), root, Ok(()));
         assert_eq!(clean["bundleDigest"], "d".repeat(64));
+        assert_eq!(clean["output"], "/out/bundle");
         assert!(clean.get("warning").is_none());
         let kept = export_report(
-            Path::new("/out/bundle"),
+            "/out/bundle",
             exported(),
             root,
             Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
@@ -4800,6 +4804,22 @@ EOF
         let human = String::from_utf8(human).unwrap();
         assert!(human.contains(&"d".repeat(64)), "{human}");
         assert!(human.contains("warning:"), "{human}");
+    }
+
+    #[test]
+    fn export_preview_refuses_a_non_utf8_output_before_reading_the_project() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let output = scratch
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"bundle-\xff"));
+        let error = export_preview(&scratch.path().join("missing-project"), &output).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the preview bundle output path must be UTF-8"
+        );
+        assert!(!output.exists());
     }
 
     /// The output is refused before the plan is read or any tool runs. The
