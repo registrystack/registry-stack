@@ -15,9 +15,19 @@ case "$*" in
     if [[ -f "$TEST_ROOT/preview-volume" ]]; then printf '%s\n' preview-volume; fi ;;
   "ps -aq --filter label=org.registrystack.rstack.dev-run --filter volume=preview-volume")
     if [[ -f "$TEST_ROOT/preview-container" ]]; then printf '%s\n' preview-container; fi ;;
-  "rm --force preview-container")
+  "ps -aq" | "ps -aq --filter label=org.registrystack.rstack.dev-run")
+    for name in preview-container another-container; do
+      if [[ -f "$TEST_ROOT/$name" ]]; then printf '%s\n' "$name"; fi
+    done ;;
+  "rm --force "*)
     if [[ -f "$TEST_ROOT/refuse-removal" ]]; then exit 1; fi
-    rm -- "$TEST_ROOT/preview-container" ;;
+    shift 2
+    for name in "$@"; do
+      case "$name" in
+        preview-container | another-container) rm -- "$TEST_ROOT/$name" ;;
+        *) printf 'Unexpected container: %s\n' "$name" >&2; exit 2 ;;
+      esac
+    done ;;
   "volume rm preview-volume")
     [[ ! -f "$TEST_ROOT/preview-container" ]]
     rm -- "$TEST_ROOT/preview-volume" ;;
