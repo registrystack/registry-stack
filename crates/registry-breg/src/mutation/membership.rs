@@ -285,3 +285,66 @@ impl<'a> RecordMembership<'a> {
             .all(|(boundary, key)| self.locks.allows(self.profile, boundary, *key))
     }
 }
+
+/// The records a stored Record or Batch response names, by `recordId`.
+pub(super) fn replayed_record_ids(body: &[u8]) -> Result<Vec<Uuid>, MutationError> {
+    let value: Value = serde_json::from_slice(body).map_err(|_| MutationError::Unavailable)?;
+    let ids = match value.get("results").and_then(Value::as_array) {
+        Some(results) => results
+            .iter()
+            .map(|result| result.get("recordId"))
+            .collect(),
+        None => vec![value.get("data").and_then(|data| data.get("recordId"))],
+    };
+    ids.into_iter()
+        .map(|id| json_key(id).ok_or(MutationError::Unavailable))
+        .collect()
+}
+
+/// A replay returns a stored write only while the caller still holds the
+/// membership each written row needs now. A removed member who resends a
+/// key gets the refusal a fresh request would.
+pub(super) async fn recheck_replayed_membership(
+    transaction: &Transaction<'_>,
+    entity: &CompiledEntity,
+    profile: &str,
+    record_ids: &[Uuid],
+) -> Result<(), MutationError> {
+    let boundaries = crate::membership::boundaries(entity, profile);
+    if boundaries.is_empty() {
+        return Ok(());
+    }
+    let columns = boundaries
+        .iter()
+        .map(|boundary| {
+            if boundary.field == crate::membership::CANONICAL_ID {
+                "record_id".to_owned()
+            } else {
+                quote_identifier(&entity.fields[&boundary.field].physical_name)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let table = quote_identifier(&entity.physical_table);
+    for record_id in record_ids {
+        let row = transaction
+            .query_opt(
+                &format!("SELECT {columns} FROM registry_data.{table} WHERE record_id = $1"),
+                &[record_id],
+            )
+            .await
+            .map_err(map_database_error)?
+            .ok_or(MutationError::MembershipPreconditionFailed)?;
+        for (index, _) in boundaries.iter().enumerate() {
+            let key: Option<Uuid> = row.try_get(index).map_err(map_database_error)?;
+            let Some(key) = key else {
+                return Err(MutationError::MembershipPreconditionFailed);
+            };
+            let helper = crate::membership::function_name(&entity.id, profile, index);
+            if !probe(transaction, &helper, key).await? {
+                return Err(MutationError::MembershipPreconditionFailed);
+            }
+        }
+    }
+    Ok(())
+}

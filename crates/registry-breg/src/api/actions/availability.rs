@@ -204,7 +204,13 @@ pub(in crate::api) async fn observe_target(
                 .filter(|boundary| boundary.field() != entity.canonical_id.id)
                 .map(|boundary| boundary.field().to_owned()),
         )
-        .chain(memberships.iter().map(|boundary| boundary.field.clone()))
+        // The canonical identifier is the row itself, not a readable field.
+        .chain(
+            memberships
+                .iter()
+                .filter(|boundary| boundary.field != entity.canonical_id.id)
+                .map(|boundary| boundary.field.clone()),
+        )
         .collect::<BTreeSet<_>>();
     let Some(route) = service
         .registry

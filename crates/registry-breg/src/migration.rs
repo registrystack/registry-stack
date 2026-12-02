@@ -178,6 +178,11 @@ pub enum MigrationError {
     FieldPatternSyntax { entity_id: String, field_id: String },
     #[error("existing rows do not conform to a persisted field pattern")]
     FieldPatternExistingRows { entity_id: String, field_id: String },
+    /// Existing active rows of a membership source repeat a key and
+    /// principal, so its unique live-row index cannot build.
+    /// Authored identifiers only.
+    #[error("existing active rows of membership source `{entity_id}` repeat a key and principal")]
+    MembershipDuplicateLiveRows { entity_id: String },
     /// Authored record identifiers only; field values never cross this boundary.
     #[error("field-encryption backfill would collide blind indexes of existing records")]
     FieldEncryptionLookupCollision {
@@ -1283,6 +1288,10 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
                     request.package.registry(),
                     &statement.id,
                 ),
+                membership_source: crate::postgres::compiled_membership_source(
+                    request.package.registry(),
+                    &statement.id,
+                ),
                 ordinal: i32::try_from(ordinal).map_err(|_| MigrationError::PackageBinding)?,
             })
         })
@@ -2247,6 +2256,9 @@ async fn fail_with_error_and_release<T>(
             entity_id,
             field_id,
         },
+        crate::postgres::PostgresKernelError::MembershipDuplicateLiveRows { entity_id } => {
+            MigrationError::MembershipDuplicateLiveRows { entity_id }
+        }
         crate::postgres::PostgresKernelError::FieldEncryptionBlindCollision {
             entity_id,
             record_ids,

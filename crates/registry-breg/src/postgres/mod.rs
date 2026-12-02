@@ -232,7 +232,6 @@ pub use roles::{
     spatial_bbox_role, verify_btree_gist, verify_migration_role, verify_postgis,
     RuntimeWriteAuthority, SqlIdentifier, MIN_POSTGIS_MAJOR, MIN_POSTGIS_MINOR,
 };
-pub(crate) use schema::compiled_pattern_field;
 pub use schema::install_compiled_schema;
 #[cfg(feature = "postgres-test")]
 #[doc(hidden)]
@@ -240,6 +239,7 @@ pub use schema::reconcile_compiled_runtime_acl_for_test;
 pub(crate) use schema::verify_postgres_17_or_newer;
 #[cfg(all(feature = "runtime", feature = "tooling"))]
 pub(crate) use schema::PreparedSchemaTestCatalogVerifier;
+pub(crate) use schema::{compiled_membership_source, compiled_pattern_field};
 #[cfg(all(feature = "runtime", feature = "tooling"))]
 pub use schema::{
     prepare_schema_test_database_with_connections, PreparedSchemaTestDatabase, SchemaMeasurement,
@@ -406,6 +406,10 @@ pub enum PostgresKernelError {
     FieldPatternSyntax { entity_id: String, field_id: String },
     #[error("existing rows do not conform to a persisted field pattern")]
     FieldPatternExistingRows { entity_id: String, field_id: String },
+    /// Authored identifiers only; key and principal values never cross this
+    /// boundary.
+    #[error("existing active membership rows repeat a key and principal")]
+    MembershipDuplicateLiveRows { entity_id: String },
     /// Authored record identifiers only; field values never cross this boundary.
     #[error("field-encryption backfill would collide blind indexes of existing records")]
     FieldEncryptionBlindCollision {

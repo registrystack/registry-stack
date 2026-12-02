@@ -81,8 +81,26 @@ fn source(membership: bool) -> Value {
     if membership {
         source["recordTypes"]["membership"]["membership"] =
             json!({"key":"organization","principal":"principal","active":"active"});
+        separate_membership_admin(&mut source);
     }
     source
+}
+
+/// A profile bounded through `membership` cannot also write it, so a
+/// separate administrator with the same token keeps the membership rows.
+fn separate_membership_admin(source: &mut Value) {
+    let records = source["accessProfiles"]["clerk"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap();
+    let position = records
+        .iter()
+        .position(|grant| grant["recordType"] == "membership")
+        .unwrap();
+    let grant = records.remove(position);
+    source["accessProfiles"]["membership-admin"] = json!({
+        "principalClaim":"registry_principal","requiredScopes":["proposal:manage"],
+        "requiredPurposes":["registry-administration"],"permissions":{"records":[grant]}
+    });
 }
 
 fn compile(source: Value) -> registry_breg::CompiledRegistry {
@@ -210,11 +228,24 @@ async fn send(
     (status, response.json().await.unwrap(), etag)
 }
 
+/// Membership rows are written by their administrator, everything else by
+/// the clerk.
+fn record_profile(route: &str) -> &'static str {
+    if route == "memberships" {
+        "membership-admin"
+    } else {
+        "clerk"
+    }
+}
+
 async fn create(http: &client_http::ClientHttp, route: &str, data: Value, key: &str) -> String {
     let (status, value, _) = send(
         http,
         Method::POST,
-        &format!("/v1/records/{route}?accessProfile=clerk"),
+        &format!(
+            "/v1/records/{route}?accessProfile={}",
+            record_profile(route)
+        ),
         json!({"data":data}),
         Some(key),
         None,
@@ -243,7 +274,7 @@ async fn seed(fixture: &client_http::ClientFixture) -> (String, String) {
 }
 
 async fn set_membership_active(http: &client_http::ClientHttp, membership: &str, active: bool) {
-    let path = format!("/v1/records/memberships/{membership}?accessProfile=clerk");
+    let path = format!("/v1/records/memberships/{membership}?accessProfile=membership-admin");
     let (code, _, etag) = send(http, Method::GET, &path, Value::Null, None, None).await;
     assert_eq!(code, StatusCode::OK);
     let response = reqwest::Client::new()
@@ -3755,6 +3786,7 @@ async fn record_history_rechecks_proposal_membership_without_hiding_the_revision
         .as_array_mut()
         .unwrap()
         .push(json!({"field":"organization","membership":"membership"}));
+    separate_membership_admin(&mut project);
     let fixture = client_http::ClientFixture::start(compile(project), clerk()).await;
     let (organization, target) = seed(&fixture).await;
     let membership = create(

@@ -1255,6 +1255,23 @@ impl MutationTransaction {
             if !matches!(&stored.metadata, StoredResultMetadata::Record { .. }) {
                 return Err(MutationError::Unavailable);
             }
+            if !crate::membership::boundaries(&request.plan.entity, request.claims.access_profile())
+                .is_empty()
+            {
+                let record_ids = match request.record_id {
+                    Some(id) => {
+                        vec![Uuid::parse_str(id).map_err(|_| MutationError::InvalidRequest)?]
+                    }
+                    None => membership::replayed_record_ids(stored.response.body())?,
+                };
+                membership::recheck_replayed_membership(
+                    transaction.transaction(),
+                    &request.plan.entity,
+                    request.claims.access_profile(),
+                    &record_ids,
+                )
+                .await?;
+            }
             let entry = terminal_entry(
                 self.audit.profile(),
                 TerminalAudit {
@@ -1863,6 +1880,17 @@ impl MutationTransaction {
             let StoredResultMetadata::Batch { result_count } = stored.metadata else {
                 return Err(MutationError::Unavailable);
             };
+            if !crate::membership::boundaries(&request.plan.entity, request.claims.access_profile())
+                .is_empty()
+            {
+                membership::recheck_replayed_membership(
+                    transaction.transaction(),
+                    &request.plan.entity,
+                    request.claims.access_profile(),
+                    &membership::replayed_record_ids(stored.response.body())?,
+                )
+                .await?;
+            }
             let entry = terminal_entry(
                 self.audit.profile(),
                 TerminalAudit {

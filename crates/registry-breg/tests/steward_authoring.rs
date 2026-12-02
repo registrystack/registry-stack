@@ -66,12 +66,6 @@ fn assert_refused_at(project: &Value, code: &str, path: &str) {
 /// only a registrar writes, keyed like `membership` by organisation.
 fn base() -> Value {
     let mut project: Value = serde_json::from_slice(PROJECT).unwrap();
-    // One live appointment per person and organisation. Removal deactivates
-    // the row, so re-appointing creates a new one.
-    project["recordTypes"]["membership"]["constraints"] = json!([{
-        "type":"unique","fields":["organization","principal"],
-        "when":[{"type":"field-equals","field":"active","value":true},{"type":"active-lifecycle"}]
-    }]);
     let mut stewardship = project["recordTypes"]["membership"].clone();
     stewardship["route"] = json!("stewardships");
     stewardship["indexes"][0]["id"] = json!("stewardship-principal-key");

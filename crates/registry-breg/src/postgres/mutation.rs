@@ -605,10 +605,14 @@ impl PostgresRecordMutationService {
                     field: boundary.field.clone(),
                     form: crate::membership::RowProbeForm::PerKey,
                 };
-                probe.sql(&format!(
-                    "\"{}\"",
-                    entity.fields[&probe.field].physical_name
-                ))
+                if probe.field == entity.canonical_id.id {
+                    probe.sql("record_id")
+                } else {
+                    probe.sql(&format!(
+                        "\"{}\"",
+                        entity.fields[&probe.field].physical_name
+                    ))
+                }
             })
             .collect::<Vec<_>>()
             .join(" AND ");

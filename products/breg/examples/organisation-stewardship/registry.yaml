@@ -40,16 +40,10 @@ recordTypes:
       - {id: organization, type: reference, target: organization, required: true, classification: internal}
       - {id: principal, type: string, required: true, minimumLength: 1, maximumLength: 80, classification: restricted}
       - {id: active, type: boolean, required: true, classification: internal}
-    constraints:
-      - type: unique
-        fields: [organization, principal]
-        when:
-          - {type: field-equals, field: active, value: true}
-          - {type: active-lifecycle}
 
   # Who belongs to which organisation. Stewards change it only through the
-  # two Actions below. Removal deactivates the row, and at most one active
-  # appointment exists per person and organisation.
+  # two Actions below. Removal deactivates the row. BReg keeps at most one
+  # active row per organisation and principal for every membership source.
   membership:
     route: memberships
     primaryDataset: organisations
@@ -61,12 +55,6 @@ recordTypes:
       - {id: organization, type: reference, target: organization, required: true, classification: internal}
       - {id: principal, type: string, required: true, minimumLength: 1, maximumLength: 80, classification: restricted}
       - {id: active, type: boolean, required: true, classification: internal}
-    constraints:
-      - type: unique
-        fields: [organization, principal]
-        when:
-          - {type: field-equals, field: active, value: true}
-          - {type: active-lifecycle}
 
   facility:
     route: facilities

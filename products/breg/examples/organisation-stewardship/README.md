@@ -21,7 +21,8 @@ person stewards or belongs to are records in the registry, checked live in the
 same transaction as each request. Removing a member or ending a stewardship
 takes effect on the next request, not when a token expires.
 
-A partial unique constraint allows one active appointment per person and
+BReg allows one active row per organisation and principal in every
+membership source, so a person holds at most one active appointment per
 organisation. Removing a member deactivates the row, and appointing the same
 person again creates a new one, so the earlier rows remain as the record of
 past appointments.

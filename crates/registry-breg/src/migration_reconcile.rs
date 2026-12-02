@@ -212,6 +212,7 @@ impl From<PostgresKernelError> for ReconcileError {
             PostgresKernelError::Configuration(_)
             | PostgresKernelError::FieldPatternSyntax { .. }
             | PostgresKernelError::FieldPatternExistingRows { .. }
+            | PostgresKernelError::MembershipDuplicateLiveRows { .. }
             | PostgresKernelError::FieldEncryptionBlindCollision { .. }
             | PostgresKernelError::FieldEncryptionRetainedProposalSnapshots { .. }
             | PostgresKernelError::BlindIndexReindexRowLimit { .. } => Self::InvalidInput,
@@ -253,6 +254,7 @@ impl From<MigrationError> for ReconcileError {
             | MigrationError::DatabaseUnavailable
             | MigrationError::FieldPatternSyntax { .. }
             | MigrationError::FieldPatternExistingRows { .. }
+            | MigrationError::MembershipDuplicateLiveRows { .. }
             | MigrationError::FieldEncryptionLookupCollision { .. }
             | MigrationError::FieldEncryptionRetainedProposalSnapshots { .. }
             | MigrationError::BlindIndexReindexRowLimit { .. }

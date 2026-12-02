@@ -1205,8 +1205,10 @@ pub(crate) fn index_statement(entity: &CompiledEntity) -> Option<(String, String
     let column = |field: &str| quote_identifier(&entity.fields[field].physical_name);
     let digest = Sha256::digest(format!("breg/membership-index/v1/{}/key", entity.id).as_bytes());
     let name = format!("breg_membership_key_{}", hex_prefix(&digest, 5));
+    // Unique: one live row per key and principal, so a removal that
+    // deactivates one row always ends that person's access through the key.
     let sql = format!(
-        "CREATE INDEX {} ON registry_data.{} ({}, {}) WHERE {} IS TRUE AND record_lifecycle = 'active'",
+        "CREATE UNIQUE INDEX {} ON registry_data.{} ({}, {}) WHERE {} IS TRUE AND record_lifecycle = 'active'",
         quote_identifier(&name),
         quote_identifier(&entity.physical_table),
         column(&declaration.key),

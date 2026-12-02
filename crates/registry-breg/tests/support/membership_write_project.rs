@@ -274,12 +274,6 @@ pub(super) fn proposal_project() -> Value {
 #[allow(dead_code)]
 pub(super) fn steward_project() -> Value {
     let mut project = project();
-    // One live appointment per person and organisation. Removal deactivates
-    // the row, so re-appointing creates a new one.
-    project["recordTypes"]["membership"]["constraints"] = json!([{
-        "type":"unique","fields":["organization","principal"],
-        "when":[{"type":"field-equals","field":"active","value":true},{"type":"active-lifecycle"}]
-    }]);
     let mut stewardship = project["recordTypes"]["membership"].clone();
     stewardship["route"] = json!("stewardships");
     stewardship["indexes"][0]["id"] = json!("stewardship-principal-key");

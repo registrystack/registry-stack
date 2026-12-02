@@ -282,7 +282,7 @@ fn targets_without_membership_entries_generate_the_same_policies() {
 const MEMBERSHIP_INDEX_ID: &str = "entity.membership.membership.key-index";
 
 #[test]
-fn a_membership_record_type_generates_its_partial_index() {
+fn a_membership_record_type_generates_its_unique_live_appointment_index() {
     let registry = compile(&FIXTURES[0]);
     let index = registry
         .ddl()
@@ -291,7 +291,7 @@ fn a_membership_record_type_generates_its_partial_index() {
         .find(|statement| statement.id == MEMBERSHIP_INDEX_ID)
         .unwrap();
     assert_eq!(index.sql, concat!(
-        "CREATE INDEX \"breg_membership_key_b9ee6c3037\" ON registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" ",
+        "CREATE UNIQUE INDEX \"breg_membership_key_b9ee6c3037\" ON registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" ",
         "(\"breg_f_membership_organization_bfa076d486640343\", \"breg_f_membership_principal_dbfb37e169be4783\") ",
         "WHERE \"breg_f_membership_active_6e662651da1918d2\" IS TRUE AND record_lifecycle = 'active'"
     ));
