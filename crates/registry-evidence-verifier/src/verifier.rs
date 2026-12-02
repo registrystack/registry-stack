@@ -1957,19 +1957,27 @@ fn trusted_keys(jwks: &JwksDocument) -> Result<BTreeMap<String, TrustedKey>, Ver
     let mut output = BTreeMap::new();
     for value in &jwks.keys {
         let members = value.as_object().ok_or(VerificationError::Key)?;
-        let exact_members = ["alg", "crv", "kid", "kty", "x", "y"]
-            .into_iter()
-            .collect::<BTreeSet<_>>();
+        // RFC 7517 section 4: members a key does not define are ignored. The
+        // members this verifier understands are required or, for `use` and
+        // `key_ops`, must allow signature verification. Private members are
+        // refused by `PublicJwk::parse`.
         let mut key_members = members.clone();
         let x5c_leaf = match key_members.remove("x5c") {
             Some(chain) => Some(x5c_leaf(&chain).ok_or(VerificationError::Key)?),
             None => None,
         };
-        if key_members
-            .keys()
-            .map(String::as_str)
-            .collect::<BTreeSet<_>>()
-            != exact_members
+        if ["alg", "crv", "kid", "kty", "x", "y"]
+            .into_iter()
+            .any(|member| !key_members.get(member).is_some_and(Value::is_string))
+            || key_members
+                .get("use")
+                .is_some_and(|value| value.as_str() != Some("sig"))
+            || key_members.get("key_ops").is_some_and(|value| {
+                !value.as_array().is_some_and(|operations| {
+                    operations.iter().all(Value::is_string)
+                        && operations.iter().any(|operation| operation == "verify")
+                })
+            })
         {
             return Err(VerificationError::Key);
         }
@@ -4556,6 +4564,45 @@ mod tests {
                 verify_flattened_jws(&jws, &refused, &policy),
                 Err(VerificationError::Key),
                 "verification and the pinning check disagree"
+            );
+        }
+    }
+
+    /// RFC 7517 sections 4 and 5: members a key set or a key does not define
+    /// are ignored, so a publisher may add them without breaking relying
+    /// parties. The members this verifier does understand still decide.
+    #[tokio::test]
+    async fn a_key_set_and_its_keys_ignore_members_they_do_not_define() {
+        let (jws, usable, policy) = signed_fixture().await;
+        let mut key = usable.keys[0].clone();
+        key["futureKeyMember"] = json!({"nested": ["value"]});
+        key["use"] = json!("sig");
+        key["key_ops"] = json!(["verify"]);
+        let published = json!({"keys": [key.clone()], "futureSetMember": true});
+        let tolerant: JwksDocument = serde_json::from_value(published)
+            .expect("a key set member this verifier does not define is ignored");
+        assert_eq!(trusted_keys_are_usable(&tolerant), Ok(()));
+        assert!(verify_flattened_jws(&jws, &tolerant, &policy).is_ok());
+
+        // A key the publisher marked for anything but signature verification
+        // is still refused: ignoring unknown members never widens a known one.
+        for (member, value) in [
+            ("use", json!("enc")),
+            ("use", json!(7)),
+            ("key_ops", json!(["encrypt"])),
+            ("key_ops", json!("verify")),
+        ] {
+            let mut marked = key.clone();
+            marked[member] = value;
+            let refused = JwksDocument { keys: vec![marked] };
+            assert_eq!(
+                trusted_keys_are_usable(&refused),
+                Err(VerificationError::Key),
+                "{member} must limit the key to signature verification"
+            );
+            assert_eq!(
+                verify_flattened_jws(&jws, &refused, &policy),
+                Err(VerificationError::Key)
             );
         }
     }
