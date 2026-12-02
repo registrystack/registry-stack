@@ -1,8 +1,8 @@
 // starlight-openapi 0.27 assumes property/item schemas are objects when
 // generating examples. OpenAPI 3.1 also permits boolean JSON Schemas. Keep
-// the product artifact unchanged and adapt only the renderer's input: true
-// and {} accept the same values. Remove this adapter once the renderer
-// supports native boolean schemas, including examples for false schemas.
+// the product artifact unchanged and adapt only the renderer's input.
+// Remove this adapter once the renderer supports native boolean schemas,
+// including examples for prohibited properties.
 
 const schemaMaps = new Set(['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas']);
 const schemaLists = new Set(['allOf', 'anyOf', 'oneOf', 'prefixItems']);
@@ -19,11 +19,19 @@ export function projectOpenApiForRenderer(document) {
       throw new Error(`OpenAPI renderer does not support false schema at ${path}; upgrade starlight-openapi before rendering this contract`);
     }
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-    return Object.fromEntries(Object.entries(value).map(([key, child]) => {
+    const prohibitedProperties = [];
+    const result = Object.fromEntries(Object.entries(value).map(([key, child]) => {
       const childPath = `${path}/${escapePointer(key)}`;
       if (schemaMaps.has(key) && child && typeof child === 'object') {
-        return [key, Object.fromEntries(Object.entries(child).map(([name, entry]) =>
-          [name, schema(entry, `${childPath}/${escapePointer(name)}`)]))];
+        const entries = [];
+        for (const [name, entry] of Object.entries(child)) {
+          if (key === 'properties' && entry === false && !value.required?.includes(name)) {
+            prohibitedProperties.push(name);
+            continue;
+          }
+          entries.push([name, schema(entry, `${childPath}/${escapePointer(name)}`)]);
+        }
+        return [key, Object.fromEntries(entries)];
       }
       if (schemaLists.has(key) && Array.isArray(child)) {
         return [key, child.map((entry, index) => schema(entry, `${childPath}/${index}`))];
@@ -37,6 +45,14 @@ export function projectOpenApiForRenderer(document) {
       if (propertyFlags.has(key) && typeof child !== 'boolean') return [key, schema(child, childPath)];
       return [key, child];
     }));
+    if (prohibitedProperties.length > 0) {
+      // The assertion still forbids each name. The example generator only
+      // visits declared properties, so it leaves these out of its fallback.
+      const restriction = { not: { enum: prohibitedProperties } };
+      result.propertyNames = result.propertyNames === undefined
+        ? restriction : { allOf: [result.propertyNames, restriction] };
+    }
+    return result;
   }
 
   function map(value, path, visit) {

@@ -39,8 +39,8 @@ test('Render renders and seals bytes, correlates calls, and refreshes bearer cre
   assert.equal((await client.call('getHealth')).data.status, 'ok')
   assert.equal((await client.call('getReady')).data.status, 'ready')
   assert.equal((await client.call('getV1DocumentTypes')).data.documentTypes[0]?.id, 'notice')
-  const rendered = await client.call('postV1RenderByType', { path: { type: 'notice' }, body })
-  const sealed = await client.call('postV1SealByType', { path: { type: 'notice' }, body, idempotencyKey: 'caller-key' })
+  const rendered = await client.call('postV1RenderByType', { path: { documentType: 'notice' }, body })
+  const sealed = await client.call('postV1SealByType', { path: { documentType: 'notice' }, body, idempotencyKey: 'caller-key' })
   assert.deepEqual(rendered.data, { bytes: pdf, mediaType: 'application/pdf' })
   assert.deepEqual(sealed.data, rendered.data)
   assert.equal(rendered.idempotencyKey, keys[0])
@@ -59,7 +59,7 @@ test('Render decodes an invalid render request to RegistryError', async () => {
     } }),
   }))
   await assert.rejects(client.call('postV1RenderByType', {
-    path: { type: 'notice' }, body: { issuedAt: '2026-01-01T00:00:00Z', data: {} },
+    path: { documentType: 'notice' }, body: { issuedAt: '2026-01-01T00:00:00Z', data: {} },
   }), (error: unknown) => error instanceof RegistryError && error.status === 400 && error.code === problem.code)
 })
 
@@ -77,7 +77,7 @@ test('Render bounds negotiated JSON responses and decodes both envelopes', async
       return Response.json({ ...(String(url).includes('/seal/') ? sealed : envelope), extra })
     },
   }))
-  const values = { path: { type: 'notice' }, body: { issuedAt: '2026-01-01T00:00:00Z', data: {} },
+  const values = { path: { documentType: 'notice' }, body: { issuedAt: '2026-01-01T00:00:00Z', data: {} },
     accept: 'application/json' as const }
   for (const operation of ['postV1RenderByType', 'postV1SealByType'] as const) {
     extra = ''
@@ -113,7 +113,7 @@ test('Render exposes anonymous OpenAPI and preserves inventory and seal refusals
   }
   status = 404
   await assert.rejects(client.call('postV1SealByType', {
-    path: { type: 'notice' }, body: { issuedAt: '2026-01-01T00:00:00Z', data: {} },
+    path: { documentType: 'notice' }, body: { issuedAt: '2026-01-01T00:00:00Z', data: {} },
   }), (error: unknown) => error instanceof RegistryError && error.kind === 'refused' && error.code === problem.code)
 })
 
@@ -132,7 +132,7 @@ test('A moving Render JSON response keeps the whole-call deadline', async () => 
   const stop = setTimeout(() => caller.abort(), 500)
   try {
     await assert.rejects(client.call('postV1RenderByType', {
-      path: { type: 'notice' }, body: { issuedAt: '2026-01-01T00:00:00Z', data: {} },
+      path: { documentType: 'notice' }, body: { issuedAt: '2026-01-01T00:00:00Z', data: {} },
       accept: 'application/json', signal: caller.signal,
     }), (error: unknown) => error instanceof RegistryError && error.reason === 'timeout' && error.status === 200)
   } finally {

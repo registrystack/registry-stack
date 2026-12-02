@@ -34,7 +34,7 @@ compound alias, advance the edited module's version, and refresh its lock with t
 
 ```sh
 bregctl project lock ./normalized-registry
-bregctl check ./normalized-registry --production
+bregctl check ./normalized-registry --posture production --require-package-closure
 ```
 
 Review the normalised source to confirm that requiredness, classification, grants, identifiers,

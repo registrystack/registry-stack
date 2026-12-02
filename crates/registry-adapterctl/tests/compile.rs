@@ -437,7 +437,7 @@ fn the_maintained_example_compiles_under_breg_records() {
 
     let paths = document["paths"].as_object().expect("paths");
     // `/v1/records/person` carries search (get) and create (post);
-    // `/v1/records/person/{record_id}` carries get.
+    // `/v1/records/person/{recordId}` carries get.
     assert_eq!(paths.len(), 3, "{paths:?}");
     assert!(paths.contains_key(registry_adapter::engine::effective_contract::WELL_KNOWN_PATH));
     let search = &document["paths"]["/v1/records/person"]["get"];
@@ -454,7 +454,7 @@ fn the_maintained_example_compiles_under_breg_records() {
     );
     assert_contract_pin(&search["parameters"]);
 
-    let get = &document["paths"]["/v1/records/person/{record_id}"]["get"];
+    let get = &document["paths"]["/v1/records/person/{recordId}"]["get"];
     assert_eq!(get["operationId"], "records-get.person");
     let path_parameters = get["parameters"]
         .as_array()
@@ -465,7 +465,7 @@ fn the_maintained_example_compiles_under_breg_records() {
     assert_eq!(
         path_parameters,
         [&json!({
-            "name": "record_id",
+            "name": "recordId",
             "in": "path",
             "required": true,
             "schema": {"type": "string"},
@@ -515,7 +515,7 @@ fn the_maintained_example_compiles_under_breg_records() {
     );
     assert!(create["responses"].get("200").is_none());
 
-    let update = &document["paths"]["/v1/records/person/{record_id}"]["put"];
+    let update = &document["paths"]["/v1/records/person/{recordId}"]["put"];
     assert_eq!(update["operationId"], "records-update.person");
     assert_write_headers(&update["parameters"]);
     assert_eq!(
@@ -537,7 +537,7 @@ fn the_maintained_example_compiles_under_breg_records() {
 
     // A parameterized part is a deployment value the contract cannot
     // know: the schema types it as a string, never the stand-in const.
-    let meta = &document["paths"]["/v1/records/person/{record_id}"]["get"]["responses"]["200"]
+    let meta = &document["paths"]["/v1/records/person/{recordId}"]["get"]["responses"]["200"]
         ["content"]["application/json"]["schema"]["properties"]["meta"]["properties"];
     assert_eq!(meta["registryId"], json!({"type": "string"}));
     assert_eq!(meta["datasetId"], json!({"type": "string"}));
@@ -706,6 +706,10 @@ fn the_second_target_experiment_compiles() {
 
     let search = &document["paths"]["/fhir/household"]["get"];
     assert_eq!(search["operationId"], "fhir-search-type.household");
+    let get = &document["paths"]["/fhir/household/{record_id}"]["get"];
+    assert!(get["parameters"].as_array().unwrap().iter().any(|item| {
+        item["in"] == "path" && item["name"] == "record_id" && item["required"] == true
+    }));
     assert_eq!(
         query_parameter_names(&search["parameters"]),
         ["_count", "_page_token"]

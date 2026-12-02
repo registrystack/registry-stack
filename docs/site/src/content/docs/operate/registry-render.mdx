@@ -273,9 +273,9 @@ and `audit-failed` (503).
 
 ### Authenticate callers with OIDC tokens
 
-Choose exactly one non-null authentication mode: `authentication.oidc` or the legacy
-`authentication.apiKeyRef`, which keeps its secret-provider and entropy checks. Do not configure both,
-and do not use null as an absent member. For OIDC, the block is:
+Choose one non-null authentication mode. Use `authentication.oidc` for OIDC or
+`authentication.apiKeyRef` for shared API key authentication. A shared key must pass the
+secret-provider and entropy checks. Omit the other member. For OIDC, configure this block.
 
 ```yaml
 authentication:
@@ -329,7 +329,7 @@ certificate, its issuer, and how you hold the key.
 
 ### Enable a seal
 
-You need an OIDC deployment (a seal never works with the legacy API key), a seal certificate chain
+You need an OIDC deployment (a seal never works with the shared API key), a seal certificate chain
 in a PEM file with the seal certificate first, and the seal key in Vault or OpenBao Transit: an
 `ecdsa-p256` key created non-exportable, reached through a Transit signing proxy on a Unix socket
 on the Render host. The proxy holds the Transit token; Render sends none. Create the key and its

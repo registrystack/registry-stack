@@ -395,6 +395,23 @@ class CatalogGeneratorTest(unittest.TestCase):
                 with self.assertRaisesRegex(generate.CatalogError, "URI and code disagree"):
                     self.build()
 
+    def test_adapter_problem_uris_use_the_registered_dotted_code(self) -> None:
+        prefix = generate.ADAPTER_PROBLEM_URI_PREFIX
+        code = "adapter.payment.authentication-required"
+        config = json.loads(self.config.read_text())
+        config["problemSources"][0]["uriPrefix"] = prefix
+        self.config.write_text(json.dumps(config))
+        document = json.loads(self.fixture_problem_catalog.read_text())
+        entry = document["entries"][0]
+        entry.update(uri=prefix + code, code=code)
+        self.fixture_problem_catalog.write_text(json.dumps(document))
+        self.assertIn(entry["uri"], {item["uri"] for item in self.build()["entries"]})
+
+        entry["uri"] = prefix + code.replace(".", "/")
+        self.fixture_problem_catalog.write_text(json.dumps(document))
+        with self.assertRaisesRegex(generate.CatalogError, "URI and code disagree"):
+            self.build()
+
     def test_two_problem_sources_are_merged(self) -> None:
         self.write_evidence_problem_catalog()
         document = json.loads(self.config.read_text())
@@ -628,18 +645,18 @@ class RepositoryCatalogSourceTest(unittest.TestCase):
             [],
         )
 
-    def test_adapter_problem_namespace_has_one_exact_reference_exclusion(self) -> None:
+    def test_adapter_problem_namespace_has_a_payment_catalog_owner(self) -> None:
         source = generate.load_source_config(
             SCRIPT.parents[3] / "products/identifiers/contracts/catalog-source.json"
         )
-        uri = f"{generate.BASE_URL}/problems/registry-adapter/"
+        uri = generate.ADAPTER_PROBLEM_URI_PREFIX
         matches = [
-            entry for entry in source["referenceExclusions"] if entry.get("uri") == uri
+            entry for entry in source["problemSources"] if entry["uriPrefix"] == uri
         ]
         self.assertEqual(len(matches), 1)
-        self.assertEqual(matches[0]["path"], "crates/registry-adapter-core/src/naming.rs")
-        self.assertEqual(matches[0]["classification"], "planned-resolution")
-        self.assertNotIn("glob", matches[0])
+        self.assertEqual(matches[0]["owner"], "adapter")
+        self.assertEqual(matches[0]["cargoPackage"], "registry-payment-protocol")
+        self.assertFalse(any(entry.get("uri") == uri for entry in source["referenceExclusions"]))
 
     def test_configurable_mcp_schema_has_an_active_catalog_owner(self) -> None:
         repo_root = SCRIPT.parents[3]

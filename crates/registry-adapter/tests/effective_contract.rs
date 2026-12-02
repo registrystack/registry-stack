@@ -291,7 +291,19 @@ fn export_contains_only_effectively_served_reads_and_names_unserved_writes() {
         .iter()
         .find(|operation| operation["id"] == "records-get.person")
         .expect("get operation");
-    let record_id = &get["input"]["path"]["properties"]["record_id"];
+    assert_eq!(get["path"], "/v1/records/person/{recordId}");
+    assert_eq!(
+        get["input"]["path"]["required"],
+        serde_json::json!(["recordId"])
+    );
+    assert_eq!(
+        get["input"]["path"]["properties"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+    let record_id = &get["input"]["path"]["properties"]["recordId"];
     assert_eq!(record_id["minLength"], 1);
     assert_eq!(
         record_id["not"]["anyOf"][0]["enum"],

@@ -128,6 +128,7 @@ pub fn authoring_documents() -> Result<BTreeMap<&'static str, String>, serde_jso
 pub fn openapi_documents() -> Result<BTreeMap<&'static str, String>, serde_json::Error> {
     let mut paths = Map::new();
     for operation in OPERATIONS {
+        let path = published_path(operation.path);
         let mut responses = Map::new();
         responses.insert(
             operation.success_status.to_string(),
@@ -169,7 +170,7 @@ pub fn openapi_documents() -> Result<BTreeMap<&'static str, String>, serde_json:
             "summary": operation.summary,
             "responses": responses,
         });
-        let mut parameters: Vec<Value> = path_parameters(operation.path)
+        let mut parameters: Vec<Value> = path_parameters(path)
             .map(|name| {
                 json!({
                     "name": name,
@@ -229,7 +230,7 @@ pub fn openapi_documents() -> Result<BTreeMap<&'static str, String>, serde_json:
             json!([])
         };
         paths
-            .entry(operation.path.to_owned())
+            .entry(path.to_owned())
             .or_insert_with(|| Value::Object(Map::new()))
             .as_object_mut()
             .expect("every path item is an object")
@@ -611,6 +612,22 @@ fn problem_headers(status: u16) -> Option<Value> {
     }
 }
 
+fn published_path(path: &str) -> &str {
+    use registry_messaging_core::{
+        MESSAGE_CANCEL_PATH, MESSAGE_PATH, PROVIDER_CALLBACK_PATH, PROVIDER_CALLBACK_TOKEN_PATH,
+        TEMPLATE_PREVIEW_PATH,
+    };
+
+    match path {
+        MESSAGE_PATH => "/v1/messages/{messageId}",
+        MESSAGE_CANCEL_PATH => "/v1/messages/{messageId}/cancel",
+        TEMPLATE_PREVIEW_PATH => "/v1/templates/{templateId}/versions/{templateVersion}/preview",
+        PROVIDER_CALLBACK_PATH => "/v1/provider-callbacks/{providerId}",
+        PROVIDER_CALLBACK_TOKEN_PATH => "/v1/provider-callbacks/{providerId}/{token}",
+        _ => path,
+    }
+}
+
 fn path_parameters(path: &str) -> impl Iterator<Item = &str> {
     path.split('/').filter_map(|segment| {
         segment
@@ -884,19 +901,79 @@ mod tests {
     }
 
     #[test]
+    fn openapi_publishes_explicit_path_parameter_names() {
+        let documents = openapi_documents().unwrap();
+        let document: Value = serde_json::from_str(&documents[OPENAPI_FILE]).unwrap();
+        let cases: [(&str, &str, &str, &[&str]); 5] = [
+            (
+                "/v1/messages/{messageId}",
+                "get",
+                "getMessage",
+                &["messageId"],
+            ),
+            (
+                "/v1/messages/{messageId}/cancel",
+                "post",
+                "cancelMessage",
+                &["messageId"],
+            ),
+            (
+                "/v1/templates/{templateId}/versions/{templateVersion}/preview",
+                "post",
+                "previewTemplate",
+                &["templateId", "templateVersion"],
+            ),
+            (
+                "/v1/provider-callbacks/{providerId}",
+                "post",
+                "receiveProviderCallback",
+                &["providerId"],
+            ),
+            (
+                "/v1/provider-callbacks/{providerId}/{token}",
+                "post",
+                "receiveProviderCallbackWithToken",
+                &["providerId", "token"],
+            ),
+        ];
+        let path_count = document["paths"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|path| path.contains('{'))
+            .count();
+        assert_eq!(path_count, cases.len());
+        for (path, method, operation_id, expected) in cases {
+            let operation = &document["paths"][path][method];
+            assert_eq!(operation["operationId"], operation_id);
+            let parameters: Vec<_> = operation["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|parameter| parameter["in"] == "path")
+                .map(|parameter| {
+                    assert_eq!(parameter["required"], true);
+                    parameter["name"].as_str().unwrap()
+                })
+                .collect();
+            assert_eq!(parameters.as_slice(), expected, "{path}");
+        }
+    }
+
+    #[test]
     fn openapi_lists_every_operation_and_only_catalogued_problems() {
         let documents = openapi_documents().unwrap();
         assert_eq!(documents, openapi_documents().unwrap());
         let document: Value = serde_json::from_str(&documents[OPENAPI_FILE]).unwrap();
         for operation in OPERATIONS {
-            let entry = &document["paths"][operation.path][operation.method];
+            let entry = &document["paths"][published_path(operation.path)][operation.method];
             assert_eq!(entry["operationId"], operation.operation_id);
         }
         assert!(
             document["paths"].get("/metrics").is_none(),
             "the metrics listener is not part of the public contract"
         );
-        let message = &document["paths"]["/v1/messages/{message_id}"]["get"];
+        let message = &document["paths"]["/v1/messages/{messageId}"]["get"];
         assert_eq!(message["security"], json!([{"bearer": []}]));
         assert!(message["responses"]["404"].is_object());
         assert!(message["responses"]["401"].is_object());
@@ -945,8 +1022,8 @@ mod tests {
         let documents = openapi_documents().unwrap();
         let document: Value = serde_json::from_str(&documents[OPENAPI_FILE]).unwrap();
         for path in [
-            registry_messaging_core::PROVIDER_CALLBACK_PATH,
-            registry_messaging_core::PROVIDER_CALLBACK_TOKEN_PATH,
+            "/v1/provider-callbacks/{providerId}",
+            "/v1/provider-callbacks/{providerId}/{token}",
         ] {
             let callback = &document["paths"][path]["post"];
             assert_eq!(callback["security"], json!([]));
@@ -972,14 +1049,15 @@ mod tests {
     fn the_preview_operation_publishes_its_path_parameters_and_bodies() {
         let documents = openapi_documents().unwrap();
         let document: Value = serde_json::from_str(&documents[OPENAPI_FILE]).unwrap();
-        let preview = &document["paths"][registry_messaging_core::TEMPLATE_PREVIEW_PATH]["post"];
+        let preview = &document["paths"]
+            ["/v1/templates/{templateId}/versions/{templateVersion}/preview"]["post"];
         let names: Vec<&str> = preview["parameters"]
             .as_array()
             .unwrap()
             .iter()
             .map(|parameter| parameter["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["template_id", "version"]);
+        assert_eq!(names, ["templateId", "templateVersion"]);
         assert_eq!(
             preview["requestBody"]["content"]["application/json"]["schema"]["$ref"],
             "#/components/schemas/TemplatePreviewRequest"
@@ -988,8 +1066,8 @@ mod tests {
             preview["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
             "#/components/schemas/TemplatePreview"
         );
-        let message = &document["paths"]["/v1/messages/{message_id}"]["get"];
-        assert_eq!(message["parameters"][0]["name"], "message_id");
+        let message = &document["paths"]["/v1/messages/{messageId}"]["get"];
+        assert_eq!(message["parameters"][0]["name"], "messageId");
         assert!(message.get("requestBody").is_none());
     }
 
@@ -1155,7 +1233,8 @@ mod tests {
         let documents = openapi_documents().unwrap();
         let document: Value = serde_json::from_str(&documents[OPENAPI_FILE]).unwrap();
         for operation in OPERATIONS {
-            let responses = &document["paths"][operation.path][operation.method]["responses"];
+            let responses =
+                &document["paths"][published_path(operation.path)][operation.method]["responses"];
             for problem in operation.problems {
                 let status = problem.http_status();
                 let headers = &responses[status.to_string()]["headers"];

@@ -4,7 +4,7 @@
       "code": "adapter.payment.forbidden",
       "status": 403,
       "title": "adapter.payment.forbidden",
-      "type": "urn:registry:problem:adapter.payment.forbidden"
+      "type": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.forbidden"
     },
     "cache-control": "no-store",
     "content-type": "application/problem+json",
@@ -19,7 +19,7 @@
       "code": "adapter.payment.authentication-required",
       "status": 401,
       "title": "adapter.payment.authentication-required",
-      "type": "urn:registry:problem:adapter.payment.authentication-required"
+      "type": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.authentication-required"
     },
     "cache-control": "no-store",
     "content-type": "application/problem+json",
@@ -34,7 +34,7 @@
       "code": "adapter.payment.forbidden",
       "status": 403,
       "title": "adapter.payment.forbidden",
-      "type": "urn:registry:problem:adapter.payment.forbidden"
+      "type": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.forbidden"
     },
     "cache-control": "no-store",
     "content-type": "application/problem+json",
@@ -49,7 +49,7 @@
       "code": "adapter.payment.authentication-required",
       "status": 401,
       "title": "adapter.payment.authentication-required",
-      "type": "urn:registry:problem:adapter.payment.authentication-required"
+      "type": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.authentication-required"
     },
     "cache-control": "no-store",
     "content-type": "application/problem+json",
@@ -64,7 +64,7 @@
       "code": "adapter.payment.authentication-required",
       "status": 401,
       "title": "adapter.payment.authentication-required",
-      "type": "urn:registry:problem:adapter.payment.authentication-required"
+      "type": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.authentication-required"
     },
     "cache-control": "no-store",
     "content-type": "application/problem+json",
@@ -79,7 +79,7 @@
       "code": "adapter.payment.authentication-required",
       "status": 401,
       "title": "adapter.payment.authentication-required",
-      "type": "urn:registry:problem:adapter.payment.authentication-required"
+      "type": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.authentication-required"
     },
     "cache-control": "no-store",
     "content-type": "application/problem+json",
@@ -94,7 +94,7 @@
       "code": "adapter.payment.authentication-required",
       "status": 401,
       "title": "adapter.payment.authentication-required",
-      "type": "urn:registry:problem:adapter.payment.authentication-required"
+      "type": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.authentication-required"
     },
     "cache-control": "no-store",
     "content-type": "application/problem+json",
@@ -109,7 +109,7 @@
       "code": "adapter.payment.forbidden",
       "status": 403,
       "title": "adapter.payment.forbidden",
-      "type": "urn:registry:problem:adapter.payment.forbidden"
+      "type": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.forbidden"
     },
     "cache-control": "no-store",
     "content-type": "application/problem+json",
@@ -124,7 +124,7 @@
       "code": "adapter.payment.authentication-required",
       "status": 401,
       "title": "adapter.payment.authentication-required",
-      "type": "urn:registry:problem:adapter.payment.authentication-required"
+      "type": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.authentication-required"
     },
     "cache-control": "no-store",
     "content-type": "application/problem+json",
@@ -139,7 +139,7 @@
       "code": "adapter.payment.not-found",
       "status": 404,
       "title": "adapter.payment.not-found",
-      "type": "urn:registry:problem:adapter.payment.not-found"
+      "type": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.not-found"
     },
     "cache-control": "no-store",
     "content-type": "application/problem+json",
@@ -154,7 +154,7 @@
       "code": "adapter.payment.not-found",
       "status": 404,
       "title": "adapter.payment.not-found",
-      "type": "urn:registry:problem:adapter.payment.not-found"
+      "type": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.not-found"
     },
     "cache-control": "no-store",
     "content-type": "application/problem+json",
@@ -169,7 +169,7 @@
       "code": "adapter.payment.not-found",
       "status": 404,
       "title": "adapter.payment.not-found",
-      "type": "urn:registry:problem:adapter.payment.not-found"
+      "type": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.not-found"
     },
     "cache-control": "no-store",
     "content-type": "application/problem+json",
@@ -184,7 +184,7 @@
       "code": "adapter.payment.authentication-required",
       "status": 401,
       "title": "adapter.payment.authentication-required",
-      "type": "urn:registry:problem:adapter.payment.authentication-required"
+      "type": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.authentication-required"
     },
     "cache-control": "no-store",
     "content-type": "application/problem+json",
@@ -199,7 +199,7 @@
       "code": "adapter.payment.forbidden",
       "status": 403,
       "title": "adapter.payment.forbidden",
-      "type": "urn:registry:problem:adapter.payment.forbidden"
+      "type": "https://id.registrystack.org/problems/registry-adapter/adapter.payment.forbidden"
     },
     "cache-control": "no-store",
     "content-type": "application/problem+json",

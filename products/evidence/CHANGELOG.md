@@ -6,6 +6,9 @@
   `secretProviders.file.mountPolicy`, keeping the Version 1 rule that a key
   file is never readable by other users. `evidencectl doctor` reports the same
   refusal, and the store-provision document does not accept the member.
+- BREAKING: Generated OID4VP clients use `sessionReference` and `requestId` in
+  `path` arguments. Replace `reference` for session status and `request_id`
+  for wallet requests and responses. Operation names and concrete HTTP URLs stay the same.
 
 ## 0.49.0 - 2026-12-01
 

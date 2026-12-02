@@ -254,7 +254,7 @@ const adapter = new Client(new Transport({
 
 const { data: contract } = await adapter.call('adapter-effective-contract')
 const { data: person } = await adapter.call('records-get.person', {
-  path: { record_id: 'person-1' },
+  path: { recordId: 'person-1' },
   headers: { 'x-registry-adapter-contract': contract.digest },
 })
 const people = await allPages(cursor =>

@@ -1167,7 +1167,7 @@ fn production_check_refuses_local_assurance_without_creating_local_secrets() {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(
-            diagnostic.contains("--production requires production or evidence-grade"),
+            diagnostic.contains("deployment closure requires production or evidence-grade"),
             "{diagnostic}"
         );
         if format == "json" {
@@ -1188,6 +1188,40 @@ fn production_check_refuses_local_assurance_without_creating_local_secrets() {
     assert_eq!(snapshot(fixture.target.parent().unwrap()), target_before);
     assert_eq!(snapshot(&fixture.project), project_before);
     fixture.assert_no_staging_residue();
+}
+
+#[test]
+fn deployment_closure_matches_the_legacy_option_and_requires_production() {
+    let fixture = Fixture::new();
+    fixture.use_default_local_signer();
+    let legacy = fixture.check_production("json");
+    let explicit = fixture
+        .check_command("json", &fixture.target)
+        .args(["--posture", "production", "--require-deployment-closure"])
+        .output()
+        .unwrap();
+    assert_eq!(explicit.status.code(), Some(1));
+    assert_eq!(explicit.status, legacy.status);
+    assert_eq!(explicit.stdout, legacy.stdout);
+    assert!(explicit.stderr.is_empty());
+    let refusal: Value = serde_json::from_slice(&explicit.stdout).unwrap();
+    assert_eq!(
+        refusal["diagnostics"][0]["code"],
+        "evidence.target.production-assurance-required"
+    );
+
+    let development = fixture
+        .check_command("json", &fixture.target)
+        .args(["--posture", "development", "--require-deployment-closure"])
+        .output()
+        .unwrap();
+    assert_eq!(development.status.code(), Some(2));
+    let refusal: Value = serde_json::from_slice(&development.stdout).unwrap();
+    assert_eq!(
+        refusal["diagnostics"][0]["code"],
+        "platform.posture.conflict"
+    );
+    assert!(fixture.invocations().is_empty());
 }
 
 #[test]
@@ -1861,20 +1895,27 @@ impl Fixture {
     }
 
     fn check_production_with(&self, format: &str, target: &Path) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_evidencectl"))
+        self.check_command(format, target)
+            .arg("--production")
+            .output()
+            .expect("evidencectl check starts")
+    }
+
+    fn check_command(&self, format: &str, target: &Path) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_evidencectl"));
+        command
             .args(["--format", format, "check"])
             .arg(&self.project)
             .arg("--target")
             .arg(target)
-            .arg("--production")
+            .env_remove("REGISTRY_STACK_POSTURE")
             .env("EVIDENCE_BIN", &self.evidence)
             .env("FAKE_EVIDENCE_LOG", &self.log)
             .env(
                 "FAKE_EVIDENCE_VERSION",
                 registry_platform_buildinfo::DISPLAY_VERSION,
-            )
-            .output()
-            .expect("evidencectl check starts")
+            );
+        command
     }
 
     fn build_with(&self, project: &Path, target: &Path, output: &Path) -> Output {

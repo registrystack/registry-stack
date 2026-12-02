@@ -28,7 +28,11 @@ This grammar is not frozen.
 list declares each type's template, data schema, label
 locales, version, and PDF standard. Each `labels/<locale>.yaml` holds one label table, and every
 table must carry the same keys. `runtime.yaml` is what `registry-render serve` reads: listener,
-package, secret providers, API key, limits, and audit.
+package, secret providers, authentication, limits, and audit.
+
+`authentication.apiKeyRef` selects shared API key authentication for unsigned rendering and
+document type discovery. Set it to a secret reference under a declared provider and send the key
+as a bearer credential. To serve seals, configure `authentication.oidc`.
 
 The JSON Schema a document type names for its data is yours to write; Render applies it to every
 request and has no schema of its own for it. A schema-valid file still needs `registry-render
@@ -79,7 +83,7 @@ The tables above list the `signing.seals.<id>` keys and the manifest's per-docum
 rules are not in the tables.
 
 - Omit `signing` to leave sealing off. With it, at least one seal is required, and `serve` mounts
-  `POST /v1/seal/{type}`. Without it, that path is an unknown route and `/ready` has no `signing`
+  `POST /v1/seal/{documentType}`. Without it, that path is an unknown route and `/ready` has no `signing`
   member.
 - `signing` needs `authentication.oidc`. Each seal has exactly one of `timestampAuthority` (B-T) and
   `withoutTimestamp: seal-stops-validating-when-certificate-expires` (B-B).
@@ -147,7 +151,7 @@ Serve and `check` report these as runtime problems at the position of the key.
 
 | Code | Meaning |
 |---|---|
-| `render.runtime.signing-requires-oidc` | `signing` is declared with the legacy API key. |
+| `render.runtime.signing-requires-oidc` | `signing` is declared with the shared API key. |
 | `render.runtime.no-seals` | `signing.seals` is empty. |
 | `render.runtime.relative-path` | `certificateChainFile`, or a `transit` signer's `unixSocketPath`, is relative or has a `.` or `..` segment. |
 | `render.runtime.seal-timestamp-undecided` | Neither `timestampAuthority` nor `withoutTimestamp` is declared. |
@@ -214,9 +218,9 @@ seal requests only.
 
 ### The seal route
 
-`POST /v1/seal/{type}` takes the render route's request body and returns the document sealed. It
+`POST /v1/seal/{documentType}` takes the render route's request body and returns the document sealed. It
 requires the `render:seal` scope, which `render:render` does not imply, from a client the seal's
-`allowedClients` names. The legacy API key never seals. The signing time is the server's clock,
+`allowedClients` names. The shared API key never seals. The signing time is the server's clock,
 truncated to seconds. `GET /v1/document-types` names the seal of each document type this route takes
 as `seal`; a document type without it is refused here with `document-not-sealable`.
 
@@ -248,7 +252,7 @@ The problems specific to this route, from a closed vocabulary shared with the re
 
 | Problem | HTTP | Exit code | Meaning |
 |---|---|---|---|
-| `forbidden` | 403 | 23 | The credential lacks `render:seal`, or is the legacy API key. |
+| `forbidden` | 403 | 23 | The credential lacks `render:seal`, or is the shared API key. |
 | `seal-client-not-allowed` | 403 | 30 | The verified client is not in the seal's `allowedClients`. |
 | `document-not-sealable` | 400 | 29 | The document type names no seal. |
 | `signing-unavailable` | 503 | 26 | The seal's key provider is not ready. |
@@ -332,7 +336,7 @@ errors also exit 2, and a panic exits 101.
 - 21, `internal`: an internal invariant broke; it never carries data.
 - 22, `body-too-large`: the request body is over the configured ceiling (serve, HTTP 413).
 - 23, `forbidden`: the verified credential lacks `render:render` (`render:seal` on the seal route),
-  or the legacy API key calls the seal route (serve, HTTP 403).
+  or the shared API key calls the seal route (serve, HTTP 403).
 - 24, `authentication-unavailable`: the verifier cannot reach a verdict (serve, HTTP 503).
 - 25, `not-found`: the route is not exposed by the adapter (HTTP 404).
 - 26, `signing-unavailable`: the seal's key provider cannot sign now (serve, HTTP 503).

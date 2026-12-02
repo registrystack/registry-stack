@@ -923,6 +923,11 @@ fn the_openapi_document_declares_what_the_render_route_answers() {
     let document = request(server.port, "GET", "/openapi.json", &[], None);
     assert_eq!(document.status, 200);
     let openapi: serde_json::Value = serde_json::from_slice(&document.body).expect("openapi json");
+    let bearer = openapi["components"]["securitySchemes"]["bearerAuth"]["description"]
+        .as_str()
+        .expect("bearer authentication description");
+    assert!(bearer.contains("shared API key"));
+    assert!(bearer.contains("authentication.apiKeyRef"));
     fn media(reply: &Reply) -> &str {
         reply
             .headers
@@ -965,13 +970,13 @@ fn the_openapi_document_declares_what_the_render_route_answers() {
             assert!(properties.contains_key(member), "missing field {member}");
         }
     }
-    let operation = &openapi["paths"]["/v1/render/{type}"]["post"];
+    let operation = &openapi["paths"]["/v1/render/{documentType}"]["post"];
     assert!(operation["parameters"]
         .as_array()
         .unwrap()
         .iter()
         .any(|parameter| {
-            parameter["name"] == "type"
+            parameter["name"] == "documentType"
                 && parameter["in"] == "path"
                 && parameter["required"] == true
         }));
