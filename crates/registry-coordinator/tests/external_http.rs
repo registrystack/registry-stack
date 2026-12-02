@@ -518,3 +518,56 @@ fn offline_contract_refuses_unsafe_urls_paths_and_external_schema_fetches() {
         .to_string()
         .contains("sensitive-invalid-resource-canary"));
 }
+
+// Transport selection. These pin the destinations a reviewed external
+// connection admits and how a refused or unreachable one is answered, whatever
+// selects the transport.
+
+#[test]
+fn external_destinations_admit_https_and_numeric_loopback_http_only() {
+    for base in [
+        "https://directory.example.test/",
+        "https://10.0.0.8/",
+        "https://[fd00::8]/",
+        "http://127.0.0.1:8080/",
+        "http://127.1.2.3/",
+        "http://[::1]:8080/",
+        "http://[::ffff:127.0.0.1]:8080/",
+    ] {
+        config(base)
+            .validate()
+            .unwrap_or_else(|_| panic!("{base} is admitted"));
+    }
+    for base in [
+        "http://localhost:8080/",
+        "http://directory.example.test/",
+        "http://10.0.0.1/",
+        "http://192.168.1.4/",
+        "http://user@127.0.0.1/",
+        "ftp://directory.example.test/",
+    ] {
+        let mut admitted = config("https://directory.example.test/");
+        admitted.base_url = base.parse().unwrap();
+        assert!(admitted.validate().is_err(), "{base} is refused");
+    }
+}
+
+#[tokio::test]
+async fn a_mapped_metadata_address_is_refused_before_acquiring_credentials() {
+    let mut config = config("https://[::ffff:169.254.169.254]");
+    config.authorization = Some(authorization());
+    let connection = ExternalHttpConnection::new(&config, Some(Arc::new(SlowTokens))).unwrap();
+    assert!(
+        matches!(connection.get(&json!({"path":"offices"}), false).await,
+        CallOutcome::Refused { code } if code == "external-destination-refused")
+    );
+}
+
+#[tokio::test]
+async fn an_unresolvable_destination_is_unavailable_not_refused() {
+    let connection = connection(&config("https://coordinator-transport.invalid"));
+    assert!(matches!(
+        connection.get(&json!({"path":"offices"}), false).await,
+        CallOutcome::Retryable { code, .. } if code == "external-unavailable"
+    ));
+}

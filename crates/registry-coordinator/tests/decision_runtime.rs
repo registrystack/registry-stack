@@ -301,3 +301,105 @@ fn decision_runtime_preserves_unknown_key_positions_and_defers_environment_value
         .all(|finding| finding.severity != registry_platform_yaml::Severity::Error));
     assert!(checked.defers("/connections/assessor/baseUrl"));
 }
+
+// Transport selection. These pin the decision destinations a deployment
+// admits and how a refused or unreachable one is answered, whatever selects
+// the transport.
+
+fn with_base(base: &str, authorization: Value) -> Value {
+    let mut d = document();
+    d["connections"]["assessor"]["baseUrl"] = json!(base);
+    d["connections"]["assessor"]["authorization"] = authorization;
+    d
+}
+
+fn bearer() -> Value {
+    json!({"bearer":{"tokenRef":"secret:env/UNRESOLVED_DECISION_TEST_TOKEN","principal":"fixture-account"}})
+}
+
+#[test]
+fn decision_destinations_admit_https_and_numeric_loopback_http_only() {
+    for base in [
+        "https://decision.example.test/tenant",
+        "https://10.0.0.8/tenant",
+        "http://127.0.0.1:8080/tenant",
+        "http://127.1.2.3/tenant",
+        "http://[::1]:8080/tenant",
+        "http://[::ffff:127.0.0.1]:8080/tenant",
+    ] {
+        load(&with_base(base, bearer())).unwrap_or_else(|_| panic!("{base} is admitted"));
+    }
+    for base in [
+        "http://localhost:8080/tenant",
+        "http://decision.example.test/tenant",
+        "http://10.0.0.1/tenant",
+        "http://user@127.0.0.1/tenant",
+        "ftp://decision.example.test/tenant",
+    ] {
+        assert!(
+            load(&with_base(base, bearer())).is_err(),
+            "{base} is refused"
+        );
+    }
+}
+
+#[test]
+fn local_decision_authorization_stays_on_numeric_loopback() {
+    load(&with_base(
+        "http://127.0.0.1:8080/tenant",
+        json!({"local":{}}),
+    ))
+    .unwrap();
+    load(&with_base("http://[::1]:8080/tenant", json!({"local":{}}))).unwrap();
+    for base in [
+        "https://decision.example.test/tenant",
+        "https://localhost/tenant",
+        "http://localhost:8080/tenant",
+    ] {
+        assert!(
+            load(&with_base(base, json!({"local":{}}))).is_err(),
+            "local authorization is refused at {base}"
+        );
+    }
+}
+
+/// Evaluate once against `base` with a bearer credential that never resolves,
+/// so a destination checked before credentials answers its own outcome.
+async fn evaluate_unresolved_credential(base: &str) -> CallOutcome {
+    let adapters = HttpAdapters::new(&load(&with_base(base, bearer())).unwrap()).unwrap();
+    let request = CallRequest {
+        operation_contract: None,
+        connection: "assessor".into(),
+        operation: Operation::EvaluateDecision,
+        input: json!({"state":{"summary":"synthetic"},"questions":{"ready":{"type":"predicate","instructions":"Ready?"}}}),
+        idempotency_key: None,
+    };
+    let Ok(Some(prepared)) = adapters.prepare(&request).await else {
+        panic!("inert preparation must succeed")
+    };
+    adapters.call_prepared(&request, Some(&prepared)).await
+}
+
+#[tokio::test]
+async fn a_metadata_decision_destination_is_refused_before_acquiring_credentials() {
+    for base in [
+        "https://169.254.169.254/tenant",
+        "https://[::ffff:169.254.169.254]/tenant",
+    ] {
+        let outcome = evaluate_unresolved_credential(base).await;
+        assert!(
+            matches!(&outcome, CallOutcome::Refused { code } if code == "decision-invalid-command"),
+            "{base} is refused before credentials"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unresolvable_decision_destination_is_unavailable_before_credentials() {
+    let outcome =
+        evaluate_unresolved_credential("https://coordinator-transport.invalid/tenant").await;
+    assert!(
+        matches!(&outcome, CallOutcome::Retryable { code, .. } if code == "decision-unavailable"),
+        "an unresolvable destination is unavailable"
+    );
+}
