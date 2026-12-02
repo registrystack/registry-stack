@@ -1327,8 +1327,16 @@ def repo_docs_sources(root: Path = REPO_ROOT) -> frozenset[str]:
     )
 
 
+# A static or const typed as the platform's ExplicitProductionSetting, not a
+# product's own type of the same name.
+EXPLICIT_SETTING_DECLARATION = re.compile(
+    r"\b(?:static|const)\s+\w+\s*:\s*(?:\w+::)*ExplicitProductionSetting\s*="
+)
+
+
 def has_development_setting(path: str) -> bool:
-    # Match the posture generator's Rust source scope and text prefilter.
+    # Match the posture generator's Rust source scope and text prefilter,
+    # which reads development and explicit production settings.
     source = Path(path)
     parts = source.parts
     if (
@@ -1341,11 +1349,10 @@ def has_development_setting(path: str) -> bool:
     ):
         return False
     source = REPO_ROOT / source
-    return (
-        not source.is_symlink()
-        and source.is_file()
-        and "DevelopmentSetting" in source.read_text(encoding="utf-8")
-    )
+    if source.is_symlink() or not source.is_file():
+        return False
+    text = source.read_text(encoding="utf-8")
+    return "DevelopmentSetting" in text or bool(EXPLICIT_SETTING_DECLARATION.search(text))
 
 
 CONFIG_FORMATS = "products/platform/config-formats.yaml"
