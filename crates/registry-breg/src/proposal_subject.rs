@@ -65,10 +65,21 @@ fn bounded_off_field(
         })
 }
 
-/// Whether an immediate plan can set `field` of `record_type`.
+/// Whether a plan can set `field` of `record_type` with no person deciding:
+/// an immediate Action, or a Proposal Action with no required review that the
+/// built-in executor applies. A reviewed or manually applied Proposal puts a
+/// person between the writer and the write.
 fn plan_sets_field(action: &ActionSource, record_type: &str, field: &str) -> bool {
-    if matches!(action.execution, ActionExecutionSource::Proposal { .. }) {
-        return false;
+    if let ActionExecutionSource::Proposal { proposal } = &action.execution {
+        if matches!(
+            proposal.review,
+            crate::contract::ProposalReviewSource::Required { .. }
+        ) || matches!(
+            proposal.application,
+            crate::contract::ProposalApplicationSource::Manual {}
+        ) {
+            return false;
+        }
     }
     match &action.plan {
         ActionPlanSource::Fixed { effects } => effects.iter().any(|effect| {
@@ -85,9 +96,10 @@ fn plan_sets_field(action: &ActionSource, record_type: &str, field: &str) -> boo
 }
 
 /// Refuse a bounded grant that can set a field a Proposal subject is read
-/// from: a direct Create, Batch, Import or Patch of it, or an immediate
-/// Action whose plan sets it. Unrestricted grants, grants bounded on the
-/// field by their own principal, and Proposal Actions stay admitted.
+/// from: a direct Create, Batch, Import or Patch of it, or an Action whose
+/// plan sets it with no person deciding. Unrestricted grants, grants bounded
+/// on the field by their own principal, and reviewed or manually applied
+/// Proposal Actions stay admitted.
 pub(crate) fn validate_field_writes(
     project: &RegistryProject,
     actions: &BTreeMap<String, crate::immediate_actions::CollectedActionSource>,

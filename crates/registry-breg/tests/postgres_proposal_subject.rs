@@ -1534,3 +1534,59 @@ async fn the_subject_answers_an_ask_and_adds_a_file() {
     );
     fixture.finish().await;
 }
+
+/// Each entry order and each readability split: the self-filer reads the
+/// slot exactly when the owner entry does, the subject exactly when the
+/// subject entry does.
+#[tokio::test]
+async fn attachment_reads_follow_the_party_in_either_entry_order() {
+    for subject_first in [false, true] {
+        for owner_reads in [true, false] {
+            let mut project = source();
+            let entries = project["accessProfiles"]["citizen"]["permissions"]["proposals"]
+                .as_array_mut()
+                .unwrap();
+            assert_eq!(entries[0]["party"], "owner");
+            assert_eq!(entries[1]["party"], "subject");
+            entries[0]["readableAttachments"] =
+                json!(if owner_reads { vec!["id-scan"] } else { vec![] });
+            entries[1]["readableAttachments"] =
+                json!(if owner_reads { vec![] } else { vec!["id-scan"] });
+            if subject_first {
+                entries.swap(0, 1);
+            }
+            let fixture = fixture_from(&project).await;
+            let tag = format!("{subject_first}-{owner_reads}");
+            let own = filed_with_scan(
+                &fixture,
+                citizen(CITIZEN),
+                CITIZEN,
+                &format!("matrix-own-{tag}"),
+            )
+            .await;
+            let followed = filed_with_scan(
+                &fixture,
+                clerk(),
+                CITIZEN,
+                &format!("matrix-followed-{tag}"),
+            )
+            .await;
+            let (own_status, own_bytes) = download_scan(&fixture, citizen(CITIZEN), own).await;
+            let (followed_status, followed_bytes) =
+                download_scan(&fixture, citizen(CITIZEN), followed).await;
+            let (reader, reader_bytes, refused, refused_bytes) = if owner_reads {
+                (own_status, own_bytes, followed_status, followed_bytes)
+            } else {
+                (followed_status, followed_bytes, own_status, own_bytes)
+            };
+            assert_eq!(reader, StatusCode::OK, "{tag}");
+            assert_eq!(reader_bytes, b"identity scan canary", "{tag}");
+            assert_eq!(refused, StatusCode::NOT_FOUND, "{tag}");
+            assert!(
+                !String::from_utf8_lossy(&refused_bytes).contains("canary"),
+                "{tag}"
+            );
+            fixture.finish().await;
+        }
+    }
+}

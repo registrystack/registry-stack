@@ -459,3 +459,53 @@ fn the_input_form_puts_no_rule_on_record_writers() {
         json!({"input":"holder"});
     compile(&project).expect("only a designating field is authority-bearing");
 }
+
+/// A Proposal Action that patches `holder` from an input, started and
+/// submitted by the citizen under targets bounded by district.
+fn self_reassign(review: Value, application: Value) -> Value {
+    let district = json!([{"field":"district","claim":"district","operator":"equals"}]);
+    let mut project = field_subject_with_editor(json!("unrestricted"));
+    project["actions"]["self-reassign"] = json!({"execution":{"mode":"proposal","proposal":{
+            "review":review,"application":application,"retention":{"mode":"retain"}}},
+        "inputs":[
+            {"id":"licence","type":"reference","target":"licence","required":true,"classification":"internal"},
+            {"id":"holder","type":"string","maximumLength":64,"required":true,"classification":"internal"}],
+        "plan":{"type":"fixed","effects":[{"id":"reassigned","target":{"fromInput":"licence"},"operation":"patch",
+            "set":{"holder":{"fromInput":"holder"}}}]}});
+    project["accessProfiles"]["citizen"]["permissions"]["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"action":"self-reassign","operations":["start"],
+            "targets":[{"recordType":"licence","rowBoundaries":district.clone()}]}));
+    project["accessProfiles"]["citizen"]["permissions"]["proposals"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"action":"self-reassign","party":"owner","operations":["get","edit","submit"],
+            "readableInputs":["licence","holder"],
+            "targets":[{"recordType":"licence","rowBoundaries":district}]}),
+        );
+    project
+}
+
+#[test]
+fn a_proposal_applied_with_no_one_in_the_loop_cannot_set_a_subject_field() {
+    let diagnostic = refused(
+        &self_reassign(json!({"type":"none"}), json!({"mode":"automatic"})),
+        "breg.proposal.subject-field-write",
+    );
+    assert!(diagnostic.path.contains("self-reassign"), "{diagnostic:?}");
+    // A person applies it, or a reviewer decides it.
+    compile(&self_reassign(
+        json!({"type":"none"}),
+        json!({"mode":"manual"}),
+    ))
+    .expect("a manually applied Proposal may set the subject field");
+    let mut reviewed = self_reassign(
+        json!({"type":"required","authority":"licensing","source":"licence-applications","policy":{"id":"licence-review"}}),
+        json!({"mode":"automatic"}),
+    );
+    reviewed["reviewAuthorities"] =
+        json!({"licensing": {"protocol":"id.registrystack.org/protocols/review/v1"}});
+    compile(&reviewed).expect("a reviewed Proposal may set the subject field");
+}

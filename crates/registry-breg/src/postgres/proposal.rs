@@ -721,9 +721,6 @@ impl PostgresRecordMutationService {
         candidates.find(|authority| authority.party == grant.party)
     }
 
-    /// Whether the admitting entry's party matches the caller on the
-    /// Proposal. An entry bound to no party always does; the transaction
-    /// checks again.
     /// Whether a `target` filter matches a Proposal for this authority. A
     /// subject's filter matches only through the reference inputs its entry
     /// reads, so it cannot learn a reference its projection hides.
@@ -766,6 +763,9 @@ impl PostgresRecordMutationService {
         })
     }
 
+    /// Whether the admitting entry's party matches the caller on the
+    /// Proposal. An entry bound to no party always does; the transaction
+    /// checks again.
     pub(crate) fn proposal_party_matches(
         &self,
         authority: &ProposalAuthority,

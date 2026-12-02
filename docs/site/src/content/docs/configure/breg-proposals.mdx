@@ -212,9 +212,10 @@ A submitter who files only for themselves learns one thing: whether it names the
 An empty field and another person's identifier both answer `403 proposal.subject-not-caller`.
 
 Whoever writes that field chooses who may follow Proposals about the Record, so the compiler treats it as authority.
-A direct Create, Batch, Import or Patch grant that may write it, or an immediate Action grant whose plan sets it, is refused with `breg.proposal.subject-field-write` when its row boundaries let the writer name anyone.
+A direct Create, Batch, Import or Patch grant that may write it is refused with `breg.proposal.subject-field-write` when its row boundaries let the writer name anyone.
+So is an Action grant whose plan sets it with no person deciding: an immediate Action, or a Proposal Action without required review that is applied automatically.
 An unrestricted grant stays admitted, for staff who may decide who a Record is about.
-So does a grant bounded on that field by the profile's own principal claim, and a Proposal Action that changes it under review.
+So does a grant bounded on that field by the profile's own principal claim, and a Proposal Action that a reviewer decides or a person applies.
 
 BReg binds the subject once, at the first Submit, not at Start.
 A draft binds no one, so the person it names cannot see it.
