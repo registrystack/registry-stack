@@ -200,7 +200,7 @@ fn runtime_json(source: &Path, component: &str) -> String {
         },
         "destinations": {"coordinator-test": {
             "type": "signed-coordinator-event",
-            "baseUrl": "http://127.0.0.1:9/events",
+            "baseUrl": "http://127.0.0.1:9",
             "hmacSha256KeyRef": "secret:env/JOB_TEST_SIGNING_KEY",
             "attemptTimeoutMilliseconds": 1000
         }}

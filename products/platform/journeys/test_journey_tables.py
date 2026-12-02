@@ -1294,11 +1294,11 @@ sink_response() {
              type: "document-version-ready", data: {documentId: "retained-id",
               versionId: (if $mode == "other-version" then "other" else "version-id" end),
               versionDigest: $digest, policyId: "institutional-custody", policyVersion: "1"}} as $event |
-            [{body: ($event | tojson), headers: [
+            [{body: ($event | tojson), headers: ([
                 {name: "webhook-id", value: "evt-1"},
                 {name: "webhook-timestamp", value: "1"},
                 {name: "webhook-signature", value: "v1,fixture"}
-            ] + (if $mode == "forwarded-auth" then [{name: "authorization", value: "fixture"}] else [] end)}]'
+            ] + (if $mode == "forwarded-auth" then [{name: "authorization", value: "fixture"}] else [] end))}]'
         return
     fi
     case "$delivered" in
