@@ -5247,7 +5247,9 @@ class EventScopedSelectionTest(unittest.TestCase):
         self.assertFalse(reviewed["adapter_openbao"])
         for event, outputs in (
             ("ci:full", classify(self.workspace, path, pull_request=True, ci_full=True)),
+            # A partial workflow_dispatch classifies like the merge queue.
             ("merge_group", classify(self.workspace, path)),
+            ("main push", classify(self.workspace, path, main_push=True)),
             ("full sweep", classify(self.workspace, (), pull_request=True, full_sweep=True)),
         ):
             with self.subTest(event=event):
