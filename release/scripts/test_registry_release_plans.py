@@ -177,6 +177,8 @@ def manifest(version: str, release_id: str, source_ref: str, status: str) -> dic
         inventory += ("rstack", "rstack-installer")
     if REGISTRY_RELEASE.release_roster.language_server_in_release(version_tuple):
         inventory += ("registry-language-server",)
+    if REGISTRY_RELEASE.release_roster.session_image_in_release(version_tuple):
+        inventory += ("registry-session",)
     if REGISTRY_RELEASE.release_roster.scheduling_installer_in_release(version_tuple):
         inventory += ("scheduling-installer",)
     if version_tuple >= (0, 39, 0):
