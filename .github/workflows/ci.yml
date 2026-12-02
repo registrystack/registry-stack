@@ -595,6 +595,12 @@ jobs:
       - name: Keep rstack a plain bootstrap launcher
         run: python3 products/platform/scripts/check-rstack-dependencies.py
 
+      - name: Test the Session dependency boundary check
+        run: python3 -m unittest products/platform/scripts/test_check_session_dependencies.py
+
+      - name: Enforce the Session dependency boundary
+        run: python3 products/platform/scripts/check-session-dependencies.py
+
   platform-fuzz:
     name: Platform fuzz smoke (${{ matrix.group }})
     needs:
