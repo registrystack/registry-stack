@@ -80,6 +80,43 @@ fn validates_profiles_for_supplied_products_and_requires_facts_for_assigned_role
 }
 
 #[test]
+fn an_unassigned_role_requires_a_known_product_or_supplied_facts() {
+    let authored = |product| {
+        format!(
+            "{HEADER}roles:\n  unused:\n    actorKind: human\n    accessProfiles:\n      {product}: [read]\n"
+        )
+    };
+    let assigned = BTreeSet::new();
+    let known = authored("messaging");
+    decode_role_document("service.yaml", known.as_bytes())
+        .unwrap()
+        .validate_references(&assigned, |_, _| None)
+        .unwrap();
+
+    let external = authored("external-registry");
+    let document = decode_role_document("service.yaml", external.as_bytes()).unwrap();
+    let refused = document
+        .validate_references(&assigned, |_, _| None)
+        .unwrap_err();
+    let [diagnostic] = refused.diagnostics() else {
+        panic!("expected one service reference diagnostic: {refused}");
+    };
+    assert_eq!(diagnostic.code, "identity.deployment.unknown-product");
+    assert_eq!(
+        diagnostic.path,
+        "/roles/unused/accessProfiles/external-registry"
+    );
+    let source = diagnostic.source.as_ref().unwrap();
+    assert_eq!(source.file, "service.yaml");
+    assert_eq!((source.line, source.column), (Some(7), Some(7)));
+    document
+        .validate_references(&assigned, |product, profile| {
+            (product == "external-registry").then_some(profile == "read")
+        })
+        .unwrap();
+}
+
+#[test]
 fn rejects_empty_duplicate_and_authority_bearing_role_members() {
     for body in [
         "roles: {}\n",

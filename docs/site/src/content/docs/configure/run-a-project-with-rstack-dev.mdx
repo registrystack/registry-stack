@@ -634,7 +634,18 @@ When each step names its actor and the run uses its own issuer, the rehearsal ob
 The run obtains the normal schema-test receipt before packaging.
 
 A role may refer to a profile that grants only proposal permissions.
-Dev runs and hosted identity generation check all role references for products whose identity facts they load, including references in unassigned roles. Every assigned role must have identity facts for each product it names. Invalid references point to the corresponding `accessProfiles` entry in `service.yaml`.
+Dev loads the sibling `service.yaml` when `dev.yaml` declares at least one test person.
+Dev and hosted identity checks validate product references in that role file, including references in unassigned roles.
+A known product can appear in an unassigned role when its identity facts are outside the current run.
+The checks validate access profiles wherever they load identity facts.
+Every assigned role must have facts for each product it names when you run a full identity check.
+An invalid reference points to its `accessProfiles` entry in `service.yaml`.
+
+{/* Evidence: crates/registry-platform-config/src/service_roles.rs, RoleDocument::validate_references(),
+    RoleDocument::validate_development_references();
+    crates/registry-rstack-dev/src/roles.rs, resolve;
+    crates/registry-rstack/tests/dev_run.rs, dev_check_reports_unknown_products_in_unassigned_service_roles;
+    crates/registry-thunderid-tooling/src/identity_check.rs, hosted_check_reports_unknown_products_in_unassigned_service_roles. */}
 When migrating an existing plan, move profile references to `service.yaml` and replace each
 person's `grants` with their role IDs. Remove the per-person scopes and actor kind.
 
