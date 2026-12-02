@@ -393,12 +393,25 @@ impl fmt::Debug for ProtectedSecret {
 /// The production rule accepts a file owned by the runtime user with mode 0400
 /// or 0600, and a root-owned file with no bit outside 0640 when the runtime is
 /// not root. [`Self::in_development`] relaxes the read and mode-bit checks to a
-/// warning for a process that declared development.
+/// warning for a process that declared development. The file provider's
+/// explicit `mountPolicy: compose-native` setting also accepts a root-owned,
+/// single-link regular file with mode exactly 0444. A public document read
+/// through [`Self::resolve_public_document`] skips only the group and world
+/// read checks.
 #[derive(Debug)]
 pub struct SecretResolver {
     providers: BTreeSet<SecretProvider>,
     file_root: PathBuf,
+    file_access: FileAccess,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct FileAccess {
     development: bool,
+    compose_native: bool,
+    /// A public document such as a JWKS or a CA bundle: anyone may read it,
+    /// so only who can change it is checked.
+    public_document: bool,
 }
 
 impl SecretResolver {
@@ -411,7 +424,7 @@ impl SecretResolver {
         Self {
             providers: BTreeSet::new(),
             file_root: PathBuf::new(),
-            development: false,
+            file_access: FileAccess::default(),
         }
     }
 
@@ -430,22 +443,40 @@ impl SecretResolver {
         Ok(Self {
             providers,
             file_root,
-            development: false,
+            file_access: FileAccess::default(),
         })
     }
 
     /// Apply the development rule when the process holds the witness. Without
-    /// it the resolver keeps the production rule, so a production path cannot
-    /// relax the rule by mistake.
+    /// it the resolver keeps the configured production rule.
     #[must_use]
     pub fn in_development(mut self, witness: Option<&DevelopmentWitness>) -> Self {
-        self.development = witness.is_some();
+        self.file_access.development = witness.is_some();
+        self
+    }
+
+    pub(crate) fn with_compose_native_mounts(mut self) -> Self {
+        self.file_access.compose_native = true;
         self
     }
 
     /// Run every check a read runs, without retaining the bytes. A check tool
     /// uses this to give the verdict the runtime would give.
     pub fn inspect_reference(&self, reference: &SecretReference) -> Result<(), SecretError> {
+        self.inspect_with(reference, self.file_access)
+    }
+
+    /// [`Self::inspect_reference`] for a public document, with the rule
+    /// [`Self::resolve_public_document_reference`] applies.
+    pub fn inspect_public_document(&self, reference: &SecretReference) -> Result<(), SecretError> {
+        self.inspect_with(reference, self.public_access())
+    }
+
+    fn inspect_with(
+        &self,
+        reference: &SecretReference,
+        access: FileAccess,
+    ) -> Result<(), SecretError> {
         if !self.providers.contains(&reference.provider()) {
             return Err(SecretError::ProviderDisabled);
         }
@@ -454,8 +485,37 @@ impl SecretResolver {
                 .map(|_| ())
                 .ok_or(SecretError::Unavailable),
             SecretProvider::File => {
-                open_secret_file(&self.file_root, reference.name(), self.development).map(|_| ())
+                open_secret_file(&self.file_root, reference.name(), access).map(|_| ())
             }
+        }
+    }
+
+    /// Resolve a public document, such as a static JWKS or a PEM CA bundle,
+    /// named by a `secret:env/NAME` or `secret:file/name` reference.
+    ///
+    /// Public documents are not secrets: a file may be readable by group and
+    /// others, so a root-owned mode 0444 Compose mount loads with no setting.
+    /// Every other file check still applies: a single-link regular file owned
+    /// by root or the runtime user, with no group or world write and no
+    /// execute or special bit, reached by the root-confined walk. The caller
+    /// still parses and checks the document itself.
+    pub fn resolve_public_document(&self, reference: &str) -> Result<ProtectedSecret, SecretError> {
+        let reference = SecretReference::parse(reference)?;
+        self.resolve_public_document_reference(&reference)
+    }
+
+    /// [`Self::resolve_public_document`] for an already parsed reference.
+    pub fn resolve_public_document_reference(
+        &self,
+        reference: &SecretReference,
+    ) -> Result<ProtectedSecret, SecretError> {
+        validate_secret(self.read_with(reference, self.public_access())?.0)
+    }
+
+    fn public_access(&self) -> FileAccess {
+        FileAccess {
+            public_document: true,
+            ..self.file_access
         }
     }
 
@@ -483,15 +543,21 @@ impl SecretResolver {
         &self,
         reference: &SecretReference,
     ) -> Result<ProtectedSecret, SecretError> {
+        self.read_with(reference, self.file_access)
+    }
+
+    fn read_with(
+        &self,
+        reference: &SecretReference,
+        access: FileAccess,
+    ) -> Result<ProtectedSecret, SecretError> {
         if !self.providers.contains(&reference.provider()) {
             return Err(SecretError::ProviderDisabled);
         }
 
         let bytes = match reference.provider() {
             SecretProvider::Environment => read_environment(reference.name())?,
-            SecretProvider::File => {
-                read_secret_file(&self.file_root, reference.name(), self.development)?
-            }
+            SecretProvider::File => read_secret_file(&self.file_root, reference.name(), access)?,
         };
         validate_binary_secret(bytes)
     }
@@ -519,9 +585,9 @@ pub const MAX_SECRET_LINKS: usize = 8;
 fn read_secret_file(
     root: &Path,
     name: &str,
-    development: bool,
+    access: FileAccess,
 ) -> Result<Zeroizing<Vec<u8>>, SecretError> {
-    read_bounded(open_secret_file(root, name, development)?)
+    read_bounded(open_secret_file(root, name, access)?)
 }
 
 /// What the rule looks at in an opened file.
@@ -549,7 +615,7 @@ enum FileKind {
 fn judge(
     facts: Facts,
     euid: u32,
-    development: bool,
+    access: FileAccess,
 ) -> Result<Vec<SecretFileCheck>, SecretFileCheck> {
     use SecretFileCheck::{
         GroupAccess, HardLinked, ModeBits, NotRegular, Owner, WorldReadable, WorldWritable,
@@ -567,19 +633,31 @@ fn judge(
     if facts.mode & 0o002 != 0 {
         return Err(WorldWritable);
     }
+    if access.compose_native && facts.uid == 0 && facts.mode == 0o444 {
+        return Ok(Vec::new());
+    }
     let own = facts.uid == euid;
     let mut failed = Vec::new();
-    if facts.mode & 0o005 != 0 {
-        failed.push(WorldReadable);
+    if access.public_document {
+        if facts.mode & 0o030 != 0 {
+            failed.push(GroupAccess);
+        }
+        if facts.mode & 0o7101 != 0 || (own && facts.mode & 0o400 == 0) {
+            failed.push(ModeBits);
+        }
+    } else {
+        if facts.mode & 0o005 != 0 {
+            failed.push(WorldReadable);
+        }
+        let group_bits = if own { 0o070 } else { 0o030 };
+        if facts.mode & group_bits != 0 {
+            failed.push(GroupAccess);
+        }
+        if facts.mode & 0o7100 != 0 || (own && facts.mode & 0o400 == 0) {
+            failed.push(ModeBits);
+        }
     }
-    let group_bits = if own { 0o070 } else { 0o030 };
-    if facts.mode & group_bits != 0 {
-        failed.push(GroupAccess);
-    }
-    if facts.mode & 0o7100 != 0 || (own && facts.mode & 0o400 == 0) {
-        failed.push(ModeBits);
-    }
-    match (development, failed.first()) {
+    match (access.development, failed.first()) {
         (false, Some(check)) => Err(*check),
         _ => Ok(failed),
     }
@@ -588,7 +666,7 @@ fn judge(
 /// Walk `name` from the root by openat steps, following only relative
 /// downward links, then judge the descriptor that will be read.
 #[cfg(unix)]
-fn open_secret_file(root: &Path, name: &str, development: bool) -> Result<File, SecretError> {
+fn open_secret_file(root: &Path, name: &str, access: FileAccess) -> Result<File, SecretError> {
     use rustix::{
         fs::{Mode, OFlags},
         io::Errno,
@@ -652,12 +730,12 @@ fn open_secret_file(root: &Path, name: &str, development: bool) -> Result<File, 
         }
     };
     let file = File::from(secret);
-    judge_file(&file, development)?;
+    judge_file(&file, access)?;
     Ok(file)
 }
 
 #[cfg(unix)]
-fn judge_file(file: &File, development: bool) -> Result<(), SecretError> {
+fn judge_file(file: &File, access: FileAccess) -> Result<(), SecretError> {
     use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _};
 
     let metadata = file.metadata().map_err(|_| SecretError::Read)?;
@@ -679,7 +757,7 @@ fn judge_file(file: &File, development: bool) -> Result<(), SecretError> {
         mode: metadata.permissions().mode() & 0o7777,
         nlink: metadata.nlink(),
     };
-    match judge(facts, rustix::process::geteuid().as_raw(), development) {
+    match judge(facts, rustix::process::geteuid().as_raw(), access) {
         Err(check) => Err(SecretError::UnsafeFile(check)),
         Ok(warnings) => {
             for check in warnings {
@@ -701,13 +779,13 @@ fn judge_file(file: &File, development: bool) -> Result<(), SecretError> {
 fn read_secret_file(
     root: &Path,
     name: &str,
-    development: bool,
+    access: FileAccess,
 ) -> Result<Zeroizing<Vec<u8>>, SecretError> {
-    read_bounded(open_secret_file(root, name, development)?)
+    read_bounded(open_secret_file(root, name, access)?)
 }
 
 #[cfg(not(unix))]
-fn open_secret_file(root: &Path, name: &str, _development: bool) -> Result<File, SecretError> {
+fn open_secret_file(root: &Path, name: &str, _access: FileAccess) -> Result<File, SecretError> {
     let path = root.join(name);
     let metadata = std::fs::symlink_metadata(&path).map_err(|_| SecretError::Unavailable)?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {

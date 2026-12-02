@@ -88,13 +88,95 @@ fn the_decision_table_gives_one_answer_per_owner_mode_and_posture() {
     for (row, euid, uid, mode, kind, nlink, production, development) in rows {
         let f = facts(*kind, *uid, *mode, *nlink);
         assert_eq!(
-            observed(judge(f, *euid, false)),
+            observed(judge(f, *euid, FileAccess::default())),
             *production,
             "{row} in production"
         );
         assert_eq!(
-            observed(judge(f, *euid, true)),
+            observed(judge(
+                f,
+                *euid,
+                FileAccess {
+                    development: true,
+                    ..FileAccess::default()
+                }
+            )),
             *development,
+            "{row} in development"
+        );
+    }
+}
+
+#[test]
+fn compose_native_adds_only_root_owned_single_link_mode_0444() {
+    use FileKind::{Directory, Regular};
+    use Outcome::{Load, Refuse};
+    const APP: u32 = 10001;
+    let access = FileAccess {
+        compose_native: true,
+        ..FileAccess::default()
+    };
+    for (uid, mode, kind, nlink, expected) in [
+        (0, 0o444, Regular, 1, Load),
+        (0, 0o440, Regular, 1, Load),
+        (APP, 0o400, Regular, 1, Load),
+        (APP, 0o444, Regular, 1, Refuse(WorldReadable)),
+        (10002, 0o444, Regular, 1, Refuse(Owner)),
+        (0, 0o644, Regular, 1, Refuse(WorldReadable)),
+        (0, 0o464, Regular, 1, Refuse(WorldReadable)),
+        (0, 0o446, Regular, 1, Refuse(WorldWritable)),
+        (0, 0o444, Regular, 2, Refuse(HardLinked)),
+        (0, 0o444, Directory, 1, Refuse(NotRegular)),
+    ] {
+        assert_eq!(
+            observed(judge(facts(kind, uid, mode, nlink), APP, access)),
+            expected
+        );
+    }
+}
+
+#[test]
+fn a_public_document_drops_only_the_read_checks() {
+    use FileKind::{Directory, Regular};
+    use Outcome::{Load, Refuse, Warn};
+    const APP: u32 = 10001;
+    let production = FileAccess {
+        public_document: true,
+        ..FileAccess::default()
+    };
+    let development = FileAccess {
+        development: true,
+        ..production
+    };
+    #[rustfmt::skip]
+    let rows: &[(&str, u32, u32, FileKind, u64, Outcome, Outcome)] = &[
+        ("compose JWKS", 0,     0o444,  Regular,   1, Load, Load),
+        ("root 0644",    0,     0o644,  Regular,   1, Load, Load),
+        ("root 0640",    0,     0o640,  Regular,   1, Load, Load),
+        ("own 0444",     APP,   0o444,  Regular,   1, Load, Load),
+        ("own 0644",     APP,   0o644,  Regular,   1, Load, Load),
+        ("own 0400",     APP,   0o400,  Regular,   1, Load, Load),
+        ("group write",  0,     0o464,  Regular,   1, Refuse(GroupAccess), Warn(&[GroupAccess])),
+        ("own group w",  APP,   0o664,  Regular,   1, Refuse(GroupAccess), Warn(&[GroupAccess])),
+        ("group exec",   0,     0o454,  Regular,   1, Refuse(GroupAccess), Warn(&[GroupAccess])),
+        ("world exec",   0,     0o445,  Regular,   1, Refuse(ModeBits), Warn(&[ModeBits])),
+        ("owner exec",   APP,   0o544,  Regular,   1, Refuse(ModeBits), Warn(&[ModeBits])),
+        ("setuid",       0,     0o4444, Regular,   1, Refuse(ModeBits), Warn(&[ModeBits])),
+        ("world write",  0,     0o446,  Regular,   1, Refuse(WorldWritable), Refuse(WorldWritable)),
+        ("other owner",  10002, 0o444,  Regular,   1, Refuse(Owner), Refuse(Owner)),
+        ("hard linked",  0,     0o444,  Regular,   2, Refuse(HardLinked), Refuse(HardLinked)),
+        ("directory",    0,     0o555,  Directory, 1, Refuse(NotRegular), Refuse(NotRegular)),
+    ];
+    for (row, uid, mode, kind, nlink, in_production, in_development) in rows {
+        let f = facts(*kind, *uid, *mode, *nlink);
+        assert_eq!(
+            observed(judge(f, APP, production)),
+            *in_production,
+            "{row} in production"
+        );
+        assert_eq!(
+            observed(judge(f, APP, development)),
+            *in_development,
             "{row} in development"
         );
     }
@@ -214,6 +296,66 @@ mod filesystem {
         resolver
             .resolve(&format!("secret:file/{name}"))
             .map(|secret| secret.expose_secret().to_vec())
+    }
+
+    fn load_public(resolver: &SecretResolver, name: &str) -> Result<Vec<u8>, SecretError> {
+        resolver
+            .resolve_public_document(&format!("secret:file/{name}"))
+            .map(|document| document.expose_secret().to_vec())
+    }
+
+    #[test]
+    fn a_world_readable_public_document_loads_without_any_secret_setting() {
+        let root = tempfile::tempdir().expect("root");
+        write(root.path(), "jwks.json", 0o444);
+        write(root.path(), "ca.pem", 0o644);
+        let resolver = resolver(root.path());
+        assert_eq!(
+            load_public(&resolver, "jwks.json").expect("loads"),
+            b"file-canary"
+        );
+        assert_eq!(
+            load_public(&resolver, "ca.pem").expect("loads"),
+            b"file-canary"
+        );
+        let reference = SecretReference::parse("secret:file/jwks.json").expect("reference");
+        resolver
+            .inspect_public_document(&reference)
+            .expect("the check gives the same verdict");
+        assert_eq!(
+            load(&resolver, "jwks.json"),
+            Err(SecretError::UnsafeFile(WorldReadable)),
+            "a secret read keeps the strict rule"
+        );
+        assert_eq!(
+            resolver.inspect_reference(&reference),
+            Err(SecretError::UnsafeFile(WorldReadable))
+        );
+    }
+
+    #[test]
+    fn a_writable_or_escaping_public_document_is_refused() {
+        let root = tempfile::tempdir().expect("root");
+        write(root.path(), "group-writable.json", 0o664);
+        write(root.path(), "world-writable.json", 0o666);
+        let outside = tempfile::tempdir().expect("outside");
+        write(outside.path(), "jwks.json", 0o444);
+        symlink(outside.path().join("jwks.json"), root.path().join("escape")).expect("link");
+        let resolver = resolver(root.path());
+        assert_eq!(
+            load_public(&resolver, "group-writable.json"),
+            Err(SecretError::UnsafeFile(GroupAccess))
+        );
+        assert_eq!(
+            load_public(&resolver, "world-writable.json"),
+            Err(SecretError::UnsafeFile(WorldWritable))
+        );
+        assert_eq!(
+            load_public(&resolver, "escape"),
+            load(&resolver, "escape"),
+            "an absolute link is refused as it is for a secret"
+        );
+        assert!(load_public(&resolver, "escape").is_err());
     }
 
     #[test]

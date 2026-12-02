@@ -2221,6 +2221,19 @@ pub fn resolve_protected_secret(
         .resolve(reference)
 }
 
+/// Resolve a public document, such as a static JWKS or a PEM CA bundle, under
+/// the providers the runtime declares. Group and other may read the file.
+pub fn resolve_public_document(
+    runtime: &RenderRuntime,
+    witness: Option<&DevelopmentWitness>,
+    reference: &str,
+) -> Result<registry_platform_config::ProtectedSecret, registry_platform_config::SecretError> {
+    runtime
+        .secret_providers
+        .resolver(witness)?
+        .resolve_public_document(reference)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1748,7 +1748,7 @@ impl RuntimeConfig {
             .with_attempt_timeout(self.operational_timeouts.http_request)
             .with_connect_timeout(self.operational_timeouts.http_request);
             if let Some(reference) = &oauth.ca_bundle_ref {
-                let ca = resolver.resolve_reference(reference)?;
+                let ca = resolver.resolve_public_document_reference(reference)?;
                 provider = provider.with_trusted_root_certificates(ca.expose_secret().to_vec());
             }
             Arc::new(
@@ -2223,7 +2223,9 @@ impl RuntimeConfig {
         };
         let connection = match &self.database.ca_bundle_ref {
             Some(roots_ref) => {
-                let roots = self.secret_resolver()?.resolve_reference(roots_ref)?;
+                let roots = self
+                    .secret_resolver()?
+                    .resolve_public_document_reference(roots_ref)?;
                 ConnectionConfig::require_tls_config_with_roots_pem(
                     postgres,
                     roots.expose_secret(),
@@ -3309,7 +3311,7 @@ impl OidcVerifierConfig {
             }
             OidcJwksSource::Static { document_ref } => {
                 let document = resolver
-                    .resolve_reference(document_ref)
+                    .resolve_public_document_reference(document_ref)
                     .map_err(|_| RuntimeConfigError::InvalidOidc)?;
                 if document.is_empty()
                     || u64::try_from(document.len())

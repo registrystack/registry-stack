@@ -1199,8 +1199,8 @@ impl TimestampAuthority {
         let Some(reference) = authority.ca_bundle_ref.as_deref() else {
             return Self::new(seal_id, authority, None, peer_policy);
         };
-        let bundle = crate::runtime::resolve_protected_secret(runtime, witness, reference)
-            .map_err(|error| {
+        let bundle = crate::runtime::resolve_public_document(runtime, witness, reference).map_err(
+            |error| {
                 refusal(
                     seal_id,
                     "timestampAuthority/caBundleRef",
@@ -1212,7 +1212,8 @@ impl TimestampAuthority {
                     "Provide the timestamp authority's PEM CA bundle under the secret provider \
                      the reference names.",
                 )
-            })?;
+            },
+        )?;
         Self::new(
             seal_id,
             authority,
