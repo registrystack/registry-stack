@@ -56,8 +56,9 @@ synthetic identities, starts the reference host, checks the browser receipt,
 and tears down its uniquely named Compose project and volumes. The fixed
 loopback ports require you to run one profile at a time.
 
-Use Node.js 24, Python 3 and the Linux prerequisites below. Build from the repository
-root on Ubuntu 24.04, which matches the native runner image:
+Use Node.js 24, Python 3 and the Linux prerequisites below. Run the recipe as a
+non-root user with passwordless sudo (`sudo -n true` must succeed). Build from
+the repository root on Ubuntu 24.04 to match the native runner image.
 
 ```bash
 cargo build --locked --release --bins --features registry-breg/runtime \
@@ -89,7 +90,10 @@ The runner writes only the checked receipt to the path you supply. On a
 failure it prints the disposable scratch directory for diagnosis. Keep that
 directory private because it holds the fixture credentials and TLS keys.
 
-## Prepare the deployment inputs
+## Prepare the BReg deployment inputs manually
+
+Use the automated runner above for the Casework profile. These manual steps
+cover BReg.
 
 Use Linux amd64 with Docker Engine, the Compose v2 plugin, `openssl`, `curl`,
 `jq` and root access through `sudo` for the ownership step. The host test also
