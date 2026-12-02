@@ -1648,6 +1648,28 @@ fn validate_snapshot_boundaries(
     }
 }
 
+/// Whether a create's row satisfies the row boundaries the request itself
+/// decides, before generated identifiers are allocated. A boundary on a
+/// generated field is left to the write, which checks the allocated value.
+pub(crate) fn create_row_matches_request_boundaries(
+    entity: &crate::model::CompiledEntity,
+    row: &serde_json::Map<String, Value>,
+    record_id: Uuid,
+    boundaries: &[RowBoundaryContext],
+) -> Result<bool> {
+    let decided = boundaries
+        .iter()
+        .filter(|boundary| {
+            entity
+                .fields
+                .get(boundary.field())
+                .is_none_or(|field| field.generate.is_none())
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    snapshot_matches_boundaries(entity, row, record_id, &decided)
+}
+
 pub(crate) fn snapshot_matches_boundaries(
     entity: &crate::model::CompiledEntity,
     row: &serde_json::Map<String, Value>,

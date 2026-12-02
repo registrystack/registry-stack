@@ -1752,6 +1752,19 @@ impl MutationTransaction {
             return Err(MutationError::Unavailable);
         }
         let effects = candidate.as_ref().ok_or(MutationError::Unavailable)?;
+        // A caller's create outside its boundary is refused before any target
+        // read or guard. A timer firing has no caller to answer, and a plan
+        // computed on Evidence may hold values the caller cannot read.
+        if timer_authority.is_none() && (frozen.is_none() || action.handler.is_none()) {
+            refuse_create_outside_boundary(
+                registry,
+                effects,
+                action,
+                target_authority,
+                input_values,
+                reserved_creates,
+            )?;
+        }
         let application_reference = action_application_reference(
             self.audit.profile(),
             &self.expected.activation_id,
@@ -3405,6 +3418,54 @@ fn action_target_group_context(
     }
 }
 
+/// Refuse an Action whose create would write a row outside the caller's
+/// target row boundary, deciding from the request alone: the caller's inputs,
+/// the Action's literals and the identifiers reserved for its creates. It runs
+/// before any target is read or guard evaluated, so the refusal depends on
+/// nothing the caller cannot already see. A row the request does not decide,
+/// because a value comes from another effect's Record, is left to the write,
+/// which refuses it with the generic precondition failure.
+fn refuse_create_outside_boundary(
+    registry: &CompiledRegistry,
+    effects: &[CompiledPlanEffect],
+    action: &CompiledAction,
+    target_authority: &BTreeMap<String, Vec<RowBoundaryContext>>,
+    input_values: &ActionInputs,
+    reserved_creates: &BTreeMap<String, Uuid>,
+) -> Result<(), MutationError> {
+    for effect in effects
+        .iter()
+        .filter(|effect| matches!(effect.target.binding, CompiledPlanTargetBinding::Create))
+    {
+        let entity = registry
+            .entities()
+            .get(&effect.target.entity_id)
+            .ok_or(MutationError::InvalidRequest)?;
+        let boundaries = target_authority
+            .get(&effect.target.entity_id)
+            .ok_or(MutationError::InvalidRequest)?;
+        let record_id = *reserved_creates
+            .get(&effect.id)
+            .ok_or(MutationError::InvalidRequest)?;
+        // No prior rows: a value taken from another effect's Record makes
+        // the row undecided here.
+        let Ok(row) =
+            action_effect_document(action, entity, effect, input_values, &BTreeMap::new(), None)
+        else {
+            continue;
+        };
+        if matches!(
+            crate::postgres::create_row_matches_request_boundaries(
+                entity, &row, record_id, boundaries,
+            ),
+            Ok(false)
+        ) {
+            return Err(MutationError::WriteOutsideBoundary);
+        }
+    }
+    Ok(())
+}
+
 fn reserve_action_create_ids(
     action: &CompiledAction,
 ) -> Result<BTreeMap<String, Uuid>, MutationError> {
@@ -4138,6 +4199,19 @@ impl MutationTransaction {
             return Ok(Err(outcome));
         }
         let trusted_now = time::OffsetDateTime::now_utc();
+        // A fixed plan's creates are decided by the request, so a create
+        // outside the caller's boundary is refused before targets and guards,
+        // as for an Action without Evidence.
+        if action.handler.is_none() {
+            refuse_create_outside_boundary(
+                registry,
+                &action.effects,
+                action,
+                target_authority,
+                &normalized,
+                &reserve_action_create_ids(action)?,
+            )?;
+        }
         // This transaction proves current admission only. Its locks and entire
         // pooled connection are released before any Evidence request.
         let guard_failure = self

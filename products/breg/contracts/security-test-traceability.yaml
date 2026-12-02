@@ -303,3 +303,4 @@ traceability:
   - {"id":"BREG-SEC-243","state":"enforced","negativeId":"BREG-NEG-243","negativeTest":{"path":"crates/registry-breg/tests/support/proposal_review_asks_final.rs","name":"pruning_a_receipt_then_resetting_the_cursor_never_refetches_or_duplicates_its_stored_ask"}}
   - {id: BREG-SEC-244, state: enforced, negativeId: BREG-NEG-244, negativeTest: {path: crates/registry-breg/tests/runtime_config.rs, name: event_destinations_refuse_non_loopback_plaintext_in_both_postures}}
   - {id: BREG-SEC-245, state: enforced, negativeId: BREG-NEG-245, negativeTest: {path: crates/registry-breg/tests/consent_access.rs, name: a_consent_scope_requires_explicit_fields_on_direct_reads_and_read_paths}}
+  - {id: BREG-SEC-246, state: enforced, negativeId: BREG-NEG-246, negativeTest: {path: crates/registry-breg/tests/postgres_immediate_actions.rs, name: an_action_create_outside_the_boundary_is_refused_before_targets_and_guards}}
