@@ -52,7 +52,7 @@
           "properties": {
             "interpret": {
               "$ref": "#/$defs/LocalId",
-              "description": "The typed pure Function that turns the saved command and response into an observation."
+              "description": "The typed pure Transform that turns the saved command and response into an observation."
             },
             "intervalSeconds": {
               "description": "Seconds between pending observations; the host may impose a stricter minimum.",
@@ -174,68 +174,12 @@
       ],
       "type": "object"
     },
-    "AuthoredFunction": {
-      "additionalProperties": false,
-      "properties": {
-        "description": {
-          "$ref": "#/$defs/DisplayText",
-          "description": "An optional explanation for readers; it has no execution or authorization effect."
-        },
-        "entrypoint": {
-          "description": "One public source function taking exactly one named-input object.",
-          "type": "string"
-        },
-        "inputs": {
-          "additionalProperties": {
-            "$ref": "#/$defs/Schema"
-          },
-          "description": "Named input schemas or references; every declared input is required exactly once.",
-          "maxProperties": 16,
-          "propertyNames": {
-            "$ref": "#/$defs/LocalId"
-          },
-          "type": "object"
-        },
-        "label": {
-          "$ref": "#/$defs/DisplayText",
-          "description": "An optional human label; it changes neither stable identity nor behavior revision."
-        },
-        "limits": {
-          "$ref": "#/$defs/NarrowedLimits",
-          "description": "Optional narrowing of the bounded pure profile; omitted limits retain the default ceiling."
-        },
-        "output": {
-          "$ref": "#/$defs/Schema",
-          "description": "The declared result schema or mapping; Functions and the host enforce it."
-        },
-        "runtime": {
-          "$ref": "#/$defs/FunctionRuntime",
-          "description": "The pinned pure runtime; rhai has no clock, network, database or credential capability."
-        },
-        "source": {
-          "description": "A local reviewed source asset inside the project directory.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "runtime",
-        "source",
-        "entrypoint",
-        "inputs",
-        "output"
-      ],
-      "type": "object"
-    },
     "AuthoredMapping": {
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "Computes a value with a declared typed pure Function.",
+          "description": "Computes a value with a declared typed pure Transform.",
           "properties": {
-            "function": {
-              "$ref": "#/$defs/LocalId",
-              "description": "A declared pure Function called with an object of named inputs."
-            },
             "inputs": {
               "additionalProperties": {
                 "$ref": "#/$defs/Reference"
@@ -247,14 +191,18 @@
               },
               "type": "object"
             },
+            "transform": {
+              "$ref": "#/$defs/LocalId",
+              "description": "A declared pure Transform called with an object of named inputs."
+            },
             "type": {
-              "const": "function",
+              "const": "transform",
               "type": "string"
             }
           },
           "required": [
             "type",
-            "function",
+            "transform",
             "inputs"
           ],
           "type": "object"
@@ -399,7 +347,7 @@
         },
         "interpret": {
           "$ref": "#/$defs/LocalId",
-          "description": "The typed pure Function that interprets an external command's provider\nresponse into an accepted result, a declared refusal or an uncertain\noutcome. Required on, and accepted only on, `external.command/v1`."
+          "description": "The typed pure Transform that interprets an external command's provider\nresponse into an accepted result, a declared refusal or an uncertain\noutcome. Required on, and accepted only on, `external.command/v1`."
         },
         "label": {
           "$ref": "#/$defs/DisplayText",
@@ -615,7 +563,7 @@
             },
             "output": {
               "$ref": "#/$defs/AuthoredMapping",
-              "description": "The declared result schema or mapping; Functions and the host enforce it."
+              "description": "The declared result schema or mapping; Transforms and the host enforce it."
             },
             "type": {
               "const": "finish",
@@ -629,6 +577,58 @@
           "type": "object"
         }
       ]
+    },
+    "AuthoredTransform": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "An optional explanation for readers; it has no execution or authorization effect."
+        },
+        "entrypoint": {
+          "description": "One public source function taking exactly one named-input object.",
+          "type": "string"
+        },
+        "inputs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Schema"
+          },
+          "description": "Named input schemas or references; every declared input is required exactly once.",
+          "maxProperties": 16,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "label": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "An optional human label; it changes neither stable identity nor behavior revision."
+        },
+        "limits": {
+          "$ref": "#/$defs/NarrowedLimits",
+          "description": "Optional narrowing of the bounded pure profile; omitted limits retain the default ceiling."
+        },
+        "output": {
+          "$ref": "#/$defs/Schema",
+          "description": "The declared result schema or mapping; Transforms and the host enforce it."
+        },
+        "runtime": {
+          "$ref": "#/$defs/TransformRuntime",
+          "description": "The pinned pure runtime; rhai has no clock, network, database or credential capability."
+        },
+        "source": {
+          "description": "A local reviewed source asset inside the project directory.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "runtime",
+        "source",
+        "entrypoint",
+        "inputs",
+        "output"
+      ],
+      "type": "object"
     },
     "AuthoredWorkflow": {
       "additionalProperties": false,
@@ -761,12 +761,6 @@
       },
       "type": "object"
     },
-    "FunctionRuntime": {
-      "enum": [
-        "rhai"
-      ],
-      "type": "string"
-    },
     "ImportedContract": {
       "additionalProperties": false,
       "properties": {
@@ -860,7 +854,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Builds a nested object member by member, never with a Function.",
+          "description": "Builds a nested object member by member, never with a Transform.",
           "properties": {
             "fields": {
               "$ref": "#/$defs/Fields",
@@ -1101,6 +1095,12 @@
         "version"
       ],
       "type": "object"
+    },
+    "TransformRuntime": {
+      "enum": [
+        "rhai"
+      ],
+      "type": "string"
     }
   },
   "$id": "https://id.registrystack.org/schemas/coordinator/project/project.v1alpha1.schema.json",
@@ -1118,18 +1118,6 @@
         "$ref": "#/$defs/ImportedContract"
       },
       "description": "Generated local public product contracts imported at compile time; no runtime discovery occurs.",
-      "propertyNames": {
-        "$ref": "#/$defs/LocalId"
-      },
-      "type": "object"
-    },
-    "functions": {
-      "additionalProperties": {
-        "$ref": "#/$defs/AuthoredFunction"
-      },
-      "description": "Named typed bounded pure computations over one object of named inputs.",
-      "maxProperties": 128,
-      "minProperties": 0,
       "propertyNames": {
         "$ref": "#/$defs/LocalId"
       },
@@ -1172,6 +1160,18 @@
       ],
       "description": "The shared Project identity; its version is a human release label, not the computed Workflow revision.",
       "unevaluatedProperties": false
+    },
+    "transforms": {
+      "additionalProperties": {
+        "$ref": "#/$defs/AuthoredTransform"
+      },
+      "description": "Named typed bounded pure computations over one object of named inputs.",
+      "maxProperties": 128,
+      "minProperties": 0,
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
     },
     "types": {
       "additionalProperties": {

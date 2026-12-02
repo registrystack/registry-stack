@@ -249,17 +249,17 @@ fn the_interpretation_takes_the_command_and_its_bounded_response() {
 #[test]
 fn the_interpretation_declares_accepted_and_only_known_states() {
     let findings = refused(&[("const: accepted", "const: complete")]);
-    finding(&findings, "/functions/bill-outcome/output", &["accepted"]);
+    finding(&findings, "/transforms/bill-outcome/output", &["accepted"]);
 
     let findings = refused(&[("enum: [account-closed]", "minLength: 1")]);
     finding(
         &findings,
-        "/functions/bill-outcome/output",
+        "/transforms/bill-outcome/output",
         &["closed enum"],
     );
 
     let findings = refused(&[("const: uncertain", "const: pending")]);
-    finding(&findings, "/functions/bill-outcome/output", &["uncertain"]);
+    finding(&findings, "/transforms/bill-outcome/output", &["uncertain"]);
 }
 
 #[test]

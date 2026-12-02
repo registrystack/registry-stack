@@ -23,7 +23,7 @@ use registry_platform_crypto::delivery_signature::{
 use registry_review_protocol::ReviewCompletion;
 use uuid::Uuid;
 
-/// Interpret one bounded external observation using the pinned pure Function.
+/// Interpret one bounded external observation using the pinned pure Transform.
 /// The original saved command is the only correlation input; mappings are not
 /// evaluated again while waiting. Invalid evidence remains a recovery hold.
 pub(crate) fn interpret_poll(
@@ -65,7 +65,7 @@ pub(crate) fn interpret_poll(
     };
     match value.get("state").and_then(serde_json::Value::as_str) {
         Some("pending") => CompletionObservation::Pending { retry_after: None },
-        // The Function's complete interpretation envelope has been checked.
+        // The Transform's complete interpretation envelope has been checked.
         // The worker or scenario checks the cached terminal contract once.
         Some("complete" | "refused") => CompletionObservation::Settled(value),
         _ => hold(),

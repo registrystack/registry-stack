@@ -34,14 +34,14 @@ fn authored_value(source: &str) -> Value {
 }
 fn computed_workflow() -> String {
     let mut workflow = authored_value(WORKFLOW);
-    workflow["functions"]["send-after"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"send_after",
+    workflow["transforms"]["send-after"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"send_after",
         "inputs":{"input":{"typeRef":"workflow-input"}},"output":{"type":"string","format":"date-time"}});
-    workflow["functions"]["read-request"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"read_request",
+    workflow["transforms"]["read-request"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"read_request",
         "inputs":{"input":{"typeRef":"workflow-input"}},"output":{"operationInput":"applications-read-record"}});
     workflow["workflow"]["steps"]["due"]["waitUntil"] =
-        json!({"type":"function","function":"send-after","inputs":{"input":{"type":"input"}}});
+        json!({"type":"transform","transform":"send-after","inputs":{"input":{"type":"input"}}});
     workflow["workflow"]["steps"]["read-application"]["input"] =
-        json!({"type":"function","function":"read-request","inputs":{"input":{"type":"input"}}});
+        json!({"type":"transform","transform":"read-request","inputs":{"input":{"type":"input"}}});
     workflow.to_string()
 }
 fn computed_source() -> String {
@@ -67,6 +67,44 @@ fn refused(result: registry_coordinator::Result<Definition>) -> CoordinatorError
         Ok(_) => panic!("definition must refuse"),
         Err(error) => error,
     }
+}
+
+#[test]
+fn authored_transforms_use_their_own_vocabulary_but_keep_the_frozen_snapshot_format() {
+    let authored = authored_value(WORKFLOW);
+    assert!(authored["transforms"]["notice-route"].is_object());
+    assert!(authored.get("functions").is_none());
+    let definition = fixture();
+    let report = definition.explain().unwrap();
+    assert!(report["transforms"]["notice-route"].is_object());
+    assert!(report.get("functions").is_none());
+    let permission = report["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["id"] == "permission")
+        .unwrap();
+    assert_eq!(permission["mapping"]["transform"], "notice-route");
+    assert!(permission["mapping"].get("function").is_none());
+    let snapshot = definition.snapshot().unwrap();
+    let frozen: Value = serde_json::from_str(&snapshot).unwrap();
+    assert!(frozen["workflow"]["functions"]["notice-route"].is_object());
+    assert_eq!(
+        frozen["workflow"]["steps"]["permission"]["choose"]["function"],
+        "notice-route"
+    );
+    let restored = Definition::from_snapshot(&snapshot).unwrap();
+    assert_eq!(restored.snapshot().unwrap(), snapshot);
+    assert_eq!(restored.digest, definition.digest);
+}
+
+#[test]
+fn retired_function_declaration_points_to_transforms() {
+    let legacy = WORKFLOW.replace("\ntransforms:", "\nfunctions:");
+    let error = refused(load(&legacy, SOURCE));
+    assert!(error.diagnostics.iter().any(|diagnostic| {
+        diagnostic.path == "/functions" && diagnostic.suggested_action.contains("transforms")
+    }));
 }
 
 #[test]
@@ -121,14 +159,14 @@ fn synthetic_fixture_maps_current_permission_and_receipt() {
 fn shared_mapping_is_validated_only_for_the_executing_branch() {
     let workflow = json!({
         "apiVersion":"id.registrystack.org/formats/coordinator/project/v1alpha1","kind":"CoordinatorProject","project":{"id":"shared-mapping","version":"1"},
-        "functions":{
+        "transforms":{
             "branch":{"runtime":"rhai","source":"functions.rhai","entrypoint":"branch","inputs":{"input":{"type":"object"}},"output":{"type":"string","enum":["number","text"]}},
             "value":{"runtime":"rhai","source":"functions.rhai","entrypoint":"value","inputs":{"input":{"type":"object"}},"output":{}}
         },"workflow":{"input":{"type":"object","required":["choice","value"],"properties":{"choice":{"enum":["number","text"]},"value":{}},"additionalProperties":false},"deadlineSeconds":3600,"start":"select",
             "steps":{
-                "select":{"type":"choose","choose":{"type":"function","function":"branch","inputs":{"input":{"type":"input"}}},"cases":{"number":"finish-number","text":"finish-text"}},
-                "finish-number":{"type":"finish","outcome":"number","output":{"type":"function","function":"value","inputs":{"input":{"type":"input"}}}},
-                "finish-text":{"type":"finish","outcome":"text","output":{"type":"function","function":"value","inputs":{"input":{"type":"input"}}}}
+                "select":{"type":"choose","choose":{"type":"transform","transform":"branch","inputs":{"input":{"type":"input"}}},"cases":{"number":"finish-number","text":"finish-text"}},
+                "finish-number":{"type":"finish","outcome":"number","output":{"type":"transform","transform":"value","inputs":{"input":{"type":"input"}}}},
+                "finish-text":{"type":"finish","outcome":"text","output":{"type":"transform","transform":"value","inputs":{"input":{"type":"input"}}}}
             },"outcomes":{"number":{"type":"integer"},"text":{"type":"string"}}}
     });
     let definition = load(
@@ -283,7 +321,10 @@ fn bad_graphs_and_whole_value_references_refuse() {
             json!("arbitrary-http"),
         ),
         ("/workflow/deadlineSeconds", json!("é")),
-        ("/functions/notice-route/source", json!("../functions.rhai")),
+        (
+            "/transforms/notice-route/source",
+            json!("../functions.rhai"),
+        ),
         ("/workflow/deadlineSeconds", json!("${DEADLINE}")),
     ] {
         let mut workflow = base.clone();
@@ -345,7 +386,7 @@ fn branch_timestamp_schema_and_missing_values_refuse_without_values() {
     let error = definition
         .evaluate("permission", &input(), &outputs)
         .unwrap_err();
-    assert_eq!(error.code, "function.output");
+    assert_eq!(error.code, "transform.output");
     assert!(!error.to_string().contains(CANARY));
     let definition = fixture();
     assert_eq!(
@@ -375,7 +416,7 @@ fn branch_timestamp_schema_and_missing_values_refuse_without_values() {
             .initial_due(&input(), instant("2026-10-09T09:00:00Z"))
             .unwrap_err()
             .code,
-        "function.output"
+        "transform.output"
     );
 }
 
@@ -390,7 +431,7 @@ fn pure_profile_has_no_clock_sleep_or_io_and_limits_computation() {
             &source.replace("input.sendAfter", expression),
         ));
         assert_eq!(
-            error.code, "coordinator.function.unknown-call",
+            error.code, "coordinator.transform.unknown-call",
             "{expression}"
         );
     }
@@ -405,7 +446,7 @@ fn pure_profile_has_no_clock_sleep_or_io_and_limits_computation() {
                 .evaluate("due", &input(), &BTreeMap::new())
                 .unwrap_err()
                 .code,
-            "function.resource-limit"
+            "transform.resource-limit"
         );
     }
     let definition = load(
@@ -636,14 +677,14 @@ fn resource_limits_include_recursion_input_values_and_non_object_commands() {
             .evaluate("due", &input(), &BTreeMap::new())
             .unwrap_err()
             .code,
-        "function.resource-limit"
+        "transform.resource-limit"
     );
     let definition = fixture();
     let mut excessive = input();
     excessive["sendAfter"] = json!("x".repeat(16385));
     assert_eq!(
         definition.validate_input(&excessive).unwrap_err().code,
-        "function.value-limit"
+        "transform.value-limit"
     );
     let definition = load(
         &workflow,
@@ -658,7 +699,7 @@ fn resource_limits_include_recursion_input_values_and_non_object_commands() {
             .evaluate("read-application", &input(), &BTreeMap::new())
             .unwrap_err()
             .code,
-        "function.output"
+        "transform.output"
     );
 }
 
@@ -721,10 +762,10 @@ fn authoring_diagnostics_locate_graph_reference_and_functions_without_runtime_va
         &source.replace("fn send_after(input)", "fn send_after(input, extra)"),
     ));
     // The step that calls the function is where the mismatch is placed.
-    assert_eq!(error.code, "coordinator.function.definition");
+    assert_eq!(error.code, "coordinator.transform.definition");
     assert_eq!(
         error.field.as_deref(),
-        Some("/functions/send-after/entrypoint")
+        Some("/transforms/send-after/entrypoint")
     );
     assert!(error.diagnostics[0]
         .source

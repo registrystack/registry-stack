@@ -7,7 +7,7 @@ const DECISION_WORKFLOW: &str = r#"
 apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
 kind: CoordinatorProject
 project: {id: synthetic-decision, version: '1'}
-functions:
+transforms:
   decision-request:
     runtime: rhai
     source: functions.rhai
@@ -26,7 +26,7 @@ workflow:
     evaluate:
       type: call
       operation: evaluate
-      input: {type: function, function: decision-request, inputs: {input: {type: input}}}
+      input: {type: transform, transform: decision-request, inputs: {input: {type: input}}}
       next: done
     done:
       type: finish
@@ -250,9 +250,9 @@ async fn completed_decision_is_reused_after_restart_and_downstream_mapping_failu
         let mut h = decision_harness().await;
         if broken_wait {
             let mut document = authored_workflow_value(DECISION_WORKFLOW);
-            document["functions"]["broken-wait"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"broken_wait","inputs":{"input":{"type":"object"}},"output":{}});
+            document["transforms"]["broken-wait"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"broken_wait","inputs":{"input":{"type":"object"}},"output":{}});
             document["workflow"]["steps"]["evaluate"]["next"] = json!("later");
-            document["workflow"]["steps"]["later"] = json!({"type":"wait-until","waitUntil":{"type":"function","function":"broken-wait","inputs":{"input":{"type":"input"}}},"next":"done"});
+            document["workflow"]["steps"]["later"] = json!({"type":"wait-until","waitUntil":{"type":"transform","transform":"broken-wait","inputs":{"input":{"type":"input"}}},"next":"done"});
             std::fs::write(h.project.path().join("workflow.yaml"), document.to_string()).unwrap();
             std::fs::write(
                 h.project.path().join("functions.rhai"),

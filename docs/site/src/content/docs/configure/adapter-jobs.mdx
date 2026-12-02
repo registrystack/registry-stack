@@ -373,7 +373,7 @@ A metadata mismatch or operation refusal never selects another operation or dest
 {/* Evidence: crates/registry-adapter-connectors/src/coordinator_event.rs a_rotating_trigger_sends_the_current_signature_first */}
 {/* Evidence: crates/registry-adapter-job/src/runtime_destination.rs resolve_destination_keys */}
 
-The job sends one event per item as a canonical JSON `HookEnvelope` in a Standard Webhooks POST to `/v1/events/{workflow}/{trigger}`.
+The job sends one event per item as a canonical JSON `HookEnvelope` in a Standard Webhooks POST to `/v1/events/{workflowId}/{triggerId}`.
 The request carries `accept: application/json`, `content-type: application/json`, `webhook-id`, `webhook-timestamp`, and `webhook-signature`.
 The signature covers the envelope ID, the send time in Unix seconds, and the exact body bytes.
 The receiver accepts a `webhook-timestamp` up to 300 seconds before or after its own clock.

@@ -286,7 +286,7 @@ fn write_project(root: &Path) {
                 "appointmentId":{"type":"string","format":"uuid"},
                 "state":{"type":"string","enum":["confirmed","cancelled"]}
             }}},
-        "functions":{"notice-request":{"runtime":"rhai","source":"functions.rhai","entrypoint":"notice_request",
+        "transforms":{"notice-request":{"runtime":"rhai","source":"functions.rhai","entrypoint":"notice_request",
             "inputs":{"input":{"typeRef":"lifecycle-input"}},"output":{"operationInput":"send-message"}}},
         "operations":{"send-message":{"uses":"messaging.submit-message/v1","connection":"notices"}},
         "workflow":{
@@ -313,7 +313,7 @@ fn write_project(root: &Path) {
             "deadlineSeconds":300,
             "start":"notify",
             "steps":{
-                "notify":{"type":"call","operation":"send-message","input":{"type":"function","function":"notice-request","inputs":{"input":{"type":"input"}}},"next":"accepted"},
+                "notify":{"type":"call","operation":"send-message","input":{"type":"transform","transform":"notice-request","inputs":{"input":{"type":"input"}}},"next":"accepted"},
                 "accepted":{"type":"finish","outcome":"message-accepted","output":{"type":"fields","fields":{"messageId":{"type":"step","step":"notify","path":"/id"}}}}
             },
             "outcomes":{"message-accepted":{"type":"object","additionalProperties":false,"required":["messageId"],"properties":{"messageId":{"type":"string","format":"uuid"}}}}

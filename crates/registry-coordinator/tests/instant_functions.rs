@@ -15,14 +15,14 @@ fn project(functions: &str) -> tempfile::TempDir {
     let workflow = json!({
         "apiVersion": authoring::API_VERSION, "kind": authoring::KIND,
         "project": {"id": "instants", "version": "1"},
-        "functions": {
+        "transforms": {
             "due": {"runtime":"rhai","source":"functions.rhai","entrypoint":"due","inputs":{"request":{"type":"object"}},"output":{"type":"string","format":"date-time"}},
             "elapsed": {"runtime":"rhai","source":"functions.rhai","entrypoint":"elapsed","inputs":{"request":{"type":"object"}},"output":{"type":"integer"}}
         },
         "workflow": {"input": {"type": "object"}, "deadlineSeconds": 86400, "start": "due",
             "steps": {
-                "due": {"type": "wait-until", "waitUntil": {"type": "function", "function": "due", "inputs": {"request":{"type": "input"}}}, "next": "done"},
-                "done": {"type": "finish", "outcome": "measured", "output": {"type": "function", "function": "elapsed", "inputs": {"request":{"type": "input"}}}}
+                "due": {"type": "wait-until", "waitUntil": {"type": "transform", "transform": "due", "inputs": {"request":{"type": "input"}}}, "next": "done"},
+                "done": {"type": "finish", "outcome": "measured", "output": {"type": "transform", "transform": "elapsed", "inputs": {"request":{"type": "input"}}}}
             }, "outcomes": {"measured": {"type": "integer"}}
         }
     });
@@ -52,7 +52,7 @@ fn between(at: &str, other: &str) -> registry_coordinator::Result<Value> {
     definition().evaluate("done", &json!({"at": at, "other": other}), &BTreeMap::new())
 }
 
-const REFUSED: &str = "the function could not evaluate its supplied values";
+const REFUSED: &str = "the Transform could not evaluate its supplied values";
 
 #[test]
 fn add_seconds_moves_an_instant_and_writes_it_in_utc() {
@@ -107,7 +107,7 @@ fn an_instant_or_result_outside_rfc_3339_is_a_function_failure_that_omits_the_va
     ];
     for refusal in refusals {
         let error = refusal.err().unwrap();
-        assert_eq!(error.code, "function.execution");
+        assert_eq!(error.code, "transform.execution");
         assert_eq!(error.message, REFUSED);
         let rendered = serde_json::to_string(&json!({
             "message": error.message, "field": error.field,
@@ -136,5 +136,5 @@ fn the_function_profile_reads_no_clock() {
     let error = Definition::load(project(&functions).path())
         .err()
         .expect("a call to the clock is refused");
-    assert_eq!(error.code, "coordinator.function.unknown-call");
+    assert_eq!(error.code, "coordinator.transform.unknown-call");
 }

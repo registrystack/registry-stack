@@ -23,7 +23,7 @@ contracts:
   applications:
     type: breg
     source: generated/applications.contract.json
-functions:
+transforms:
   assessment-request:
     runtime: rhai
     source: functions.rhai
@@ -75,8 +75,8 @@ workflow:
       type: call
       operation: assessor-evaluate-decision
       input:
-        type: function
-        function: assessment-request
+        type: transform
+        transform: assessment-request
         inputs:
           input:
             type: input
@@ -84,8 +84,8 @@ workflow:
     route:
       type: choose
       choose:
-        type: function
-        function: assessment-route
+        type: transform
+        transform: assessment-route
         inputs:
           reply:
             type: step
@@ -98,8 +98,8 @@ workflow:
       type: call
       operation: applications-invoke-breg-action
       input:
-        type: function
-        function: action-request
+        type: transform
+        transform: action-request
         inputs:
           input:
             type: input
