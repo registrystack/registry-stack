@@ -208,6 +208,8 @@ jobs:
               binary_names.update({"relay": "relay", "relayctl": "relayctl"})
           if release_roster.scheduling_binary_in_release(parsed_version):
               binary_names["scheduling"] = "scheduling"
+          if release_roster.session_image_in_release(parsed_version):
+              binary_names["registry-session"] = "registry-session"
           for artifact, asset in sorted(binary_names.items()):
               if artifact in artifacts:
                   print(f"{asset}-{tag}-linux-amd64")
