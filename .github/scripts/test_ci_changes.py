@@ -461,6 +461,7 @@ class CiChangesTest(unittest.TestCase):
             "typescript-clients",
             "release-linux-node-clients",
             "deployment",
+            "reference-host-smoke",
         }
         direct = {
             name
@@ -474,9 +475,8 @@ class CiChangesTest(unittest.TestCase):
         # contracts-journeys lane: they replace the longest serial integration
         # jobs, so the pool trades extra directly-eligible slots for the
         # shorter critical path.
-        # The deployment and Evidence doctor jobs each use one runner.
-        self.assertLessEqual(slots, 21)
-        self.assertEqual(21, slots)
+        # Each reference-host browser profile uses its own runner.
+        self.assertEqual(23, slots)
 
     def test_deferred_ci_work_keeps_its_selector_and_explicit_status_guard(
         self,
@@ -676,6 +676,7 @@ class CiChangesTest(unittest.TestCase):
             "typescript-clients",
             "release-linux-node-clients",
             "deployment",
+            "reference-host-smoke",
             "ci-result",
         }
         self.assertEqual(expected_jobs, set(self.workflow_jobs))
@@ -757,6 +758,7 @@ class CiChangesTest(unittest.TestCase):
                 "typescript-clients",
                 "release-linux-node-clients",
                 "deployment",
+                "reference-host-smoke",
             ),
         }
         for name, expected in aggregate_needs.items():
@@ -804,9 +806,9 @@ class CiChangesTest(unittest.TestCase):
         }
         self.assertEqual(
             final_needs,
-            previous_final_needs.difference({"rust-result"}).union(rust_needs),
+            previous_final_needs.difference({"rust-result"}).union(rust_needs, {"reference-host-smoke"}),
         )
-        self.assertEqual(46, len(final_needs))
+        self.assertEqual(47, len(final_needs))
         # Platform line coverage publishes from main and the nightly sweep;
         # it does not hold the merge queue.
         self.assertNotIn("platform-coverage", final_needs)
@@ -1161,6 +1163,7 @@ class CiChangesTest(unittest.TestCase):
             "breg-evidence-composition": "breg_evidence_composition",
             "acceptance-journeys": "acceptance_journeys",
             "deployment": "deployment",
+            "reference-host-smoke": "reference_host_smoke",
         }
 
         def status(job: str, selected: str, result: str) -> int:
@@ -3875,6 +3878,22 @@ on:
         )
         self.assertTrue(all(option == "-p" for option in arguments[4::2]))
         self.assertLess(steps.index(build), names.index("Test affected packages"))
+
+    def test_reference_host_changes_require_both_browser_profiles(self) -> None:
+        for path in (
+            "deploy/examples/business-registration/casework/compose.yaml",
+            "crates/registry-session/src/signin.rs",
+            "crates/registry-casework/src/lib.rs",
+            "crates/registry-breg/src/lib.rs",
+            "products/platform/examples/service-previews/business-registration/dev.yaml",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(classify(self.workspace, (path,))["reference_host_smoke"])
+        self.assertFalse(classify(self.workspace, ("README.md",))["reference_host_smoke"])
+        job = self.workflow_jobs["reference-host-smoke"]
+        self.assertIn("needs.changes.outputs.reference_host_smoke", job["if"])
+        self.assertEqual(job["strategy"]["matrix"]["profile"], ["breg", "casework"])
+        self.assertIn("reference-host-smoke", self.workflow_jobs["ci-result"]["needs"])
 
     def test_service_preview_inputs_select_installed_browser_proof(self) -> None:
         for path in (

@@ -64,6 +64,7 @@ jobs:
       platform_coverage: ${{ steps.filter.outputs.platform_coverage }}
       platform_hygiene: ${{ steps.filter.outputs.platform_hygiene }}
       deployment: ${{ steps.filter.outputs.deployment }}
+      reference_host_smoke: ${{ steps.filter.outputs.reference_host_smoke }}
       config_conformance: ${{ steps.filter.outputs.config_conformance }}
       discovery_contracts: ${{ steps.filter.outputs.discovery_contracts }}
       breg_contracts: ${{ steps.filter.outputs.breg_contracts }}
@@ -4198,6 +4199,69 @@ jobs:
             "${client_dir}/node_modules/playwright-core/index.mjs" \
             "${RUNNER_TEMP}/${name}"
 
+  reference-host-smoke:
+    name: Reference host smoke (${{ matrix.profile }})
+    needs: changes
+    if: needs.changes.outputs.reference_host_smoke == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [breg, casework]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.11.0
+          cache: npm
+          cache-dependency-path: clients/typescript/package-lock.json
+
+      - name: Build release-profile binaries
+        env:
+          REFERENCE_PROFILE: ${{ matrix.profile }}
+        run: |
+          set -euo pipefail
+          packages=(-p registry-rstack -p registry-session -p registry-breg -p registry-bregctl)
+          if [[ "$REFERENCE_PROFILE" == casework ]]; then
+            packages+=(-p registry-casework -p registry-caseworkctl)
+          fi
+          cargo build --locked --release --bins --features registry-breg/runtime "${packages[@]}"
+
+      - name: Build the preview client and install Chromium
+        run: |
+          set -euo pipefail
+          client="$GITHUB_WORKSPACE/clients/typescript"
+          npm --prefix "$client" ci --ignore-scripts --no-audit --no-fund
+          npm --prefix "$client" run build
+          node "$client/node_modules/playwright-core/cli.js" install --with-deps chromium
+
+      - name: Run the reference host and verify its browser receipt
+        timeout-minutes: 15
+        env:
+          REFERENCE_PROFILE: ${{ matrix.profile }}
+        run: |
+          set -euo pipefail
+          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
+          client="$GITHUB_WORKSPACE/clients/typescript"
+          node --test "$recipe/tests/receipt.test.mjs"
+          bash "$recipe/tests/run-reference.sh" "$REFERENCE_PROFILE" "$GITHUB_WORKSPACE/target/release" \
+            "$client/node_modules/playwright-core/index.mjs" "$client/node_modules/yaml/dist/index.js" \
+            "$RUNNER_TEMP/reference-host-receipt.json"
+
+      - name: Upload the checked browser receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reference-host-${{ matrix.profile }}-receipt
+          path: ${{ runner.temp }}/reference-host-receipt.json
+          if-no-files-found: error
+
   ci-result:
     name: CI result
     if: always()
@@ -4248,6 +4312,7 @@ jobs:
       - typescript-clients
       - release-linux-node-clients
       - deployment
+      - reference-host-smoke
     runs-on: ubuntu-slim
     timeout-minutes: 5
     env:
@@ -4281,6 +4346,7 @@ jobs:
               "breg-evidence-composition": "breg_evidence_composition",
               "acceptance-journeys": "acceptance_journeys",
               "deployment": "deployment",
+              "reference-host-smoke": "reference_host_smoke",
           }
           selection = jobs["changes"].get("outputs", {})
           for name, output in selected_by.items():
