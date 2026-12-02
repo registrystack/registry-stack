@@ -41,18 +41,24 @@
   owner-only. Migration: if `caBundleRef` named a combined certificate and
   key file, split the key into its own secret file and point
   `caBundleRef` at the certificates alone.
-- Every provision tool reads `caBundleRef` (`/database/caBundleRef`, or
-  `/store/caBundleRef` for `adapterctl job-provision`) with the one CA bundle
-  reader the runtimes and `rstack dev` use, `pem_roots` in
-  `registry-platform-postgres`, when it reads the runtime file. `--print-sql`
-  therefore refuses a bundle that holds no usable certificate at the member,
-  as apply and the runtime already did, with
-  `platform.provision.ca-bundle-no-certificate`, `ca-bundle-invalid-pem`,
-  `ca-bundle-unusable-certificate` or `ca-bundle-too-large`. The reader
-  ignores text outside the certificate blocks in any encoding and skips a
-  leading byte-order mark, so a bundle with a Latin-1 comment is accepted by
-  provision as by the runtime. Every provision tool now words a secret or
-  public-document refusal with its reason and the fix the error names.
+- BREAKING: every provision tool reads `caBundleRef` (`/database/caBundleRef`,
+  or `/store/caBundleRef` for `adapterctl job-provision`) with the one CA
+  bundle reader the runtimes and `rstack dev` use, `pem_roots` in
+  `registry-platform-postgres`, when it reads the runtime file. A bundle that
+  holds no usable certificate is refused at the member in both modes, with
+  `platform.provision.ca-bundle-no-certificate`, `ca-bundle-invalid-pem` or
+  `ca-bundle-unusable-certificate`. `--print-sql` no longer plans over such a
+  bundle, and apply reports these codes at the member where it reported
+  `platform.provision.admin-ca-invalid` with an empty path.
+  `admin-ca-invalid` remains for a TLS provider or platform root failure.
+  Migration: scripts that match `admin-ca-invalid` for a bad bundle match the
+  `ca-bundle-*` codes. The reader ignores text outside the certificate
+  blocks in any encoding, so provision now accepts a bundle with a Latin-1
+  comment, as the runtimes did. It also skips a leading byte-order mark, so
+  every runtime and provision tool now trusts the first certificate of a
+  BOM-prefixed bundle, which the runtimes refused or skipped before. Every
+  provision tool now words a secret or public-document refusal with its
+  reason and the fix the error names.
 - BREAKING: every `provision` tool reports a database member's secret or
   public-document refusal with one shared code per refusal kind, at the
   member's pointer: `platform.provision.secret-reference-invalid`,
@@ -61,8 +67,9 @@
   `public-document-private-key`,
   `secret-unreadable` and `secret-value-invalid`, all under
   `platform.provision.`. A URL secret that is not UTF-8 text is
-  `secret-value-invalid`, and a secret provider refusal carries the same code
-  at `/secretProviders`. Migration: scripts that match these refusals by code
+  `secret-value-invalid`, with a message that names the encoding, and a
+  secret provider refusal carries the same code at `/secretProviders`, except
+  in `bregctl`, which reports it as a refused runtime file. Migration: scripts that match these refusals by code
   replace `config.refused` (`bregctl`, `documentsctl`, `messagingctl`,
   `schedulingctl`, `adapterctl provision` and `adapterctl job-provision`),
   `coordinator.runtime-config.refused` (`coordinatorctl`),

@@ -9,7 +9,7 @@ use registry_platform_config::{
 };
 use registry_platform_provision::{
     provision_transport, read_ca_bundle, run_provision, secret_refusal, secret_refusal_code,
-    ProductDatabase, ProvisionArgs, ProvisionInput, SchemaLayout,
+    url_not_text_refusal, ProductDatabase, ProvisionArgs, ProvisionInput, SchemaLayout,
 };
 use registry_platform_yaml::{Diagnostic, Report, Source};
 use serde::{Deserialize, Deserializer};
@@ -273,7 +273,7 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
         let secret = resolve(member, reference)?;
         std::str::from_utf8(secret.expose_secret())
             .map(|text| Zeroizing::new(text.trim().to_owned()))
-            .map_err(|_| secret_refused(member, &SecretError::InvalidValue))
+            .map_err(|_| in_file(url_not_text_refusal("database", member)))
     };
     let input = ProvisionInput {
         product: config.store.product(),

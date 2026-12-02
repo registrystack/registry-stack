@@ -11,7 +11,7 @@ use registry_platform_config::{DatabaseMember, DeclaredPosture, SecretError, Sec
 use registry_platform_provision::cli::OutputFormat;
 use registry_platform_provision::{
     provision_transport, read_ca_bundle, run_provision, secret_refusal, secret_refusal_code,
-    ProductDatabase, ProvisionArgs, ProvisionInput, SchemaLayout,
+    url_not_text_refusal, ProductDatabase, ProvisionArgs, ProvisionInput, SchemaLayout,
 };
 use registry_platform_yaml::Diagnostic;
 use zeroize::Zeroizing;
@@ -102,6 +102,6 @@ fn text_secret(
         .read(secrets, reference)
         .map_err(|error| refused(&error))?;
     let text = std::str::from_utf8(secret.expose_secret())
-        .map_err(|_| refused(&SecretError::InvalidValue))?;
+        .map_err(|_| vec![url_not_text_refusal("database", member)])?;
     Ok(Zeroizing::new(text.to_owned()))
 }

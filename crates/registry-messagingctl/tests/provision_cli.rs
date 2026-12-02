@@ -414,7 +414,7 @@ fn a_migration_url_secret_that_is_not_text_is_refused_at_its_member() {
         diagnostic["message"]
             .as_str()
             .unwrap()
-            .contains("must be non-empty text"),
+            .contains("is not UTF-8 text"),
         "{report:#}"
     );
 }

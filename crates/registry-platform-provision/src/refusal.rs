@@ -42,6 +42,20 @@ pub fn secret_refusal(block: &str, member: DatabaseMember, error: &SecretError) 
     )
 }
 
+/// A refusal of a database URL secret, such as `database.runtimeUrlRef`,
+/// whose value is not UTF-8 text. It shares the code of a refused value and
+/// names the encoding, which the runtime's value rule does not require of a
+/// binary secret.
+#[must_use]
+pub fn url_not_text_refusal(block: &str, member: DatabaseMember) -> Diagnostic {
+    Diagnostic::error(
+        secret_refusal_code(&SecretError::InvalidValue),
+        format!("/{block}/{member}"),
+        format!("{block}.{member}: the PostgreSQL URL secret is not UTF-8 text"),
+        "Store the PostgreSQL URL in the secret as UTF-8 text.",
+    )
+}
+
 /// The `platform.provision.*` code for a CA bundle with no usable root.
 #[must_use]
 pub fn ca_bundle_refusal_code(error: PemRootsError) -> &'static str {
@@ -186,5 +200,24 @@ mod tests {
         let missing = read_ca_bundle(&secrets, "store", "secret:file/absent").unwrap_err();
         assert_eq!(missing.code, "platform.provision.secret-unavailable");
         assert_eq!(missing.path, "/store/caBundleRef");
+    }
+
+    #[test]
+    fn a_url_that_is_not_text_is_a_refused_value_that_names_utf8() {
+        let diagnostic = url_not_text_refusal("store", DatabaseMember::MigrationUrl);
+        assert_eq!(diagnostic.code, "platform.provision.secret-value-invalid");
+        assert_eq!(diagnostic.path, "/store/migrationUrlRef");
+        assert!(diagnostic.message.contains("store.migrationUrlRef"));
+        assert!(
+            diagnostic.message.contains("UTF-8"),
+            "{}",
+            diagnostic.message
+        );
+        assert!(
+            diagnostic.suggested_action.contains("UTF-8"),
+            "{}",
+            diagnostic.suggested_action
+        );
+        assert!(!diagnostic.message.contains(&diagnostic.suggested_action));
     }
 }

@@ -340,6 +340,27 @@ fn a_runtime_url_secret_that_is_not_text_is_refused_without_a_password() {
 }
 
 #[test]
+fn a_ca_bundle_without_a_certificate_is_refused_in_print_mode() {
+    let directory = scratch();
+    let runtime = write_runtime(directory.path());
+    let bundle = directory.path().join("secrets/postgres-ca.pem");
+    std::fs::write(&bundle, "a bundle that holds no certificate\n").unwrap();
+    std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let document = std::fs::read_to_string(&runtime).unwrap();
+    let with_ca = document.replace(
+        "  migrationUrlRef: secret:file/migration-database-url\n",
+        "  migrationUrlRef: secret:file/migration-database-url\n  caBundleRef: secret:file/postgres-ca.pem\n",
+    );
+    assert_ne!(document, with_ca, "the runtime file names the CA bundle");
+    std::fs::write(&runtime, with_ca).unwrap();
+    assert_refused_at(
+        refusal(&runtime),
+        "platform.provision.ca-bundle-no-certificate",
+        "/database/caBundleRef",
+    );
+}
+
+#[test]
 fn a_missing_ca_bundle_secret_is_refused_without_a_password() {
     let directory = scratch();
     let runtime = write_runtime(directory.path());

@@ -50,4 +50,5 @@ pub use cli::{
 #[cfg(feature = "cli")]
 pub use refusal::{
     ca_bundle_refusal, ca_bundle_refusal_code, read_ca_bundle, secret_refusal, secret_refusal_code,
+    url_not_text_refusal,
 };

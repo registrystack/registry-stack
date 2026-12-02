@@ -19,7 +19,7 @@ pub const MAX_PEM_ROOTS_BYTES: usize = 1024 * 1024;
 pub enum PemRootsError {
     /// The bundle is larger than [`MAX_PEM_ROOTS_BYTES`].
     TooLarge,
-    /// A certificate block's contents are not valid PEM.
+    /// A PEM block, of a certificate or another known kind, is not valid.
     InvalidPem,
     /// A certificate cannot be used as a trust root.
     UnusableCertificate,
@@ -33,7 +33,7 @@ impl PemRootsError {
     pub const fn message(self) -> &'static str {
         match self {
             Self::TooLarge => "the CA bundle is larger than 1 MiB",
-            Self::InvalidPem => "a certificate block in the CA bundle is not valid PEM",
+            Self::InvalidPem => "a PEM block in the CA bundle is not valid",
             Self::UnusableCertificate => {
                 "a certificate in the CA bundle cannot be used as a trusted root"
             }
@@ -171,5 +171,15 @@ mod tests {
             assert_eq!(pem_root_store(bundle).err(), Some(error), "{name}");
             assert!(!error.message().is_empty() && !error.suggested_action().is_empty());
         }
+    }
+
+    #[test]
+    fn a_malformed_block_of_any_kind_is_named_as_a_pem_block() {
+        // A truncated PUBLIC KEY block is as malformed as a certificate one.
+        let bundle = "-----BEGIN PUBLIC KEY-----\nMIIB\n";
+        assert_eq!(pem_roots(bundle.as_bytes()), Err(PemRootsError::InvalidPem));
+        let message = PemRootsError::InvalidPem.message();
+        assert!(message.contains("PEM block"), "{message}");
+        assert!(!message.contains("certificate block"), "{message}");
     }
 }
