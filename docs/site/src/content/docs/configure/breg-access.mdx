@@ -435,10 +435,12 @@ over a different source. BReg refuses it with `breg.access.membership-source-wri
 remove authority stay admitted: a fixed `active: false`, a tombstone, or a field the check does
 not read. Put membership writes in a separate administrator profile, or in bounded Actions.
 
-A grant bounded only by claims on a membership source's own rows cannot set its key or
-principal. This covers Create, Batch, Import, Patch of either field, and Action or Proposal
-plans. BReg refuses it with `breg.access.membership-source-key-write`. Set the key through an
-Action whose reference target grant is bounded, or use an unrestricted grant.
+A grant bounded on a membership source's own rows, by claims or by a membership entry on a
+field other than its key, cannot set the key or principal. On an existing row it can only
+deactivate. This covers Create, Batch, Import, Patch, and Action, Proposal and function plans.
+BReg refuses it with `breg.access.membership-source-key-write`. Set the key through an Action
+whose reference target grant you scope, or use an unrestricted grant. An unrestricted grant
+can still reactivate any row, so give it only to administrators.
 
 BReg keeps at most one active row per key and principal in each membership source. A second
 active row for the same person and key answers `409 conflict`. A successor package that meets
@@ -512,7 +514,7 @@ Name stewards the same way. The registrar holds two Actions, and no direct write
 own claims.
 
 The [organisation stewardship example](https://github.com/registrystack/registry-stack/tree/main/products/breg/examples/organisation-stewardship)
-has the three roles, the four Actions, and a journey that `rstack dev start` runs.
+has the three roles, the six Actions, and a journey that `rstack dev start` runs.
 
 {/* Evidence: crates/registry-breg/src/membership.rs, validate_declaration, validate_entries, is_leaf_over, CANONICAL_ID;
     crates/registry-breg/src/mutation/membership.rs, boundary_key;

@@ -254,7 +254,7 @@ Treat any such grant as authority: it decides who holds the membership.
 The selected profile also governs which fields the caller can see and which disclosure conditions apply.
 
 BReg checks current membership when it reads a Record or its history.
-A Proposal's start and lifecycle grants can each limit their targets by membership.
+A Proposal's start and lifecycle grants can each limit their targets by membership, and each carries its own entries: bound both, or the lifecycle grant admits its operations whatever the current membership for its targets.
 BReg checks current target membership when it lists or reads Proposals and when it admits commands, answers, and attachments.
 Review context and saved review documents also require current Record disclosure for the Records in the frozen context.
 
@@ -274,9 +274,10 @@ This is how a steward reaches an organisation's members through a separate stewa
 A profile bounded through a membership source cannot create that source's rows (`breg.access.membership-source-write`).
 Nor can it write the key, principal or active field the check reads.
 Writes that only remove authority stay admitted: a fixed `active: false`, a tombstone, or a field the check does not read.
-So a steward cannot appoint a steward or restore their own stewardship, and a member cannot reactivate or move their own membership.
-A grant bounded only by claims on a membership source's own rows cannot set its key or principal (`breg.access.membership-source-key-write`).
-Authority-bearing references on a membership source go through Actions whose reference target grants are bounded, or through an unrestricted administrator.
+So a steward cannot appoint a steward or restore their own stewardship, and a member cannot reactivate or move their own membership, through the profile the membership bounds.
+A grant bounded on a membership source's own rows, by claims or by a membership entry off its key, cannot set the key or principal and can only deactivate an existing row (`breg.access.membership-source-key-write`).
+Authority-bearing references on a membership source go through Actions whose reference target grants the author scopes, or through an unrestricted administrator, who can still reactivate any row.
+These rules hold per profile. A person whose token also satisfies an administrator profile can use that profile's writes, so do not issue both to one person unless that is intended.
 Each membership source keeps at most one active row per key and principal, so deactivating that row always ends the access it gave.
 A boundary on the protected Record's own identifier bounds reads and Action or Proposal targets the plan only references.
 A deactivated membership grants nothing on a read, list, write or Action target, including inside another source's check.

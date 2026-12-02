@@ -373,7 +373,7 @@ The fixture compares the claim with the stored owner directly, so access is not 
 History access is granted separately, and the fixture grants none.
 
 The fixture does not implement a general cross-Record invariant, arbitrary SQL or Rhai reads during a mutation, or a process engine.
-Live relational membership authorisation is a separate policy capability that needs its own declared model and tests.
+Live membership authorisation is a separate capability: declare a membership source and use membership entries in `rowBoundaries`, as [Require a current membership](../breg-access/#require-a-current-membership) describes.
 Use a Proposal when accepting a change requires review.
 
 {/* Evidence: products/breg/fixtures/facility-registry-actions/registry.yaml;
