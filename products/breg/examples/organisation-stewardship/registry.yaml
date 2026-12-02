@@ -1,0 +1,190 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/project/project.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+kind: BRegProject
+project:
+  id: organisation-stewardship
+  canonicalBaseIri: https://organisations.example.gov
+  version: 0.1.0
+  defaultLanguage: en
+  display:
+    label: Organisation stewardship
+    description: Organisations whose stewards manage who belongs to them, and members who read their facilities.
+
+package:
+  sourceRevision: organisation-stewardship-0.1.0
+
+datasets:
+  organisations:
+    display: {label: Organisations, description: "Registered organisations, their stewards and members, and their facilities."}
+
+recordTypes:
+  organization:
+    route: organizations
+    primaryDataset: organisations
+    mutationMode: mutable
+    display: {label: Organisation, description: A registered organisation.}
+    fields:
+      - {id: name, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
+      - {id: jurisdiction, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+
+  # Who stewards which organisation. Only the registrar writes it, so a
+  # steward can never appoint a steward, themselves included.
+  stewardship:
+    route: stewardships
+    primaryDataset: organisations
+    mutationMode: mutable
+    classification: restricted
+    display: {label: Stewardship, description: A person named as steward of one organisation.}
+    membership: {key: organization, principal: principal, active: active}
+    fields:
+      - {id: organization, type: reference, target: organization, required: true, classification: internal}
+      - {id: principal, type: string, required: true, minimumLength: 1, maximumLength: 80, classification: restricted}
+      - {id: active, type: boolean, required: true, classification: internal}
+    constraints:
+      - type: unique
+        fields: [organization, principal]
+        when:
+          - {type: field-equals, field: active, value: true}
+          - {type: active-lifecycle}
+
+  # Who belongs to which organisation. Stewards change it only through the
+  # two Actions below. Removal deactivates the row, and at most one active
+  # appointment exists per person and organisation.
+  membership:
+    route: memberships
+    primaryDataset: organisations
+    mutationMode: mutable
+    classification: restricted
+    display: {label: Membership, description: A person's current membership of one organisation.}
+    membership: {key: organization, principal: principal, active: active}
+    fields:
+      - {id: organization, type: reference, target: organization, required: true, classification: internal}
+      - {id: principal, type: string, required: true, minimumLength: 1, maximumLength: 80, classification: restricted}
+      - {id: active, type: boolean, required: true, classification: internal}
+    constraints:
+      - type: unique
+        fields: [organization, principal]
+        when:
+          - {type: field-equals, field: active, value: true}
+          - {type: active-lifecycle}
+
+  facility:
+    route: facilities
+    primaryDataset: organisations
+    mutationMode: mutable
+    display: {label: Facility, description: A facility one organisation operates.}
+    fields:
+      - {id: organization, type: reference, target: organization, required: true, classification: internal}
+      - {id: label, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
+
+actions:
+  appoint-member:
+    display: {label: Appoint member, description: "Name a person, by their verified identifier, as a member of an organisation you steward."}
+    execution: {mode: immediate}
+    inputs:
+      - {id: organization, apiName: organizationId, type: reference, target: organization, required: true, classification: internal}
+      - {id: principal, type: string, required: true, minimumLength: 1, maximumLength: 80, classification: restricted}
+    plan:
+      type: fixed
+      effects:
+        - id: membership
+          target: {recordType: membership}
+          operation: create
+          set:
+            organization: {fromInput: organization}
+            principal: {fromInput: principal}
+            active: {value: true}
+  remove-member:
+    display: {label: Remove member, description: End one active membership of an organisation you steward.}
+    execution: {mode: immediate, concurrency: current-revision}
+    inputs:
+      - {id: membership, apiName: membershipId, type: reference, target: membership, required: true, classification: internal}
+    commitGuards:
+      targets:
+        - {input: membership, field: active, equals: true, reason: membership-inactive}
+    plan:
+      type: fixed
+      effects:
+        - id: membership
+          target: {fromInput: membership}
+          operation: patch
+          set:
+            active: {value: false}
+
+accessProfiles:
+  # The registrar registers organisations and facilities in their
+  # jurisdiction and names each organisation's stewards.
+  registrar:
+    principalClaim: registry_principal
+    requiredScopes: ["registry:organisations:register"]
+    requiredPurposes: [organisation-administration]
+    permissions:
+      records:
+        - recordType: organization
+          operations: [create, get, list, patch]
+          readableFields: [name, jurisdiction]
+          writableFields: [name, jurisdiction]
+          rowBoundaries:
+            - {field: jurisdiction, claim: jurisdiction, operator: equals}
+        - recordType: facility
+          operations: [create, get, list, patch]
+          readableFields: [organization, label]
+          writableFields: [organization, label]
+          rowBoundaries: unrestricted
+        - recordType: stewardship
+          operations: [create, get, list, patch]
+          readableFields: [organization, principal, active]
+          writableFields: [organization, principal, active]
+          rowBoundaries: unrestricted
+
+  # A steward reaches the organisations a live stewardship names for them:
+  # the organisation itself by its identifier, its members, and the two
+  # Actions. The profile holds no direct write.
+  organisation-steward:
+    principalClaim: registry_principal
+    requiredScopes: ["registry:organisations:steward"]
+    requiredPurposes: [organisation-administration]
+    permissions:
+      records:
+        - recordType: organization
+          operations: [get, list]
+          readableFields: [name, jurisdiction]
+          rowBoundaries:
+            - {field: id, membership: stewardship}
+        - recordType: membership
+          operations: [get, list]
+          readableFields: [organization, principal, active]
+          rowBoundaries:
+            - {field: organization, membership: stewardship}
+      actions:
+        - action: appoint-member
+          operations: [invoke]
+          results: [membership]
+          targets:
+            - recordType: membership
+              rowBoundaries:
+                - {field: organization, membership: stewardship}
+            - recordType: organization
+              rowBoundaries:
+                - {field: id, membership: stewardship}
+        - action: remove-member
+          operations: [invoke]
+          results: [membership]
+          targets:
+            - recordType: membership
+              rowBoundaries:
+                - {field: organization, membership: stewardship}
+
+  # A member reads the facilities of the organisations a live membership
+  # names for them.
+  member:
+    principalClaim: registry_principal
+    requiredScopes: ["registry:organisations:member"]
+    requiredPurposes: [organisation-administration]
+    permissions:
+      records:
+        - recordType: facility
+          operations: [get, list]
+          readableFields: [organization, label]
+          rowBoundaries:
+            - {field: organization, membership: membership}

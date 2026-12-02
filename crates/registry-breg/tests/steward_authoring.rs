@@ -295,3 +295,21 @@ fn a_membership_source_over_a_source_that_is_not_a_leaf_stays_refused() {
     }));
     assert_refused(&project, "breg.access.membership-source-recursive");
 }
+
+// The maintained example.
+
+#[test]
+fn the_organisation_stewardship_example_and_its_journey_validate_for_production() {
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/breg/examples/organisation-stewardship");
+    let read = |path: &str| std::fs::read(directory.join(path)).expect("example file");
+    let source = parse_project_yaml(&read("registry.yaml")).expect("the example parses");
+    let registry = compile_project(&source, &[], CompileProfile::Production)
+        .unwrap_or_else(|failure| panic!("{:?}", failure.diagnostics()));
+    // remove-member runs at the current revision, so its journey step sends
+    // no preconditions, exactly as the Action's HTTP descriptor says.
+    let suite =
+        registry_breg::fixtures::validate_fixture_journeys(&read("tests/journeys.yaml"), &registry)
+            .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(suite.journey_ids(), ["organisation-steward"]);
+}
