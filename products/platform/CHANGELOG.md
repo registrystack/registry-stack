@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.51.0 - 2026-12-02
+## 0.51.0 - 2026-12-03
 
 - `rstack dev check` refuses incompatible owner reports and mismatched identity facts.
   For Messaging it also checks the staged package, runtime input and tool around facts generation.
