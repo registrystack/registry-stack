@@ -88,6 +88,12 @@ def issue_certificate(public_key, name, issuer, issuer_key, *, purpose=None, nam
     return builder.sign(issuer_key, hashes.SHA256())
 
 
+def write_private(path, text):
+    """Create a fixture file only its owner can read."""
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+        file.write(text)
+
+
 def write_fixture(binary, directory, *, transit_socket=None):
     def run(*args):
         subprocess.run([binary, *args], check=True, stdout=subprocess.DEVNULL, timeout=30)
@@ -223,7 +229,7 @@ def delivery(
             "        attemptTimeoutMilliseconds: 2000"
         )
         expected_warnings = []
-    runtime.write_text(f"""\
+    write_private(runtime, f"""\
 apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1
 kind: RenderRuntimeConfig
 listener:
