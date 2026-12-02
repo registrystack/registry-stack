@@ -181,8 +181,9 @@ if [[ -z "${nightly_tag}" && "${session_in_release}" == true ]]; then
 fi
 # The Session image packages the same canonical Linux amd64 executable.
 include_session_image=0
-if [[ "${include_session}" -eq 1 &&
-  "$(python3 "${script_dir}/release_roster.py" session-image-in-release "${version}")" == true ]]; then
+session_image_in_release="$(python3 "${script_dir}/release_roster.py" \
+  session-image-in-release "${version}")"
+if [[ "${include_session}" -eq 1 && "${session_image_in_release}" == true ]]; then
   include_session_image=1
 fi
 # Adapter binaries have an independent boundary from image publication.
