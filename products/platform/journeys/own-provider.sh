@@ -1183,7 +1183,7 @@ step_prepare() {
 		hook_decl=$(printf '    hooks:\n      - id: contact-created\n        phase: after\n        trigger: created\n        projection: [name, email, jurisdiction]\n        handler: {type: url, destinationId: contact-sink}')
 		edit "$PROJECT/registry.yaml" $'\nactions:\n' $'\n'"$hook_decl"$'\n\nactions:\n'
 		hook_dest=$(printf 'destinations:\n  hooks:\n    contact-sink:\n      origin: http://127.0.0.1:%s\n      path: /events\n      networkProfile: loopback-http\n      dnsFamily: dual-stack-strict\n      allowedPrivateCidrs: []\n      hmacSha256KeyRef: secret:file/contact-sink-hmac\n      classificationCeiling: internal\n      deliveryCeilings:\n        attemptTimeoutMilliseconds: 2000\n        maximumAttempts: 5\n' "$BREG_HOOK_PORT")
-		printf '\n%s' "$hook_dest" >>"$RUNTIME_FILE"
+		journey_write_file "$RUNTIME_FILE" --append < <(printf '\n%s' "$hook_dest")
 		;;
 	casework)
 		reader_command prepare --concepts project -- "$TOOL_BIN" init "$PROJECT"

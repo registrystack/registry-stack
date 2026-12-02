@@ -765,6 +765,16 @@ driver_files() {
 		journey_reached t1
 		journey_edit_file "$dir/alpha.yaml" 'cd: 2' 'cd: 20' --concepts issuer
 		;;
+	decisions)
+		printf '%s\n' '# starter guidance' 'audience: old' 'scopeClaim: scope' >"$dir/alpha.yaml"
+		journey_count documentation-words 40
+		journey_edit_file "$dir/alpha.yaml" \
+			$'# starter guidance\naudience: old\nscopeClaim: scope' \
+			$'# starter guidance\naudience: chosen\nscopeClaim: scope' --concepts audience
+		journey_edit_file "$dir/alpha.yaml" 'scopeClaim: scope' 'scopeClaim: scope'
+		journey_reached t1
+		journey_write_file "$dir/alpha.yaml" --append < <(printf 'hook: sink\n')
+		;;
 	outside)
 		journey_write_file "$JOURNEY_OUT/alpha.yaml" </dev/null
 		;;
@@ -1304,6 +1314,8 @@ concepts:
     meaning: The file a product reads when it starts.
   - id: issuer
     meaning: The identity provider that signs the tokens a product accepts.
+  - id: audience
+    meaning: The resource the reader chooses for a token.
 YAML
 	cat >"$dir/first-hour-pass-rule.yaml" <<'YAML'
 # lib.sh reads only readerTimeModel; the flow mapping below is outside the
@@ -2016,6 +2028,19 @@ case_files() {
 	check_equal "and to the identity-provider changes" 1 "$(json '.passRule."identity-provider-changes"' "$cell")"
 	check_equal "the reader time to t1 follows the model (18/200 + 3*30/60 + 1*60/60)" 2.59 "$(json '.passRule."reader-time-to-t1-modelled"' "$cell")"
 	check_equal "the reader time to t2 follows the model (24/200 + 4*30/60 + 2*60/60)" 4.12 "$(json '.passRule."reader-time-to-t2-modelled"' "$cell")"
+
+	begin_case reader-decisions
+	drive 0 SCENARIO=files FILES_MODE=decisions -- --product alpha
+	cell="$out/alpha/cell.json"
+	check_equal "unchanged starter lines are free and the changed line counts" 1 "$(json '.toT1.linesWritten' "$cell")"
+	check_equal "only the newly authored line contributes typing" 17 "$(json '.toT1.charactersTyped' "$cell")"
+	check_equal "the audience choice counts" audience "$(json '.total.concepts | join(" ")' "$cell")"
+	check_equal "reading still contributes to the reader model" 1.79 "$(json '.passRule."reader-time-to-t1-modelled"' "$cell")"
+
+	check_equal "an adopter-authored append adds only the new line" 2 "$(json '.total.linesWritten' "$cell")"
+	check_equal "append stays in the already touched file" 1 "$(json '.total.filesTouched' "$cell")"
+	check_equal "new and existing text both remain in the file" \
+		$'# starter guidance\naudience: chosen\nscopeClaim: scope\nhook: sink' "$(contents "$out/work/alpha/alpha.yaml")"
 
 	begin_case file-refusals
 	drive 3 SCENARIO=files FILES_MODE=outside -- --product alpha
