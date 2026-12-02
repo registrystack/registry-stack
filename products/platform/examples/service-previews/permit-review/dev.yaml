@@ -40,7 +40,9 @@ people:
     claims:
       breg: {registry_office: central}
   # The BReg schema tests decide as this person, so the Coordinator's own
-  # BReg identity stays dedicated to the Coordinator.
+  # BReg identity stays dedicated to the Coordinator. In development it holds
+  # the Coordinator's decide authority for those journeys, and a decision it
+  # makes bypasses review.
   register-tester:
     subject: register-tester
     client: permit-coordinator

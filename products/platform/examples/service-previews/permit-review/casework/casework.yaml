@@ -20,6 +20,9 @@ accessProfiles:
     principalClaim: sub
     requiredScopes: [casework:permit:admin]
     actsAs: administrator
+  # The applicant may ask for a review but never decide one. The preview keeps
+  # this profile so the applicant's decision attempt reaches Casework and is
+  # refused there with 403.
   permit-applicant:
     principalClaim: sub
     requiredScopes: [casework:permit:apply]

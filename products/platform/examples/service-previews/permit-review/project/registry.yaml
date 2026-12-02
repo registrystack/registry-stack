@@ -67,7 +67,10 @@ actions:
       - {id: site, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
     # The caller names the content it read and had reviewed. The write
     # applies only while the stored application still holds exactly that
-    # content and has not been decided.
+    # content and has not been decided. This binds the decision to the review
+    # only while every field in the review snapshot is guarded here and no
+    # Action can change a guarded field: add a guard with any new snapshot
+    # field, and add no Action that edits activity or site.
     commitGuards:
       targets:
         - {input: application, field: status, equals: submitted, reason: not-submitted}
@@ -92,7 +95,10 @@ actions:
       - {id: site, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
     # The caller names the content it read and had reviewed. The write
     # applies only while the stored application still holds exactly that
-    # content and has not been decided.
+    # content and has not been decided. This binds the decision to the review
+    # only while every field in the review snapshot is guarded here and no
+    # Action can change a guarded field: add a guard with any new snapshot
+    # field, and add no Action that edits activity or site.
     commitGuards:
       targets:
         - {input: application, field: status, equals: submitted, reason: not-submitted}

@@ -20,7 +20,7 @@ journeys:
           input: {activity: Night resurfacing, site: North road}
         expect: {outcome: success, status: 200}
         captureResults: {application: application}
-      - id: coordinator-reads-approval-conditions
+      - id: register-tester-reads-approval-conditions
         actor: register-tester
         action: approve-application
         accessProfile: permit-coordinator
@@ -35,7 +35,7 @@ journeys:
           input: {applicationId: {recordCapture: application}}
         expect: {outcome: success, status: 200}
         capture: approval-condition
-      - id: coordinator-refused-for-other-content
+      - id: register-tester-refused-for-other-content
         actor: register-tester
         action: approve-application
         accessProfile: permit-coordinator
@@ -52,7 +52,7 @@ journeys:
           preconditions:
             applicationId: {conditionCapture: approval-condition}
         expect: {outcome: refusal, status: 412, problemCode: action.guard-failed}
-      - id: coordinator-approves-the-content-read
+      - id: register-tester-approves-the-content-read
         actor: register-tester
         action: approve-application
         accessProfile: permit-coordinator
@@ -69,7 +69,7 @@ journeys:
           preconditions:
             applicationId: {conditionCapture: approval-condition}
         expect: {outcome: success, status: 200}
-      - id: coordinator-reads-refusal-conditions
+      - id: register-tester-reads-refusal-conditions
         actor: register-tester
         action: refuse-application
         accessProfile: permit-coordinator
@@ -84,7 +84,7 @@ journeys:
           input: {applicationId: {recordCapture: application}}
         expect: {outcome: success, status: 200}
         capture: refusal-condition
-      - id: coordinator-cannot-decide-twice
+      - id: register-tester-cannot-decide-twice
         actor: register-tester
         action: refuse-application
         accessProfile: permit-coordinator
@@ -101,7 +101,7 @@ journeys:
           preconditions:
             applicationId: {conditionCapture: refusal-condition}
         expect: {outcome: refusal, status: 412, problemCode: action.guard-failed}
-      - id: coordinator-reads-the-decision
+      - id: register-tester-reads-the-decision
         actor: register-tester
         recordType: permit-application
         accessProfile: permit-coordinator
