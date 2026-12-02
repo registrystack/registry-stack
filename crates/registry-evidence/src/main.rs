@@ -1133,12 +1133,7 @@ async fn run_check(request: CheckRequest) -> ExitCode {
             }
             if !check.is_unavailable() {
                 for found in check.explicit_settings() {
-                    eprintln!(
-                        "Explicit production setting {} at {}. {}.",
-                        found.code,
-                        found.pointer.as_deref().unwrap_or_default(),
-                        found.summary
-                    );
+                    eprintln!("{}", found.notice());
                 }
             }
             eprint!("{}", report.render_human());

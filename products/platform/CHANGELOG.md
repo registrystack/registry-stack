@@ -28,14 +28,21 @@
   owner-only. Migration: if `caBundleRef` named a combined certificate and
   key file, split the key into its own secret file and point
   `caBundleRef` at the certificates alone.
+- Every provision tool refuses a CA bundle that is not UTF-8 text at its
+  `caBundleRef` member (`/database/caBundleRef`, or `/store/caBundleRef` for
+  `adapterctl job-provision`) when it reads the runtime file, so
+  `--print-sql` no longer prints a plan for a binary bundle. Apply still
+  parses the PEM and refuses a bundle without a certificate. Every provision
+  tool now words a secret or public-document refusal with its reason and the
+  fix the error names.
 - The shared runtime blocks document publishes `StrictSecretProvidersConfig`
   and `StrictFileSecretProviderConfig`, the secret providers without
   `mountPolicy`. The Evidence OID4VCI and OID4VP runtime schemas embed them,
   so the published contract does not offer a member those runtimes refuse.
 - BREAKING for Rust callers of `registry-platform-config`: `SecretError` gains
-  `UnsafePublicDocument` and `PrivateKeyInPublicDocument`, and
-  `ProvisionInput` gains `explicit_settings`. Migration: add arms for the two
-  variants to exhaustive matches (`SecretFileCheck::public_message` and
+  `UnsafePublicDocument`, `PrivateKeyInPublicDocument` and
+  `PublicDocumentNotText`, and `ProvisionInput` gains `explicit_settings`.
+  Migration: add arms for the three variants to exhaustive matches (`SecretFileCheck::public_message` and
   `public_suggested_action` give their text), and fill `explicit_settings`
   from `PostureReport::explicit_setting_notices`.
 - Numbered releases ship `registry-session` for Linux amd64, Linux arm64 and

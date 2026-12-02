@@ -790,3 +790,22 @@ fn deny_warnings_refuses_only_unaccepted_warnings_outside_posture() {
     assert!(!has_denied_warnings(&[platform, product, accepted]));
     assert!(has_denied_warnings(&[ordinary]));
 }
+
+#[test]
+fn a_notice_starts_its_summary_as_a_sentence() {
+    static LOWERCASE: ExplicitProductionSetting = ExplicitProductionSetting {
+        code: "platform.posture.example",
+        key: "example",
+        summary: "admits an example. Other values stay refused",
+    };
+    let found = FoundExplicitSetting {
+        setting: &LOWERCASE,
+        pointer: Some("/example".to_owned()),
+        position: None,
+        origin: SettingOrigin::RuntimeFile,
+    };
+    assert_eq!(
+        found.notice(),
+        "Explicit production setting platform.posture.example at /example. Admits an example. Other values stay refused."
+    );
+}

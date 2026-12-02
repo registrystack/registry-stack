@@ -360,6 +360,34 @@ fn a_missing_runtime_url_secret_is_refused_at_its_member() {
 }
 
 #[test]
+fn a_ca_bundle_that_is_not_text_is_refused_at_its_member() {
+    let directory = scratch();
+    let runtime = write_runtime(directory.path());
+    let ca = directory.path().join("secrets").join("database-ca.pem");
+    std::fs::write(&ca, [0xff, 0xfe, 0xfd]).unwrap();
+    std::fs::set_permissions(&ca, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let text = std::fs::read_to_string(&runtime).unwrap();
+    let stated = text.replace(
+        "  migrationUrlRef: secret:file/migration-database-url\n",
+        "  migrationUrlRef: secret:file/migration-database-url\n  caBundleRef: secret:file/database-ca.pem\n",
+    );
+    assert_eq!(stated.matches("caBundleRef").count(), 1, "{stated}");
+    std::fs::write(&runtime, stated).unwrap();
+    let (code, report) = refusal(&runtime);
+    assert_eq!(code, Some(1), "{report:#}");
+    let diagnostic = first_diagnostic(&report);
+    assert_eq!(diagnostic["code"], "config.refused", "{report:#}");
+    assert_eq!(diagnostic["path"], "/database/caBundleRef", "{report:#}");
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("not UTF-8 text"),
+        "{report:#}"
+    );
+}
+
+#[test]
 fn a_migration_url_secret_that_is_not_text_is_refused_at_its_member() {
     let directory = scratch();
     let runtime = write_runtime(directory.path());

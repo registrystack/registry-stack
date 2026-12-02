@@ -200,6 +200,10 @@ pub enum SecretError {
     /// A public document holds a PEM private key block.
     #[error("the referenced public document holds a private key")]
     PrivateKeyInPublicDocument,
+    /// A public document read as text, such as a CA bundle of PEM
+    /// certificates, holds bytes that are not UTF-8.
+    #[error("the referenced public document is not UTF-8 text")]
+    PublicDocumentNotText,
     #[error("the referenced secret could not be read")]
     Read,
     #[error("the referenced secret value is invalid")]
@@ -228,6 +232,9 @@ impl SecretError {
             Self::UnsafePublicDocument(check) => check.public_suggested_action(),
             Self::PrivateKeyInPublicDocument => {
                 "Put only certificates or public keys in the document, and keep the private key in its own secret file."
+            }
+            Self::PublicDocumentNotText => {
+                "Store the document as UTF-8 text, such as PEM certificates."
             }
             Self::Read => "Check that the secret can be read by the runtime user.",
             Self::InvalidValue => {

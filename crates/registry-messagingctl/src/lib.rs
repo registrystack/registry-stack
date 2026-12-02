@@ -2476,13 +2476,7 @@ fn render_check(
         )?;
     }
     for setting in settings {
-        writeln!(
-            stdout,
-            "Explicit production setting {} at {}. {}.",
-            setting.code,
-            setting.pointer.as_deref().unwrap_or_default(),
-            setting.summary
-        )?;
+        writeln!(stdout, "{}", setting.notice())?;
     }
     Ok(())
 }
