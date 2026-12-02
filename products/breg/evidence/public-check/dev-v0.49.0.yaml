@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
+kind: RStackDev
+issuer: https://identity.evidence.example.test
+products:
+  - product: breg
+    project: .
+    audience: urn:example:evidence-registry
+people:
+  operator:
+    subject: generic-registry-operator
+    client: operator
+    grants:
+      breg:
+        profile: operator
+        scopes:
+          - registry:generic:operate
+        claims:
+          registry_purpose: registry-operations
+          registry_actor_kind: service
+  source:
+    subject: evidence-source
+    client: source
+    grants:
+      breg:
+        profile: evidence-source
+        scopes:
+          - registry:evidence:lookup
+        claims:
+          registry_purpose: evidence-source-read
+          registry_actor_kind: service
+journeyFile: dev-journeys.yaml
