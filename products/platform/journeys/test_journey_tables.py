@@ -276,6 +276,12 @@ class PassRule(unittest.TestCase):
             self.assertLessEqual(counter["rstackDev"], counter["ownProvider"],
                                  f"counter {counter['id']}")
 
+    def test_both_paths_share_the_first_hour_time_budget(self):
+        counters = {rule["name"]: rule for rule in self.rule["counters"]}
+        for endpoint, minutes in (("t1", 10), ("t2", 30)):
+            rule = counters[f"reader-time-to-{endpoint}-modelled"]
+            self.assertEqual((rule["rstackDev"], rule["ownProvider"]), (minutes, minutes))
+
     def test_reader_time_model_constants(self):
         model = self.rule["readerTimeModel"]
         self.assertEqual(
