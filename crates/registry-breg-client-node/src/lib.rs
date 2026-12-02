@@ -1326,7 +1326,7 @@ fn list_request(value: Option<Value>) -> Result<BRegListRequest> {
             "select",
             "accessProfile",
             "format",
-            "top",
+            "limit",
             "filter",
             "orderby",
             "count",
@@ -1341,7 +1341,7 @@ fn list_request(value: Option<Value>) -> Result<BRegListRequest> {
         .map(|(field, value)| (field.clone(), value.clone()))
         .collect();
     let mut request = BRegListRequest::default().options(record_options(Some(&base))?);
-    match object.get("top") {
+    match object.get("limit") {
         None | Some(Value::Null) => {}
         Some(value) => {
             let value = safe_integer(
@@ -1349,10 +1349,10 @@ fn list_request(value: Option<Value>) -> Result<BRegListRequest> {
                 1,
                 100,
                 "invalid-request",
-                "top must be 1 through 100",
+                "limit must be 1 through 100",
             )?;
             request = request
-                .top(value as u32)
+                .limit(value as u32)
                 .map_err(|error| binding_error("invalid-request", error.to_string()))?;
         }
     }
@@ -1393,7 +1393,7 @@ fn list_request(value: Option<Value>) -> Result<BRegListRequest> {
 
 struct CollectionInputs {
     options: BRegRecordOptions,
-    top: Option<u32>,
+    limit: Option<u32>,
     filter: Option<String>,
     orderby: Option<String>,
     count: Option<bool>,
@@ -1408,7 +1408,7 @@ fn collection_inputs(
         "select",
         "accessProfile",
         "format",
-        "top",
+        "limit",
         "filter",
         "orderby",
         "count",
@@ -1425,8 +1425,8 @@ fn collection_inputs(
         .filter(|(field, _)| matches!(field.as_str(), "select" | "accessProfile" | "format"))
         .map(|(field, value)| (field.clone(), value.clone()))
         .collect();
-    let top = object
-        .get("top")
+    let limit = object
+        .get("limit")
         .filter(|value| !value.is_null())
         .map(|value| {
             safe_integer(
@@ -1434,7 +1434,7 @@ fn collection_inputs(
                 1,
                 100,
                 "invalid-request",
-                "top must be 1 through 100",
+                "limit must be 1 through 100",
             )
             .map(|value| value as u32)
         })
@@ -1463,7 +1463,7 @@ fn collection_inputs(
         object,
         CollectionInputs {
             options: record_options(Some(&base))?,
-            top,
+            limit,
             filter,
             orderby,
             count,
@@ -1474,9 +1474,9 @@ fn collection_inputs(
 macro_rules! apply_collection_inputs {
     ($request:ident, $inputs:ident) => {
         $request = $request.options($inputs.options);
-        if let Some(value) = $inputs.top {
+        if let Some(value) = $inputs.limit {
             $request = $request
-                .top(value)
+                .limit(value)
                 .map_err(|error| binding_error("invalid-request", error.to_string()))?;
         }
         if let Some(value) = $inputs.filter {
@@ -1621,9 +1621,9 @@ fn geojson_list_request(value: Option<Value>) -> Result<BRegGeoJsonListRequest> 
         .map(|(field, value)| (field.clone(), value.clone()))
         .collect();
     let mut request = BRegGeoJsonListRequest::default().options(geojson_options(&base)?);
-    if let Some(value) = inputs.top {
+    if let Some(value) = inputs.limit {
         request = request
-            .top(value)
+            .limit(value)
             .map_err(|error| binding_error("invalid-request", error.to_string()))?;
     }
     if let Some(value) = inputs.filter {

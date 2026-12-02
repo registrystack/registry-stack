@@ -202,16 +202,14 @@ fn happy_response(request: &CapturedRequest, mode: Mode) -> Response<Body> {
     };
     if collection {
         if let Mode::CursorBytes(bytes) = mode {
-            document["pageInfo"]["nextCursor"] = if request.uri.contains("$skiptoken=") {
+            document["pageInfo"]["nextCursor"] = if request.uri.contains("cursor=") {
                 Value::Null
             } else {
                 Value::String("A".repeat(bytes))
             };
         }
     }
-    if collection
-        && matches!(mode, Mode::MismatchedContinuation)
-        && request.uri.contains("$skiptoken=")
+    if collection && matches!(mode, Mode::MismatchedContinuation) && request.uri.contains("cursor=")
     {
         document["meta"]["registryId"] = Value::String("other-registry".into());
     }
@@ -569,7 +567,7 @@ async fn breg_paths_queries_credentials_and_record_representations_are_product_e
         .expect("filter")
         .orderby("legalName asc")
         .expect("ordering")
-        .top(10)
+        .limit(10)
         .expect("top")
         .count(false);
     let first_page = client
@@ -627,12 +625,12 @@ async fn breg_paths_queries_credentials_and_record_representations_are_product_e
     assert_eq!(captured[5].accept.as_deref(), Some("application/json"));
     assert_eq!(
         captured[6].uri,
-        "/tenant/prefix/v1/records/companies?accessProfile=public&$select=legalName&$filter=status%20eq%20%27active%27&$orderby=legalName%20asc&$top=10&$count=false"
+        "/tenant/prefix/v1/records/companies?accessProfile=public&$select=legalName&$filter=status%20eq%20%27active%27&$orderby=legalName%20asc&limit=10&$count=false"
     );
     assert_eq!(captured[6].accept.as_deref(), Some("application/ld+json"));
     assert_eq!(
         captured[7].uri,
-        "/tenant/prefix/v1/records/companies?accessProfile=public&$skiptoken=next-token"
+        "/tenant/prefix/v1/records/companies?accessProfile=public&cursor=next-token"
     );
     assert!(!captured[7].uri.contains("$select"));
     assert_eq!(captured[8].method, "POST");
@@ -682,7 +680,7 @@ async fn issued_cursor_envelope_bound_survives_typed_http_continuation() {
             .options(json_ld_options())
             .filter("status eq 'active'")
             .expect("filter")
-            .top(1)
+            .limit(1)
             .expect("small page")
             .count(true);
         let first = client
@@ -690,7 +688,7 @@ async fn issued_cursor_envelope_bound_survives_typed_http_continuation() {
             .await
             .expect("first page");
         let continuation = first.value.continuation.expect("issued continuation");
-        assert_eq!(continuation.projection().skiptoken.len(), bytes);
+        assert_eq!(continuation.projection().cursor.len(), bytes);
         let last = client
             .continue_list(&continuation)
             .await
@@ -704,7 +702,7 @@ async fn issued_cursor_envelope_bound_survives_typed_http_continuation() {
         assert_eq!(pairs.len(), 2);
         assert_eq!(pairs[0].0, "accessProfile");
         assert_eq!(pairs[0].1, "public");
-        assert_eq!(pairs[1].0, "$skiptoken");
+        assert_eq!(pairs[1].0, "cursor");
         assert_eq!(pairs[1].1.len(), bytes);
         assert_eq!(captured[1].accept.as_deref(), Some("application/ld+json"));
     }

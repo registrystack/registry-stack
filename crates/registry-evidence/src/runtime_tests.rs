@@ -10066,10 +10066,23 @@ async fn acceptance_runtime_with_posture_authenticator(
     posture: registry_platform_config::Posture,
 ) -> AcceptanceRuntime {
     let prepared = prepare_acceptance("subject-binding-secret-canary-32-bytes-minimum").await;
+    initialize_acceptance_with_posture(prepared, posture, false).await
+}
+
+async fn initialize_acceptance_with_posture(
+    prepared: PreparedAcceptance,
+    posture: registry_platform_config::Posture,
+    key_source_unavailable: bool,
+) -> AcceptanceRuntime {
     let private = PrivateJwk::parse(AUTH_PRIVATE_JWK).expect("auth test key parses");
+    let keys = if key_source_unavailable {
+        ResponseTemplate::new(503)
+    } else {
+        ResponseTemplate::new(200).set_body_json(json!({"keys": [private.public()]}))
+    };
     Mock::given(method("GET"))
         .and(path("/.well-known/jwks.json"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"keys": [private.public()]})))
+        .respond_with(keys)
         .mount(&prepared.server)
         .await;
     let mut config = crate::bundle::Bundle::load(&prepared.bundle_root)

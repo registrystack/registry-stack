@@ -78,7 +78,7 @@ class ReadParityTests(unittest.TestCase):
                     if RECORD_ID in self.path:
                         self.respond(feature(), "application/geo+json", False, False)
                     else:
-                        cursor = None if "%24skiptoken=" in self.path or "$skiptoken=" in self.path else "geo-next"
+                        cursor = None if "cursor=" in self.path else "geo-next"
                         self.respond(
                             {
                                 "type": "FeatureCollection",
@@ -116,7 +116,7 @@ class ReadParityTests(unittest.TestCase):
                     for marker in (":current", ":as-of", ":snapshot", "/related")
                 )
                 if is_collection:
-                    cursor = None if "%24skiptoken=" in self.path or "$skiptoken=" in self.path else "next"
+                    cursor = None if "cursor=" in self.path else "next"
                     value = {
                         "items": [record_data()],
                         "pageInfo": {"nextCursor": cursor},
@@ -183,7 +183,7 @@ class ReadParityTests(unittest.TestCase):
         first = self.client.list_geojson_records(
             "companies",
             access_profile="map",
-            top=1,
+            limit=1,
             count=True,
             bbox=("100.1", "13.1", "100.2", "13.2"),
         )
@@ -191,7 +191,7 @@ class ReadParityTests(unittest.TestCase):
         self.assertEqual(
             first["value"]["features"][0]["geometry"]["type"], "MultiPolygon"
         )
-        self.assertEqual(first["continuation"]["skiptoken"], "geo-next")
+        self.assertEqual(first["continuation"]["cursor"], "geo-next")
         second = self.client.continue_geojson_list(first["continuation"])
         self.assertIsNone(second["continuation"])
         self.assertTrue(any("bbox=100.1%2C13.1%2C100.2%2C13.2" in path for path, _ in self.requests))
@@ -204,27 +204,27 @@ class ReadParityTests(unittest.TestCase):
         self.assertEqual(len(self.requests), request_count)
 
     def test_temporal_snapshot_relationship_revision_reads(self) -> None:
-        current = self.client.list_current_records("companies", top=1)
+        current = self.client.list_current_records("companies", limit=1)
         self.assertIsNone(
             self.client.continue_current_list(current["continuation"])["continuation"]
         )
 
         as_of = self.client.list_records_as_of(
-            "companies", "2026-09-10T00:00:00Z", top=1
+            "companies", "2026-09-10T00:00:00Z", limit=1
         )
         self.assertEqual(as_of["continuation"]["asOf"], "2026-09-10T00:00:00Z")
         self.assertIsNone(
             self.client.continue_as_of_list(as_of["continuation"])["continuation"]
         )
 
-        snapshot = self.client.list_snapshot_records("companies", top=1)
+        snapshot = self.client.list_snapshot_records("companies", limit=1)
         self.assertEqual(snapshot["snapshot"], SNAPSHOT)
         resumed = self.client.continue_snapshot_list(snapshot["continuation"])
         self.assertEqual(resumed["snapshot"], SNAPSHOT)
         self.assertIsNone(resumed["continuation"])
 
         related = self.client.list_relationship_records(
-            "companies", RECORD_ID, "related", top=1
+            "companies", RECORD_ID, "related", limit=1
         )
         self.assertEqual(related["continuation"]["pathRoute"], "related")
         self.assertIsNone(

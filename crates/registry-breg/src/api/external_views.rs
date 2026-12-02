@@ -692,7 +692,7 @@ fn plan_query(
         strict_query::ParsedReadQueryMode::SkipToken { token } if allows_query => {
             return Ok(ExternalQueryMode::Continue(token));
         }
-        strict_query::ParsedReadQueryMode::SkipToken { .. } => return Err("$skiptoken"),
+        strict_query::ParsedReadQueryMode::SkipToken { .. } => return Err("cursor"),
         strict_query::ParsedReadQueryMode::Query(options) => options,
     };
     if options.select.is_some() {
@@ -702,12 +702,12 @@ fn plan_query(
         return Err("bbox");
     }
     if options.top.is_some() && !allows_query {
-        return Err("$top");
+        return Err("limit");
     }
     let page_size = u16::try_from(options.top.unwrap_or(50))
         .ok()
         .filter(|size| (1..=100).contains(size))
-        .ok_or("$top")?;
+        .ok_or("limit")?;
     let equality = options
         .filter
         .map(|filter| {

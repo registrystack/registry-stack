@@ -92,6 +92,13 @@ test('OID4VP exposes wallet OAuth errors and the consumed wallet error category'
     }), (error: unknown) => error instanceof RegistryError && error.status === status
       && error.kind === (status === 503 ? 'unreachable' : 'refused') && error.oauthError === payload.error)
   }
+  for (status of [400, 429, 503]) {
+    payload = { error: status === 400 ? 'invalid_request' : 'temporarily_unavailable', failedCheck: 'rate-limit' }
+    await assert.rejects(client.call('receiveWalletResponse', {
+      path: { request_id: 'req' }, body: 'state=fixture',
+    }), (error: unknown) => error instanceof RegistryError
+      && error.oauthError === (status === 429 ? payload.error : undefined))
+  }
   status = 429
   payload = { error: 'unknown_error' }
   await assert.rejects(client.call('receiveWalletResponse', {

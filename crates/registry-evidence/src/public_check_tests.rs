@@ -30,6 +30,7 @@ use registry_evidence_authoring::{
     project::{AcquisitionPosture, EvidenceProject, PackReference},
     target::{self, EvidenceTargetAuthority},
 };
+use registry_platform_config::Posture;
 use registry_platform_yaml::LocalId;
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -161,6 +162,14 @@ async fn public_check_runtime_with_routes(
     authority_kind: Authority,
     routes: Vec<compile::CheckedPackRoute>,
 ) -> PublicCheckRuntime {
+    public_check_runtime_with_posture(authority_kind, routes, Posture::Development).await
+}
+
+async fn public_check_runtime_with_posture(
+    authority_kind: Authority,
+    routes: Vec<compile::CheckedPackRoute>,
+    posture: Posture,
+) -> PublicCheckRuntime {
     let source = MockServer::start().await;
     let temporary = tempfile::tempdir().expect("temporary public-check deployment");
     let package_root = temporary.path().join("package");
@@ -251,16 +260,17 @@ sourceConnections:
     .expect("runtime configuration is written");
     fs::set_permissions(&runtime_path, fs::Permissions::from_mode(0o400))
         .expect("runtime configuration is sealed");
-    DeploymentInputs::load(
+    let deployment = DeploymentInputs::load(
         &runtime_path,
         registry_platform_config::DeclaredPosture {
             posture: registry_platform_config::Posture::Development,
             source: registry_platform_config::PostureSource::Flag,
         },
     )
-    .expect("package and authority ceilings both load");
+    .expect("package and authority ceilings both load")
+    .with_test_posture(posture);
     let runtime = Arc::new(
-        EvidenceRuntime::initialize_with_authenticator(&runtime_path, authenticator())
+        EvidenceRuntime::initialize_from_with_authenticator(deployment, authenticator())
             .await
             .expect("certificate runtime initializes"),
     );
@@ -1007,6 +1017,26 @@ async fn a_check_only_authority_serves_the_check() {
 
 /// Test 14: every miss class is one identical not-found response, and only
 /// the audit tells them apart, without the presented or stored values.
+#[tokio::test]
+async fn a_concealed_miss_matches_the_untagged_response_in_both_postures() {
+    use crate::contracts::assert_served_problem;
+    for posture in [Posture::Production, Posture::Development] {
+        let fixture =
+            public_check_runtime_with_posture(Authority::RelyingAndCheck, pack_routes(), posture)
+                .await;
+        fixture.mount_record(NUMBER, record("valid")).await;
+        let response = check(&fixture.http(), NUMBER, "AAAAAAAAAAAAAAAAAAAAAAAA").await;
+        response.assert_status(StatusCode::NOT_FOUND);
+        assert_served_problem(
+            "/v1/public-check",
+            "post",
+            &response.json(),
+            ProblemCode::ResourceNotFound,
+            None,
+        );
+    }
+}
+
 #[tokio::test]
 async fn every_miss_is_one_identical_not_found() {
     let fixture = public_check_runtime(Authority::RelyingAndCheck).await;

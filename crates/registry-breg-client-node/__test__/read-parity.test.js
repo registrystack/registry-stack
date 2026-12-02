@@ -28,7 +28,7 @@ test('specialized read methods keep routes, cursors, snapshots, exact JSON and o
   const server = http.createServer((request, response) => {
     requests.push({ accept: request.headers.accept, url: request.url });
     const path = request.url.split('?')[0];
-    const continuation = request.url.includes('$skiptoken=');
+    const continuation = request.url.includes('cursor=');
     if (request.headers.accept === 'application/geo+json') {
       if (path.endsWith(id)) return respond(response, 'application/geo+json', feature);
       return respond(response, 'application/geo+json', `{"type":"FeatureCollection","features":[{"type":"Feature","id":"${id}","geometry":${JSON.stringify(multiPolygon)},"properties":{"wide":9007199254740992},"registry":{"revision":1}}],"numberReturned":1,"registry":{"pageInfo":{"nextCursor":${continuation ? 'null' : '"geo-next"'}}}}`);
@@ -100,9 +100,9 @@ test('specialized read methods keep routes, cursors, snapshots, exact JSON and o
     const beforeRetiredOption = requests.length;
     await assert.rejects(client.getRecord('companies', id, {requestHistoryAfterProposalVersion: 3}), error => error.kind === 'invalid-request');
     assert.equal(requests.length, beforeRetiredOption);
-    assert(requests.some(item => item.accept === 'application/geo+json' && item.url.includes('$skiptoken=geo-next')));
+    assert(requests.some(item => item.accept === 'application/geo+json' && item.url.includes('cursor=geo-next')));
     assert(requests.some(item => item.url.includes('/companies:as-of?asOf=2026-09-10T00%3A00%3A00Z')));
-    assert(requests.some(item => item.url.includes(`/companies/${id}/related?$skiptoken=next`)));
+    assert(requests.some(item => item.url.includes(`/companies/${id}/related?cursor=next`)));
 
     const requestCount = requests.length;
     await assert.rejects(client.listCurrentRecords('companies', { bbox: ['1', '2', '3', '4'] }), error => error.kind === 'invalid-request');
@@ -119,7 +119,7 @@ test('exact JSON reads preserve and follow the largest server cursor envelope', 
   const requests = [];
   const server = http.createServer((request, response) => {
     requests.push(request.url);
-    const continuation = request.url.includes('$skiptoken=');
+    const continuation = request.url.includes('cursor=');
     respond(response, 'application/json', {
       items: [record],
       pageInfo: { nextCursor: continuation ? null : cursor },
@@ -132,12 +132,12 @@ test('exact JSON reads preserve and follow the largest server cursor envelope', 
       baseUrl: `http://127.0.0.1:${server.address().port}`,
       maximumResponseBytes: 32 * 1024,
     });
-    const first = await client.listRecordsJson('companies', { top: 1, count: true });
-    assert.equal(first.continuation.skiptoken.length, cursor.length);
+    const first = await client.listRecordsJson('companies', { limit: 1, count: true });
+    assert.equal(first.continuation.cursor.length, cursor.length);
     const last = await client.continueListJson(first.continuation);
     assert.equal(last.continuation, undefined);
     assert.equal(requests.length, 2);
-    assert.match(requests[1], /\$skiptoken=/);
+    assert.match(requests[1], /cursor=/);
   } finally {
     await new Promise(resolve => server.close(resolve));
   }

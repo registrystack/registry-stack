@@ -623,7 +623,7 @@ where
 }
 
 /// The fixed query parameter names a refusal may name as its location.
-pub const QUERY_PARAMETERS: [&str; 12] = [
+pub const QUERY_PARAMETERS: [&str; 13] = [
     "$select",
     "$filter",
     "$orderby",
@@ -636,6 +636,7 @@ pub const QUERY_PARAMETERS: [&str; 12] = [
     "snapshot",
     "validAt",
     "limit",
+    "cursor",
 ];
 
 /// The fixed name of `key`, when a refusal while reading it is its own.
@@ -713,13 +714,14 @@ where
             _ => builder.apply(key, value).map_err(located)?,
         }
     }
+    let cursor_parameter = builder.cursor_parameter();
     let parsed = builder.finish_located()?;
     // Continuations carry the already selected snapshot and validity value.
     // Accepting a second value would make one request describe two queries.
     if matches!(parsed.mode, ParsedReadQueryMode::SkipToken { .. })
         && (snapshot.is_some() || valid_at.is_some())
     {
-        return Err((QueryParseError::ConflictingOptions, Some("$skiptoken")));
+        return Err((QueryParseError::ConflictingOptions, cursor_parameter));
     }
     Ok(ParsedSnapshotQuery {
         access_profile: parsed.access_profile,
@@ -739,7 +741,7 @@ struct QueryBuilder {
     top: Option<u32>,
     count: Option<bool>,
     bbox: Option<BboxClause>,
-    skiptoken: Option<String>,
+    skiptoken: Option<(String, &'static str)>,
 }
 
 impl QueryBuilder {
@@ -768,7 +770,7 @@ impl QueryBuilder {
                 ensure_absent(self.orderby.is_none())?;
                 self.orderby = Some(parse_orderby(value)?);
             }
-            "$top" => {
+            "limit" | "$top" => {
                 ensure_absent(self.top.is_none())?;
                 self.top = Some(parse_top(value)?);
             }
@@ -780,12 +782,19 @@ impl QueryBuilder {
                 ensure_absent(self.bbox.is_none())?;
                 self.bbox = Some(parse_bbox(value)?);
             }
-            "$skiptoken" => {
+            "cursor" | "$skiptoken" => {
                 ensure_absent(self.skiptoken.is_none())?;
-                self.skiptoken = Some(parse_opaque_value(value, MAX_CURSOR_TOKEN_BYTES)?);
+                let name = if key == "cursor" {
+                    "cursor"
+                } else {
+                    "$skiptoken"
+                };
+                self.skiptoken = Some((parse_opaque_value(value, MAX_CURSOR_TOKEN_BYTES)?, name));
             }
-            "fields" | "filter" | "sort" | "pageSize" | "cursor" | "limit" | "$skip" | "$apply"
-            | "$expand" | "$batch" => return Err(QueryParseError::DisallowedOption),
+            "fields" | "filter" | "sort" | "pageSize" | "$skip" | "$apply" | "$expand"
+            | "$batch" => {
+                return Err(QueryParseError::DisallowedOption);
+            }
             "$query" | "query" | "sql" | "statement" => {
                 return Err(QueryParseError::DisallowedOption);
             }
@@ -794,10 +803,15 @@ impl QueryBuilder {
         Ok(())
     }
 
-    /// A continuation carries its whole query, so a conflict is always the
-    /// `$skiptoken` parameter's.
+    fn cursor_parameter(&self) -> Option<&'static str> {
+        self.skiptoken.as_ref().map(|(_, parameter)| *parameter)
+    }
+
+    /// A continuation carries its whole query, so a conflict names the
+    /// supplied cursor parameter.
     fn finish_located(self) -> Result<ParsedReadQuery, (QueryParseError, Option<&'static str>)> {
-        self.finish().map_err(|error| (error, Some("$skiptoken")))
+        let cursor_parameter = self.cursor_parameter();
+        self.finish().map_err(|error| (error, cursor_parameter))
     }
 
     fn finish(self) -> Result<ParsedReadQuery, QueryParseError> {
@@ -810,7 +824,7 @@ impl QueryBuilder {
             bbox: self.bbox,
         };
         let mode = match self.skiptoken {
-            Some(token) => {
+            Some((token, _)) => {
                 if self.as_of.is_some() || options.has_any_option() {
                     return Err(QueryParseError::ConflictingOptions);
                 }
@@ -1878,13 +1892,8 @@ mod tests {
 
     #[test]
     fn rejects_unknown_disallowed_and_duplicate_options() {
-        assert_eq!(
-            parse([("limit", "10")]),
-            Err(QueryParseError::DisallowedOption)
-        );
         for key in [
-            "fields", "filter", "sort", "pageSize", "cursor", "$skip", "$apply", "$expand",
-            "$batch", "sql",
+            "fields", "filter", "sort", "pageSize", "$skip", "$apply", "$expand", "$batch", "sql",
         ] {
             assert_eq!(
                 parse([(key, "value")]),
@@ -1895,6 +1904,40 @@ mod tests {
             parse([("$top", "10"), ("$top", "11")]),
             Err(QueryParseError::DuplicateOption)
         );
+    }
+
+    #[test]
+    fn pagination_names_share_query_and_cursor_rules() {
+        assert_eq!(parse([("limit", "10")]), parse([("$top", "10")]));
+        assert_eq!(
+            parse([("accessProfile", "reader"), ("cursor", "opaque-token")]),
+            parse([("accessProfile", "reader"), ("$skiptoken", "opaque-token"),])
+        );
+        for (parameters, duplicate) in [
+            ([("$top", "10"), ("limit", "10")], "limit"),
+            ([("limit", "10"), ("$top", "10")], "$top"),
+            ([("$skiptoken", "same"), ("cursor", "same")], "cursor"),
+            ([("cursor", "same"), ("$skiptoken", "same")], "$skiptoken"),
+        ] {
+            assert_eq!(
+                parse_read_query_located(parameters),
+                Err((QueryParseError::DuplicateOption, Some(duplicate)))
+            );
+        }
+        assert_eq!(
+            parse_read_query_located([("limit", "101")]),
+            Err((QueryParseError::InvalidValue, Some("limit")))
+        );
+        assert_eq!(
+            parse_read_query_located([("cursor", "opaque-token"), ("limit", "10")]),
+            Err((QueryParseError::ConflictingOptions, Some("cursor")))
+        );
+        for key in ["cursor", "$skiptoken"] {
+            assert_eq!(
+                parse_snapshot_query_located([(key, "opaque-token"), ("validAt", "later")]),
+                Err((QueryParseError::ConflictingOptions, Some(key)))
+            );
+        }
     }
 
     #[test]

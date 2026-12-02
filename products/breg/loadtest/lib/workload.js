@@ -72,7 +72,7 @@ export class Workload {
     // The de-duplication search shape: find one record by its unique code.
     const filter = encodeURIComponent(`establishmentCode eq '${code}'`);
     const response = http.get(
-      `${this.baseUrl}/v1/records/establishments?accessProfile=business-operator&$filter=${filter}&$top=1`,
+      `${this.baseUrl}/v1/records/establishments?accessProfile=business-operator&$filter=${filter}&limit=1`,
       { headers: headers(token), tags: { name: 'lookup_by_code' } }
     );
     check(response, { 'lookup status 200': (r) => r.status === 200 });
@@ -94,7 +94,7 @@ export class Workload {
     const kind = ['production', 'warehouse', 'office'][Math.floor(this.random() * 3)];
     const filter = encodeURIComponent(`establishmentKind eq '${kind}'`);
     const response = http.get(
-      `${this.baseUrl}/v1/records/establishments?accessProfile=business-operator&$filter=${filter}&$orderby=establishmentCode&$top=50`,
+      `${this.baseUrl}/v1/records/establishments?accessProfile=business-operator&$filter=${filter}&$orderby=establishmentCode&limit=50`,
       { headers: headers(token), tags: { name: 'filtered_list' } }
     );
     check(response, { 'list status 200': (r) => r.status === 200 });
@@ -102,7 +102,7 @@ export class Workload {
       const body = response.json();
       const cursor = body && body.pageInfo && body.pageInfo.nextCursor;
       if (cursor) {
-        const next = `${this.baseUrl}/v1/records/establishments?accessProfile=business-operator&$skiptoken=${encodeURIComponent(cursor)}`;
+        const next = `${this.baseUrl}/v1/records/establishments?accessProfile=business-operator&cursor=${encodeURIComponent(cursor)}`;
         const follow = http.get(next, { headers: headers(token), tags: { name: 'filtered_list_page2' } });
         check(follow, { 'page-2 status 200': (r) => r.status === 200 });
         if (follow.status === 200) cursorPagesFollowed.add(1);

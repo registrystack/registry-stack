@@ -7,6 +7,12 @@
   explicit fields.
 - The Evidence provider `trustedJwksRef` key set is read as a public document
   and refused when it holds a private or symmetric member.
+- BReg Record, history, relationship and External View list contracts use `limit`
+  and `cursor`. Update first-page requests and continue on the same route with
+  the returned cursor and access profile. The server still reads earlier query
+  spellings during upgrades. Rust and Node list clients use `limit`, Python
+  takes `limit=`, and clients write `cursor` in persisted continuations. They
+  still read prior `skiptoken` continuations.
 
 ## 0.49.0 - 2026-12-01
 

@@ -945,7 +945,7 @@ async fn read_dispatch(
                 &route,
                 &claims,
                 path.get("record_id"),
-                error.record_problem(),
+                error.problem(),
                 &correlation,
             )
             .await;
@@ -1234,7 +1234,7 @@ async fn lookup_dispatch(
                 &route,
                 &claims,
                 None,
-                error.record_problem(),
+                error.problem(),
                 &correlation,
             )
             .await;
@@ -1503,7 +1503,7 @@ async fn revision_dispatch(
                 &route,
                 &claims,
                 path.get("record_id"),
-                error.record_problem(),
+                error.problem(),
                 &correlation,
             )
             .await;
@@ -2409,13 +2409,13 @@ async fn batch_dispatch(
     };
     let parsed = match parse_batch_body(&body, usize::from(batch.maximum_items)) {
         Ok(parsed) => parsed,
-        Err(location) => {
+        Err(refusal) => {
             return audited_mutation_refusal(
                 mutations,
                 &route,
                 &surface.context,
                 None,
-                body_refusal(location),
+                refusal.into_response(),
                 &correlation,
             )
             .await;
@@ -3752,7 +3752,7 @@ async fn read_query(
         .top
         .map(u16::try_from)
         .transpose()
-        .map_err(|_| ReadQueryError::InvalidAt("$top"))?
+        .map_err(|_| ReadQueryError::InvalidAt("limit"))?
         .unwrap_or(operation.max_page_size);
     let include_count = query_options.count.unwrap_or(false);
     if include_count && !operation.allow_count {
@@ -4347,7 +4347,7 @@ fn validate_query_shape(
     page_size: u16,
 ) -> Result<(), ReadQueryError> {
     if page_size == 0 || page_size > operation.max_page_size {
-        return Err(ReadQueryError::InvalidAt("$top"));
+        return Err(ReadQueryError::InvalidAt("limit"));
     }
     let mut stats = QueryShapeStats::default();
     if let Some(filter) = filter {
@@ -5191,7 +5191,7 @@ impl QueryOptions {
         let options = self.query_options();
         [
             ("asOf", self.parsed.as_of.is_some()),
-            ("$skiptoken", self.skiptoken().is_some()),
+            ("cursor", self.skiptoken().is_some()),
             (
                 "$filter",
                 options.is_some_and(|options| options.filter.is_some()),
@@ -5200,7 +5200,10 @@ impl QueryOptions {
                 "$orderby",
                 options.is_some_and(|options| options.orderby.is_some()),
             ),
-            ("$top", options.is_some_and(|options| options.top.is_some())),
+            (
+                "limit",
+                options.is_some_and(|options| options.top.is_some()),
+            ),
             (
                 "$count",
                 options.is_some_and(|options| options.count.is_some()),
@@ -5274,16 +5277,6 @@ impl QueryParseError {
         match self {
             Self::Invalid => invalid_query(),
             Self::InvalidAt(parameter) => invalid_query_at(parameter),
-        }
-    }
-
-    fn record_problem(self) -> Response {
-        match self {
-            Self::InvalidAt("limit") => invalid_query_at_with_detail(
-                "limit",
-                "A record listing takes `$top` for its page size; `limit` is not accepted.",
-            ),
-            other => other.problem(),
         }
     }
 }
@@ -5823,37 +5816,65 @@ struct ParsedBatchBody {
     change_context: Option<crate::history_context::ChangeContext>,
 }
 
+#[derive(Debug)]
+enum BatchBodyRefusal {
+    Invalid(Option<RequestLocation>),
+    RetiredRecordIdentifier(RequestLocation),
+}
+
+impl IntoResponse for BatchBodyRefusal {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Invalid(location) => body_refusal(location),
+            Self::RetiredRecordIdentifier(location) => {
+                let code = ProblemCode::RequestInvalid;
+                crate::correlation::problem_response_with_field_path(
+                    StatusCode::BAD_REQUEST,
+                    code.title(),
+                    "replace recordIdentifier with recordId in the patch item",
+                    code.code(),
+                    location.as_str(),
+                )
+            }
+        }
+    }
+}
+
 /// Parse a batch body, naming the fixed member at fault. A member name the
 /// caller invented is never named: the location stops at its container.
 fn parse_batch_body(
     body: &[u8],
     maximum_items: usize,
-) -> Result<ParsedBatchBody, Option<RequestLocation>> {
-    let value = parse_json_strict(body).map_err(|_| None)?;
-    let object = value.as_object().ok_or(None)?;
+) -> Result<ParsedBatchBody, BatchBodyRefusal> {
+    let value = parse_json_strict(body).map_err(|_| BatchBodyRefusal::Invalid(None))?;
+    let object = value.as_object().ok_or(BatchBodyRefusal::Invalid(None))?;
     if object
         .keys()
         .any(|key| !matches!(key.as_str(), "items" | "changeContext"))
     {
-        return Err(None);
+        return Err(BatchBodyRefusal::Invalid(None));
     }
     let change_context = object
         .get("changeContext")
         .map(crate::history_context::ChangeContext::parse_json)
         .transpose()
-        .map_err(|_| Some(RequestLocation::batch_change_context()))?;
+        .map_err(|_| BatchBodyRefusal::Invalid(Some(RequestLocation::batch_change_context())))?;
     let items = object
         .get("items")
         .and_then(Value::as_array)
-        .ok_or_else(|| Some(RequestLocation::batch_items()))?;
+        .ok_or_else(|| BatchBodyRefusal::Invalid(Some(RequestLocation::batch_items())))?;
     if items.is_empty() || items.len() > maximum_items {
-        return Err(Some(RequestLocation::batch_items()));
+        return Err(BatchBodyRefusal::Invalid(Some(
+            RequestLocation::batch_items(),
+        )));
     }
     let items = items
         .iter()
         .enumerate()
         .map(|(index, item)| {
-            let at = |member| Some(RequestLocation::batch_item(index, member));
+            let at = |member| {
+                BatchBodyRefusal::Invalid(Some(RequestLocation::batch_item(index, member)))
+            };
             let object = item.as_object().ok_or_else(|| at(None))?;
             match object.get("operation").and_then(Value::as_str) {
                 Some("create") => {
@@ -5867,6 +5888,11 @@ fn parse_batch_body(
                     Ok(BatchMutationItem::Create(data.clone()))
                 }
                 Some("patch") => {
+                    if object.contains_key("recordIdentifier") {
+                        return Err(BatchBodyRefusal::RetiredRecordIdentifier(
+                            RequestLocation::batch_item(index, Some(BatchItemMember::RecordId)),
+                        ));
+                    }
                     let record_id = object
                         .get("recordId")
                         .and_then(Value::as_str)
@@ -5888,7 +5914,9 @@ fn parse_batch_body(
                     }
                     let patch = parse_json_patch_document(patch.clone()).map_err(|error| {
                         match error.in_batch_item(index) {
-                            MutationError::InvalidRequestAt(location) => Some(location),
+                            MutationError::InvalidRequestAt(location) => {
+                                BatchBodyRefusal::Invalid(Some(location))
+                            }
                             _ => at(Some(BatchItemMember::Patch)),
                         }
                     })?;
@@ -6204,7 +6232,40 @@ fn field_encryption_refusal(service: &HttpService, entity: &CompiledEntity) -> O
 #[cfg(test)]
 mod batch_admission_tests {
     use super::parse_batch_body;
+    use axum::response::IntoResponse as _;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn a_patch_item_names_the_replacement_for_the_retired_record_key() {
+        let record_id = "00000000-0000-4000-8000-000000000001";
+        let item = json!({
+            "operation": "patch",
+            "recordIdentifier": record_id,
+            "ifMatch": "\"etag\"",
+            "patch": [{"op": "replace", "path": "/label", "value": "discard this canary"}]
+        });
+        let refused = json!({"items": [item]});
+        let Err(refusal) = parse_batch_body(&serde_json::to_vec(&refused).unwrap(), 1) else {
+            panic!("a retired envelope key must be refused");
+        };
+        let response = refusal.into_response();
+        assert_eq!(response.status(), super::StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(response.into_body(), 16_384)
+            .await
+            .unwrap();
+        let problem: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(problem["code"], "request.invalid");
+        assert_eq!(problem["fieldPath"], "/items/0/recordId");
+        assert_eq!(
+            problem["detail"],
+            "replace recordIdentifier with recordId in the patch item"
+        );
+        assert!(!problem.to_string().contains(record_id));
+        assert!(!problem.to_string().contains("discard this canary"));
+
+        let create = json!({"items": [{"operation": "create", "data": {"recordIdentifier": "domain value"}}]});
+        assert!(parse_batch_body(&serde_json::to_vec(&create).unwrap(), 1).is_ok());
+    }
 
     #[test]
     fn correction_context_is_shared_and_validated_before_items_execute() {
