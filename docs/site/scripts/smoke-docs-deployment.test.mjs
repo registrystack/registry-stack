@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 import {
   parseSmokeArgs,
+  runSmokeDeployment,
   smokeDocsDeployment,
 } from './smoke-docs-deployment.mjs';
 
@@ -86,4 +92,65 @@ test('rejects missing Pagefind and malformed smoke arguments', async () => {
     () => parseSmokeArgs(['--root', 'dist', '--url', origin, '--released-tag', releasedTag]),
     /exactly one/,
   );
+});
+
+async function delayedDeployment(t, readyOn) {
+  const read = fixture();
+  let attempts = 0;
+  const server = createServer(async (request, response) => {
+    const path = request.url;
+    if (path === '/v/1.2.3/' && ++attempts < readyOn) {
+      response.writeHead(404).end();
+      return;
+    }
+    const { status, body } = await read(path);
+    response.writeHead(status).end(body);
+  });
+  server.listen(0, '127.0.0.1');
+  t.after(() => new Promise((close) => server.close(close)));
+  await once(server, 'listening');
+  return {
+    args: ['--url', `http://127.0.0.1:${server.address().port}`, '--released-tag', releasedTag],
+    attempts: () => attempts,
+  };
+}
+
+function testClock() {
+  let elapsed = 0;
+  const delays = [];
+  return {
+    delays,
+    now: () => elapsed,
+    sleep: async (delay) => {
+      delays.push(delay);
+      elapsed += delay;
+    },
+  };
+}
+
+test('live smoke backs off until the released version becomes available', async (t) => {
+  const deployment = await delayedDeployment(t, 9);
+  const clock = testClock();
+  const result = await runSmokeDeployment(deployment.args, clock);
+
+  assert.equal(deployment.attempts(), 9);
+  assert.deepEqual(clock.delays, [5_000, 10_000, 20_000, ...Array(5).fill(30_000)]);
+  assert.equal(result.elapsedMs, 185_000);
+  assert.equal(result.versionPath, '/v/1.2.3/');
+});
+
+test('live smoke stops at the propagation deadline and reports the last failure', async (t) => {
+  const deployment = await delayedDeployment(t, Infinity);
+  const clock = testClock();
+  await assert.rejects(runSmokeDeployment(deployment.args, clock), /\/v\/1\.2\.3\/ returned HTTP 404/);
+  assert.equal(clock.now(), 600_000);
+  assert.equal(clock.delays.at(-1), 25_000);
+  assert.equal(deployment.attempts(), 22);
+});
+
+test('live smoke prints the elapsed time to first success', async (t) => {
+  const deployment = await delayedDeployment(t, 1);
+  const script = fileURLToPath(new URL('./smoke-docs-deployment.mjs', import.meta.url));
+  const { stdout } = await promisify(execFile)(process.execPath, [script, ...deployment.args]);
+  assert.match(stdout, /First success after [0-9]+\.[0-9] seconds/);
 });

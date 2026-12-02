@@ -5,6 +5,9 @@ import { fileURLToPath } from 'node:url';
 const releaseTagPattern =
   /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 const productionOrigin = 'https://docs.registrystack.org';
+const propagationWindowMs = 10 * 60_000;
+const maxLiveAttemptMs = 30_000;
+const maxRetryDelayMs = 30_000;
 
 function canonicalFromHtml(html) {
   return html.match(
@@ -27,9 +30,10 @@ async function localReader(root, pathname) {
   };
 }
 
-async function liveReader(origin, pathname) {
+async function liveReader(origin, pathname, signal) {
   const response = await fetch(new URL(pathname, origin), {
     redirect: 'manual',
+    signal,
     headers: { 'user-agent': 'registry-docs-deployment-smoke/1' },
   });
   return {
@@ -56,18 +60,22 @@ async function requireRoute(read, pathname) {
   return response.body;
 }
 
-export async function smokeDocsDeployment({
-  read,
-  releasedTag,
-  deepRoute = '/start/evidence-quickstart/',
-} = {}) {
+function checkedVersionPath(releasedTag, deepRoute) {
   if (!releaseTagPattern.test(releasedTag ?? '')) {
     throw new Error('released tag must be canonical v<major>.<minor>.<patch> text');
   }
   if (!deepRoute.startsWith('/') || !deepRoute.endsWith('/') || deepRoute === '/') {
     throw new Error('deep route must be an absolute trailing-slash route below root');
   }
-  const versionPath = `/v/${releasedTag.slice(1)}/`;
+  return `/v/${releasedTag.slice(1)}/`;
+}
+
+export async function smokeDocsDeployment({
+  read,
+  releasedTag,
+  deepRoute = '/start/evidence-quickstart/',
+} = {}) {
+  const versionPath = checkedVersionPath(releasedTag, deepRoute);
   const [root, deep, dev, version] = await Promise.all([
     requireRoute(read, '/'),
     requireRoute(read, deepRoute),
@@ -120,7 +128,7 @@ export async function smokeDocsDeployment({
 }
 
 export function parseSmokeArgs(args) {
-  const parsed = { attempts: 1, deepRoute: '/start/evidence-quickstart/' };
+  const parsed = { deepRoute: '/start/evidence-quickstart/' };
   while (args.length > 0) {
     const option = args.shift();
     if (option === '--root' && args[0]) parsed.root = resolve(args.shift());
@@ -138,34 +146,57 @@ export function parseSmokeArgs(args) {
   if ((!parsed.root && !parsed.url) || (parsed.root && parsed.url)) {
     throw new Error('exactly one of --root or --url is required');
   }
-  if (!Number.isSafeInteger(parsed.attempts) || parsed.attempts < 1 || parsed.attempts > 20) {
+  if (
+    parsed.attempts !== undefined &&
+    (!Number.isSafeInteger(parsed.attempts) || parsed.attempts < 1 || parsed.attempts > 20)
+  ) {
     throw new Error('--attempts must be an integer from 1 through 20');
   }
   return parsed;
 }
 
-async function main(args) {
+export async function runSmokeDeployment(args, {
+  now = () => performance.now(),
+  sleep = (delay) => new Promise((resolveWait) => setTimeout(resolveWait, delay)),
+} = {}) {
   const parsed = parseSmokeArgs([...args]);
-  const read = parsed.root
-    ? (pathname) => localReader(parsed.root, pathname)
-    : (pathname) => liveReader(parsed.url, pathname);
+  checkedVersionPath(parsed.releasedTag, parsed.deepRoute);
+  const origin = parsed.url ? new URL(parsed.url) : null;
+  const started = now();
+  const deadline = origin ? started + propagationWindowMs : Infinity;
+  const attempts = parsed.attempts ?? (origin ? Infinity : 1);
+  let delay = 5_000;
   let failure;
-  for (let attempt = 1; attempt <= parsed.attempts; attempt += 1) {
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const remaining = deadline - now();
+    if (remaining <= 0) break;
+    const signal = origin
+      ? AbortSignal.timeout(Math.ceil(Math.min(remaining, maxLiveAttemptMs)))
+      : undefined;
+    const read = origin
+      ? (pathname) => liveReader(origin, pathname, signal)
+      : (pathname) => localReader(parsed.root, pathname);
     try {
       const result = await smokeDocsDeployment({ ...parsed, read });
-      console.log(
-        `Docs smoke passed for /, ${result.deepRoute}, /dev/, ${result.versionPath}, ` +
-          'Pagefind, sitemap, llms.txt, and machine-readable docs.',
-      );
-      return;
+      return { ...result, elapsedMs: now() - started };
     } catch (error) {
       failure = error;
-      if (attempt < parsed.attempts) {
-        await new Promise((resolveWait) => setTimeout(resolveWait, 5_000));
-      }
+      const wait = Math.min(delay, deadline - now());
+      if (attempt === attempts || wait <= 0) break;
+      await sleep(wait);
+      if (origin) delay = Math.min(delay * 2, maxRetryDelayMs);
     }
   }
-  throw failure;
+  throw failure ?? new Error('Docs smoke timed out before the first attempt');
+}
+
+async function main(args) {
+  const result = await runSmokeDeployment(args);
+  console.log(
+    `Docs smoke passed for /, ${result.deepRoute}, /dev/, ${result.versionPath}, ` +
+      'Pagefind, sitemap, llms.txt, and machine-readable docs. ' +
+      `First success after ${(result.elapsedMs / 1_000).toFixed(1)} seconds.`,
+  );
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
