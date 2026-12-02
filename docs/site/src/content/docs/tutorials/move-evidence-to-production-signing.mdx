@@ -186,7 +186,7 @@ A successful `/ready` response includes `posture: production` and an empty `deve
 Check the project against the target for production:
 
 ```sh
-rstack evidence check "<project>" --target "<target>/target.yaml" --production
+rstack evidence check "<project>" --target "<target>/target.yaml" --posture production --require-deployment-closure
 ```
 
 ```text test-expect

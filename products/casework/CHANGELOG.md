@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- BREAKING: Generated Casework clients use lower-camel-case `path` keys.
+  Replace `policy_id`, `request_id`, `ask_id`, `task_id`, `grant_id`, `event_id`,
+  `team_id`, and `absence_id` with `policyId`, `requestId`, `askId`, `taskId`,
+  `grantId`, `eventId`, `teamId`, and `absenceId`, respectively. On the holiday
+  revision route, replace `id` and `revision` with `holidayId` and
+  `holidayRevision`. Operation names and concrete HTTP URLs stay the same.
+
 ## 0.49.0 - 2026-12-01
 
 - The generated TypeScript client classifies declared, traced empty 404 and 410 responses as `RegistryError` refusals with an HTTP status. This covers Review Ask reads and answers, Decision Draft reads and Review Result reads. Handle these errors by inspecting `kind` and `status` when `problem` is absent.

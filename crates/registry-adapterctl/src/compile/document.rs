@@ -93,7 +93,10 @@ pub(crate) fn assemble(
         };
         let record_type = binding.record_type.as_str();
         let substituted = record_type_parameter(operation);
-        let concrete = concrete_path(&operation.path, substituted, record_type);
+        let concrete = profile.published_operation_path(
+            operation,
+            concrete_path(&operation.path, substituted, record_type),
+        );
         let method = openapi_method(operation.method);
         let path_item = paths
             .entry(concrete.clone())
@@ -126,7 +129,7 @@ pub(crate) fn assemble(
         if operation.method == HttpMethod::Post && operation.read_only {
             members.insert(READ_ONLY_OPERATION_EXTENSION.to_owned(), json!(true));
         }
-        let mut parameters = operation_parameters(operation, binding, fields, substituted);
+        let mut parameters = operation_parameters(profile, operation, binding, fields, substituted);
         if !operation.is_read() {
             parameters.push(idempotency_key_parameter());
         }
@@ -565,6 +568,7 @@ fn concrete_path(path: &str, parameter: Option<&str>, record_type: &str) -> Stri
 /// filters in the request body, and the runtime refuses a query string on
 /// it, so such an operation declares no query parameter.
 fn operation_parameters(
+    profile: &AdapterProfile,
     operation: &ProfileOperation,
     binding: &Binding,
     fields: &[RecordField],
@@ -576,7 +580,7 @@ fn operation_parameters(
             continue;
         }
         parameters.push(json!({
-            "name": name.as_str(),
+            "name": profile.published_path_parameter(operation, name.as_str()),
             "in": "path",
             "required": true,
             "schema": {"type": "string"},

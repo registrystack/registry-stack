@@ -2,13 +2,13 @@
 //! generator; the JSON file is the contract, and the serve tests pin its routes.
 //!
 //! The document describes every route, the seal route included. A
-//! deployment without a `signing` block does not mount `/v1/seal/{type}`,
+//! deployment without a `signing` block does not mount `/v1/seal/{documentType}`,
 //! so it serves the document without that path ([`served`]).
 
 use std::sync::OnceLock;
 
 /// The seal route, present only in a deployment that declares seals.
-pub const SEAL_PATH: &str = "/v1/seal/{type}";
+pub const SEAL_PATH: &str = "/v1/seal/{documentType}";
 
 /// The OpenAPI document a deployment serves: the whole contract when it
 /// seals, and the contract without the seal route when it does not.

@@ -444,12 +444,12 @@ Verification precedes source I/O and any output, including empty pages.
 
 A human request to a current-source target without `Registry-Source-Authorization` is refused before source I/O with 401 `source-authorization.required` (in both development and production postures), while concealing unknown and invisible single targets with 404 `request.not-found`.
 Supplying `Registry-Source-Authorization` without `Registry-Source-Profile` is refused with 400 `source-profile.required`.
-Casework-retained reads that make no source call (a decided task on `GET /v1/review-tasks/{id}` and terminal history on `GET /v1/review-requests/{id}/history`) do not require `Registry-Source-Authorization`, though a supplied source header is still validated.
-`GET /v1/review-tasks/{id}/context` (even when decided), `own-decisions`, `clocks`, and `notes` require `Registry-Source-Authorization`.
+Casework-retained reads that make no source call (a decided task on `GET /v1/review-tasks/{taskId}` and terminal history on `GET /v1/review-requests/{requestId}/history`) do not require `Registry-Source-Authorization`, though a supplied source header is still validated.
+`GET /v1/review-tasks/{taskId}/context` (even when decided), `own-decisions`, `clocks`, and `notes` require `Registry-Source-Authorization`.
 
 A submitted-context task or request needs no source token and ignores a well-formed source pair from a staff caller.
 Casework checks the headers' shape without verifying the source token or forwarding it.
-For submitted context, Casework refuses a lone `Registry-Source-Profile` with 400 `source-profile.not-applicable` on the single task read, the draft read (`GET /v1/review-tasks/{task_id}/draft`), task mutations that preflight source context (claim, assign, delegate, decisions, asks, and saving or deleting a draft), and request history, clocks, and notes.
+For submitted context, Casework refuses a lone `Registry-Source-Profile` with 400 `source-profile.not-applicable` on the single task read, the draft read (`GET /v1/review-tasks/{taskId}/draft`), task mutations that preflight source context (claim, assign, delegate, decisions, asks, and saving or deleting a draft), and request history, clocks, and notes.
 On the shared history, clocks, and notes routes, a requester who sends a well-formed source pair receives 403 `profile.not-authorized`. A lone source profile receives 400 `source-profile.not-applicable`.
 
 Routes outside source-credential admission refuse `Registry-Source-Authorization` with 400 `request.invalid`. These include release, task-grant revocation, accountability, policy routes, the eight dedicated requester routes, directory routes other than caseload and clock recompute, and delegated-reader routes.

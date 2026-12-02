@@ -156,8 +156,8 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
   A human request to a current-source target without `Registry-Source-Authorization` is refused
   before source I/O with 401 `source-authorization.required` on the `credential-missing` check,
   while preserving 404 concealment for unknown or invisible single targets.
-  Casework-retained reads that make no source call (a decided task on `GET /v1/review-tasks/{id}`
-  and terminal history on `GET /v1/review-requests/{id}/history`) do not require
+  Casework-retained reads that make no source call (a decided task on `GET /v1/review-tasks/{taskId}`
+  and terminal history on `GET /v1/review-requests/{requestId}/history`) do not require
   `Registry-Source-Authorization`, though a supplied source header is still validated.
   Collection authentication resolves one immutable provider before filtering or output, including
   empty pages; missing or ambiguous providers and invalid pairs fail the invocation.

@@ -231,6 +231,10 @@ fn authored_money_refuses_zero_and_unsupported_fractional_precision() {
 #[test]
 fn payment_problem_accepts_only_declared_fields() {
     let problem = PaymentProblem::from(PaymentProblemCode::Forbidden);
+    assert_eq!(
+        problem.type_uri,
+        "https://id.registrystack.org/problems/registry-adapter/adapter.payment.forbidden"
+    );
     let mut wire = serde_json::to_value(&problem).unwrap();
     assert!(wire.get("failedCheck").is_none());
     assert_eq!(
@@ -249,4 +253,31 @@ fn payment_problem_accepts_only_declared_fields() {
 
     wire["failedCheck"] = json!(42);
     assert!(serde_json::from_value::<PaymentProblem>(wire).is_err());
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn published_payment_problem_schema_checks_the_complete_tuple() {
+    let document =
+        serde_json::to_value(registry_payment_protocol::payment_problem_schema()).unwrap();
+    let schema = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&document)
+        .expect("closed Payment problem schema");
+    for &code in PaymentProblemCode::ALL {
+        let body = serde_json::to_value(PaymentProblem::from(code)).unwrap();
+        assert!(schema.is_valid(&body), "{body}");
+        for (field, wrong) in [
+            (
+                "type",
+                json!(format!("urn:registry:problem:{}", code.as_str())),
+            ),
+            ("status", json!(599)),
+            ("title", json!("an unrelated payment problem")),
+        ] {
+            let mut mutated = body.clone();
+            mutated[field] = wrong;
+            assert!(!schema.is_valid(&mutated), "{mutated}");
+        }
+    }
 }

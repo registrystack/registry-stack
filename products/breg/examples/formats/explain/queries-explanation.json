@@ -59,10 +59,10 @@
         "accessProfile": "accessProfile",
         "asOf": "asOf",
         "count": "$count",
-        "cursor": "$skiptoken",
+        "cursor": "cursor",
         "filter": "$filter",
         "orderBy": "$orderby",
-        "pageSize": "$top",
+        "pageSize": "limit",
         "select": "$select"
       }
     },
@@ -180,10 +180,10 @@
         "accessProfile": "accessProfile",
         "asOf": "asOf",
         "count": "$count",
-        "cursor": "$skiptoken",
+        "cursor": "cursor",
         "filter": "$filter",
         "orderBy": "$orderby",
-        "pageSize": "$top",
+        "pageSize": "limit",
         "select": "$select"
       }
     },
@@ -287,10 +287,10 @@
         "accessProfile": "accessProfile",
         "asOf": "asOf",
         "count": "$count",
-        "cursor": "$skiptoken",
+        "cursor": "cursor",
         "filter": "$filter",
         "orderBy": "$orderby",
-        "pageSize": "$top",
+        "pageSize": "limit",
         "select": "$select"
       }
     },
@@ -354,10 +354,10 @@
         "accessProfile": "accessProfile",
         "asOf": "asOf",
         "count": "$count",
-        "cursor": "$skiptoken",
+        "cursor": "cursor",
         "filter": "$filter",
         "orderBy": "$orderby",
-        "pageSize": "$top",
+        "pageSize": "limit",
         "select": "$select"
       }
     },
@@ -421,10 +421,10 @@
         "accessProfile": "accessProfile",
         "asOf": "asOf",
         "count": "$count",
-        "cursor": "$skiptoken",
+        "cursor": "cursor",
         "filter": "$filter",
         "orderBy": "$orderby",
-        "pageSize": "$top",
+        "pageSize": "limit",
         "select": "$select"
       }
     },
@@ -488,10 +488,10 @@
         "accessProfile": "accessProfile",
         "asOf": "asOf",
         "count": "$count",
-        "cursor": "$skiptoken",
+        "cursor": "cursor",
         "filter": "$filter",
         "orderBy": "$orderby",
-        "pageSize": "$top",
+        "pageSize": "limit",
         "select": "$select"
       }
     }

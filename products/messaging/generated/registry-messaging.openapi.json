@@ -1344,13 +1344,13 @@
         "summary": "Read the retained original acceptance receipt for this caller, key and exact request without submitting or rendering a message. An unresolved receipt does not establish that no effect occurred."
       }
     },
-    "/v1/messages/{message_id}": {
+    "/v1/messages/{messageId}": {
       "get": {
         "operationId": "getMessage",
         "parameters": [
           {
             "in": "path",
-            "name": "message_id",
+            "name": "messageId",
             "required": true,
             "schema": {
               "minLength": 1,
@@ -1513,13 +1513,13 @@
         "summary": "Read the status of a message the caller submitted, or any message for an operator. A message the caller may not see answers exactly like one that does not exist. The recipient is masked, and no part or template data is returned."
       }
     },
-    "/v1/messages/{message_id}/cancel": {
+    "/v1/messages/{messageId}/cancel": {
       "post": {
         "operationId": "cancelMessage",
         "parameters": [
           {
             "in": "path",
-            "name": "message_id",
+            "name": "messageId",
             "required": true,
             "schema": {
               "minLength": 1,
@@ -1706,13 +1706,13 @@
         "summary": "Cancel a queued message, including one waiting for a retry, the caller submitted, or any queued message for an operator. A message whose dispatch started or that reached a final state is refused."
       }
     },
-    "/v1/provider-callbacks/{provider_id}": {
+    "/v1/provider-callbacks/{providerId}": {
       "post": {
         "operationId": "receiveProviderCallback",
         "parameters": [
           {
             "in": "path",
-            "name": "provider_id",
+            "name": "providerId",
             "required": true,
             "schema": {
               "minLength": 1,
@@ -1924,13 +1924,13 @@
         "summary": "Take one delivery callback from a provider whose runtime configuration names an `hmac-sha1-url-form` or `hmac-sha256-body` callback verifier. The verifier, not a bearer token, authenticates the request; the provider package's receipt script reads it. A verified callback answers 204 whether or not its reference names a message, and a receipt never moves a message's report backwards."
       }
     },
-    "/v1/provider-callbacks/{provider_id}/{token}": {
+    "/v1/provider-callbacks/{providerId}/{token}": {
       "post": {
         "operationId": "receiveProviderCallbackWithToken",
         "parameters": [
           {
             "in": "path",
-            "name": "provider_id",
+            "name": "providerId",
             "required": true,
             "schema": {
               "minLength": 1,
@@ -2151,13 +2151,13 @@
         "summary": "Take one delivery callback from a provider whose runtime configuration names a `path-token` callback verifier, with the secret token as the last path segment. Otherwise as `receiveProviderCallback`."
       }
     },
-    "/v1/templates/{template_id}/versions/{version}/preview": {
+    "/v1/templates/{templateId}/versions/{templateVersion}/preview": {
       "post": {
         "operationId": "previewTemplate",
         "parameters": [
           {
             "in": "path",
-            "name": "template_id",
+            "name": "templateId",
             "required": true,
             "schema": {
               "minLength": 1,
@@ -2166,7 +2166,7 @@
           },
           {
             "in": "path",
-            "name": "version",
+            "name": "templateVersion",
             "required": true,
             "schema": {
               "minLength": 1,

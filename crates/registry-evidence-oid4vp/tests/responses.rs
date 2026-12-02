@@ -1217,9 +1217,9 @@ async fn responses_are_rate_limited_per_request_and_globally() {
 }
 
 fn wallet_response_schema(status: &str) -> jsonschema::JSONSchema {
-    use registry_evidence_oid4vp::{contracts::openapi_document, service::RESPONSE_PATH};
+    use registry_evidence_oid4vp::contracts::openapi_document;
     let document = openapi_document();
-    let responses = &document["paths"][RESPONSE_PATH]["post"]["responses"];
+    let responses = &document["paths"]["/v1/responses/{requestId}"]["post"]["responses"];
     let reference = responses[status]["content"]["application/json"]["schema"]["$ref"]
         .as_str()
         .unwrap();

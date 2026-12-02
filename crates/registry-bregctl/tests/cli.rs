@@ -3664,6 +3664,29 @@ fn examples_list_opens_a_pre_rename_development_run() {
 }
 
 #[test]
+fn check_package_closure_matches_the_production_shorthand() {
+    let project = minimal_example();
+    let checked = |flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_bregctl"))
+            .args(["--format", "json", "check", path(&project)])
+            .args(flags)
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .output()
+            .unwrap()
+    };
+    let shorthand = checked(&["--production"]);
+    let explicit = checked(&["--posture", "production", "--require-package-closure"]);
+    assert_eq!(explicit.status, shorthand.status);
+    assert_eq!(json_stdout(&explicit), json_stdout(&shorthand));
+    let incompatible = checked(&["--posture", "development", "--require-package-closure"]);
+    assert_eq!(incompatible.status.code(), Some(2));
+    assert_eq!(
+        json_stdout(&incompatible)["diagnostics"][0]["code"],
+        "platform.posture.conflict"
+    );
+}
+
+#[test]
 fn check_production_names_the_flag_in_an_environment_conflict() {
     let output = Command::new(env!("CARGO_BIN_EXE_bregctl"))
         .args([

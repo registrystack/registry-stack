@@ -1,7 +1,7 @@
 {
   "apiVersion": "id.registrystack.org/formats/adapter/effective-contract/v1alpha1",
   "kind": "AdapterEffectiveContract",
-  "digest": "sha256:a67559af6bf8ac240de3218c9ad9807875fb88a8b280f8d60658dd4a68c058fa",
+  "digest": "sha256:ebdcf7e7317af3f015dde99458b9a296a5071279345165e00c8e5dc7ec4014d5",
   "contract": {
     "schemaDialect": "https://json-schema.org/draft/2020-12/schema",
     "project": {
@@ -173,7 +173,7 @@
         "bindingId": "person-get",
         "profileOperationId": "records-get",
         "method": "GET",
-        "path": "/v1/records/person/{record_id}",
+        "path": "/v1/records/person/{recordId}",
         "support": "served",
         "effect": "read",
         "successStatus": 200,
@@ -181,7 +181,7 @@
           "path": {
             "additionalProperties": false,
             "properties": {
-              "record_id": {
+              "recordId": {
                 "minLength": 1,
                 "not": {
                   "anyOf": [
@@ -200,7 +200,7 @@
               }
             },
             "required": [
-              "record_id"
+              "recordId"
             ],
             "type": "object"
           },

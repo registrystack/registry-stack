@@ -111,7 +111,7 @@ The lock writes the digest of the module's exact bytes into `registry.yaml`. If 
 changes later, the check fails until you lock again.
 
 ```sh
-rstack breg check . --production
+rstack breg check . --posture production --require-package-closure
 ```
 
 ```text test-expect

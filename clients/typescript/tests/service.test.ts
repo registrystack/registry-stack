@@ -443,7 +443,7 @@ for (const withAdapter of [false, true]) {
         facility: { routePrefix: '/facilities', profile: 'facility-correction-applier' },
       } })
       const noDefault = create({ baseUrl, fetch })
-      const release = { path: { task_id: 'task-1' }, headers: { 'If-Match': '"revision-1"' } }
+      const release = { path: { taskId: 'task-1' }, headers: { 'If-Match': '"revision-1"' } }
       const query = {
         service: 'service-1', location: 'location-1',
         start: '2026-01-01T00:00:00Z', end: '2026-01-02T00:00:00Z', timeBasis: 'displayed',

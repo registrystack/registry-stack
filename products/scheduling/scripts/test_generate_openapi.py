@@ -54,6 +54,25 @@ def documented_codes(openapi: dict, key: tuple[str, str]) -> set[str]:
     return set().union(*by_status.values()) if by_status else set()
 
 
+class PublishedPathTests(unittest.TestCase):
+    def test_public_path_names_match_required_parameters(self) -> None:
+        openapi = json.loads((ROOT / GENERATOR.OUTPUT).read_text())
+        expected = {
+            "/v1/holds/{holdId}": ("delete", "holdId"),
+            "/v1/appointments/{appointmentId}": ("get", "appointmentId"),
+            "/v1/appointments/{appointmentId}/reschedule": ("post", "appointmentId"),
+            "/v1/appointments/{appointmentId}/cancel": ("post", "appointmentId"),
+            "/v1/appointments/{appointmentId}/attendance": ("put", "appointmentId"),
+            "/v1/appointments/{appointmentId}/history": ("get", "appointmentId"),
+        }
+        self.assertEqual(set(expected), {path for path in openapi["paths"] if "{" in path})
+        for path, (method, name) in expected.items():
+            self.assertEqual(set(openapi["paths"][path]), {method}, path)
+            parameters = [item for item in openapi["paths"][path][method]["parameters"] if item["in"] == "path"]
+            actual = [(item["name"], item["required"], item["schema"]) for item in parameters]
+            self.assertEqual(actual, [(name, True, {"type": "string", "format": "uuid"})], path)
+
+
 class BusySchemasTests(unittest.TestCase):
     def test_busy_snapshot_is_bounded_and_contains_only_source_facts(self) -> None:
         schemas = GENERATOR.schemas([])
@@ -1029,7 +1048,9 @@ class GeneratedOpenApiTests(unittest.TestCase):
         self.assertIn('"Bearer"', http)
 
     def test_the_committed_document_is_the_one_this_generator_writes(self) -> None:
-        self.assertEqual(self.committed, json.dumps(self.openapi, indent=2, sort_keys=True) + "\n")
+        published = copy.deepcopy(self.openapi)
+        GENERATOR.publish_path_parameters(published)
+        self.assertEqual(self.committed, json.dumps(published, indent=2, sort_keys=True) + "\n")
 
 
 if __name__ == "__main__":

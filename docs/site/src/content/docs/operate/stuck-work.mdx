@@ -162,9 +162,9 @@ Use the metrics.
 - The metrics listener also serves `/version`.
 
 **Clear.** Supervisors move overdue tasks over HTTP with their own credentials.
-The routes are `POST /v1/review-tasks/{task_id}/assign`, `release`, `claim`, and `delegate`.
+The routes are `POST /v1/review-tasks/{taskId}/assign`, `release`, `claim`, and `delegate`.
 `GET /v1/review-tasks/supervision` lists tasks for a supervisor.
-A producer withdraws a request with `POST /v1/review-requests/{request_id}/cancel`.
+A producer withdraws a request with `POST /v1/review-requests/{requestId}/cancel`.
 These are caller actions under a role, not an operator token API.
 
 A dead-lettered completion delivery shows in `casework_completion_deliveries`, but Casework has no command or route to retry or discard it.
@@ -204,7 +204,7 @@ No gauge counts failed messages, so alert on `transient` attempts and list them 
 - The state-changing commands take `--apply`.
 - `messagingctl retention erase-expired` erases expired data on demand.
 
-Over HTTP, `POST /v1/messages/{message_id}/cancel` cancels a message with an operator or owner profile.
+Over HTTP, `POST /v1/messages/{messageId}/cancel` cancels a message with an operator or owner profile.
 It works only before dispatch has leased the message.
 Otherwise the service answers that dispatch has started or the message is already terminal.
 

@@ -157,7 +157,7 @@ Access profiles: 1
 Run the production closure check with production declared for this command. The remaining commands run in development.
 
 ```sh test-exit="1"
-REGISTRY_STACK_POSTURE=production rstack evidence check adult-status --target deploy-target/target.yaml --production
+rstack evidence check adult-status --target deploy-target/target.yaml --posture production --require-deployment-closure
 ```
 
 ```text test-expect
@@ -168,7 +168,7 @@ Explicit production setting platform.posture.issuer-loopback-plaintext at /authe
 Explicit production setting platform.posture.issuer-loopback-plaintext at /authentication/oidc/issuers/primary/jwksSource/uri. An issuer endpoint uses plain HTTP on loopback.
 Explicit production setting platform.posture.unrestricted-clients at /authentication/oidc/issuers/primary/allowedClients. Admits a token from every client this issuer signs for.
 error[evidence.target.production-assurance-required] deploy-target/target.yaml:/assuranceProfile
-  --production requires production or evidence-grade target assurance
+  deployment closure requires production or evidence-grade target assurance
   next: Correct the selected project or target artifact and rerun check.
 1 error, 0 warnings in 1 file
 ```
