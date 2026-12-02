@@ -328,12 +328,25 @@ journey__first_hour_rule() {
 }
 
 journey__first_hour_receipt() {
-	local column limits
+	local column limits conditions issuer products="${_journey_products_json:-}"
 	column="$(journey__first_hour_column "$1")" || return 1
+	case "$1" in
+	rstack-dev) issuer=rstack-dev ;;
+	own-provider) issuer=keycloak ;;
+	own-provider-thunderid) issuer=thunderid ;;
+	esac
+	if [[ -z "$products" ]]; then
+		journey__yaml_json "$JOURNEY_TABLES_DIR/products.yaml" products
+		journey__require_schema "$products" registry.journey-products/v1 "$JOURNEY_TABLES_DIR/products.yaml"
+	fi
 	limits="$(jq -ec --arg column "$column" '.counters | map({
-		name, unit, threshold: .[$column], direction: (.direction // "at-most")
+		id, name, unit, threshold: .[$column],
+		direction: (if .id == 9 then "informational" else (.direction // "at-most") end)
 	})' <<<"$_journey_first_hour_rule")" || return 1
-	jq -eRs --argjson limits "$limits" -f "$JOURNEY_LIB_DIR/first-hour-receipt.jq" "$2"
+	conditions="$(jq -ec '.hardConditions | map(.id)' <<<"$_journey_first_hour_rule")" || return 1
+	jq -eRs --arg column "$column" --arg issuer "$issuer" --argjson limits "$limits" \
+		--argjson conditions "$conditions" --argjson products "$products" \
+		-f "$JOURNEY_LIB_DIR/first-hour-receipt.jq" "$2"
 }
 
 journey__require_schema() {
@@ -1554,7 +1567,7 @@ journey_cell_begin() {
 	_jc_certs=0
 	_jc_refusals=0
 	_jc_production_refusals=null
-	_jc_named=null
+	_jc_diagnostic_checks='{}'
 	_jc_assist_count=0
 	_jc_seconds=0.000
 	_jc_concepts=''
@@ -2446,9 +2459,8 @@ journey_blocker() {
 
 # journey_count COUNTER [N]: add N (default 1) to a counted quantity the
 # library cannot see: identity-provider-changes, certificates,
-# documentation-words, refusals or errors-that-say-what-to-change. The
-# production-refusals counter records the initial comparison once and adds
-# its measured count to the total refusals.
+# documentation-words or refusals. The production-refusals counter records
+# the initial comparison once and adds its measured count to the total refusals.
 journey_count() {
 	local counter=${1:-} amount=${2:-1}
 	journey__require_cell
@@ -2464,12 +2476,24 @@ journey_count() {
 		_jc_production_refusals=$amount
 		_jc_refusals=$((_jc_refusals + amount))
 		;;
-	errors-that-say-what-to-change)
-		[[ "$_jc_named" != null ]] || _jc_named=0
-		_jc_named=$((_jc_named + amount))
-		;;
 	*) journey__script_error "journey_count: unknown counter $counter" ;;
 	esac
+}
+
+# journey_diagnostic CONTROL verified|unverified: record an issuer control
+# after the ordinary request was refused. Only an actionable answer credits it.
+journey_diagnostic() {
+	local control=${1:-} status=${2:-}
+	journey__require_cell
+	case "$control" in
+	wrong-audience | missing-scope | expired-token) ;;
+	*) journey__script_error "unknown planted mistake $control" ;;
+	esac
+	[[ "$status" == verified || "$status" == unverified ]] ||
+		journey__script_error "journey_diagnostic needs verified or unverified"
+	_jc_diagnostic_checks="$(jq -c --arg control "$control" --arg status "$status" \
+		'if .[$control] == "verified" then . else .[$control] = $status end' <<<"$_jc_diagnostic_checks")" ||
+		journey_harness_failure "cannot record the $control diagnostic"
 }
 
 journey__counters_json() {
@@ -2477,7 +2501,7 @@ journey__counters_json() {
 	_jr_json="$(jq -cn \
 		--argjson steps "$_jc_steps" --argjson files "$_jc_files" --argjson lines "$_jc_lines" \
 		--argjson characters "$_jc_chars" --argjson words "$_jc_doc_words" --argjson idp "$_jc_idp" \
-		--argjson certificates "$_jc_certs" --argjson refusals "$_jc_refusals" --argjson named "$_jc_named" \
+		--argjson certificates "$_jc_certs" --argjson refusals "$_jc_refusals" --argjson checks "$_jc_diagnostic_checks" \
 		--argjson assists "$_jc_assist_count" --argjson seconds "$_jc_seconds" \
 		--arg reading "$_jc_reading_sections" --arg concepts "$_jc_concepts" --arg files_list "$_jc_touched" --argjson model "$_journey_model_json" \
 		'($concepts | split("\n") | map(select(length > 0))) as $c |
@@ -2487,7 +2511,9 @@ journey__counters_json() {
 		   readingSections: ($reading | split("\n") | map(select(length > 0))),
 		   identityProviderChanges: $idp, certificatesMade: $certificates, concepts: $c,
 		   conceptCount: ($c | length), refusalsMet: $refusals, assistsUsed: $assists,
-		   errorsThatSayWhatToChange: $named, machineSeconds: $seconds,
+		   errorsThatSayWhatToChange: (if ($checks | length) == 0 then null
+		                              else [$checks[] | select(. == "verified")] | length end),
+		   machineSeconds: $seconds,
 		   readerMinutesModelled: ((
 		     $characters / $model.typingCharactersPerMinute
 		     + $words / $model.readingWordsPerMinute
@@ -2564,7 +2590,7 @@ journey_reached() {
 # A cell that neither failed nor was unreached must have passed the journey's
 # last step.
 journey_cell_end() {
-	local outcome total receipt public verdict
+	local outcome total receipt public first_hour
 	journey__require_cell
 	journey__require_resolved
 	if [[ $_jc_failed -eq 1 ]]; then
@@ -2585,7 +2611,7 @@ journey_cell_end() {
 		--arg step "${_jc_fail_step:-$_jc_unreached}" --arg code "$_jc_fail_code" --arg reason "$_jc_reason" \
 		--argjson blockers "$_jc_blockers_json" --argjson t1 "$_jc_t1_json" --argjson t2 "$_jc_t2_json" \
 		--arg journey "$JOURNEY_NAME" --argjson productionRefusals "$_jc_production_refusals" \
-		--argjson total "$total" \
+		--argjson total "$total" --argjson diagnosticChecks "$_jc_diagnostic_checks" \
 		'def opt: if . == "" then null else . end;
 		 {
 		   product: $product, outcome: $outcome, step: ($step | opt), code: ($code | opt), reason: ($reason | opt),
@@ -2601,7 +2627,9 @@ journey_cell_end() {
 		     "machine-time-to-t1": (if $t1 == null then null else ($t1.machineSeconds / 60) end),
 		     "errors-that-say-what-to-change": $total.errorsThatSayWhatToChange
 		   }
-		 } + (if $journey == "promote" then {$productionRefusals} else {} end)' \
+		 } + (if $journey == "promote" then {$productionRefusals}
+		      elif ($diagnosticChecks | length) > 0 then {$diagnosticChecks}
+		      else {} end)' \
 		>"$JOURNEY_OUT/$_jc_product/cell.json" || journey_harness_failure "cannot write the cell of $_jc_product"
 	if journey__first_hour_column "$JOURNEY_NAME" >/dev/null; then
 		public="$JOURNEY_OUT/public-cell-receipts/$_jc_product"
@@ -2610,9 +2638,11 @@ journey_cell_end() {
 		mkdir -p -- "$public" || journey_harness_failure "cannot create the public first-hour directory"
 		printf '%s\n' "$receipt" >"$public/cell.json" ||
 			journey_harness_failure "cannot write the public first-hour cell of $_jc_product"
-		verdict="$(jq -er '.verdict | select(. == "MET" or . == "NOT MET")' <<<"$receipt")" ||
-			journey_harness_failure "cannot read the first-hour verdict of $_jc_product"
-		journey__say "$_jc_product first-hour comparison: $verdict (functional outcome: $outcome)"
+		first_hour="$(jq -er '
+			"effort: \(.verdicts.effort), diagnostics: \(.verdicts.diagnostics), machine time: \(.verdicts.machineTime)"
+			+ (if .t2Recipe == "recipe-gap" then " (T2 recipe gap)" else "" end)' <<<"$receipt")" ||
+			journey_harness_failure "cannot read the first-hour verdicts of $_jc_product"
+		journey__say "$_jc_product first-hour $first_hour (functional outcome: $outcome)"
 	fi
 	_journey_done_cells+="$_jc_product"$'\n'
 	_jc_open=0
@@ -2646,15 +2676,21 @@ journey__verdicts() {
 # journey_finish: compare every cell with the mode's requirement, write
 # summary.json, print one line per cell and exit with the journey's status.
 journey_finish() {
-	local product cells verdicts rows strict='' code=0 missing=''
+	local product cells verdicts rows strict='' code=0 missing='' collect='.'
 	local -a files=() line=()
 	[[ $_jc_open -eq 0 ]] || journey__script_error "the cell of $_jc_product is still open at journey_finish"
 	for product in "${JOURNEY_PRODUCTS[@]}"; do
 		journey__in_list "$product" "$_journey_done_cells" || missing+=" $product"
 		files+=("$JOURNEY_OUT/$product/cell.json")
+		if journey__first_hour_column "$JOURNEY_NAME" >/dev/null; then
+			files+=("$JOURNEY_OUT/public-cell-receipts/$product/cell.json")
+		fi
 	done
 	[[ -z "$missing" ]] || journey__script_error "the journey recorded no cell for:$missing"
-	cells="$(jq -s '.' "${files[@]}")" || journey_harness_failure "cannot read the cell files"
+	if journey__first_hour_column "$JOURNEY_NAME" >/dev/null; then
+		collect='[range(0; length; 2) as $i | .[$i] + {firstHour: .[$i + 1]}]'
+	fi
+	cells="$(jq -s "$collect" "${files[@]}")" || journey_harness_failure "cannot read the cell files"
 	journey__verdicts "$cells" verdicts
 	jq -n --arg journey "$JOURNEY_NAME" --arg run "$JOURNEY_RUN_ID" --arg mode "$JOURNEY_MODE" \
 		--argjson strict "$JOURNEY_STRICT" --arg assists "$JOURNEY_ASSISTS" --argjson cells "$verdicts" \

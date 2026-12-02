@@ -73,11 +73,38 @@ class ProductsTable(unittest.TestCase):
             "usesPostgres", "verifiesTokens", "rstackDevPlan",
         }
         for product in self.products:
-            allowed = keys | ({"parent"} if product["tier"] == "supporting" else set())
+            allowed = keys | ({"parent"} if product["tier"] == "supporting" else {"t2"})
+            if product["tier"] == "primary" and product["verifiesTokens"]:
+                allowed.add("verifiedIsolatedDiagnostics")
             self.assertEqual(set(product), allowed, product["id"])
             self.assertIn(product["tier"], TIERS, product["id"])
             for flag in ("usesPostgres", "verifiesTokens", "rstackDevPlan"):
                 self.assertIsInstance(product[flag], bool, f"{product['id']}.{flag}")
+
+    def test_t2_recipe_scope_by_path(self):
+        for product in self.products:
+            if product["tier"] != "primary":
+                continue
+            product_id = product["id"]
+            special = {"render": "inapplicable-stateless", "discovery": "inapplicable-public-index"}
+            managed = "recipe" if product_id in {"breg", "coordinator", "documents", "messaging"} else "recipe-gap"
+            self.assertEqual(product["t2"], {
+                "rstackDev": special.get(product_id, managed),
+                "ownProvider": special.get(product_id, "recipe-gap"),
+            }, product_id)
+
+    def test_verified_isolated_diagnostics_name_existing_scoped_checks(self):
+        for product in self.products:
+            checks = product.get("verifiedIsolatedDiagnostics", {})
+            controls = []
+            for source, verified in checks.items():
+                filename, test = source.split("#", 1)
+                self.assertTrue(filename.startswith(f'crates/{product["crate"]}/'), source)
+                self.assertRegex((REPO / filename).read_text(encoding="utf-8"), rf"fn {re.escape(test)}\(")
+                controls.extend(verified)
+            expected = ["expired-token", "missing-scope", "wrong-audience"]
+            self.assertEqual(sorted(controls), expected if checks else [])
+            self.assertEqual(bool(checks), product["tier"] == "primary" and product["verifiesTokens"])
 
     def test_sixteen_unique_runtimes(self):
         ids = [p["id"] for p in self.products]
@@ -1181,7 +1208,7 @@ issue_token() { :; }
 journey_http() { [[ "$1" == call && "$2" == --typed && -z "$3" && "$4" == --expect-status && "$5" == 403 && "$6" == --bearer && "$7" == control && "$8" == GET && "$9" == http://localhost/read ]]; }
 journey_harness_failure() { printf '%s\n' "$1" >&2; exit 3; }
 journey_poll() { shift 2; "$@"; }
-journey_count() { printf '%s\n' "${2:-1}"; }
+journey_diagnostic() { printf '%s %s\n' "$1" "$2"; }
 record_casework_scope_probe sample http://localhost /read "$1"
 """
         trace = "01a2333e0412314aaf6d6dbbe6fd98c0"
@@ -1192,8 +1219,11 @@ record_casework_scope_probe sample http://localhost /read "$1"
             }), encoding="utf-8")
             logs = root / "sample/logs"
             logs.mkdir(parents=True)
-            for label, overrides, count in (("matching", {}, "0\n1"), ("other trace", {"trace_id": "other"}, "0"),
-                                            ("missing remedy", {"required_scope": ""}, "0")):
+            for label, overrides, status in (
+                ("matching", {}, "verified"),
+                ("other trace", {"trace_id": "other"}, "unverified"),
+                ("missing remedy", {"required_scope": ""}, "unverified"),
+            ):
                 with self.subTest(label=label):
                     (logs / "casework-runtime.log").write_text(json.dumps({"fields": {
                         "trace_id": trace, "failed_check": "scope", "scope_claim": "scope",
@@ -1203,7 +1233,7 @@ record_casework_scope_probe sample http://localhost /read "$1"
                         ["bash", "-eu", "-c", probe.group(0) + driver, "casework-scope-count", directory],
                         text=True, timeout=5,
                     )
-                    self.assertEqual(result.strip(), count)
+                    self.assertEqual(result.strip(), f"missing-scope {status}")
 
     def test_planted_scope_fixture_preserves_staff_authority_and_only_omits_required_scope(self):
         source = (TABLES / "rstack-dev.sh").read_text(encoding="utf-8")
@@ -1674,7 +1704,7 @@ call_request() {
 }
 check_thunderid_negative_auth() {
     journey__add_step_time call 0 3
-    journey_count errors-that-say-what-to-change
+    journey_diagnostic wrong-audience verified
 }
 check_wrong_kind() { :; }
 journey_init own-provider-thunderid --default-expected "$1/expected-failures-thunderid.yaml" -- --product breg --out "$2/run"
@@ -2207,49 +2237,199 @@ class FirstHourReceiptTests(unittest.TestCase):
     def setUpClass(cls):
         cls.rows = load("first-hour-pass-rule.yaml")["counters"]
 
-    def project(self, receipt, path):
+    def project(self, receipt, path, tables=TABLES):
         return subprocess.run(
             ["bash", "-eu", "-c",
              'source "$1/lib.sh"; journey__first_hour_rule "$1/first-hour-pass-rule.yaml"; '
              + 'journey__first_hour_receipt "$2" /dev/stdin',
              "bash", str(HERE), path],
             input=receipt, capture_output=True, text=True,
+            env={**os.environ, "JOURNEY_TABLES_DIR": str(tables)},
         )
 
-    def test_every_threshold_is_reported(self):
-        for path, column in (("rstack-dev", "rstackDev"), ("own-provider", "ownProvider"),
-                             ("own-provider-thunderid", "ownProvider")):
-            limits = {row["name"]: row[column] for row in self.rows}
-            receipt = {"outcome": "pass", "passRule": limits}
-            passing = self.project(json.dumps(receipt), path)
-            self.assertEqual(passing.returncode, 0, passing.stderr)
-            self.assertEqual(json.loads(passing.stdout)["verdict"], "MET")
-            for row in self.rows:
-                name, limit = row["name"], row[column]
-                exceeded = limit - 1 if row.get("direction") == "at-least" else limit + 1
-                for value, status in ((None, "missing"), ("1", "invalid"), (True, "invalid"),
-                                      (-1, "invalid"), (exceeded, "outside-threshold")):
-                    with self.subTest(path=path, name=name, value=value):
-                        counters = dict(limits)
-                        if value is None:
-                            del counters[name]
-                        else:
-                            counters[name] = value
-                        result = self.project(json.dumps(dict(receipt, passRule=counters)), path)
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                        report = json.loads(result.stdout)
-                        self.assertEqual(report["verdict"], "NOT MET")
-                        self.assertEqual(report["counters"][name], {
-                            "actual": value if status == "outside-threshold" else None,
-                            "threshold": limit, "direction": row.get("direction", "at-most"),
-                            "status": status,
-                        })
+    def cell(self, column="rstackDev", **fields):
+        # Shape of receipts written before per-control provenance was recorded.
+        return {
+            "product": "breg", "outcome": "pass", "blockers": [],
+            "total": {"assistsUsed": 0, "certificatesMade": 0, "refusalsMet": 0},
+            "passRule": {row["name"]: row[column] for row in self.rows},
+            **fields,
+        }
 
-    def test_unreadable_and_missing_measurements_are_reported(self):
+    def report(self, receipt, path="rstack-dev"):
+        result = self.project(json.dumps(receipt), path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_effort_counters_and_units(self):
+        for row in self.rows[:8]:
+            name, limit = row["name"], row["rstackDev"]
+            for value, status, verdict in ((limit, "within-threshold", "MET"),
+                                           (None, "missing", "UNAVAILABLE"),
+                                           ("1", "invalid", "UNAVAILABLE"),
+                                           (True, "invalid", "UNAVAILABLE"),
+                                           (-1, "invalid", "UNAVAILABLE"),
+                                           (limit + 1, "outside-threshold", "NOT MET")):
+                with self.subTest(name=name, value=value):
+                    receipt = self.cell()
+                    receipt["passRule"][name] = value
+                    report = self.report(receipt)
+                    self.assertEqual(report["verdicts"]["effort"], verdict)
+                    self.assertEqual(report["counters"][name], {
+                        "actual": value if status in {"within-threshold", "outside-threshold"} else None,
+                        "threshold": limit, "direction": "at-most", "unit": row["unit"], "status": status,
+                    })
+
+    def test_provider_time_budgets_and_t2_recipe_gap(self):
+        name = "reader-time-to-t1-modelled"
+        for path in ("own-provider", "own-provider-thunderid"):
+            with self.subTest(path=path):
+                receipt = self.cell("ownProvider")
+                receipt["passRule"][name] = 30
+                receipt["passRule"]["reader-time-to-t2-modelled"] = None
+                report = self.report(receipt, path)
+                self.assertEqual(report["counters"][name]["status"], "within-threshold")
+                self.assertEqual(report["counters"]["reader-time-to-t2-modelled"], {
+                    "actual": None, "threshold": 60, "direction": "at-most",
+                    "status": "recipe-gap", "unit": "minutes",
+                })
+                self.assertEqual(report["t2Recipe"], "recipe-gap")
+                self.assertEqual(report["verdicts"]["effort"], "UNAVAILABLE")
+                receipt["passRule"][name] = 30.01
+                report = self.report(receipt, path)
+                self.assertEqual(report["verdicts"]["effort"], "NOT MET")
+                self.assertEqual(report["t2Recipe"], "recipe-gap")
+
+    def test_t2_recipe_gap_missing_snapshot_and_inapplicability_are_distinct(self):
+        for product, scope, status, verdict in (
+            ("breg", "recipe", "missing", "UNAVAILABLE"),
+            ("casework", "recipe-gap", "recipe-gap", "UNAVAILABLE"),
+            ("render", "inapplicable-stateless", "inapplicable", "MET"),
+            ("discovery", "inapplicable-public-index", "inapplicable", "INAPPLICABLE"),
+            ("adapter-job", "inapplicable-supporting", "inapplicable", "INAPPLICABLE"),
+        ):
+            with self.subTest(product=product):
+                receipt = self.cell(product=product)
+                receipt["passRule"]["reader-time-to-t2-modelled"] = None
+                report = self.report(receipt)
+                self.assertEqual(report["verdicts"]["effort"], verdict)
+                self.assertEqual(report["t2Recipe"], scope)
+                self.assertEqual(report["counters"]["reader-time-to-t2-modelled"]["status"], status)
+
+    def test_all_six_hard_conditions_can_block_effort(self):
+        for condition, data in (
+            ("certificate", {"total": {"assistsUsed": 0, "certificatesMade": 1, "refusalsMet": 0}}),
+            ("token-hook-or-mapper", {"outcome": "assisted", "blockers": [{"assist": "mapper"}],
+                                     "total": {"assistsUsed": 1, "certificatesMade": 0, "refusalsMet": 0}}),
+            ("provisioning-sql", {"outcome": "fail", "code": "journey.needs.hand-written-sql"}),
+            ("image-build", {"outcome": "fail", "code": "journey.needs.image-build"}),
+            ("signature-verifier", {"outcome": "fail", "code": "journey.needs.signature-verifier"}),
+            ("no-refusal", {"outcome": "fail", "code": "http.403.scope",
+                            "total": {"assistsUsed": 0, "certificatesMade": 0, "refusalsMet": 1}}),
+        ):
+            with self.subTest(condition=condition):
+                report = self.report(self.cell(**data))
+                self.assertEqual(set(report["hardConditions"]), set(HARD_CONDITIONS))
+                self.assertEqual(report["hardConditions"][condition], "violated")
+                self.assertEqual(report["verdicts"]["effort"], "NOT MET")
+
+    def test_missing_hard_condition_evidence_cannot_pass(self):
+        for fields in ({"outcome": "unreached"}, {"outcome": "fail", "code": "journey.keep.lost-record"},
+                       {"total": {}}, {"blockers": None}, {"outcome": "assisted"}):
+            with self.subTest(fields=fields):
+                report = self.report(self.cell(**fields))
+                self.assertEqual(report["verdicts"]["effort"], "UNAVAILABLE")
+                self.assertIn("unavailable", report["hardConditions"].values())
+
+    def test_machine_time_and_diagnostics_are_independent_from_effort(self):
+        name = "machine-time-to-t1"
+        receipt = self.cell()
+        receipt["passRule"][name] = 7.25
+        report = self.report(receipt)
+        self.assertEqual(report["verdicts"], {
+            "effort": "MET", "diagnostics": "MET", "machineTime": "INFORMATIONAL",
+        })
+        self.assertEqual(report["counters"][name]["actual"], 7.25)
+        self.assertEqual(report["counters"][name]["unit"], "minutes")
+        self.assertEqual(report["counters"][name]["status"], "informational")
+        receipt["passRule"][name] = None
+        report = self.report(receipt)
+        self.assertEqual(report["verdicts"]["effort"], "MET")
+        self.assertEqual(report["verdicts"]["machineTime"], "UNAVAILABLE")
+
+    def test_legacy_aggregate_does_not_invent_per_control_provenance(self):
+        receipt = self.cell()
+        receipt["passRule"]["errors-that-say-what-to-change"] = 1
+        report = self.report(receipt)
+        self.assertEqual(report["diagnosticEvidence"]["unattributedLiveCount"], 1)
+        self.assertEqual(report["diagnosticEvidence"]["liveChecks"], {})
+        self.assertEqual(report["counters"]["errors-that-say-what-to-change"]["actual"], 3)
+        sources = [source["kind"] for row in report["diagnosticEvidence"]["credits"].values()
+                   for source in row]
+        self.assertEqual(sources, ["isolated-test"] * 3)
+
+    def test_live_and_isolated_credits_are_deduplicated_by_named_control(self):
+        receipt = self.cell("ownProvider", diagnosticChecks={
+            "wrong-audience": "verified", "missing-scope": "unverified",
+            "expired-token": "verified", "other-control": "verified",
+        })
+        report = self.report(receipt, "own-provider-thunderid")
+        evidence = report["diagnosticEvidence"]
+        self.assertEqual(set(evidence["credits"]), {"wrong-audience", "missing-scope", "expired-token"})
+        self.assertEqual(evidence["liveChecks"], {
+            "wrong-audience": "verified", "missing-scope": "unverified", "expired-token": "verified",
+        })
+        for control in ("wrong-audience", "expired-token"):
+            self.assertEqual(evidence["credits"][control][0], {"kind": "live-issuer", "issuer": "thunderid"})
+            self.assertEqual(evidence["credits"][control][1]["kind"], "isolated-test")
+        self.assertEqual([source["kind"] for source in evidence["credits"]["missing-scope"]], ["isolated-test"])
+        self.assertEqual(report["counters"]["errors-that-say-what-to-change"]["actual"], 3)
+        self.assertEqual(report["verdicts"]["diagnostics"], "MET")
+
+    def test_unavailable_zero_and_partial_diagnostics_keep_their_own_verdict(self):
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "products.yaml").write_text(
+                "schema: registry.journey-products/v1\n"
+                "products:\n"
+                "  - id: breg\n"
+                "    tier: primary\n"
+                "    verifiesTokens: true\n"
+                "    t2:\n"
+                "      rstackDev: recipe\n"
+                "      ownProvider: recipe-gap\n",
+                encoding="utf-8",
+            )
+            for observations, count, status, verdict in (
+                ({}, None, "missing", "UNAVAILABLE"),
+                ({"wrong-audience": "unverified"}, 0, "outside-threshold", "NOT MET"),
+                ({"wrong-audience": "verified"}, 1, "outside-threshold", "NOT MET"),
+            ):
+                with self.subTest(observations=observations):
+                    receipt = self.cell(diagnosticChecks=observations)
+                    result = self.project(json.dumps(receipt), "rstack-dev", tables=temp)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    report = json.loads(result.stdout)
+                    self.assertEqual(report["verdicts"]["effort"], "MET")
+                    self.assertEqual(report["verdicts"]["diagnostics"], verdict)
+                    self.assertEqual(report["counters"]["errors-that-say-what-to-change"], {
+                        "actual": count, "threshold": 3, "direction": "at-least",
+                        "status": status, "unit": "of-three",
+                    })
+
+    def test_diagnostics_inapplicable_for_public_index_and_supporting_runtimes(self):
+        for product in ("discovery", "breg-mcp"):
+            with self.subTest(product=product):
+                report = self.report(self.cell(product=product))
+                self.assertEqual(report["verdicts"]["diagnostics"], "INAPPLICABLE")
+                self.assertEqual(report["verdicts"]["machineTime"], "INAPPLICABLE")
+                self.assertEqual(report["diagnosticEvidence"]["credits"], {})
+
+    def test_unreadable_inputs_are_reported(self):
         for contents, outcome, status in (
             ("", "unknown", "invalid"),
             ("garbled", "unknown", "invalid"),
             ("{} {}", "unknown", "invalid"),
+            ('{"outcome":["pass"],"product":"breg"}', "unknown", "invalid"),
             ('{"outcome":"pass","passRule":[]}', "pass", "invalid"),
             ('{"outcome":"pass"}', "pass", "missing"),
         ):
@@ -2259,7 +2439,7 @@ class FirstHourReceiptTests(unittest.TestCase):
                 self.assertEqual(result.stderr, "")
                 report = json.loads(result.stdout)
                 self.assertEqual(report["outcome"], outcome)
-                self.assertEqual(report["verdict"], "NOT MET")
+                self.assertEqual(report["verdicts"]["effort"], "UNAVAILABLE")
                 self.assertEqual(len(report["counters"]), 10)
                 self.assertTrue(all(counter["actual"] is None and counter["status"] == status
                                     for counter in report["counters"].values()))
@@ -2289,10 +2469,12 @@ class FirstHourReceiptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(all(value not in result.stdout for value in private_values))
         report = json.loads(result.stdout)
-        self.assertEqual(set(report), {"outcome", "verdict", "counters"})
+        self.assertEqual(set(report), {
+            "outcome", "verdicts", "counters", "t2Recipe", "hardConditions", "diagnosticEvidence",
+        })
         self.assertEqual(set(report["counters"]), set(limits))
         self.assertEqual(report["outcome"], "fail")
-        self.assertEqual(report["verdict"], "MET")
+        self.assertEqual(report["verdicts"]["effort"], "UNAVAILABLE")
 
 
 if __name__ == "__main__":
