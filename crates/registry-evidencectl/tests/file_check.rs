@@ -393,7 +393,7 @@ fn check_help_says_the_project_is_required_unless_a_file_is_given() {
         .expect("run evidencectl");
     let help = String::from_utf8_lossy(&output.stdout);
     assert!(
-        help.contains("Required unless --file is given"),
+        help.contains("Required unless --file or --store-provision-config is given"),
         "check --help must say when PROJECT is required: {help}"
     );
 }
