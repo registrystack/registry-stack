@@ -541,6 +541,7 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
                 "clients",
                 "assemble",
                 "attest",
+                "reference-host",
             ],
         )
         for job in (
@@ -551,6 +552,7 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
             "build-platforms",
             "build-macos-platforms",
             "clients",
+            "reference-host",
         ):
             permissions = document["jobs"][job]["permissions"]
             self.assertNotEqual(permissions.get("packages"), "write")
