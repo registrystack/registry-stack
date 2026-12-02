@@ -18,6 +18,9 @@ from typing import Any
 import yaml
 
 from ci_changes import (
+    CI_BINARIES,
+    CI_BINARY_CONSUMERS,
+    CI_BINARY_PACKAGES,
     BREG_CONTRACTS_LANES,
     BREG_TUTORIAL_INPUTS,
     CASEWORK_TUTORIAL_INPUTS,
@@ -462,6 +465,7 @@ class CiChangesTest(unittest.TestCase):
             "release-linux-node-clients",
             "deployment",
             "reference-host-smoke",
+            "ci-binaries",
         }
         direct = {
             name
@@ -477,9 +481,11 @@ class CiChangesTest(unittest.TestCase):
         # shorter critical path.
         # The deployment and Evidence doctor jobs each use one runner.
         # The two reference-host profiles each need a runner because their
-        # Compose stacks bind the same fixed loopback ports.
-        self.assertLessEqual(slots, 23)
-        self.assertEqual(23, slots)
+        # Compose stacks bind the same fixed loopback ports. The shared binary
+        # builder starts in the first wave too, because the jobs that run its
+        # binaries wait for it.
+        self.assertLessEqual(slots, 24)
+        self.assertEqual(24, slots)
 
     def test_deferred_ci_work_keeps_its_selector_and_explicit_status_guard(
         self,
@@ -680,6 +686,7 @@ class CiChangesTest(unittest.TestCase):
             "release-linux-node-clients",
             "deployment",
             "reference-host-smoke",
+            "ci-binaries",
             "ci-result",
         }
         self.assertEqual(expected_jobs, set(self.workflow_jobs))
@@ -762,6 +769,7 @@ class CiChangesTest(unittest.TestCase):
                 "release-linux-node-clients",
                 "deployment",
                 "reference-host-smoke",
+                "ci-binaries",
             ),
         }
         for name, expected in aggregate_needs.items():
@@ -809,9 +817,9 @@ class CiChangesTest(unittest.TestCase):
         }
         self.assertEqual(
             final_needs,
-            previous_final_needs.difference({"rust-result"}).union(rust_needs, {"reference-host-smoke"}),
+            previous_final_needs.difference({"rust-result"}).union(rust_needs, {"reference-host-smoke", "ci-binaries"}),
         )
-        self.assertEqual(47, len(final_needs))
+        self.assertEqual(48, len(final_needs))
         # Platform line coverage publishes from main and the nightly sweep;
         # it does not hold the merge queue.
         self.assertNotIn("platform-coverage", final_needs)
@@ -5622,6 +5630,94 @@ class PinnedYamlGateStepTest(unittest.TestCase):
                         ),
                         "Install uv must come before this gate",
                     )
+
+
+class SharedBinariesTest(unittest.TestCase):
+    """One job builds the CI-profile binaries that other jobs run."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        root = Path(__file__).resolve().parents[2]
+        cls.jobs = yaml.safe_load((root / ".github/workflows/ci.yml").read_text())["jobs"]
+        metadata = subprocess.run(
+            ("cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"),
+            check=True, capture_output=True, text=True, cwd=root,
+        )
+        cls.metadata = json.loads(metadata.stdout)
+        cls.workspace = Workspace(cls.metadata)
+
+    def test_the_builder_is_selected_exactly_when_a_consumer_is(self) -> None:
+        for label, outputs in (
+            ("full sweep", classify(self.workspace, (), full_sweep=True)),
+            ("review", classify(self.workspace, ("crates/registry-breg/src/lib.rs",), pull_request=True)),
+            ("queue", classify(self.workspace, ("crates/registry-session/src/lib.rs",))),
+            ("unrelated", classify(self.workspace, ("README.md",))),
+        ):
+            with self.subTest(case=label):
+                self.assertEqual(
+                    outputs["full_sweep"]
+                    or any(outputs[consumer] for consumer in CI_BINARY_CONSUMERS),
+                    outputs["ci_binaries"],
+                )
+
+    def test_each_binary_comes_from_a_listed_package(self) -> None:
+        binaries = {
+            target["name"]: package["name"]
+            for package in self.metadata["packages"]
+            for target in package["targets"]
+            if "bin" in target["kind"]
+        }
+        self.assertEqual(
+            set(CI_BINARY_PACKAGES), {binaries[binary] for binary in CI_BINARIES}
+        )
+
+    def test_the_builder_builds_and_publishes_the_listed_binaries(self) -> None:
+        job = self.jobs["ci-binaries"]
+        self.assertEqual("Shared CI-profile binaries", job["name"])
+        self.assertEqual("changes", job["needs"])
+        self.assertEqual("needs.changes.outputs.ci_binaries == 'true'", job["if"])
+        steps = {step["name"]: step for step in job["steps"]}
+        build = steps["Build the shared CI-profile binaries"]["run"]
+        packages = re.findall(r"-p (registry-[a-z-]+)", build)
+        self.assertEqual(list(CI_BINARY_PACKAGES), packages)
+        self.assertIn(
+            "cargo build --locked --profile ci --bins --features registry-breg/runtime", build
+        )
+        self.assertIn(f"for binary in {' '.join(CI_BINARIES)}; do", build)
+        self.assertIn('tar -C "${RUNNER_TEMP}/ci-binaries" -cf "${RUNNER_TEMP}/ci-binaries.tar" .', build)
+        upload = steps["Upload the shared CI-profile binaries"]
+        self.assertEqual(
+            "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9", upload["uses"]
+        )
+        self.assertEqual(
+            {
+                "name": "ci-binaries",
+                "path": "${{ runner.temp }}/ci-binaries.tar",
+                "if-no-files-found": "error",
+                "retention-days": 1,
+            },
+            upload["with"],
+        )
+
+    def test_every_consumer_job_runs_after_the_builder(self) -> None:
+        for job_id, job in self.jobs.items():
+            condition = str(job.get("if", ""))
+            if not any(f"needs.changes.outputs.{consumer} " in condition for consumer in CI_BINARY_CONSUMERS):
+                continue
+            with self.subTest(job=job_id):
+                needs = job["needs"] if isinstance(job["needs"], list) else [job["needs"]]
+                self.assertIn("ci-binaries", needs)
+                downloads = [
+                    step for step in job["steps"]
+                    if str(step.get("uses", "")).startswith("actions/download-artifact@")
+                    and step.get("with", {}).get("name") == "ci-binaries"
+                ]
+                self.assertEqual(1, len(downloads))
+
+    def test_ci_result_requires_a_selected_builder(self) -> None:
+        final = self.jobs["ci-result"]
+        self.assertIn("ci-binaries", final["needs"])
+        self.assertIn('"ci-binaries": "ci_binaries",', final["steps"][0]["run"])
 
 
 if __name__ == "__main__":

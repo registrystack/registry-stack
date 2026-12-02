@@ -102,6 +102,7 @@ jobs:
       breg_evidence_composition: ${{ steps.filter.outputs.breg_evidence_composition }}
       acceptance_journeys: ${{ steps.filter.outputs.acceptance_journeys }}
       identifiers: ${{ steps.filter.outputs.identifiers }}
+      ci_binaries: ${{ steps.filter.outputs.ci_binaries }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -4199,6 +4200,51 @@ jobs:
             "${client_dir}/node_modules/playwright-core/index.mjs" \
             "${RUNNER_TEMP}/${name}"
 
+  ci-binaries:
+    name: Shared CI-profile binaries
+    needs: changes
+    if: needs.changes.outputs.ci_binaries == 'true'
+    runs-on: ubuntu-24.04
+    # Builds once the binaries several jobs run, and publishes them as one
+    # artifact, so each consumer downloads instead of compiling. The CI
+    # profile keeps the build short; release-profile binaries are proven by
+    # the nightly release workflow.
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Cache Cargo registry
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          shared-key: workspace-registry
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build the shared CI-profile binaries
+        run: |
+          set -euo pipefail
+          cargo build --locked --profile ci --bins --features registry-breg/runtime \
+            -p registry-rstack -p registry-session -p registry-breg -p registry-bregctl \
+            -p registry-casework -p registry-caseworkctl
+          mkdir -p "${RUNNER_TEMP}/ci-binaries"
+          for binary in rstack registry-session breg bregctl casework caseworkctl; do
+            install -m 0755 "target/ci/${binary}" "${RUNNER_TEMP}/ci-binaries/${binary}"
+          done
+          # A tar keeps the executable bits an artifact upload would drop.
+          tar -C "${RUNNER_TEMP}/ci-binaries" -cf "${RUNNER_TEMP}/ci-binaries.tar" .
+
+      - name: Upload the shared CI-profile binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ci-binaries
+          path: ${{ runner.temp }}/ci-binaries.tar
+          if-no-files-found: error
+          retention-days: 1
+
   reference-host-smoke:
     name: Reference host smoke (${{ matrix.profile }})
     needs: changes
@@ -4313,6 +4359,7 @@ jobs:
       - release-linux-node-clients
       - deployment
       - reference-host-smoke
+      - ci-binaries
     runs-on: ubuntu-slim
     timeout-minutes: 5
     env:
@@ -4347,6 +4394,7 @@ jobs:
               "acceptance-journeys": "acceptance_journeys",
               "deployment": "deployment",
               "reference-host-smoke": "reference_host_smoke",
+              "ci-binaries": "ci_binaries",
           }
           selection = jobs["changes"].get("outputs", {})
           for name, output in selected_by.items():

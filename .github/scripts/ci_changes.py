@@ -178,6 +178,20 @@ SERVICE_PREVIEW_PRODUCT_PACKAGES = frozenset({
     "registry-caseworkctl",
     "registry-coordinator",
 })
+# One job builds these CI-profile binaries for every job that runs them,
+# instead of each job building its own. Each consumer job is selected by one
+# of CI_BINARY_CONSUMERS, and the builder runs whenever any of them does, and
+# in the full sweep, which proves the build on its own.
+CI_BINARY_PACKAGES = (
+    "registry-rstack",
+    "registry-session",
+    "registry-breg",
+    "registry-bregctl",
+    "registry-casework",
+    "registry-caseworkctl",
+)
+CI_BINARIES = ("rstack", "registry-session", "breg", "bregctl", "casework", "caseworkctl")
+CI_BINARY_CONSUMERS: tuple[str, ...] = ()
 # The shared dependency gate owns the list of development runner hosts.
 _dev_runner_gate = runpy.run_path(str(
     Path(__file__).resolve().parents[2] / "products/platform/scripts/check_dev_runner_reach.py"
@@ -1924,6 +1938,9 @@ def classify(
         "acceptance_journeys": acceptance_journeys,
         "identifiers": identifiers,
     }
+    outputs["ci_binaries"] = full_sweep or any(
+        outputs[consumer] for consumer in CI_BINARY_CONSUMERS
+    )
     return outputs
 
 
