@@ -427,6 +427,26 @@
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
     },
+    "NamedProjects": {
+      "additionalProperties": false,
+      "properties": {
+        "projects": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ProjectReference"
+          },
+          "description": "Projects keyed by project ID. In a service, BReg IDs form the generated client member names.",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "projects"
+      ],
+      "type": "object"
+    },
     "Preview": {
       "additionalProperties": false,
       "properties": {
@@ -475,27 +495,53 @@
       ],
       "type": "string"
     },
-    "ProductPlan": {
+    "ProductReferences": {
       "additionalProperties": false,
-      "description": "One product to start and where its project lives.",
+      "minProperties": 1,
       "properties": {
-        "audience": {
-          "$ref": "#/$defs/ExternalId",
-          "description": "Token audience this product accepts: 1 to 256 characters without whitespace or control characters, distinct from the other products' audiences. BReg may instead equal `personAudience`."
+        "adapter": {
+          "$ref": "#/$defs/ProjectReference"
         },
-        "product": {
-          "$ref": "#/$defs/Product",
-          "description": "Which product to start."
+        "breg": {
+          "$ref": "#/$defs/NamedProjects"
         },
-        "project": {
-          "description": "Relative path from the plan's directory to the product project, or `.` for the plan's own directory. It must contain the product’s project manifest.",
+        "casework": {
+          "$ref": "#/$defs/ProjectReference"
+        },
+        "coordinator": {
+          "$ref": "#/$defs/NamedProjects"
+        },
+        "discovery": {
+          "$ref": "#/$defs/ProjectReference"
+        },
+        "documents": {
+          "$ref": "#/$defs/ProjectReference"
+        },
+        "evidence": {
+          "$ref": "#/$defs/NamedProjects"
+        },
+        "messaging": {
+          "$ref": "#/$defs/ProjectReference"
+        },
+        "render": {
+          "$ref": "#/$defs/ProjectReference"
+        },
+        "scheduling": {
+          "$ref": "#/$defs/ProjectReference"
+        }
+      },
+      "type": "object"
+    },
+    "ProjectReference": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "description": "Directory containing the product's native project file, relative to the file that declares it.",
           "type": "string"
         }
       },
       "required": [
-        "product",
-        "project",
-        "audience"
+        "path"
       ],
       "type": "object"
     },
@@ -718,34 +764,28 @@
       },
       "then": {
         "not": {
-          "required": [
-            "application"
+          "anyOf": [
+            {
+              "required": [
+                "application"
+              ]
+            },
+            {
+              "required": [
+                "products"
+              ]
+            }
           ]
         },
         "properties": {
           "issuer": {
             "const": "run"
           }
-        },
-        "required": [
-          "audiences"
-        ]
+        }
       }
     }
   ],
   "description": "The development plan: the products to start, the test people who call them, and the journeys to run.",
-  "oneOf": [
-    {
-      "required": [
-        "products"
-      ]
-    },
-    {
-      "required": [
-        "audiences"
-      ]
-    }
-  ],
   "properties": {
     "apiVersion": {
       "const": "id.registrystack.org/formats/rstack/dev/v1alpha1",
@@ -760,7 +800,7 @@
       "additionalProperties": {
         "$ref": "#/$defs/ExternalId"
       },
-      "description": "Token audiences keyed by the product IDs declared in service.yaml.",
+      "description": "Token audiences keyed by project ID: the member name under projects, or the product kind for a single path.",
       "minProperties": 1,
       "propertyNames": {
         "$ref": "#/$defs/LocalId"
@@ -827,11 +867,8 @@
       "description": "Local browser preview for a composed service and one synthetic actor."
     },
     "products": {
-      "description": "The products to start, each with its project directory and token audience. List each product at most once.",
-      "items": {
-        "$ref": "#/$defs/ProductPlan"
-      },
-      "type": "array"
+      "$ref": "#/$defs/ProductReferences",
+      "description": "The products to start, as in service.yaml. Leave it out when a sibling service.yaml declares products."
     },
     "schemaTestPeople": {
       "additionalProperties": {
@@ -863,7 +900,8 @@
     "kind",
     "issuer",
     "people",
-    "journeyFile"
+    "journeyFile",
+    "audiences"
   ],
   "title": "Registry Stack development plan",
   "type": "object"

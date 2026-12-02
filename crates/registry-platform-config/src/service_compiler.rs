@@ -88,18 +88,23 @@ struct ManifestReference {
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema), schemars(extend("minProperties" = 1)))]
 struct ProductReferences {
+    adapter: Option<ProjectReference>,
     breg: Option<NamedProjects>,
     casework: Option<ProjectReference>,
     coordinator: Option<NamedProjects>,
+    discovery: Option<ProjectReference>,
+    documents: Option<ProjectReference>,
     evidence: Option<NamedProjects>,
     messaging: Option<ProjectReference>,
+    render: Option<ProjectReference>,
+    scheduling: Option<ProjectReference>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct NamedProjects {
-    /// Projects keyed by service product ID. BReg IDs form the generated client member names.
+    /// Projects keyed by project ID. In a service, BReg IDs form the generated client member names.
     #[cfg_attr(
         feature = "schema",
         schemars(schema_with = "local_index::<ProjectReference>", extend("minProperties" = 1))
@@ -111,7 +116,7 @@ struct NamedProjects {
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct ProjectReference {
-    /// Directory containing the product's native project file, relative to this service file.
+    /// Directory containing the product's native project file, relative to the file that declares it.
     path: PathBuf,
 }
 
@@ -128,6 +133,12 @@ pub struct UiReference {
 #[cfg(feature = "schema")]
 pub fn service_schema() -> schemars::Schema {
     schemars::schema_for!(ServiceFile)
+}
+
+/// The product inventory mapping shared by `service.yaml` and `dev.yaml`.
+#[cfg(feature = "schema")]
+pub fn product_inventory_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    generator.subschema_for::<ProductReferences>()
 }
 
 #[cfg(feature = "schema")]
@@ -287,7 +298,14 @@ pub fn plan(file: &Path, options: Options<'_>) -> Result<ServicePlan, Report> {
             let settings = Reader::new(path.display().to_string())
                 .with_hook(&mut AuthoredExpressions)
                 .read(&read(&path)?, &Expect::one(&DEV_FORMAT))?;
-            let projection = project_dev(root, &settings, &products, doc)?;
+            let projection = if settings.span_of("/products").is_none() {
+                project_dev(root, &settings, &products, doc)?
+            } else if products.is_empty() {
+                let entries = dev_inventory(root, &settings)?;
+                project_dev(root, &settings, &entries, &settings)?
+            } else {
+                return Err(two_inventories(&settings, doc));
+            };
             (Some(root.to_owned()), Some(projection.native))
         }
         None => (None, None),
@@ -315,14 +333,16 @@ struct ServiceDocument {
 }
 
 fn read_service(file: &Path, workspace: Option<&Path>) -> Result<ServiceDocument, Report> {
-    let file = file.canonicalize().map_err(|_| unreadable(file))?;
+    // Refusals name the path as written, never where a link resolves.
+    let authored = file;
+    let file = file.canonicalize().map_err(|_| unreadable(authored))?;
     let directory = file.parent().ok_or_else(|| unreadable(&file))?;
     let workspace = match workspace {
         Some(root) => root.canonicalize().map_err(|_| unreadable(root))?,
         None => directory.to_owned(),
     };
     if !file.starts_with(&workspace) || !workspace.is_dir() {
-        return Err(unreadable(&file));
+        return Err(unreadable(authored));
     }
     let decoded = Reader::new(file.display().to_string())
         .with_hook(&mut AuthoredExpressions)
@@ -340,13 +360,42 @@ fn read_service(file: &Path, workspace: Option<&Path>) -> Result<ServiceDocument
     })
 }
 
-fn development_inventory(root: &Path) -> Result<(Document, Vec<Product>), Report> {
-    let ServiceDocument {
+/// The one product inventory of a development directory: the `products` of
+/// its `dev.yaml`, or else those of a sibling `service.yaml`. Returns the
+/// document that declares the inventory and its entries.
+fn development_inventory(
+    root: &Path,
+    settings: &Document,
+) -> Result<(Document, Vec<Product>), Report> {
+    let service_file = root.join("service.yaml");
+    let service = service_file
+        .exists()
+        .then(|| read_service(&service_file, Some(root)))
+        .transpose()?;
+    if settings.span_of("/products").is_some() {
+        if let Some(service) = service
+            .as_ref()
+            .filter(|service| service.decoded.value.products.is_some())
+        {
+            return Err(two_inventories(settings, &service.decoded.document));
+        }
+        return Ok((settings.clone(), dev_inventory(root, settings)?));
+    }
+    let Some(ServiceDocument {
         file,
         workspace,
         decoded,
         ..
-    } = read_service(&root.join("service.yaml"), Some(root))?;
+    }) = service
+    else {
+        return Err(problem(
+            settings,
+            "rstack.service.projects",
+            "/products",
+            "The development plan needs product projects.",
+            "Declare the native products to start under products in dev.yaml.",
+        ));
+    };
     let directory = file
         .parent()
         .expect("a readable service file has a directory");
@@ -356,23 +405,66 @@ fn development_inventory(root: &Path) -> Result<(Document, Vec<Product>), Report
             "rstack.service.projects",
             "/products",
             "The development plan needs product projects.",
-            "Declare the native products to start in service.yaml.",
+            "Declare the native products to start in dev.yaml or service.yaml.",
         )
     })?;
     let entries = products(references, &decoded.document, directory, &workspace)?;
     Ok((decoded.document, entries))
 }
 
+/// The products declared in development settings, resolved against their
+/// directory.
+fn dev_inventory(root: &Path, settings: &Document) -> Result<Vec<Product>, Report> {
+    if settings
+        .to_json_value()
+        .pointer("/products")
+        .is_some_and(Value::is_array)
+    {
+        return Err(problem(
+            settings,
+            "rstack.dev.products-list",
+            "/products",
+            "The development products are a mapping of product kinds, not a list.",
+            "Write each product as products.<kind>.projects.<member>.path for breg, coordinator and evidence, or products.<kind>.path for every other kind, and move its audience to audiences.<member>.",
+        ));
+    }
+    let workspace = root.canonicalize().map_err(|_| unreadable(root))?;
+    let references = settings.decode_at::<ProductReferences>("/products")?;
+    products(references, settings, &workspace, &workspace)
+}
+
+fn two_inventories(settings: &Document, service: &Document) -> Report {
+    let mut report = problem(
+        settings,
+        "rstack.service.dev-products",
+        "/products",
+        "The service file already declares the development products.",
+        "Declare the products in one file: remove them from these development settings, or from service.yaml.",
+    );
+    if let Some(diagnostic) = report.diagnostics_mut().first_mut() {
+        service.add_related_value(diagnostic, "/products", "the service file's products");
+    }
+    report
+}
+
+fn read_settings(root: &Path) -> Result<Document, Report> {
+    let file = root.join("dev.yaml");
+    Reader::new(file.display().to_string())
+        .with_hook(&mut AuthoredExpressions)
+        .read(&read(&file)?, &Expect::one(&DEV_FORMAT))
+}
+
 /// The native component kinds the launcher needs to select a development host.
 pub fn development_product_kinds(root: &Path) -> Result<Vec<&'static str>, Report> {
-    let (_, entries) = development_inventory(root)?;
+    let (_, entries) = development_inventory(root, &read_settings(root)?)?;
     Ok(entries.into_iter().map(|entry| entry.product).collect())
 }
 
-/// Apply the service beside dev.yaml while leaving native dev validation to its runner.
+/// Apply the directory's product inventory to dev.yaml while leaving native
+/// dev validation to its runner.
 pub fn development_plan(root: &Path, settings: &Document) -> Result<DevelopmentPlan, Report> {
-    let (service, entries) = development_inventory(root)?;
-    project_dev(root, settings, &entries, &service)
+    let (inventory, entries) = development_inventory(root, settings)?;
+    project_dev(root, settings, &entries, &inventory)
 }
 
 fn products(
@@ -424,8 +516,13 @@ fn products(
         }
     }
     for (kind, manifest, reference) in [
+        ("adapter", "project.yaml", references.adapter),
         ("casework", "casework.yaml", references.casework),
+        ("discovery", "origins.yaml", references.discovery),
+        ("documents", "documents.yaml", references.documents),
         ("messaging", "messaging.yaml", references.messaging),
+        ("render", "render.yaml", references.render),
+        ("scheduling", "scheduling.yaml", references.scheduling),
     ] {
         if let Some(reference) = reference {
             let source = format!("/products/{kind}/path");
@@ -577,7 +674,7 @@ pub struct DevelopmentPlan {
 }
 
 pub struct DevelopmentSources {
-    service: Document,
+    inventory: Document,
     products: Vec<ProductSource>,
 }
 
@@ -587,10 +684,10 @@ struct ProductSource {
 }
 
 impl DevelopmentSources {
-    /// Locate a native plan field in one of the two authored documents.
+    /// Locate a native plan field in the settings or the inventory document.
     pub fn locate<'a>(&'a self, settings: &'a Document, path: &'a str) -> (&'a Document, &'a str) {
         if path == "/products" {
-            return (&self.service, path);
+            return (&self.inventory, path);
         }
         if let Some(rest) = path.strip_prefix("/products/") {
             let (index, field) = rest.split_once('/').unwrap_or((rest, ""));
@@ -602,7 +699,7 @@ impl DevelopmentSources {
                 return if field == "audience" {
                     (settings, &source.audience)
                 } else {
-                    (&self.service, &source.project)
+                    (&self.inventory, &source.project)
                 };
             }
         }
@@ -614,24 +711,15 @@ fn project_dev(
     root: &Path,
     doc: &Document,
     products: &[Product],
-    service: &Document,
+    inventory: &Document,
 ) -> Result<DevelopmentPlan, Report> {
     if products.is_empty() {
         return Err(problem(
-            service,
+            inventory,
             "rstack.service.projects",
             "/products",
             "The development plan needs product projects.",
-            "Declare the native products to start in service.yaml.",
-        ));
-    }
-    if doc.span_of("/products").is_some() {
-        return Err(problem(
-            doc,
-            "rstack.service.dev-products",
-            "/products",
-            "The service file supplies the development products.",
-            "Remove products from the development settings and give each service product an audience.",
+            "Declare the native products to start in dev.yaml or service.yaml.",
         ));
     }
     let mut audiences = doc.decode_at::<BTreeMap<LocalId, ExternalId>>("/audiences")?;
@@ -641,7 +729,7 @@ fn project_dev(
     for product in products {
         if !kinds.insert(product.product) {
             return Err(problem(
-                service,
+                inventory,
                 "rstack.service.dev-product",
                 &product.source,
                 "The development runner accepts one project per product kind.",
@@ -650,7 +738,7 @@ fn project_dev(
         }
         let relative = product.project.strip_prefix(root).map_err(|_| {
             problem(
-                service,
+                inventory,
                 "rstack.service.dev-root",
                 &product.source,
                 "The development runner requires project paths inside the development directory.",
@@ -667,8 +755,8 @@ fn project_dev(
                 doc,
                 "rstack.service.dev-audience",
                 "/audiences",
-                "A service product needs a development audience.",
-                "Set audiences for all declared service product IDs.",
+                "A development product needs an audience.",
+                "Set audiences for all declared product IDs.",
             ));
         };
         native_products
@@ -683,8 +771,8 @@ fn project_dev(
             doc,
             "rstack.service.dev-audience",
             &format!("/audiences/{}", extra.as_str()),
-            "A development audience names an unknown service product.",
-            "Remove the audience or add its product to the service file.",
+            "A development audience names an unknown product.",
+            "Remove the audience or add its product to the inventory.",
         ));
     }
     let mut dev = doc.to_json_value();
@@ -696,7 +784,7 @@ fn project_dev(
     Ok(DevelopmentPlan {
         native: dev,
         sources: DevelopmentSources {
-            service: service.clone(),
+            inventory: inventory.clone(),
             products: sources,
         },
     })
@@ -805,3 +893,6 @@ fn problem(doc: &Document, code: &str, pointer: &str, message: &str, next: &str)
     });
     doc.report_with([diagnostic])
 }
+
+#[cfg(test)]
+mod tests;

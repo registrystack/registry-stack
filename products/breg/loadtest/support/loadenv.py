@@ -32,7 +32,9 @@ DEV_PLAN = """apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
 kind: RStackDev
 issuer: https://identity.loadtest.example.test
 products:
-  - {product: breg, project: ., audience: "urn:example:business-establishments"}
+  breg: {projects: {breg: {path: .}}}
+audiences:
+  breg: "urn:example:business-establishments"
 people:
   loadtest-driver:
     subject: synthetic-business-operator

@@ -22,7 +22,7 @@ fn project(root: &std::path::Path, extra: &str) {
 apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1\n\
 kind: RStackDev\n\
 issuer: https://issuer.example.invalid\n\
-products:\n  - {{product: breg, project: ., audience: registry}}\n\
+products:\n  breg: {{projects: {{breg: {{path: .}}}}}}\naudiences:\n  breg: registry\n\
 people:\n  operator:\n    subject: operator\n    client: operator-client\n    roles: [operator]\n\
 journeyFile: dev-journeys.yaml\n\
 {extra}"

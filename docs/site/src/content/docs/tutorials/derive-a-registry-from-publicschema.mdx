@@ -227,7 +227,12 @@ apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
 kind: RStackDev
 issuer: https://identity.household.example.test
 products:
-  - {product: breg, project: ., audience: "urn:example:household-registry"}
+  breg:
+    projects:
+      breg:
+        path: .
+audiences:
+  breg: "urn:example:household-registry"
 people:
   operator:
     subject: household-registry-operator

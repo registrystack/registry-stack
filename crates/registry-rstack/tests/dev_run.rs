@@ -182,7 +182,7 @@ fn launcher_selects_scheduling_for_a_scheduling_only_plan() {
     fs::set_permissions(&probe, fs::Permissions::from_mode(0o700)).unwrap();
     fs::write(
         scratch.path().join("dev.yaml"),
-        "products: [{product: scheduling}]\n",
+        "products: {scheduling: {path: .}}\naudiences: {scheduling: urn:example:scheduling}\n",
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
@@ -524,7 +524,7 @@ fn project(root: &std::path::Path, extra: &str) {
 apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1\n\
 kind: RStackDev\n\
 issuer: https://issuer.example.invalid\n\
-products:\n  - {{product: breg, project: ., audience: registry}}\n\
+products:\n  breg: {{projects: {{breg: {{path: .}}}}}}\naudiences:\n  breg: registry\n\
 people:\n  operator:\n    subject: operator\n    client: operator-client\n    roles: [operator]\n\
 journeyFile: dev-journeys.yaml\n\
 {extra}"
@@ -1035,7 +1035,7 @@ fn semantic_project(root: &std::path::Path, product: &str, step_extra: &str) {
         "apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1\n\
 kind: RStackDev\n\
 issuer: https://issuer.example.invalid\n\
-products:\n  - {product: breg, project: ., audience: private-audience-marker}\n\
+products:\n  breg: {projects: {breg: {path: .}}}\naudiences:\n  breg: private-audience-marker\n\
 people:\n  operator:\n    subject: private-subject-marker\n    client: private-client-marker\n    roles: [operator]\n\
 journeyFile: dev-journeys.yaml\n",
     )
@@ -1269,7 +1269,7 @@ fn casework_reference_project(
             "apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1\n\
 kind: RStackDev\n\
 issuer: https://issuer.example.invalid\n\
-products:\n  - {{product: breg, project: ., audience: \"urn:example:registry\"}}\n  - {{product: casework, project: casework, audience: \"urn:example:review\"}}\n\
+products:\n  breg: {{projects: {{breg: {{path: .}}}}}}\n  casework: {{path: casework}}\naudiences:\n  breg: \"urn:example:registry\"\n  casework: \"urn:example:review\"\n\
 people:\n  operator:\n    subject: operator\n    client: operator-client\n    roles: [operator]\n  reviewer:\n    subject: reviewer\n    client: reviewer-client\n    roles: [reviewer]\n\
 journeyFile: dev-journeys.yaml\n\
 {bindings}"
@@ -1355,7 +1355,7 @@ fn composed_project(root: &std::path::Path) -> String {
     fs::write(root.join("service.yaml"), DIRECT_SERVICE).unwrap();
     let dev_file = root.join("dev.yaml");
     let dev = fs::read_to_string(&dev_file).unwrap().replace(
-        "products:\n  - {product: breg, project: ., audience: registry}\n",
+        "products:\n  breg: {projects: {breg: {path: .}}}\naudiences:\n  breg: registry\n",
         "audiences: {demo: registry}\n",
     );
     fs::write(dev_file, &dev).unwrap();
@@ -1389,7 +1389,7 @@ fn check_assembles_products_from_service_without_writing_a_dev_plan() {
 fn check_rejects_competing_native_and_composed_product_lists() {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
-    project(scratch.path(), "audiences: {demo: registry}\n");
+    project(scratch.path(), "");
     fs::write(scratch.path().join("service.yaml"), DIRECT_SERVICE).unwrap();
 
     let output = check(scratch.path(), &state, true);
@@ -1422,7 +1422,7 @@ fn check_rejects_competing_native_and_composed_product_lists() {
         "{report}"
     );
     assert!(
-        message.contains("The service file supplies the development products."),
+        message.contains("The service file already declares the development products."),
         "{report}"
     );
     assert!(!state.exists());
@@ -1829,7 +1829,10 @@ fn check_and_start_refuse_a_fixture_symlink_outside_the_breg_project() {
     fs::write(scratch.path().join("breg/registry.yaml"), "fixture\n").unwrap();
     let plan = fs::read_to_string(scratch.path().join("dev.yaml"))
         .unwrap()
-        .replace("product: breg, project: .", "product: breg, project: breg");
+        .replace(
+            "breg: {projects: {breg: {path: .}}}",
+            "breg: {projects: {breg: {path: breg}}}",
+        );
     fs::write(scratch.path().join("dev.yaml"), plan).unwrap();
     fs::create_dir(scratch.path().join("breg/tests")).unwrap();
     std::os::unix::fs::symlink(
@@ -1843,7 +1846,7 @@ fn check_and_start_refuse_a_fixture_symlink_outside_the_breg_project() {
     assert_eq!(checked.status.code(), Some(1), "{checked:?}");
     let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
     let diagnostic = &report["diagnostics"][0];
-    assert_eq!(diagnostic["path"], "/products/0/project");
+    assert_eq!(diagnostic["path"], "/products/breg/projects/breg/path");
     assert_eq!(
         diagnostic["message"],
         "The BReg fixture journeys file must be a readable regular file inside the BReg product project."
@@ -1860,7 +1863,10 @@ fn check_and_start_refuse_a_fixture_symlink_outside_the_breg_project() {
     let report: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
     assert_error_envelope(&report, "domain");
     let error = report["error"]["message"].as_str().unwrap();
-    assert!(error.contains("/products/0/project"), "{error}");
+    assert!(
+        error.contains("/products/breg/projects/breg/path"),
+        "{error}"
+    );
     assert!(error.contains("fixture journeys file must be"), "{error}");
     assert!(error.contains("without linking it outside"), "{error}");
     assert!(!state.exists());
@@ -1951,8 +1957,8 @@ fn check_refuses_a_breg_project_directory_that_resolves_outside_the_project() {
     let plan = fs::read_to_string(scratch.path().join("dev.yaml"))
         .unwrap()
         .replace(
-            "product: breg, project: .",
-            "product: breg, project: linked-breg",
+            "breg: {projects: {breg: {path: .}}}",
+            "breg: {projects: {breg: {path: linked-breg}}}",
         );
     fs::write(scratch.path().join("dev.yaml"), plan).unwrap();
 
@@ -1961,10 +1967,10 @@ fn check_refuses_a_breg_project_directory_that_resolves_outside_the_project() {
     assert_eq!(result.status.code(), Some(1), "{result:?}");
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     let diagnostic = &report["diagnostics"][0];
-    assert_eq!(diagnostic["path"], "/products/0/project");
+    assert_eq!(diagnostic["path"], "/products/breg/projects/breg/path");
     assert_eq!(
         diagnostic["message"],
-        "The product project resolves outside the development project."
+        "This path must resolve to a directory inside the workspace."
     );
     assert!(!state.exists());
 }
@@ -2039,6 +2045,36 @@ fn old_kind_is_refused_with_the_new_name() {
 }
 
 #[test]
+fn check_refuses_the_retired_product_list_in_dev_yaml() {
+    let scratch = tempfile::tempdir().unwrap();
+    let state = scratch.path().join("state");
+    project(scratch.path(), "");
+    let dev = scratch.path().join("dev.yaml");
+    let mapping = "products:\n  breg: {projects: {breg: {path: .}}}\n";
+    let text = fs::read_to_string(&dev).unwrap();
+    assert!(text.contains(mapping), "{text}");
+    fs::write(
+        &dev,
+        text.replace(
+            mapping,
+            "products:\n  - {product: breg, project: ., audience: registry}\n",
+        ),
+    )
+    .unwrap();
+
+    let result = check(scratch.path(), &state, true);
+
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "rstack.dev.products-list", "{report}");
+    assert_eq!(diagnostic["path"], "/products", "{report}");
+    assert_eq!(diagnostic["source"]["file"], utf8(&dev), "{report}");
+    assert!(diagnostic["source"]["line"].is_u64(), "{report}");
+    assert!(!state.exists());
+}
+
+#[test]
 fn check_renders_both_locations_of_a_duplicate_key() {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
@@ -2050,7 +2086,7 @@ fn check_renders_both_locations_of_a_duplicate_key() {
     assert!(result.stdout.is_empty());
     let human = String::from_utf8(result.stderr).unwrap();
     assert!(human.starts_with("error[yaml.duplicate-key] "), "{human}");
-    assert!(human.contains("dev.yaml:13:1 /issuer"), "{human}");
+    assert!(human.contains("dev.yaml:15:1 /issuer"), "{human}");
     assert!(human.contains("dev.yaml:4:1 /issuer"), "{human}");
     assert!(
         human.contains("next: Keep one definition of the key."),
@@ -2281,7 +2317,7 @@ fn start_rejects_a_role_with_no_breg_profile_facts_before_allocating_state() {
         "apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1\n\
 kind: RStackDev\n\
 issuer: https://issuer.example.invalid\n\
-products:\n  - {product: breg, project: ., audience: registry}\n\
+products:\n  breg: {projects: {breg: {path: .}}}\naudiences:\n  breg: registry\n\
 people:\n  editor:\n    subject: editor\n    client: editor-client\n    roles: [editor]\n    claims: {breg: {jurisdiction: zone-a}}\n  unused:\n    subject: unused\n    client: unused-client\n    roles: [unused]\n\
 journeyFile: dev-journeys.yaml\n",
     )
@@ -2459,9 +2495,9 @@ fn check_refuses_binding_configuration_the_products_would_refuse_at_the_plan_fie
         ),
         (
             "audience",
-            "audience: \"urn:example:registry\"",
-            "audience: registry",
-            "/products/0/audience",
+            "breg: \"urn:example:registry\"",
+            "breg: registry",
+            "/audiences/breg",
             "Casework refuses",
         ),
     ] {
@@ -2509,7 +2545,7 @@ fn check_refuses_a_context_provider_binding_with_the_rule_caseworkctl_check_name
     let text = fs::read_to_string(&dev).unwrap();
     fs::write(
         &dev,
-        text.replace("audience: \"urn:example:registry\"", "audience: registry"),
+        text.replace("breg: \"urn:example:registry\"", "breg: registry"),
     )
     .unwrap();
 
@@ -2519,7 +2555,7 @@ fn check_refuses_a_context_provider_binding_with_the_rule_caseworkctl_check_name
     let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
     assert_eq!(report["status"], "domain-refusal");
     let diagnostic = &report["diagnostics"][0];
-    assert_eq!(diagnostic["path"], "/products/0/audience");
+    assert_eq!(diagnostic["path"], "/audiences/breg");
     assert_eq!(
         diagnostic["message"],
         "Casework refuses the binding configuration the run writes from this value: \
@@ -2558,7 +2594,7 @@ fragment or userinfo."
     let report: serde_json::Value = serde_json::from_slice(&unavailable.stdout).unwrap();
     assert_eq!(report["status"], "operational-failure");
     let diagnostic = &report["diagnostics"][0];
-    assert_eq!(diagnostic["path"], "/products/1/project");
+    assert_eq!(diagnostic["path"], "/products/casework/path");
     assert_eq!(
         diagnostic["message"],
         "The selected `caseworkctl` helper could not check the Casework configuration the run writes: caseworkctl check did not report a result for the binding."
@@ -2608,8 +2644,14 @@ fn check_distinguishes_an_unavailable_casework_helper_from_an_invalid_project() 
     let report: serde_json::Value = serde_json::from_slice(&unavailable.stdout).unwrap();
     assert_eq!(report["status"], "operational-failure");
     let diagnostic = &report["diagnostics"][0];
-    assert_eq!(diagnostic["path"], "/products/1/project");
+    assert_eq!(diagnostic["path"], "/products/casework/path");
     assert_eq!(diagnostic["code"], "rstack.dev.check-unavailable");
+    assert_eq!(
+        diagnostic["source"]["file"],
+        utf8(&scratch.path().join("dev.yaml")),
+        "{report}"
+    );
+    assert!(diagnostic["source"]["line"].is_u64(), "{report}");
     assert!(
         diagnostic["message"]
             .as_str()
@@ -2646,8 +2688,14 @@ fn check_distinguishes_an_unavailable_casework_helper_from_an_invalid_project() 
     let report: serde_json::Value = serde_json::from_slice(&helper_failure.stdout).unwrap();
     assert_eq!(report["status"], "operational-failure");
     let diagnostic = &report["diagnostics"][0];
-    assert_eq!(diagnostic["path"], "/products/1/project");
+    assert_eq!(diagnostic["path"], "/products/casework/path");
     assert_eq!(diagnostic["code"], "rstack.dev.check-unavailable");
+    assert_eq!(
+        diagnostic["source"]["file"],
+        utf8(&scratch.path().join("dev.yaml")),
+        "{report}"
+    );
+    assert!(diagnostic["source"]["line"].is_u64(), "{report}");
     assert!(
         diagnostic["message"]
             .as_str()
@@ -2678,7 +2726,7 @@ fn check_distinguishes_an_unavailable_casework_helper_from_an_invalid_project() 
     let report: serde_json::Value = serde_json::from_slice(&invalid.stdout).unwrap();
     assert_eq!(report["status"], "domain-refusal");
     let diagnostic = &report["diagnostics"][0];
-    assert_eq!(diagnostic["path"], "/products/1/project");
+    assert_eq!(diagnostic["path"], "/products/casework/path");
     assert_eq!(
         diagnostic["message"],
         "The owning casework tool refused this project's identity facts (casework.project.invalid)."
@@ -2696,7 +2744,7 @@ fn a_malformed_plan_names_its_field_before_allocating_run_state() {
     let state = scratch.path().join("state");
     fs::write(
         scratch.path().join("dev.yaml"),
-        "apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1\nkind: RStackDev\nissuer: https://example.test\nproducts: [{product: unrecognised, project: registry, audience: test}]\npeople: {}\njourneyFile: dev-journeys.yaml\n",
+        "apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1\nkind: RStackDev\nissuer: https://example.test\nproducts: {unrecognised: {path: registry}}\naudiences: {unrecognised: test}\npeople: {}\njourneyFile: dev-journeys.yaml\n",
     )
     .unwrap();
     // The plan lists no hosting product, so the first available host reports
@@ -2710,7 +2758,7 @@ fn a_malformed_plan_names_its_field_before_allocating_run_state() {
         report["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("/products/0/product"),
+            .contains("/products/unrecognised"),
         "{report}"
     );
     assert!(!state.exists());
@@ -2818,7 +2866,8 @@ fn worker_restores_a_valid_plan_whose_captured_input_exceeds_512_kib() {
         "apiVersion": "id.registrystack.org/formats/rstack/dev/v1alpha1",
         "kind": "RStackDev",
         "issuer": "https://issuer.example.invalid",
-        "products": [{"product": "breg", "project": ".", "audience": "registry"}],
+        "products": {"breg": {"projects": {"breg": {"path": "."}}}},
+        "audiences": {"breg": "registry"},
         "people": {"operator": {
             "subject": "operator", "client": "operator-client",
             "roles": ["operator"]
@@ -3062,7 +3111,9 @@ fn casework_only_project(root: &std::path::Path) {
             "kind: RStackDev\n",
             "issuer: https://issuer.example.invalid\n",
             "products:\n",
-            "  - {product: casework, project: casework, audience: \"urn:example:review\"}\n",
+            "  casework: {path: casework}\n",
+            "audiences:\n",
+            "  casework: \"urn:example:review\"\n",
             "people:\n",
             "  staff:\n",
             "    subject: staff\n",
@@ -4372,6 +4423,38 @@ fn preview_check_is_offline_and_reports_invalid_actor_and_routes() {
         "{diagnostic}"
     );
     assert!(!state.exists());
+
+    // A preview takes its products from service.yaml, not from dev.yaml.
+    let products = "products:\n  breg:\n    projects:\n      demo: {path: .}\n";
+    assert!(original.contains(products), "{original}");
+    fs::write(&service, original.replace(products, "")).unwrap();
+    fs::write(
+        project.join("dev.yaml"),
+        format!(
+            "{}{preview}",
+            dev.replace(
+                "audiences: {demo: registry}\n",
+                &format!("{products}audiences: {{demo: registry}}\n"),
+            )
+        ),
+    )
+    .unwrap();
+    let refused = check(project, &state, true);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["path"], "/products", "{report}");
+    assert_eq!(
+        diagnostic["source"]["file"],
+        utf8(&project.join("dev.yaml")),
+        "{report}"
+    );
+    assert_eq!(
+        diagnostic["message"],
+        "A browser preview takes its products from the sibling service.yaml."
+    );
+    assert!(!state.exists());
+    fs::write(project.join("dev.yaml"), format!("{dev}{preview}")).unwrap();
     fs::write(&service, original).unwrap();
 
     let started = dev_json(&state, &["start", utf8(project)]);

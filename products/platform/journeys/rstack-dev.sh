@@ -216,13 +216,19 @@ init_command() {
 # allows, so a refusal is about the product and not about the plan's other
 # parts.
 write_probe_plan() {
-	local product=$1 project=$2
+	local product=$1 project=$2 inventory
+	case "$product" in
+	breg | coordinator | evidence) inventory="{projects: {$product: {path: .}}}" ;;
+	*) inventory="{path: .}" ;;
+	esac
 	journey_write_file "$project/dev.yaml" --concepts development-plan,issuer-name,audience <<PLAN
 apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
 kind: RStackDev
 issuer: run
 products:
-  - {product: $product, project: ., audience: "urn:example:$product"}
+  $product: $inventory
+audiences:
+  $product: "urn:example:$product"
 people: {}
 PLAN
 }

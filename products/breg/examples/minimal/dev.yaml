@@ -6,7 +6,12 @@ kind: RStackDev
 # holds the run's HTTP requests at the project root.
 issuer: https://identity.directory.example.test
 products:
-  - {product: breg, project: ., audience: "urn:example:local-directory"}
+  breg:
+    projects:
+      breg:
+        path: .
+audiences:
+  breg: "urn:example:local-directory"
 people:
   editor:
     subject: synthetic-directory-editor

@@ -5,7 +5,12 @@ kind: RStackDev
 # at the project root and BReg's native schema checks under tests/.
 issuer: https://identity.service-sites.example.test
 products:
-  - {product: breg, project: ., audience: "urn:example:service-sites"}
+  breg:
+    projects:
+      breg:
+        path: .
+audiences:
+  breg: "urn:example:service-sites"
 people:
   operator:
     subject: synthetic-service-site-admin

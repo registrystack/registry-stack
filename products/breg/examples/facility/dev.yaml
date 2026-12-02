@@ -6,7 +6,12 @@ kind: RStackDev
 # and BReg's native schema checks under tests/.
 issuer: https://identity.facility.example.test
 products:
-  - {product: breg, project: ., audience: "urn:example:facility-registry"}
+  breg:
+    projects:
+      breg:
+        path: .
+audiences:
+  breg: "urn:example:facility-registry"
 people:
   operator-editor:
     subject: synthetic-operator-editor

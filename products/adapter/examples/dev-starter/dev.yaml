@@ -3,7 +3,10 @@ apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
 kind: RStackDev
 issuer: https://identity.starter.example.test
 products:
-  - {product: adapter, project: ., audience: "urn:example:adapter"}
+  adapter:
+    path: .
+audiences:
+  adapter: "urn:example:adapter"
 people:
   reader:
     subject: starter-reader

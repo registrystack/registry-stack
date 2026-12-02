@@ -349,7 +349,8 @@ fn development_plan(project: &CaseworkProject) -> Result<(String, String, String
         "apiVersion": "id.registrystack.org/formats/rstack/dev/v1alpha1",
         "kind": "RStackDev",
         "issuer": issuer,
-        "products": [{"product": "casework", "project": ".", "audience": "urn:example:casework"}],
+        "products": {"casework": {"path": "."}},
+        "audiences": {"casework": "urn:example:casework"},
         "people": people,
         "journeyFile": "dev-journeys.yaml",
     }))?;

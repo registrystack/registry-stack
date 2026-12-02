@@ -92,7 +92,8 @@ test('BReg tool and service references read the committed schemas they name', as
 
   const projectDev = fields('tools', 'rstack-dev');
   assert.deepEqual(projectDev.get('kind').values, ['RStackDev']);
-  assert.ok(projectDev.has('products[].product'));
+  assert.ok(projectDev.has('products.breg.projects.*.path'));
+  assert.ok(projectDev.has('audiences.*'));
   assert.ok(fields('tools', 'rstack-journeys').has('journeys[].steps[].expect.status'));
 
   const savedReport = fields('tools', 'ctl-report');

@@ -698,12 +698,18 @@ class Journey:
             "kind": "RStackDev",
             "issuer": "https://dev-issuer.local.test",
             "journeyFile": "dev-journeys.yaml",
-            "products": [
-                {"product": "breg", "project": "breg", "audience": self.issuer_resource},
-                {"product": "casework", "project": "casework", "audience": self.casework_resource},
-                {"product": "messaging", "project": "messaging", "audience": "urn:example:messaging"},
-                {"product": "coordinator", "project": "coordinator", "audience": COORDINATOR_RESOURCE},
-            ],
+            "products": {
+                "breg": {"projects": {"breg": {"path": "breg"}}},
+                "casework": {"path": "casework"},
+                "messaging": {"path": "messaging"},
+                "coordinator": {"projects": {"coordinator": {"path": "coordinator"}}},
+            },
+            "audiences": {
+                "breg": self.issuer_resource,
+                "casework": self.casework_resource,
+                "messaging": "urn:example:messaging",
+                "coordinator": COORDINATOR_RESOURCE,
+            },
             "people": {
                 alias: {
                     "subject": principal, "client": alias, "roles": [alias],
@@ -1000,7 +1006,8 @@ class Journey:
         private(project / "dev.yaml", {
             "apiVersion": "id.registrystack.org/formats/rstack/dev/v1alpha1", "kind": "RStackDev",
             "issuer": issuer, "externalJwksUri": issuer + "/oauth2/jwks",
-            "products": [{"product": "breg", "project": ".", "audience": resource}],
+            "products": {"breg": {"projects": {"breg": {"path": "."}}}},
+            "audiences": {"breg": resource},
             "people": people, "journeyFile": "dev-journeys.yaml", "externalBreg": external,
         })
         private(project / "dev-journeys.yaml", {
