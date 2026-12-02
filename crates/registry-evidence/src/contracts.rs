@@ -55,6 +55,20 @@ pub const PUBLIC_CHECK_REQUEST_SCHEMA_FILE: &str =
 pub const PUBLIC_CHECK_ANSWER_SCHEMA_FILE: &str =
     "evidence-public-check-answer-v1alpha1.schema.json";
 
+/// The promised HTTP response documents, each published with
+/// [`RESPONSE_EMISSION_NOTE`]. The signed and credential formats (the Evidence
+/// payload, its flattened JWS, the unsigned envelope around the same core
+/// object, and the SD-JWT VC batch envelope) keep their own closed formats.
+const RESPONSE_SCHEMA_FILES: [&str; 4] = [
+    REQUEST_BATCH_RESPONSE_SCHEMA_FILE,
+    DEFINITIONS_SCHEMA_FILE,
+    PROBLEM_SCHEMA_FILE,
+    JWKS_SCHEMA_FILE,
+];
+/// A closed response schema lists what one release emits; a later minor
+/// release may add members, which consumers ignore.
+const RESPONSE_EMISSION_NOTE: &str = "This closed schema describes exactly what one release emits. A later minor release may add members, so a consumer ignores members it does not know instead of rejecting the response.";
+
 const REQUEST_SCHEMA_ID: &str = "https://registrystack.org/schemas/evidence/request-v1.json";
 const REQUEST_BATCH_SCHEMA_ID: &str =
     "https://registrystack.org/schemas/evidence/request-batch-v1.json";
@@ -238,8 +252,28 @@ pub fn documents() -> Result<BTreeMap<&'static str, String>, ContractGenerationE
     ];
     values
         .into_iter()
-        .map(|(name, value)| Ok((name, pretty_json(&value)?)))
+        .map(|(name, value)| {
+            let value = if RESPONSE_SCHEMA_FILES.contains(&name) {
+                with_emission_note(value)
+            } else {
+                value
+            };
+            Ok((name, pretty_json(&value)?))
+        })
         .collect()
+}
+
+/// Append [`RESPONSE_EMISSION_NOTE`] to a published response schema's root
+/// `$comment`. The OpenAPI document embeds the schemas without it.
+fn with_emission_note(mut schema: Value) -> Value {
+    if let Some(object) = schema.as_object_mut() {
+        let comment = match object.get("$comment").and_then(Value::as_str) {
+            Some(existing) => format!("{existing} {RESPONSE_EMISSION_NOTE}"),
+            None => RESPONSE_EMISSION_NOTE.to_string(),
+        };
+        object.insert("$comment".to_string(), Value::String(comment));
+    }
+    schema
 }
 
 /// Write all generated contracts to an otherwise caller-owned directory.
@@ -1847,6 +1881,38 @@ pub(crate) fn assert_served_problem(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn response_schemas_say_they_describe_one_release() {
+        let documents = documents().expect("contracts generate");
+        for file in RESPONSE_SCHEMA_FILES {
+            let schema: Value = serde_json::from_str(&documents[file]).expect("schema JSON");
+            let comment = schema["$comment"].as_str().unwrap_or_default();
+            assert!(comment.ends_with(RESPONSE_EMISSION_NOTE), "{file}: {comment}");
+        }
+        // Requests, the signed and credential formats, the experimental public
+        // check, and the OpenAPI document, which embeds the schemas, carry no
+        // note.
+        let unannotated = [
+            REQUEST_SCHEMA_FILE,
+            REQUEST_BATCH_SCHEMA_FILE,
+            EVIDENCE_SCHEMA_FILE,
+            JWS_SCHEMA_FILE,
+            UNSIGNED_ENVELOPE_SCHEMA_FILE,
+            SD_JWT_VC_BATCH_SCHEMA_FILE,
+            PUBLIC_CHECK_REQUEST_SCHEMA_FILE,
+            PUBLIC_CHECK_ANSWER_SCHEMA_FILE,
+            OPENAPI_FILE,
+        ];
+        for file in unannotated {
+            assert!(!documents[file].contains(RESPONSE_EMISSION_NOTE), "{file}");
+        }
+        assert_eq!(
+            documents.len(),
+            RESPONSE_SCHEMA_FILES.len() + unannotated.len(),
+            "every generated document is classified"
+        );
+    }
 
     #[test]
     fn every_json_schema_is_valid_draft_2020_12() {
