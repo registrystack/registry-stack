@@ -77,5 +77,5 @@ cp /tmp/applications-actions/generated/action-contracts.json \
 ```
 
 Review a changed contract before packaging a new workflow version.
-Functions declare named input schemas and take one object of those inputs; they do not select
+Transforms declare named input schemas and take one object of those inputs; they do not select
 transport credentials or replace the imported Action contract.

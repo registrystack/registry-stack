@@ -666,7 +666,7 @@ fn a_function_used_only_by_an_event_trigger_is_hash_covered() {
     let workflow = project_text()
         .replace(
             "workflow:\n  input:",
-            r#"functions:
+            r#"transforms:
   event-input:
     runtime: rhai
     source: functions.rhai
@@ -687,8 +687,8 @@ workflow:
         fields:
           recordId: {type: input, path: /data/recordId}"#,
             r#"      input:
-        type: function
-        function: event-input
+        type: transform
+        transform: event-input
         inputs:
           event: {type: input}"#,
         );

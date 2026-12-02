@@ -885,8 +885,10 @@ A later `start` creates a fresh application run. Product data on managed Postgre
 ### Choose a function or a flow
 
 Use a server-side function for work that finishes within one request. Use a Coordinator flow when
-work waits for a person or a date, or when each step needs review. Call function code from the
-flow when the flow cannot express an individual step.
+work waits for a person or a date, or when each step needs review. When a step needs code the
+flow cannot express, the existing
+[`external.command/v1` operation](../coordinator/#call-an-external-provider) can call an external
+provider. The operator binds the destination and credential in the Coordinator runtime file.
 
 A function owns no product authority. The product authorises every call the function makes.
 When the whole procedure lives in function code, you lose the Coordinator diagram and its
