@@ -68,8 +68,43 @@ recordTypes:
       - {id: jurisdiction, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
 
 actions:
-  # The registrar names and ends stewardships through Actions, whose
-  # target grants bound the organisation a stewardship names.
+  # The registrar registers facilities, renames organisations, and names
+  # and ends stewardships through Actions whose target grants scope every
+  # Record they write or name to the registrar's jurisdiction.
+  register-facility:
+    display: {label: Register facility, description: Register a facility of an organisation in your jurisdiction.}
+    execution: {mode: immediate}
+    inputs:
+      - {id: organization, apiName: organizationId, type: reference, target: organization, required: true, classification: internal}
+      - {id: label, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
+      - {id: jurisdiction, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+    plan:
+      type: fixed
+      effects:
+        - id: facility
+          target: {recordType: facility}
+          operation: create
+          set:
+            organization: {fromInput: organization}
+            label: {fromInput: label}
+            jurisdiction: {fromInput: jurisdiction}
+  rename-organisation:
+    display: {label: Rename organisation, description: Change the name of an organisation in your jurisdiction.}
+    execution: {mode: immediate}
+    inputs:
+      - {id: organization, apiName: organizationId, type: reference, target: organization, required: true, classification: internal}
+      - {id: name, type: string, required: true, minimumLength: 1, maximumLength: 160, classification: internal}
+    commitGuards:
+      targets:
+        - {input: organization, revision: unchanged}
+    plan:
+      type: fixed
+      effects:
+        - id: organization
+          target: {fromInput: organization}
+          operation: patch
+          set:
+            name: {fromInput: name}
   name-steward:
     display: {label: Name steward, description: "Name a person, by their verified identifier, as steward of an organisation in your jurisdiction."}
     execution: {mode: immediate}
@@ -138,9 +173,8 @@ actions:
             active: {value: false}
 
 accessProfiles:
-  # The registrar registers organisations and facilities in their
-  # jurisdiction and names each organisation's stewards there, through the
-  # two stewardship Actions.
+  # The registrar registers organisations in their jurisdiction, and
+  # changes everything else there through the registrar Actions.
   registrar:
     principalClaim: registry_principal
     requiredScopes: ["registry:organisations:register"]
@@ -148,15 +182,14 @@ accessProfiles:
     permissions:
       records:
         - recordType: organization
-          operations: [create, get, list, patch]
+          operations: [create, get, list]
           readableFields: [name, jurisdiction]
           writableFields: [name, jurisdiction]
           rowBoundaries:
             - {field: jurisdiction, claim: jurisdiction, operator: equals}
         - recordType: facility
-          operations: [create, get, list, patch]
+          operations: [get, list]
           readableFields: [organization, label, jurisdiction]
-          writableFields: [organization, label, jurisdiction]
           rowBoundaries:
             - {field: jurisdiction, claim: jurisdiction, operator: equals}
         - recordType: stewardship
@@ -165,6 +198,23 @@ accessProfiles:
           rowBoundaries:
             - {field: jurisdiction, claim: jurisdiction, operator: equals}
       actions:
+        - action: register-facility
+          operations: [invoke]
+          results: [facility]
+          targets:
+            - recordType: facility
+              rowBoundaries:
+                - {field: jurisdiction, claim: jurisdiction, operator: equals}
+            - recordType: organization
+              rowBoundaries:
+                - {field: jurisdiction, claim: jurisdiction, operator: equals}
+        - action: rename-organisation
+          operations: [invoke]
+          results: [organization]
+          targets:
+            - recordType: organization
+              rowBoundaries:
+                - {field: jurisdiction, claim: jurisdiction, operator: equals}
         - action: name-steward
           operations: [invoke]
           results: [stewardship]

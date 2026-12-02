@@ -32,16 +32,16 @@ journeys:
         capture: other-organisation
       - id: register-facility
         actor: registrar
-        recordType: facility
+        action: register-facility
         accessProfile: registrar
         claims:
           principal: synthetic-registrar
           scopes: [registry:organisations:register]
           purpose: organisation-administration
           directClaims: {jurisdiction: north-district}
-        request: {type: create, data: {organization: {recordCapture: organisation}, label: North depot, jurisdiction: north-district}}
-        expect: {outcome: success, status: 201}
-        capture: facility
+        request: {type: invoke, idempotencyKey: register-facility, input: {organizationId: {recordCapture: organisation}, label: North depot, jurisdiction: north-district}}
+        expect: {outcome: success, status: 200}
+        captureResults: {facility: facility}
       - id: name-steward
         actor: registrar
         action: name-steward
@@ -76,6 +76,17 @@ journeys:
           purpose: organisation-administration
           directClaims: {jurisdiction: north-district}
         request: {type: invoke, idempotencyKey: name-steward-elsewhere, input: {organizationId: {recordCapture: south-organisation}, principal: synthetic-steward, jurisdiction: north-district}}
+        expect: {outcome: refusal, status: 412, problemCode: precondition.failed}
+      - id: registrar-cannot-register-a-facility-elsewhere
+        actor: registrar
+        action: register-facility
+        accessProfile: registrar
+        claims:
+          principal: synthetic-registrar
+          scopes: [registry:organisations:register]
+          purpose: organisation-administration
+          directClaims: {jurisdiction: north-district}
+        request: {type: invoke, idempotencyKey: register-facility-elsewhere, input: {organizationId: {recordCapture: south-organisation}, label: South depot, jurisdiction: north-district}}
         expect: {outcome: refusal, status: 412, problemCode: precondition.failed}
       # The steward sees their organisation and no other.
       - id: steward-reads-their-organisation
