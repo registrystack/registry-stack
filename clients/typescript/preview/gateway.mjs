@@ -103,6 +103,12 @@ export function previewPolicy(preview) {
     || new Set(preview.functions).size !== preview.functions.length) {
     throw new Error('Expected distinct preview function IDs.')
   }
+  const coordinatorFunctions = preview.coordinatorFunctions === undefined ? [] : preview.coordinatorFunctions
+  if (!Array.isArray(coordinatorFunctions)
+    || coordinatorFunctions.some(name => typeof name !== 'string' || !localId.test(name) || preview.functions.includes(name))
+    || new Set(coordinatorFunctions).size !== coordinatorFunctions.length) {
+    throw new Error('Expected distinct Coordinator-only function IDs outside the page selection.')
+  }
   if ((preview.actors === undefined) === (preview.breg === undefined)) {
     throw new Error('Expected either one actor with BReg routes or an actors map.')
   }
@@ -122,6 +128,7 @@ export function previewPolicy(preview) {
   return {
     page,
     functions: new Set(preview.functions),
+    coordinatorFunctions: new Set(coordinatorFunctions),
     actors,
     allowsBreg,
   }

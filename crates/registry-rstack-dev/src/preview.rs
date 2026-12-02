@@ -31,8 +31,11 @@ pub(super) struct Preview {
     /// BReg paths exposed to the page of the single `actor`, grouped by method.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breg: Option<Routes>,
-    /// Declared functions to expose on the loopback preview origin.
+    /// Declared functions callable by the page and Coordinator.
     pub functions: UniqueList<LocalId>,
+    /// Declared functions callable only by Coordinator. These names must be distinct from functions.
+    #[serde(default, rename = "coordinatorFunctions")]
+    pub coordinator_functions: UniqueList<LocalId>,
     /// One to eight synthetic identities, each served on its own loopback gateway origin over the same page, with the product paths it may reach. Use instead of `actor` and `breg`. Every actor needs a BReg grant, and a grant for each other product it reaches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(
@@ -122,6 +125,12 @@ impl Preview {
             .chain(self.actors.iter().flat_map(BTreeMap::keys))
             .map(LocalId::as_str)
             .collect()
+    }
+
+    pub(super) fn function_names(&self) -> impl Iterator<Item = &LocalId> {
+        self.functions
+            .iter()
+            .chain(self.coordinator_functions.iter())
     }
 
     pub(super) fn build_plan(&self, root: &Path, native: &plan::Plan) -> Result<BuildPlan> {
@@ -282,7 +291,7 @@ impl Preview {
             check_routes(routes, "/preview/breg")?;
         }
         let selected = &self.functions;
-        if selected.is_empty()
+        if (selected.is_empty() && self.coordinator_functions.is_empty())
             || selected.len() > 64
             || selected
                 .iter()
@@ -290,8 +299,21 @@ impl Preview {
         {
             return plan::refuse(
                 "/preview/functions",
-                "Select one or more declared functions.",
+                "Select at least one declared function across the preview function lists.",
                 "Use names from functions in service.yaml.",
+            )
+            .map_err(Into::into);
+        }
+        if selected.len() + self.coordinator_functions.len() > 64
+            || self
+                .coordinator_functions
+                .iter()
+                .any(|id| selected.contains(id) || !service.functions.contains_key(id))
+        {
+            return plan::refuse(
+                "/preview/coordinatorFunctions",
+                "Select distinct declared Coordinator-only functions within the 64-function preview limit.",
+                "Use names from service.yaml that do not appear in preview.functions.",
             )
             .map_err(Into::into);
         }
@@ -799,6 +821,24 @@ functions: [assess-permit]
             .downcast_ref::<plan::SemanticRefusal>()
             .unwrap_or_else(|| panic!("not a semantic refusal: {error:#}"))
             .to_string()
+    }
+
+    #[test]
+    fn coordinator_only_functions_are_selected_and_disjoint_from_page_functions() {
+        let mut preview = actors();
+        preview["functions"] = json!([]);
+        preview["coordinatorFunctions"] = json!(["assess-permit"]);
+        assert!(build(preview.clone())
+            .unwrap()
+            .functions
+            .keys()
+            .any(|id| id.as_str() == "assess-permit"));
+
+        preview["functions"] = json!(["assess-permit"]);
+        assert!(pointer(preview.clone()).contains("/preview/coordinatorFunctions"));
+        preview["functions"] = json!([]);
+        preview["coordinatorFunctions"] = json!(["unlisted"]);
+        assert!(pointer(preview).contains("/preview/coordinatorFunctions"));
     }
 
     #[test]

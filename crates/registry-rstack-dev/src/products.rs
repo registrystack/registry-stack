@@ -2021,20 +2021,19 @@ impl<'a> ProductRunner<'a> {
                 continue;
             }
             let host = self.function_host.as_ref().with_context(|| {
-                format!("Coordinator connection {id} calls a service function, which needs the preview function host. Declare preview.functions in dev.yaml.")
+                format!("Coordinator connection {id} calls a service function, which needs the preview function host. Declare preview.functions or preview.coordinatorFunctions in dev.yaml.")
             })?;
             let function = connection["function"]
                 .as_str()
                 .with_context(|| format!("Coordinator connection {id} names no function"))?;
             let served = self.input.plan.preview.as_ref().is_some_and(|preview| {
                 preview
-                    .functions
-                    .iter()
+                    .function_names()
                     .any(|name| name.as_str() == function)
             });
             ensure!(
                 served,
-                "Coordinator connection {id} binds function {function}, which the preview does not serve. Declare it in service.yaml functions and dev.yaml preview.functions."
+                "Coordinator connection {id} binds function {function}, which the preview does not serve. Declare it in service.yaml functions and select it in dev.yaml preview.functions or preview.coordinatorFunctions."
             );
             let object = connection
                 .as_object_mut()

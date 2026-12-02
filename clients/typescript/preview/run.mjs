@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { artifactDirectory, checkRuntimeConfig, configEnvironment, readArtifact, readAuthorization, readHostKey } from './config.mjs'
-import { actorGatewayOptions, startPreviewGateway } from './gateway.mjs'
+import { actorGatewayOptions, previewPolicy, startPreviewGateway } from './gateway.mjs'
 import { functionHostAuthorizer, startFunctionHost } from './host.mjs'
 
 async function run() {
@@ -9,6 +9,7 @@ async function run() {
   const artifact = await readArtifact()
   const config = await checkRuntimeConfig(configFile, artifact)
   const actors = config.preview.actors
+  const { coordinatorFunctions } = previewPolicy(artifact.preview)
   for (const file of actors === undefined
     ? [config.preview.authorizationFile]
     : actors.flatMap(actor => Object.values(actor.products).map(product => product.authorizationFile))) {
@@ -31,6 +32,7 @@ async function run() {
   const functionKey = await readHostKey(config.preview.functionHost.keyFile)
   const privateHost = await startFunctionHost(handlers, {
     authorize: functionHostAuthorizer(functionKey),
+    coordinatorOnly: coordinatorFunctions,
     port: config.preview.functionHost.port,
   })
   const gateways = []

@@ -311,13 +311,19 @@ async function permitRetry(page, applicantUrl) {
 // the run record the assessment and the decision in BReg. A second run whose
 // start the browser tampers with reviews and decides only the record the
 // Coordinator read.
-async function permitReview(browser, url, report) {
+async function permitReview(browser, url, report, coordinatorOnly) {
   const actors = report.previewActors
   assert.deepEqual(Object.keys(actors ?? {}), ['applicant', 'neighbour', 'officer'])
   const [applicantUrl, neighbourUrl, officerUrl] = ['applicant', 'neighbour', 'officer'].map(name => loopback(actors[name]))
   assert.equal(applicantUrl.href, url.href)
   assert.equal(new Set([applicantUrl.origin, neighbourUrl.origin, officerUrl.origin]).size, 3)
   assert.ok(report.substitutions.includes('per-actor gateway origin (development)'))
+  if (coordinatorOnly) {
+    const refused = await actorCall(applicantUrl, '/api/functions/digest-application', {
+      method: 'POST', headers: { 'X-Registry-Preview-Caller-Kind': 'coordinator' },
+    })
+    assert.equal(refused.status, 404, 'The applicant cannot call a Coordinator-only function.')
+  }
   for (const path of ['/', '/app.js', '/service.css']) {
     const bodies = await Promise.all([applicantUrl, neighbourUrl, officerUrl].map(async origin => {
       const response = await fetch(new URL(path, origin), { signal: AbortSignal.timeout(8_000), redirect: 'error' })
@@ -643,8 +649,23 @@ async function main() {
     let permit
     if (!skipPermit) {
       const permitProject = await installProject('permit-review')
+      // Exercise the new authoring and binding only with the source build.
+      // Managed candidate runs use the examples and capabilities they shipped.
+      if (!managed) {
+        const plan = join(permitProject, 'dev.yaml')
+        await writeFile(plan, (await readFile(plan, 'utf8')).replace(
+          '  functions: [assess-permit, digest-application]',
+          '  functions: [assess-permit]\n  coordinatorFunctions: [digest-application]',
+        ))
+        const digest = join(permitProject, 'functions', 'digest-application', 'index.ts')
+        await writeFile(digest, (await readFile(digest, 'utf8')).replace(
+          'async (request) => handleDigest(request)',
+          'async (request, _client, caller) => caller === "coordinator" && !request.headers.has("authorization")'
+            + ' ? handleDigest(request) : new Response(null, { status: 403 })',
+        ))
+      }
       permit = await runProject(permitProject, 'assess-permit', null, undefined,
-        (browser, url, _journey, report) => permitReview(browser, url, report))
+        (browser, url, _journey, report) => permitReview(browser, url, report, !managed))
       assert.equal(new Set([medical.volume, registered.volume, permit.volume]).size, 3)
     }
 
