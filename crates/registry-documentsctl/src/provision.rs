@@ -77,7 +77,7 @@ pub(crate) fn load(
                 "config.refused",
                 &format!("/database/{member}"),
                 describe_secret_failure(&format!("database.{member}"), reference, &error),
-                "Check the secret provider and that the secret exists, then run provision again.",
+                error.suggested_action(),
             )
         })
     };

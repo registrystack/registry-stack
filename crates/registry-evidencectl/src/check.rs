@@ -562,13 +562,7 @@ pub(crate) fn render_human_with_settings(
         }
     }
     for found in explicit_settings {
-        writeln!(
-            out,
-            "Explicit production setting {} at {}. {}.",
-            found.code,
-            found.pointer.as_deref().unwrap_or_default(),
-            found.summary
-        )?;
+        writeln!(out, "{}", found.notice())?;
     }
     write!(out, "{}", diagnostics.render_human())
 }

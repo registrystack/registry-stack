@@ -11,6 +11,15 @@ use std::process::{Command, Output};
 const MIGRATION_PASSWORD: &str = "migration-password-for-print-mode";
 const RUNTIME_PASSWORD: &str = "runtime-password-for-print-mode";
 
+/// The runtime file states `accessTokenType: JWT`, an explicit production
+/// setting, so `provision` reports it on stderr and nothing else.
+fn assert_only_the_jwt_notice(stderr: &str) {
+    assert_eq!(
+        stderr,
+        "Explicit production setting platform.posture.jwt-access-token at /authentication/oidc/issuers/primary/accessTokenType. Admits access tokens typed JWT. ID tokens stay refused.\n"
+    );
+}
+
 /// A runtime file whose secret files name a migration and a runtime login on
 /// one server that does not exist, so a connection attempt could only fail.
 fn write_runtime(directory: &Path) -> String {
@@ -117,7 +126,7 @@ fn print_sql_writes_the_script_and_no_password() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
-    assert!(stderr.is_empty(), "{stderr}");
+    assert_only_the_jwt_notice(&stderr);
     for name in [
         "breg_migration",
         "breg_runtime",
@@ -151,7 +160,7 @@ fn print_sql_succeeds_before_the_package_root_exists() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
-    assert!(stderr.is_empty(), "{stderr}");
+    assert_only_the_jwt_notice(&stderr);
     assert!(stdout.contains("CREATE ROLE"), "{stdout}");
 }
 

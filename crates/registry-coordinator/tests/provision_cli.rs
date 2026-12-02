@@ -344,6 +344,20 @@ fn the_runtime_file_may_be_given_before_the_verb() {
     );
 }
 
+/// An unset URL secret is refused with the shared reason and the fix the
+/// secret error names, as every provision tool words it.
+fn assert_unavailable_reason_and_fix(output: &std::process::Output) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("no readable secret of that name exists under the configured provider"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("Create the secret under the configured provider, or correct the name."),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn an_unreadable_runtime_url_secret_is_refused_without_a_password() {
     let directory = tempfile::tempdir().unwrap();
@@ -359,6 +373,7 @@ fn an_unreadable_runtime_url_secret_is_refused_without_a_password() {
         "coordinator.runtime-config.refused",
         "/database/runtimeUrlRef",
     );
+    assert_unavailable_reason_and_fix(&output);
 }
 
 #[test]
@@ -376,6 +391,7 @@ fn an_unreadable_migration_url_secret_is_refused_without_a_password() {
         "coordinator.runtime-config.refused",
         "/database/migrationUrlRef",
     );
+    assert_unavailable_reason_and_fix(&output);
 }
 
 #[test]
@@ -384,12 +400,15 @@ fn a_certificate_authority_file_that_is_not_text_is_refused() {
     let runtime = runtime_file(directory.path());
     let root_pem = directory.path().join("secrets/postgres-root.pem");
     fs::write(&root_pem, [0xff, 0xfe, 0xfd]).unwrap();
+    fs::set_permissions(&root_pem, fs::Permissions::from_mode(0o600)).unwrap();
     let output = provision(&runtime, &["--print-sql"]);
     assert_refused(
         &output,
         "coordinator.runtime-config.refused",
         "/database/caBundleRef",
     );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("not UTF-8 text"), "{stderr}");
 }
 
 #[test]
