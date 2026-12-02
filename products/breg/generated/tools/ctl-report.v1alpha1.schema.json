@@ -1,0 +1,319 @@
+{
+  "$defs": {
+    "CheckScope": {
+      "additionalProperties": false,
+      "description": "A source file relative to the project and the resource path a check reports.",
+      "properties": {
+        "file": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "path": {
+          "description": "A pointer whose list positions use existing unique identifiers when available.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "path"
+      ],
+      "type": "object"
+    },
+    "FindingRank": {
+      "enum": [
+        "widens-access",
+        "performance",
+        "hygiene"
+      ],
+      "type": "string"
+    },
+    "ProfileArg": {
+      "enum": [
+        "authoring",
+        "production"
+      ],
+      "type": "string"
+    },
+    "RankedProjectFinding": {
+      "additionalProperties": false,
+      "description": "One problem, in the shape every checking command reports (CFG-DIAG-1).\n\nMessages name keys, paths, accepted values, bounds, and the expected\nenvelope without repeating rejected scalar values (CFG-SEC-3). Warning\nacceptance metadata separately identifies the resource and carries the\nproject's deliberately authored reason.",
+      "properties": {
+        "acceptedReason": {
+          "description": "The project's reason for accepting this advisory warning.",
+          "type": "string"
+        },
+        "artifact": {
+          "description": "The document's `kind`, or the expected kind when the document's own is\nabsent or wrong and the reader expected exactly one.",
+          "type": "string"
+        },
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "path": {
+          "description": "RFC 6901 JSON pointer into the document as written; `\"\"` is the root.",
+          "type": "string"
+        },
+        "rank": {
+          "$ref": "#/$defs/FindingRank"
+        },
+        "related": {
+          "items": {
+            "$ref": "#/$defs/Related"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "$ref": "#/$defs/CheckScope",
+          "description": "Project-relative identity copied into a check acceptance."
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        },
+        "suggestedAction": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "severity",
+        "code",
+        "path",
+        "message",
+        "suggestedAction",
+        "rank"
+      ],
+      "type": "object"
+    },
+    "Related": {
+      "additionalProperties": false,
+      "description": "A second place that explains a diagnostic, such as the first occurrence\nof a duplicate. Human output prints it as a `note:` line.",
+      "properties": {
+        "column": {
+          "format": "uint",
+          "maximum": 1048577,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "format": "uint",
+          "maximum": 1048577,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "message": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "path",
+        "message"
+      ],
+      "type": "object"
+    },
+    "Severity": {
+      "description": "Whether a diagnostic refuses the input.",
+      "enum": [
+        "error",
+        "warning"
+      ],
+      "type": "string"
+    },
+    "Source": {
+      "additionalProperties": false,
+      "description": "Where a diagnostic points. `file` is the path exactly as the caller gave\nit; `line` and `column` are 1-based and absent when the problem concerns\nthe file as a whole.",
+      "properties": {
+        "column": {
+          "format": "uint",
+          "maximum": 1048577,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "format": "uint",
+          "maximum": 1048577,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "file"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://id.registrystack.org/schemas/breg/ctl-report/ctl-report.v1alpha1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The completed report from bregctl generate identity-facts. Validation describes the report structure; its artifact metadata does not establish the path or contents of a file.",
+  "properties": {
+    "apiVersion": {
+      "const": "id.registrystack.org/formats/breg/ctl-report/v1alpha1",
+      "description": "The format and version this file is written in.",
+      "type": "string"
+    },
+    "artifacts": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "byteLength": {
+            "maximum": 1048576,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "mediaType": {
+            "const": "application/yaml",
+            "type": "string"
+          },
+          "path": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "sha256": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "mediaType",
+          "byteLength",
+          "sha256"
+        ],
+        "type": "object"
+      },
+      "maxItems": 1,
+      "minItems": 1,
+      "type": "array"
+    },
+    "command": {
+      "const": "generate",
+      "type": "string"
+    },
+    "diagnostics": {
+      "items": {
+        "$ref": "#/$defs/RankedProjectFinding"
+      },
+      "type": "array"
+    },
+    "explanation": {
+      "additionalProperties": false,
+      "properties": {
+        "identityFacts": {
+          "additionalProperties": false,
+          "properties": {
+            "accessProfiles": {
+              "maximum": 64,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "claims": {
+              "maximum": 64,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "accessProfiles",
+            "claims"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "identityFacts"
+      ],
+      "type": "object"
+    },
+    "kind": {
+      "const": "BRegCtlReport",
+      "description": "The kind of document this file is.",
+      "type": "string"
+    },
+    "nextSteps": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
+    "ok": {
+      "const": true,
+      "type": "boolean"
+    },
+    "posture": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "enum": [
+            "default",
+            "environment",
+            "flag"
+          ],
+          "type": "string"
+        },
+        "value": {
+          "enum": [
+            "production",
+            "development"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "source"
+      ],
+      "type": "object"
+    },
+    "profile": {
+      "$ref": "#/$defs/ProfileArg"
+    },
+    "revision": {
+      "maxLength": 71,
+      "minLength": 71,
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "status": {
+      "const": "complete",
+      "type": "string"
+    },
+    "version": {
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "ok",
+    "command",
+    "status",
+    "version",
+    "profile",
+    "revision",
+    "posture",
+    "diagnostics",
+    "artifacts",
+    "explanation"
+  ],
+  "title": "Completed BReg identity facts command report",
+  "type": "object"
+}

@@ -1,0 +1,44 @@
+{
+  "ok": true,
+  "command": "generate",
+  "status": "complete",
+  "apiVersion": "id.registrystack.org/formats/breg/ctl-report/v1alpha1",
+  "kind": "BRegCtlReport",
+  "version": "0.49.0",
+  "artifacts": [
+    {
+      "byteLength": 802,
+      "mediaType": "application/yaml",
+      "path": "identity-facts.yaml",
+      "sha256": "d6061ec53e023e24401cbff448cfea3f900c78747956ec97265b6b3da64a4f62"
+    }
+  ],
+  "explanation": {
+    "identityFacts": {
+      "accessProfiles": 3,
+      "claims": 4
+    }
+  },
+  "profile": "authoring",
+  "revision": "sha256:a850cc821c54ce783ab57c4d271edb7e8f8d2fc16fc8dca172bc6320f137a385",
+  "posture": {
+    "value": "production",
+    "source": "default"
+  },
+  "diagnostics": [
+    {
+      "artifact": "BRegModule",
+      "code": "breg.record-type.stored-field-unfillable",
+      "message": "this optional stored field has no writable access grant, fixed Action set, function-plan write, or import that can supply a value; add the field to one of those writers, or remove the field",
+      "path": "/extendRecordTypes/record/fields/0",
+      "rank": "hygiene",
+      "severity": "warning",
+      "source": {
+        "column": 9,
+        "file": "modules/record-notes/module.yaml",
+        "line": 19
+      },
+      "suggestedAction": "Add the field to a grant's writableFields, a fixed Action set, a function plan write, or an import permission, or remove the field."
+    }
+  ]
+}
