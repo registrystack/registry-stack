@@ -13,8 +13,6 @@ use registry_platform_config::{SecretReference, SecretResolver};
 use registry_platform_httputil::destination::{
     DestinationPolicyError, ProductionAddressPolicy, MAX_DESTINATION_PRIVATE_CIDRS,
 };
-use rustls::pki_types::pem::PemObject as _;
-use rustls::pki_types::CertificateDer;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -319,12 +317,8 @@ impl SmtpProviderSettings {
                         &error,
                     ))
                 })?;
-            let certificates = CertificateDer::pem_slice_iter(pem.expose_secret())
-                .collect::<Result<Vec<_>, _>>()
+            let certificates = registry_platform_postgres::pem_roots(pem.expose_secret())
                 .map_err(|_| SmtpSettingsError::InvalidTrustedRootCertificate)?;
-            if certificates.is_empty() {
-                return Err(SmtpSettingsError::InvalidTrustedRootCertificate);
-            }
             for der in certificates {
                 let certificate = Certificate::from_der(der.to_vec())
                     .map_err(|_| SmtpSettingsError::InvalidTrustedRootCertificate)?;

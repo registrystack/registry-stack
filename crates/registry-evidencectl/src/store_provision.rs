@@ -8,8 +8,8 @@ use registry_platform_config::{
     RuntimeEnvelope, SecretError, StrictSecretProvidersConfig, DEFAULT_STAND_IN,
 };
 use registry_platform_provision::{
-    provision_transport, run_provision, secret_refusal, secret_refusal_code, ProductDatabase,
-    ProvisionArgs, ProvisionInput, SchemaLayout,
+    provision_transport, read_ca_bundle, run_provision, secret_refusal, secret_refusal_code,
+    ProductDatabase, ProvisionArgs, ProvisionInput, SchemaLayout,
 };
 use registry_platform_yaml::{Diagnostic, Report, Source};
 use serde::{Deserialize, Deserializer};
@@ -253,14 +253,16 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
                 error.suggested_action(),
             )
         })?;
-    let secret_refused = |member: DatabaseMember, error: &SecretError| {
-        let diagnostic = secret_refusal("database", member, error);
+    let in_file = |diagnostic: Diagnostic| {
         refuse(
             &diagnostic.code,
             &diagnostic.path,
             diagnostic.message,
             &diagnostic.suggested_action,
         )
+    };
+    let secret_refused = |member: DatabaseMember, error: &SecretError| {
+        in_file(secret_refusal("database", member, error))
     };
     let resolve = |member: DatabaseMember, reference: &str| {
         member
@@ -284,9 +286,10 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
             .database
             .ca_bundle_ref
             .as_deref()
-            .map(|reference| resolve(DatabaseMember::CaBundle, reference))
-            .transpose()?
-            .map(|secret| secret.expose_secret().to_vec()),
+            .map(|reference| {
+                read_ca_bundle(&secrets, "database", reference).map_err(|refused| in_file(*refused))
+            })
+            .transpose()?,
         transport: provision_transport(&config.database),
         explicit_settings: Vec::new(),
     };

@@ -17,7 +17,6 @@ use registry_platform_provision::{
     verify_logins, AdminConfig, Mode, Plan, Probe, ProductDatabase, ProvisionError,
     ProvisionTarget, RoleCredential, SchemaLayout, Scope, Spatial, StatementOutcome,
 };
-use rustls::pki_types::{pem::PemObject as _, CertificateDer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use tokio::runtime::{Builder, Runtime};
@@ -1488,17 +1487,8 @@ fn tls_connector(ca_pem: Option<&[u8]>) -> Result<MakeRustlsConnect> {
     }
 
     if let Some(pem) = ca_pem {
-        let mut roots = rustls::RootCertStore::empty();
-        let mut count = 0usize;
-        for certificate in CertificateDer::pem_slice_iter(pem) {
-            roots
-                .add(certificate.context("the PostgreSQL CA PEM is invalid")?)
-                .context("the PostgreSQL CA certificate is invalid")?;
-            count += 1;
-        }
-        if count == 0 {
-            bail!("the PostgreSQL CA PEM contains no certificates");
-        }
+        let roots = registry_platform_postgres::pem_root_store(pem)
+            .context("the PostgreSQL CA bundle is refused")?;
         let config = rustls::ClientConfig::builder()
             .with_root_certificates(roots)
             .with_no_client_auth();

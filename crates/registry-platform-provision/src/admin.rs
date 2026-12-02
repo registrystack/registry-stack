@@ -7,7 +7,6 @@
 use std::{future::Future, time::Duration};
 
 use registry_platform_config::{DatabaseTransport, HostResolver};
-use rustls::pki_types::{pem::PemObject as _, CertificateDer};
 use tokio_postgres::{
     config::{Host, SslMode},
     Client, Config,
@@ -354,18 +353,8 @@ fn tls_connector(ca_pem: Option<&[u8]>) -> Result<MakeRustlsConnect, AdminConfig
     }
 
     if let Some(pem) = ca_pem {
-        let mut roots = rustls::RootCertStore::empty();
-        let mut count = 0usize;
-        for certificate in CertificateDer::pem_slice_iter(pem) {
-            let certificate = certificate.map_err(|_| AdminConfigError::CaInvalid)?;
-            roots
-                .add(certificate)
-                .map_err(|_| AdminConfigError::CaInvalid)?;
-            count += 1;
-        }
-        if count == 0 {
-            return Err(AdminConfigError::CaInvalid);
-        }
+        let roots = registry_platform_postgres::pem_root_store(pem)
+            .map_err(|_| AdminConfigError::CaInvalid)?;
         let config = rustls::ClientConfig::builder()
             .with_root_certificates(roots)
             .with_no_client_auth();

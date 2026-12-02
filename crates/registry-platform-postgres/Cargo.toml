@@ -15,7 +15,10 @@ workspace = true
 [dependencies]
 percent-encoding = "2.3.2"
 registry-platform-config.workspace = true
+rustls.workspace = true
 tokio-postgres.workspace = true
 
 [dev-dependencies]
+base64.workspace = true
+rcgen.workspace = true
 serde.workspace = true

@@ -48,4 +48,6 @@ pub use cli::{
     provision_transport, run_provision, run_provision_in_section, ProvisionArgs, ProvisionInput,
 };
 #[cfg(feature = "cli")]
-pub use refusal::{secret_refusal, secret_refusal_code};
+pub use refusal::{
+    ca_bundle_refusal, ca_bundle_refusal_code, read_ca_bundle, secret_refusal, secret_refusal_code,
+};

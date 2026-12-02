@@ -647,16 +647,19 @@ fn tls(
         let value = secrets
             .resolve_public_document(r)
             .map_err(|_| fail("make the database TLS root available"))?;
-        use rustls::pki_types::pem::PemObject as _;
-        let mut roots = rustls::RootCertStore::empty();
-        for cert in rustls::pki_types::CertificateDer::pem_slice_iter(value.expose_secret()) {
-            roots
-                .add(cert.map_err(|_| fail("supply valid PEM certificates"))?)
-                .map_err(|_| fail("supply valid PEM certificates"))?;
-        }
-        if roots.is_empty() {
-            return Err(fail("supply at least one trusted database root"));
-        }
+        let roots =
+            registry_platform_postgres::pem_root_store(value.expose_secret()).map_err(|error| {
+                match error {
+                    registry_platform_postgres::PemRootsError::NoCertificate => {
+                        fail("supply at least one trusted database root")
+                    }
+                    registry_platform_postgres::PemRootsError::TooLarge
+                    | registry_platform_postgres::PemRootsError::InvalidPem
+                    | registry_platform_postgres::PemRootsError::UnusableCertificate => {
+                        fail("supply valid PEM certificates")
+                    }
+                }
+            })?;
         Ok(tokio_postgres_rustls::MakeRustlsConnect::new(
             rustls::ClientConfig::builder()
                 .with_root_certificates(roots)
