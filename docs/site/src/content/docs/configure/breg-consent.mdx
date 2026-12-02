@@ -340,6 +340,7 @@ Enforced, and refused at compilation where the shape is configuration:
 - Gated Record permissions are read-only (`breg.consent.require-read-only`).
   Writes, Actions, and Proposal lifecycle operations require separate authority.
   A gated profile may grant `get-review-context`: Record and Changes projections still apply current ordinary disclosure and consent to each snapshot, while Input projections require their own explicit context-field grant.
+- Each gated permission needs explicit `readableFields` lists for its direct reads and read paths (`breg.consent.readable-fields-explicit-required`).
 - Spatial bbox queries are refused on gated permissions (`breg.consent.require-spatial-unsupported`), because they run under a separate database authority role that cannot evaluate consent.
 - Bulk data export is refused (`breg.consent.require-export-unsupported`), and so is exporting a gated profile as an Evidence source (`breg.consent.require-evidence-source-unsupported`).
 - A read path cannot reach a gated Record type through an intermediate or target step (`breg.consent.require-read-path-target`).
@@ -367,6 +368,7 @@ Not enforced:
 The self Actions answer an unknown subject exactly like a subject the caller's link does not cover, so a self Action is not an existence oracle.
 
 {/* Evidence: crates/registry-breg/tests/consent_access.rs gated_permissions_are_read_only;
+    crates/registry-breg/tests/consent_access.rs a_consent_scope_requires_explicit_fields_on_direct_reads_and_read_paths;
     crates/registry-breg/tests/consent_access.rs gated_permissions_refuse_spatial_queries;
     crates/registry-breg/tests/consent_access.rs gated_permissions_refuse_data_export;
     crates/registry-breg/tests/consent_access.rs breg.consent.require-read-path-target;

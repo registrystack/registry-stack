@@ -862,6 +862,19 @@ and its ancestors. Deny other write access in every posture and group write acce
     If data subjects must see Proposal review reads and attachment downloads, cover them in your own
     audit, because they write no subject-log entry.
 
+23. Review compiled classification ceilings before applying a successor.
+    BReg resolves the ceiling to stored Record fields at package compilation and applies the usual disclosure checks.
+    As the migration credential holder, compare the effective fields of each affected direct grant and read path.
+    Additions and reclassification can widen the grant under the same authored ceiling.
+    Revisions use the current grant, so lowering a classification can expose earlier values to a profile with history access.
+    For each permission with `requireConsent`, list the direct and path fields explicitly.
+    [Compare the candidate with the active package](../../operate/breg-changes/#compare-the-candidate-with-the-active-package).
+    {/* Evidence: crates/registry-breg/src/compiler.rs, resolve_readable_fields(), consent_ceiling_refusal();
+        crates/registry-breg/src/postgres/history_read.rs, readable_fields;
+        crates/registry-breg/tests/disclosure/fields.rs, stored_field_classification_ceiling_limits_the_served_profile;
+        crates/registry-breg/tests/consent_access.rs, a_consent_scope_requires_explicit_fields_on_direct_reads_and_read_paths;
+        crates/registry-breg/tests/package_change_plan.rs, stored_field_ceiling_widens_compiled_access_on_successor_field_changes. */}
+
 ## Accepted residuals
 
 The residuals are ordered by operator impact.
@@ -913,7 +926,7 @@ Each lists the condition, the consequence, the mitigation, and the related matri
   A database restored to an earlier activation names that activation's package as active, so the
   successor applied after it applies again; it is the same transition.
 - Mitigation: guard the migration credential, pin `--expected-digest`, and check release provenance
-  in the deploy step.
+  in the deploy step. Review effective field changes under classification ceilings (obligation 23).
 - Related: `BREG-SEC-02`, `BREG-SEC-120`, `BREG-SEC-121`.
 
 {/* Evidence: crates/registry-breg/tests/postgres_package.rs,

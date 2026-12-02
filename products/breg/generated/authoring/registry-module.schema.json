@@ -3421,12 +3421,8 @@
           "type": "string"
         },
         "readableFields": {
-          "default": [],
-          "items": {
-            "type": "string"
-          },
-          "type": "array",
-          "uniqueItems": true
+          "$ref": "#/$defs/ReadableFields",
+          "default": []
         },
         "sortableFields": {
           "default": [],
@@ -3463,6 +3459,34 @@
         "through",
         "to",
         "route"
+      ],
+      "type": "object"
+    },
+    "ReadableFields": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        {
+          "$ref": "#/$defs/ReadableFieldsCeiling"
+        }
+      ],
+      "description": "An explicit field list or an inclusive ceiling on stored field classification."
+    },
+    "ReadableFieldsCeiling": {
+      "additionalProperties": false,
+      "description": "Include stored fields classified at or below this level.",
+      "properties": {
+        "upToClassification": {
+          "$ref": "#/$defs/Classification"
+        }
+      },
+      "required": [
+        "upToClassification"
       ],
       "type": "object"
     },
@@ -4538,12 +4562,8 @@
                   "uniqueItems": true
                 },
                 "readableFields": {
-                  "default": [],
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array",
-                  "uniqueItems": true
+                  "$ref": "#/$defs/ReadableFields",
+                  "default": []
                 },
                 "requesterClients": {
                   "description": "The OAuth clients whose tokens may select this profile. Omit to accept every client.",
@@ -4844,12 +4864,8 @@
                   "uniqueItems": true
                 },
                 "readableFields": {
-                  "default": [],
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array",
-                  "uniqueItems": true
+                  "$ref": "#/$defs/ReadableFields",
+                  "default": []
                 },
                 "requesterClients": {
                   "description": "The OAuth clients whose tokens may select this profile. Omit to accept every client.",
