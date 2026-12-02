@@ -215,13 +215,13 @@ test('search, resolve, and inert exact selection accept a development peer unles
   assert.equal(JSON.parse(JSON.stringify(selection)).recordId, 'record-a');
 });
 
-test('a Discovery problem names its kind in kebab-case', async () => {
+test('a Discovery problem names its kind in kebab-case and its code', async () => {
   const problems = [
-    ['not-found', 404, 'Not found'],
-    ['invalid-request', 400, 'Invalid request'],
-    ['result-bound-exceeded', 422, 'Result bound exceeded'],
+    ['not-found', 404, 'Not found', 'request.not-found'],
+    ['invalid-request', 400, 'Invalid request', 'request.invalid'],
+    ['result-bound-exceeded', 422, 'Result bound exceeded', 'request.result-bound-exceeded'],
   ];
-  for (const [name, status, title] of problems) {
+  for (const [name, status, title, code] of problems) {
     const server = http.createServer((_request, response) => {
       response.statusCode = status;
       response.setHeader('content-type', 'application/problem+json');
@@ -238,7 +238,9 @@ test('a Discovery problem names its kind in kebab-case', async () => {
       (error) => error instanceof DiscoveryClientError
         && error.kind === 'problem'
         && error.status === status
-        && error.problem === name,
+        && error.problem === name
+        && error.code === code
+        && error.problemType === undefined,
     );
     await new Promise((resolve) => server.close(resolve));
   }

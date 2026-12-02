@@ -72,9 +72,13 @@ fn client_error(py: Python<'_>, error: DiscoveryClientError) -> PyErr {
         .setattr("kind", kind(&error))
         .expect("fresh exception");
     let (status, problem, transport_kind, problem_type, code) = match error {
-        DiscoveryClientError::Problem { status, problem } => {
-            (Some(status), Some(problem_name(problem)), None, None, None)
-        }
+        DiscoveryClientError::Problem { status, problem } => (
+            Some(status),
+            Some(problem_name(problem)),
+            None,
+            None,
+            Some(problem.code().to_owned()),
+        ),
         DiscoveryClientError::UnrecognizedProblem {
             status,
             problem_type,

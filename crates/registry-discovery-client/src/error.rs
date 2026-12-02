@@ -13,6 +13,18 @@ pub enum DiscoveryProblem {
     Unavailable,
 }
 
+impl DiscoveryProblem {
+    /// The problem code Discovery registers for this problem.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::InvalidRequest => "request.invalid",
+            Self::NotFound => "request.not-found",
+            Self::ResultBoundExceeded => "request.result-bound-exceeded",
+            Self::Unavailable => "service.unavailable",
+        }
+    }
+}
+
 impl std::fmt::Display for DiscoveryProblem {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
@@ -57,9 +69,10 @@ pub enum DiscoveryClientError {
         status: u16,
         problem: DiscoveryProblem,
     },
-    /// A valid Problem whose type is newer than this client. It keeps the
-    /// Discovery problem type and, when the server supplied one, its bounded
-    /// code; service-authored text and extensions are discarded.
+    /// A valid Problem whose type, or whose code under a known type, is newer
+    /// than this client. It keeps the Discovery problem type and, when the
+    /// server supplied one, its bounded code; service-authored text and
+    /// extensions are discarded.
     #[error("Discovery refused or failed the request: status {status}, unrecognized problem type")]
     UnrecognizedProblem {
         status: u16,
