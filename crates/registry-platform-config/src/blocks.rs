@@ -368,8 +368,34 @@ impl StrictSecretProvidersConfig {
 /// it is never repeated: the member path and a fixed reason are named. The
 /// resolved bytes and opened path never appear either. The reference parameter
 /// stays so a caller keeps one call shape; it is not read.
+///
+/// For a refused file or public document the sentence ends with the error's
+/// fix, because a runtime refusal carries no separate fix field. A caller that
+/// reports [`SecretError::suggested_action`] beside the message uses
+/// [`describe_secret_reason`] instead.
 #[must_use]
 pub fn describe_secret_failure(field: &str, _reference: &str, error: &SecretError) -> String {
+    let reason = describe_secret_reason(field, error);
+    match error {
+        SecretError::UnsafeFile(_)
+        | SecretError::UnsafePublicDocument(_)
+        | SecretError::PrivateKeyInPublicDocument
+        | SecretError::PublicDocumentNotText => {
+            format!("{reason}. {}", error.suggested_action())
+        }
+        SecretError::InvalidReference
+        | SecretError::ProviderDisabled
+        | SecretError::InvalidProviderConfiguration
+        | SecretError::Unavailable
+        | SecretError::Read
+        | SecretError::InvalidValue => reason,
+    }
+}
+
+/// [`describe_secret_failure`] without the fix, for a diagnostic that reports
+/// [`SecretError::suggested_action`] in its own field.
+#[must_use]
+pub fn describe_secret_reason(field: &str, error: &SecretError) -> String {
     let reason = match error {
         SecretError::InvalidReference => {
             "it is not an exact secret:env/NAME or secret:file/name reference".to_owned()
@@ -381,26 +407,14 @@ pub fn describe_secret_failure(field: &str, _reference: &str, error: &SecretErro
         SecretError::Unavailable => {
             "no readable secret of that name exists under the configured provider".to_owned()
         }
-        SecretError::UnsafeFile(check) => format!(
-            "{} ({}). {}",
-            check.message(),
-            check.code(),
-            check.suggested_action()
-        ),
-        SecretError::UnsafePublicDocument(check) => format!(
-            "{} ({}). {}",
-            check.public_message(),
-            check.code(),
-            check.public_suggested_action()
-        ),
-        SecretError::PrivateKeyInPublicDocument => format!(
-            "the public document holds a PEM private key block. {}",
-            error.suggested_action()
-        ),
-        SecretError::PublicDocumentNotText => format!(
-            "the public document is not UTF-8 text. {}",
-            error.suggested_action()
-        ),
+        SecretError::UnsafeFile(check) => format!("{} ({})", check.message(), check.code()),
+        SecretError::UnsafePublicDocument(check) => {
+            format!("{} ({})", check.public_message(), check.code())
+        }
+        SecretError::PrivateKeyInPublicDocument => {
+            "the public document holds a PEM private key block".to_owned()
+        }
+        SecretError::PublicDocumentNotText => "the public document is not UTF-8 text".to_owned(),
         SecretError::Read => "the secret could not be read".to_owned(),
         SecretError::InvalidValue => format!(
             "the secret value must be non-empty text of at most {MAX_SECRET_BYTES} bytes \

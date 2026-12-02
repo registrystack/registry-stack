@@ -8,7 +8,7 @@ use std::path::Path;
 
 use registry_documents::config::{startup_report_with_posture, RuntimeConfig};
 use registry_documents_core::DOCUMENTS_RUNTIME_KIND;
-use registry_platform_config::{describe_secret_failure, DatabaseMember, PostureReport};
+use registry_platform_config::{describe_secret_reason, DatabaseMember, PostureReport};
 use registry_platform_provision::{
     provision_transport, ProductDatabase, ProvisionInput, SchemaLayout,
 };
@@ -76,7 +76,7 @@ pub(crate) fn load(
             refuse(
                 "config.refused",
                 &format!("/database/{member}"),
-                describe_secret_failure(&format!("database.{member}"), reference, &error),
+                describe_secret_reason(&format!("database.{member}"), &error),
                 error.suggested_action(),
             )
         })

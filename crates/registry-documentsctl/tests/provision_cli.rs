@@ -396,6 +396,84 @@ fn a_missing_ca_bundle_secret_is_refused_at_its_member() {
     assert_eq!(diagnostic["path"], "/database/caBundleRef", "{diagnostic}");
 }
 
+/// Name `secrets/database-ca` as the runtime file's `database.caBundleRef`.
+fn add_ca_bundle(runtime: &str) {
+    let text = std::fs::read_to_string(runtime).unwrap().replace(
+        "  migrationUrlRef: secret:file/migration-database-url\n",
+        "  migrationUrlRef: secret:file/migration-database-url\n  caBundleRef: secret:file/database-ca\n",
+    );
+    std::fs::write(runtime, text).unwrap();
+}
+
+#[test]
+fn a_refused_secret_or_public_document_names_its_fix_once() {
+    const CERTIFICATE: &[u8] = b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+    const PRIVATE_KEY: &[u8] = b"-----BEGIN PRIVATE KEY-----\nMII\n-----END PRIVATE KEY-----\n";
+    enum Refused {
+        /// A migration URL secret that others can read.
+        ReadableUrl,
+        /// A CA bundle with these bytes and this mode.
+        CaBundle(&'static [u8], u32),
+    }
+    let cases = [
+        ("Remove access for others", Refused::ReadableUrl),
+        (
+            "Remove write access for others",
+            Refused::CaBundle(CERTIFICATE, 0o646),
+        ),
+        (
+            "keep the private key in its own secret file",
+            Refused::CaBundle(PRIVATE_KEY, 0o644),
+        ),
+        (
+            "Store the document as UTF-8 text",
+            Refused::CaBundle(&[0xff, 0xfe, 0xfd], 0o644),
+        ),
+    ];
+    for (fix, refused) in cases {
+        let directory = scratch();
+        let runtime = write_runtime(directory.path());
+        let (path, mode) = match refused {
+            Refused::CaBundle(bytes, mode) => {
+                add_ca_bundle(&runtime);
+                let path = directory.path().join("secrets/database-ca");
+                std::fs::write(&path, bytes).unwrap();
+                (path, mode)
+            }
+            Refused::ReadableUrl => (
+                directory.path().join("secrets/migration-database-url"),
+                0o644,
+            ),
+        };
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let output = ctl(&["provision", "--runtime-config", &runtime, "--print-sql"]);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.code(), Some(1), "{text}");
+        assert_eq!(text.matches(fix).count(), 1, "{fix}: {text}");
+
+        let report: serde_json::Value = {
+            let output = ctl(&[
+                "--format",
+                "json",
+                "provision",
+                "--runtime-config",
+                &runtime,
+                "--print-sql",
+            ]);
+            serde_json::from_slice(&output.stdout).unwrap()
+        };
+        let diagnostic = &report["diagnostics"][0];
+        let message = diagnostic["message"].as_str().unwrap();
+        let action = diagnostic["suggestedAction"].as_str().unwrap();
+        assert!(action.contains(fix), "{diagnostic}");
+        assert!(!message.contains(action), "{diagnostic}");
+    }
+}
+
 #[test]
 fn a_runtime_file_the_runtime_refuses_is_refused_with_its_diagnostic() {
     let directory = scratch();

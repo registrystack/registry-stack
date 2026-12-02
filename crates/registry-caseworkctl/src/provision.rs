@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use registry_casework::{secret_resolver, RuntimeConfig};
-use registry_platform_config::{describe_secret_failure, DeclaredPosture, SecretResolver};
+use registry_platform_config::{describe_secret_reason, DeclaredPosture, SecretResolver};
 use registry_platform_provision::cli::OutputFormat;
 use registry_platform_provision::{
     provision_transport, run_provision, ProductDatabase, ProvisionArgs, ProvisionInput,
@@ -85,7 +85,6 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
                     vec![*secret_diagnostic(
                         "database.caBundleRef",
                         "/database/caBundleRef",
-                        reference,
                         &error,
                     )]
                 })
@@ -114,7 +113,7 @@ fn text_secret(
 ) -> Result<Zeroizing<String>, Box<Diagnostic>> {
     let secret = secrets
         .resolve(reference)
-        .map_err(|error| secret_diagnostic(field, pointer, reference, &error))?;
+        .map_err(|error| secret_diagnostic(field, pointer, &error))?;
     let text = std::str::from_utf8(secret.expose_secret()).map_err(|_| {
         Box::new(Diagnostic::error(
             "casework.runtime.secret-unavailable",
@@ -129,13 +128,12 @@ fn text_secret(
 fn secret_diagnostic(
     field: &str,
     pointer: &str,
-    reference: &str,
     error: &registry_platform_config::SecretError,
 ) -> Box<Diagnostic> {
     Box::new(Diagnostic::error(
         "casework.runtime.secret-unavailable",
         format!("runtime.yaml:{pointer}"),
-        describe_secret_failure(field, reference, error),
+        describe_secret_reason(field, error),
         error.suggested_action(),
     ))
 }

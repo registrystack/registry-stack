@@ -36,6 +36,10 @@
   parses the PEM and refuses a bundle without a certificate. Every provision
   tool now words a secret or public-document refusal with its reason and the
   fix the error names.
+- A `provision` tool's human output names the fix for a refused secret file
+  or public document once, on its `next:` line. The JSON `message` no longer
+  repeats the `suggestedAction`. Runtime refusals keep the fix in their one
+  message.
 - The shared runtime blocks document publishes `StrictSecretProvidersConfig`
   and `StrictFileSecretProviderConfig`, the secret providers without
   `mountPolicy`. The Evidence OID4VCI and OID4VP runtime schemas embed them,

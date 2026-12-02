@@ -4,7 +4,7 @@ use std::path::Path;
 
 use registry_adapter::engine::job_sources::{job_runtime_diagnostic, JobRuntimeConfig};
 use registry_adapter_core::ADAPTER_JOB_RUNTIME_KIND;
-use registry_platform_config::{describe_secret_failure, DatabaseMember, DeclaredPosture};
+use registry_platform_config::{describe_secret_reason, DatabaseMember, DeclaredPosture};
 use registry_platform_provision::{
     provision_transport, ProductDatabase, ProvisionInput, SchemaLayout,
 };
@@ -84,7 +84,7 @@ pub(crate) fn load(
         read.map_err(|error| {
             refuse(
                 &format!("/store/{member}"),
-                describe_secret_failure(&format!("store.{member}"), reference.as_str(), &error),
+                describe_secret_reason(&format!("store.{member}"), &error),
                 error.suggested_action(),
             )
         })
