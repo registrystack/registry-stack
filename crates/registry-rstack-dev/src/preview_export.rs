@@ -9,7 +9,7 @@ use registry_platform_yaml::LocalId;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 const MANIFEST: &str = "manifest.json";
@@ -44,7 +44,15 @@ pub(super) fn export_bundle(built: &Path, output: &Path) -> Result<Exported> {
         };
         files.push((path.clone(), bytes));
     }
-    fs::create_dir(output).with_context(|| already_exists(output))?;
+    // Created at its final mode, so no umask leaves it writable by others
+    // while the bundle is written.
+    fs::DirBuilder::new()
+        .mode(0o755)
+        .create(output)
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::AlreadyExists => anyhow::anyhow!("{}", already_exists(output)),
+            _ => anyhow::Error::new(error).context(format!("cannot create {}", output.display())),
+        })?;
     if let Err(error) = write_bundle(output, &files) {
         // Leave no partial bundle a deployment could mistake for a complete one.
         fs::remove_dir_all(output)
@@ -63,13 +71,25 @@ pub(super) fn export_bundle(built: &Path, output: &Path) -> Result<Exported> {
 }
 
 /// Refuses an output path that already exists, as a file, a directory or a
-/// link, before anything is built.
+/// link, or whose parent directory does not exist, before anything is built.
 pub(super) fn require_new_output(output: &Path) -> Result<()> {
     match fs::symlink_metadata(output) {
         Ok(_) => bail!("{}", already_exists(output)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error).with_context(|| format!("cannot inspect {}", output.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot inspect {}", output.display()))
+        }
     }
+    let parent = output
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    ensure!(
+        fs::metadata(parent).is_ok_and(|metadata| metadata.is_dir()),
+        "the parent directory of {} does not exist; create it first",
+        output.display()
+    );
+    Ok(())
 }
 
 fn already_exists(output: &Path) -> String {
@@ -182,9 +202,14 @@ fn write_bundle(output: &Path, files: &[(String, Vec<u8>)]) -> Result<()> {
             .flat_map(Path::components)
         {
             directory.push(component);
-            if !directory.is_dir() {
-                fs::create_dir(&directory)?;
-                fs::set_permissions(&directory, fs::Permissions::from_mode(0o755))?;
+            match fs::symlink_metadata(&directory) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => bail!("{} is not a directory", directory.display()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    fs::DirBuilder::new().mode(0o755).create(&directory)?;
+                    fs::set_permissions(&directory, fs::Permissions::from_mode(0o755))?;
+                }
+                Err(error) => return Err(error.into()),
             }
         }
         let mut file = fs::OpenOptions::new()
@@ -212,7 +237,7 @@ mod tests {
 
     /// The reference host pins the same digest for the same fixture in
     /// deploy/examples/business-registration/tests/host.test.mjs.
-    const FIXTURE_DIGEST: &str = "84078d93c94ffcefa03fa1dff5efae3bc8cb1c35167bd439c24ddcbf4cc6e7c9";
+    const FIXTURE_DIGEST: &str = "4156a7e44cde4dbb78af14ee722dffcdfd9388f7b70400bdd124ad935f44e2a4";
 
     fn fixture() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -299,11 +324,15 @@ mod tests {
 
         assert_eq!(exported.digest, FIXTURE_DIGEST);
         assert_eq!(exported.declaration_digest, "0".repeat(64));
+        // Sorted by the bytes of the whole path: `assets.json` precedes
+        // `assets/note.txt`, which a walk sorted per directory would not give.
         let files = [
             "functions/register-business.mjs",
             "manifest.json",
             "project/web/dist/app.js",
+            "project/web/dist/assets.json",
             "project/web/dist/assets/note.txt",
+            "project/web/dist/caf\u{e9}.txt",
             "project/web/dist/index.html",
             "project/web/dist/service.css",
         ];
@@ -413,6 +442,48 @@ mod tests {
         value: serde_json::Value,
     ) -> impl FnOnce(&mut serde_json::Value) {
         move |manifest| manifest[member] = value
+    }
+
+    #[test]
+    fn removes_its_partial_output_when_a_write_fails_after_the_directory_exists() {
+        // A function named twice writes its file twice; the second write
+        // fails after the output directory and earlier files exist.
+        let scratch = tempfile::tempdir().unwrap();
+        let built = built_preview(scratch.path());
+        manifest(&built, |manifest| {
+            manifest["functions"] = serde_json::json!(["register-business", "register-business"]);
+        });
+        let output = scratch.path().join("bundle");
+        assert!(refusal(&built, &output).contains("functions/register-business.mjs"));
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn refuses_a_linked_manifest_or_function_without_following_it() {
+        for linked in ["manifest.json", "functions/register-business.mjs"] {
+            let scratch = tempfile::tempdir().unwrap();
+            let built = built_preview(scratch.path());
+            let target = scratch.path().join("elsewhere");
+            fs::copy(built.join(linked), &target).unwrap();
+            fs::remove_file(built.join(linked)).unwrap();
+            std::os::unix::fs::symlink(&target, built.join(linked)).unwrap();
+            let output = scratch.path().join("bundle");
+            let message = refusal(&built, &output);
+            assert!(message.contains(linked), "{linked}: {message}");
+            assert!(!output.exists(), "{linked}");
+        }
+    }
+
+    #[test]
+    fn reports_a_missing_parent_as_such_before_anything_is_built() {
+        let scratch = tempfile::tempdir().unwrap();
+        let output = scratch.path().join("missing-parent/bundle");
+        let early = format!("{:#}", require_new_output(&output).unwrap_err());
+        assert!(early.contains("parent"), "{early}");
+        assert!(!early.contains("already exists"), "{early}");
+        let built = built_preview(scratch.path());
+        let late = refusal(&built, &output);
+        assert!(!late.contains("already exists"), "{late}");
     }
 
     #[test]

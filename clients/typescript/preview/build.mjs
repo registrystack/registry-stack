@@ -200,6 +200,7 @@ export async function buildPreview(plan, directory) {
 
   const browser = await bundle({
     absWorkingDir: staged,
+    preserveSymlinks: true,
     entryPoints: [pageEntry],
     outfile: join(staticOutput, 'app.js'),
     format: 'iife',
@@ -216,9 +217,12 @@ export async function buildPreview(plan, directory) {
     throw new Error('The preview output is missing the configured HTML page.')
   }
   await bundle({
-    // Resolve paths from the staged project, as the page does, so the module
-    // comments are the same wherever the run directory is.
+    // Resolve paths from the staged project, and keep the staged
+    // node_modules link rather than its target, so the module comments name
+    // only staged paths: the same wherever the run directory and the project
+    // checkout are, and free of host directories.
     absWorkingDir: staged,
+    preserveSymlinks: true,
     entryPoints: {
       run: join(artifactDirectory, 'run.mjs'),
       configure: join(artifactDirectory, 'configure.mjs'),

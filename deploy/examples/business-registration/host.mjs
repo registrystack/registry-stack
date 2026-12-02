@@ -40,7 +40,10 @@ async function bundlePaths(root, directory = '') {
 async function readBundle(directory) {
   if (!isAbsolute(directory ?? '')) throw new Error('Use an absolute preview bundle directory.')
   const root = await realpath(directory)
-  const manifestBytes = await readBundleFile(root, 'manifest.json')
+  const files = new Map()
+  for (const path of await bundlePaths(root)) files.set(path, await readBundleFile(root, path))
+  // Validate the same manifest bytes the digest covers.
+  const manifestBytes = files.get('manifest.json') ?? await readBundleFile(root, 'manifest.json')
   const manifest = JSON.parse(manifestBytes)
   if (manifest.product?.id !== 'businesses' || manifest.product.profile !== 'business-registrar'
     || !Array.isArray(manifest.functions) || manifest.functions.length !== 1 || manifest.functions[0] !== functionName
@@ -48,8 +51,6 @@ async function readBundle(directory) {
     throw new Error('Use the business-registration preview bundle.')
   }
   const modulePath = 'functions/' + functionName + '.mjs'
-  const files = new Map()
-  for (const path of await bundlePaths(root)) files.set(path, await readBundleFile(root, path))
   for (const path of [modulePath, ...Array.from(pages.keys(), name => join(manifest.staticOutput, name))]) {
     if (!files.has(path)) await readBundleFile(root, path)
   }

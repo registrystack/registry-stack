@@ -252,7 +252,7 @@ test('refuses changed bundles before importing function code', async t => {
 test('pins the digest rstack dev export-preview prints for the same bundle', async () => {
   // crates/registry-rstack-dev/src/preview_export.rs pins the same value for this fixture.
   const fixture = fileURLToPath(new URL('./bundle', import.meta.url))
-  assert.equal(await bundleDigest(fixture), '84078d93c94ffcefa03fa1dff5efae3bc8cb1c35167bd439c24ddcbf4cc6e7c9')
+  assert.equal(await bundleDigest(fixture), '4156a7e44cde4dbb78af14ee722dffcdfd9388f7b70400bdd124ad935f44e2a4')
 })
 
 test('covers every file in the bundle, not only the files the host serves', async t => {
@@ -260,6 +260,14 @@ test('covers every file in the bundle, not only the files the host serves', asyn
   const expected = await bundleDigest(root)
   await writeFile(join(root, 'project/web/dist/extra.txt'), 'unserved')
   assert.notEqual(await bundleDigest(root), expected)
+})
+
+test('refuses a bundle without a file the host serves', async t => {
+  for (const missing of ['functions/register-business.mjs', 'project/web/dist/index.html']) {
+    const root = await fixture(t)
+    await rm(join(root, missing))
+    await assert.rejects(bundleDigest(root), { code: 'ENOENT' }, missing)
+  }
 })
 
 test('refuses files that resolve outside the bundle', async t => {

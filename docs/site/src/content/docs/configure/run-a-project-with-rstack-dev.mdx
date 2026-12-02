@@ -149,10 +149,12 @@ rstack dev export-preview . --output ../preview-bundle
 ```
 
 The bundle holds the preview's `manifest.json`, each compiled function under `functions/`, and
-every file of the manifest's `staticOutput` directory. The report gives the bundle digest, a
-SHA-256 over each file's relative path and SHA-256 in path order, and the manifest's
-`declarationDigest` of the checked `service.yaml`. Two exports of the same source give the same
-bytes, so a deployment can pin the bundle digest. The
+every file of the manifest's `staticOutput` directory. The report gives the bundle digest and
+the manifest's `declarationDigest` of the checked `service.yaml`. The bundle digest is the
+lowercase hex SHA-256 of a compact UTF-8 JSON array with one `["path","sha256"]` pair per file:
+the path relative to the bundle with `/` separators, and the file's lowercase hex SHA-256. The
+pairs are sorted by the bytes of the path. Two exports of the same source give the same bytes,
+wherever the project and the state directory are, so a deployment can pin the bundle digest. The
 [business registration reference host](https://github.com/registrystack/registry-stack/tree/main/deploy/examples/business-registration)
 serves an exported bundle under that pin.
 
