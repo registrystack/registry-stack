@@ -14,6 +14,9 @@ test('the browser package is publishable at the unified client release version',
   assert.equal(manifest.exports['.'].types, './dist/browser.d.ts')
   assert.equal(manifest.exports['.'].default, './dist/browser.js')
   assert.deepEqual(manifest.exports['./mcp'], { types: './dist/mcp.d.ts', default: './dist/mcp.js' })
+  // A trusted host invokes a holder-authorized Action through this binding.
+  assert.deepEqual(manifest.exports['./holder-function'],
+    { types: './dist/holder-function.d.ts', default: './dist/holder-function.js' })
   assert.equal(manifest.license, 'Apache-2.0')
   const binaries = { 'registry-generate': './registry-generate.js', 'registry-preview': './preview/cli.mjs' }
   assert.deepEqual(manifest.bin, binaries)
@@ -27,4 +30,12 @@ test('the browser package is publishable at the unified client release version',
     assert.equal(lock.packages['node_modules/' + name]?.version, version)
   }
   assert.deepEqual(manifest.files, ['dist', 'registry-generate.js', 'preview/*.mjs', 'LICENSE'])
+})
+
+test('the package builds and exports the holder binding source', async () => {
+  // CI runs the tests before the build, so check the source the export is built from.
+  const build = JSON.parse(readFileSync(new URL('../tsconfig.browser.json', import.meta.url), 'utf8'))
+  assert.ok(build.include.includes('holder-function.ts'))
+  const { createHolderActionHandler } = await import('../holder-function.ts')
+  assert.equal(typeof createHolderActionHandler, 'function')
 })

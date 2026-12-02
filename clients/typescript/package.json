@@ -34,6 +34,10 @@
       "types": "./dist/mcp.d.ts",
       "default": "./dist/mcp.js"
     },
+    "./holder-function": {
+      "types": "./dist/holder-function.d.ts",
+      "default": "./dist/holder-function.js"
+    },
     "./products/*": {
       "types": "./dist/generated/*.d.ts",
       "default": "./dist/generated/*.js"
