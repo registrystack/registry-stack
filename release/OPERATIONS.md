@@ -1192,6 +1192,49 @@ workflow then:
 - Runs the release payload checks.
 - Seals a candidate manifest and bundle that remain promotable for seven days.
 - Attests the manifest and bundle after re-verifying their bytes.
+- For Stack candidates that ship the Session image, runs the
+  business-registration Compose host with the attested BReg and Session image
+  digests. The same candidate's canonical Linux amd64 Session CLI generates
+  and checks the gateway configuration. The browser build uses the sealed web
+  client tarball and the BReg service uses the package from a separate
+  production-posture schema test. The read-only job retains a checked browser
+  receipt for two days. The existing promotion verifier still requires a
+  successful candidate workflow run.
+
+### Replay the candidate reference host locally
+
+Use a clean checkout at the protected candidate source, the compact artifact
+from the exact successful run attempt, and an authenticated GitHub CLI with
+read access to its attestations. On a disposable Linux amd64 Docker host with
+Node.js 24 and noninteractive sudo, choose a new absolute staging directory.
+The host needs the Compose v2 plugin, Chromium's system libraries and unused
+loopback ports 8443 and 9443.
+
+```sh
+python3 release/scripts/candidate_host_inputs.py verify \
+  --source-sha "$CANDIDATE_SOURCE" --version "$CANDIDATE_VERSION" \
+  --release-id "$CANDIDATE_RELEASE_ID" --run-id "$CANDIDATE_RUN_ID" \
+  --run-attempt "$CANDIDATE_RUN_ATTEMPT" \
+  --manifest "$ARTIFACT/release-candidate-manifest.json" \
+  --bundle "$ARTIFACT/registry-stack-v${CANDIDATE_VERSION}-candidate.tar.gz" \
+  --output "$STAGE"
+```
+
+With read access to the private candidate packages, pull the two exact
+references from `jq -er '.images[]' "$STAGE/inputs.json"` for
+`linux/amd64`. Then run the staged driver with no GitHub credentials in its
+environment.
+
+```sh
+bash "$STAGE/source/release/scripts/candidate-host-smoke.sh" \
+  "$STAGE" "$RECEIPT"
+```
+
+Use a new absolute receipt path. The driver checks the local image digests and
+OCI source labels, runs the production-posture reference host with synthetic
+users and verifies the browser result. It writes the receipt only after
+teardown succeeds. The receipt binds the candidate, preview bundle, checked
+BReg package and gateway configuration to the browser result.
 
 ### Renew an image advisory fingerprint
 

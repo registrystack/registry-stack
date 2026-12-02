@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Authenticate and stage the exact inputs for the candidate reference host."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from release_candidate import (
+    CandidateError,
+    REPOSITORY,
+    WORKFLOW_PATH,
+    WORKFLOW_REF,
+    extract_candidate_bundle,
+    read_json,
+    require_digest,
+    require_sha,
+    require_sha256,
+    sha256_file,
+    validate_candidate_manifest,
+    workflow_run_from_json,
+)
+from client_registry import web_npm_tarball
+
+
+ROOT = Path(__file__).resolve().parents[2]
+RECIPE = "deploy/examples/business-registration"
+PREVIEW = "products/platform/examples/service-previews/business-registration"
+LOCK_HELPER = "products/platform/scripts/prepare-service-preview-locks.mjs"
+SOURCE_PATHS = (
+    RECIPE,
+    PREVIEW,
+    LOCK_HELPER,
+    "clients/typescript/package.json",
+    "clients/typescript/package-lock.json",
+    "release/scripts/candidate-host.compose.yaml",
+    "release/scripts/candidate-host-smoke.sh",
+    "release/scripts/prepare-candidate-host.mjs",
+)
+
+
+def host_inputs(manifest):
+    version = manifest["release"]["version"]
+    web_client = web_npm_tarball(version)
+    if web_client is None:
+        raise CandidateError("candidate host requires the packaged web client")
+    paths = {
+        binary: f"{binary}-v{version}-linux-amd64"
+        for binary in ("rstack", "breg", "bregctl", "registry-session")
+    }
+    paths["client.tgz"] = web_client
+    images = {image["name"]: image for image in manifest["images"]}
+    refs = {}
+    for name in ("breg", "registry-session"):
+        if name not in images:
+            raise CandidateError(f"candidate host requires the {name} candidate image")
+        image = images[name]
+        digest = require_digest(image["digest"], f"{name} candidate digest")
+        ref = f"ghcr.io/registrystack/{name}-candidate@{digest}"
+        if digest == "sha256:" + "0" * 64 or image["candidate_ref"] != ref:
+            raise CandidateError(f"candidate host requires a real private digest for {name}")
+        refs[name] = ref
+    return paths, refs
+
+
+def require_digest_match(path, expected):
+    require_sha256(expected, "staged asset SHA-256")
+    if sha256_file(path) != expected:
+        raise CandidateError(f"candidate host input sha256 mismatch: {path.name}")
+
+
+def verify_and_stage(args):
+    source = require_sha(args.source_sha, "candidate source SHA")
+    git = ["git", "-C", str(ROOT)]
+    head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    if head != source:
+        raise CandidateError("candidate host checkout is not the exact candidate source")
+    subprocess.run([*git, "diff", "--quiet", "HEAD", "--"], check=True)
+    in_progress = args.current_run
+    if in_progress and (
+        os.environ.get("GITHUB_ACTIONS") != "true"
+        or os.environ.get("GITHUB_REPOSITORY") != REPOSITORY
+        or os.environ.get("GITHUB_REF") != WORKFLOW_REF
+        or os.environ.get("GITHUB_SHA") != source
+        or os.environ.get("GITHUB_WORKFLOW_REF") != f"{REPOSITORY}/{WORKFLOW_PATH}@{WORKFLOW_REF}"
+        or os.environ.get("GITHUB_RUN_ID") != str(args.run_id)
+        or os.environ.get("GITHUB_RUN_ATTEMPT") != str(args.run_attempt)
+    ):
+        raise CandidateError("in-progress proof requires the same protected candidate workflow run")
+    run_json = subprocess.check_output([
+        "gh", "api", f"repos/{REPOSITORY}/actions/runs/{args.run_id}/attempts/{args.run_attempt}"
+    ], text=True)
+    expected = dict(
+        expected_source_sha=source,
+        expected_workflow_revision=source,
+        expected_version=args.version,
+        expected_release_id=args.release_id,
+        expected_unit="stack",
+        expected_run_id=args.run_id,
+        expected_run_attempt=args.run_attempt,
+        workflow_run_metadata=workflow_run_from_json(json.loads(run_json)),
+        allow_current_run_in_progress=in_progress,
+    )
+    manifest_sha256 = sha256_file(args.manifest)
+    bundle_sha256 = sha256_file(args.bundle)
+    for subject in (args.manifest, args.bundle):
+        subprocess.run([
+            "gh", "attestation", "verify", str(subject), "--repo", REPOSITORY,
+            "--signer-workflow", f"{REPOSITORY}/{WORKFLOW_PATH}",
+            "--signer-digest", source, "--source-ref", WORKFLOW_REF,
+            "--source-digest", source, "--deny-self-hosted-runners",
+        ], check=True)
+    require_digest_match(args.manifest, manifest_sha256)
+    require_digest_match(args.bundle, bundle_sha256)
+    document = read_json(args.manifest)
+    manifest = validate_candidate_manifest(document, **expected)
+    bundle_record = manifest["bundle"]
+    if (
+        args.bundle.name != bundle_record["name"]
+        or bundle_sha256 != bundle_record["sha256"]
+        or args.bundle.stat().st_size != bundle_record["size"]
+    ):
+        raise CandidateError("candidate bundle differs from its sealed name, digest, or size")
+    paths, images = host_inputs(manifest)
+    args.output.mkdir(mode=0o700)
+    with tempfile.TemporaryDirectory(dir=args.output) as work:
+        root = extract_candidate_bundle(args.bundle, Path(work) / "bundle")
+        require_digest_match(args.bundle, bundle_sha256)
+        validate_candidate_manifest(document, bundle_root=root, **expected)
+        records = {record["name"]: record for record in manifest["payloads"]}
+        staged = {}
+        for name, asset in paths.items():
+            expected_kind = "client-package" if name == "client.tgz" else "binary"
+            record = records.get(asset)
+            if record is None or record["kind"] != expected_kind:
+                raise CandidateError(f"candidate host requires sealed asset {asset}")
+            destination = args.output / name
+            shutil.copyfile(root / asset, destination)
+            require_digest_match(destination, record["sha256"])
+            destination.chmod(0o400 if name == "client.tgz" else 0o500)
+            staged[name] = {"asset": asset, "sha256": record["sha256"]}
+        tree = args.output / "source"
+        tree.mkdir()
+        archive = Path(work) / "source.tar"
+        subprocess.run([*git, "archive", "--format=tar", f"--output={archive}",
+                        source, *SOURCE_PATHS], check=True)
+        subprocess.run(["tar", "-xf", str(archive), "-C", str(tree)], check=True)
+    binding = {
+        "release": manifest["release"],
+        "workflow": manifest["workflow"],
+        "manifest_sha256": manifest_sha256,
+        "bundle_sha256": bundle_sha256,
+        "assets": staged,
+        "images": images,
+    }
+    (args.output / "inputs.json").write_text(json.dumps(binding, indent=2) + "\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    verify = commands.add_parser("verify")
+    for option in ("manifest", "bundle", "output"):
+        verify.add_argument(f"--{option}", type=Path, required=True)
+    for option in ("source-sha", "version", "release-id"):
+        verify.add_argument(f"--{option}", required=True)
+    for option in ("run-id", "run-attempt"):
+        verify.add_argument(f"--{option}", type=int, required=True)
+    verify.add_argument("--current-run", action="store_true")
+    args = parser.parse_args()
+    try:
+        verify_and_stage(args)
+    except (CandidateError, OSError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+        print(f"Candidate host verification failed: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
