@@ -15,8 +15,8 @@ import { pathToFileURL } from 'node:url'
 
 export const outputFile = 'host-client.mjs'
 export const provenanceFile = 'host-client.json'
+// The project starts no Proposals, so the client takes no author profile.
 const member = 'businesses'
-const authorProfile = 'business-registrar'
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 
@@ -70,7 +70,6 @@ async function generateInto(preview, output, { project, clientRoot, clientPackag
   const generator = spawnSync(process.execPath, [
     join(clientRoot, 'registry-generate.js'),
     '--register', member + '=' + project,
-    '--author-profile', member + '=' + authorProfile,
     '--output', join(work, 'service.ts'),
   ], { encoding: 'utf8', env: process.env })
   if (generator.status !== 0) {
