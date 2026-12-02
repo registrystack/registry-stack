@@ -178,6 +178,7 @@ Preferred terms.
 | Legacy repo paths     | `registry_relay` and `decentralized-evidence-demo` appear only in historical pages or `rename_status` fields. Never in prose on a `current` page without explicit rename context. |
 | Standards             | Use the official acronym after spelling on first use. `DCAT`, `SHACL`, `OGC API Records`, `SD-JWT VC`, `CCCEV`. Never translate. |
 | Base Registry Engine nouns | Six nouns, capitalised as the product prints them: `Record type` (`recordType` in a project file), `Record`, `Action`, `Plan`, `Proposal`, and `ActionReceipt`. Retired and refused by `check:config-vocabulary` on Base Registry Engine pages: entity and entities as registry nouns, change request, change control, lifecycle action and lifecycle authority. Manifest names and other products' own vocabulary are not affected. |
+| Retired configuration spellings | `check:config-vocabulary` refuses each spelling in the Retired spellings table of `products/platform/CONFIG-CONVENTIONS.md` on every page. A line may name one only as a migration note. That line names the replacement in code marks, or says renamed, removed, retired or replaced before the spelling. |
 
 ## Choosing examples
 

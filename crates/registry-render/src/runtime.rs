@@ -340,8 +340,12 @@ fn default_shutdown_grace(
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AuthenticationRuntime {
-    /// Secret reference to the caller API key, under a declared provider.
-    /// Omit when OIDC authentication is configured.
+    /// Secret reference to the shared API key, under a declared provider: one
+    /// static bearer credential that every request presents. It is supported for a
+    /// single trusted caller where no OIDC issuer is available. It never seals.
+    /// Every request carries the same key, so the audit records one fingerprint
+    /// for all calls and cannot tell callers apart. Omit when OIDC authentication
+    /// is configured.
     #[cfg_attr(
         feature = "schema",
         schemars(with = "registry_platform_config::SecretReference")
@@ -1536,7 +1540,7 @@ fn findings(
         (None, Some(api_key_ref)) => {
             if let Err(error) = runtime.secret_providers.check_reference("authentication.apiKeyRef", api_key_ref) { findings.push(block_finding(&error)); }
         }
-        _ => findings.push(Finding { code: "render.runtime.authentication", pointer: "/authentication".to_owned(), message: "authentication must configure exactly one of oidc or apiKeyRef".to_owned(), action: "Configure authentication.oidc or set authentication.apiKeyRef to a shared API key reference. Omit the other member.".to_owned() }),
+        _ => findings.push(Finding { code: "render.runtime.authentication", pointer: "/authentication".to_owned(), message: "authentication must configure exactly one of oidc or apiKeyRef".to_owned(), action: "Configure authentication.oidc for the Render resource, or one shared API key in apiKeyRef; remove the other mode.".to_owned() }),
     }
     if let Err(error) = runtime.audit.settings() {
         findings.push(audit_finding(&error));
@@ -2778,7 +2782,7 @@ mod tests {
     }
 
     #[test]
-    fn oidc_is_an_explicit_alternative_to_the_legacy_key() {
+    fn oidc_is_an_explicit_alternative_to_the_shared_key() {
         let (_dir, home) = home();
         let oidc = OIDC_ONE_ISSUER;
         let text = minimal(&home).replace("apiKeyRef: secret:file/api.key", oidc);
@@ -4345,7 +4349,7 @@ mod tests {
     }
 
     #[test]
-    fn signing_needs_oidc_and_refuses_the_legacy_key() {
+    fn signing_needs_oidc_and_refuses_the_shared_key() {
         let (_dir, home) = home();
         let text = format!("{}signing:\n  seals:\n{SEAL}", minimal(&home));
         let problem = refused(&home, &text);

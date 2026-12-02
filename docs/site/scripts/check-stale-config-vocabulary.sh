@@ -4,6 +4,10 @@ set -euo pipefail
 # CONFIG_VOCABULARY_ROOT points the check at another docs-site tree; its tests
 # use it to run against fixture trees. The default is this site.
 ROOT="${CONFIG_VOCABULARY_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+# The Retired spellings table under CFG-CHANGE-2 in the configuration
+# conventions lists the spellings both this check and the convention lint
+# refuse. CONFIG_CONVENTIONS_FILE points the check at a fixture copy.
+CONVENTIONS="${CONFIG_CONVENTIONS_FILE:-$ROOT/../../products/platform/CONFIG-CONVENTIONS.md}"
 PATTERN='registry\.validation\.report\.v1|schema:\s*registry\.validation|checks\[\]\.(product_report|findings)|YAML parsed successfully|auth\.oidc\.(jwks_uri|allowed_typ|leeway_seconds)|(extendE|e)ntities\[\]\.events\[\]|webhook\.destinationId'
 PATHS=(
   "$ROOT/README.md"
@@ -90,6 +94,36 @@ if [[ ! -f "$BASELINE" ]]; then
   echo "pending-rewrite baseline not found: $BASELINE" >&2
   exit 2
 fi
+if [[ ! -f "$CONVENTIONS" ]]; then
+  echo "configuration conventions not found: $CONVENTIONS" >&2
+  exit 2
+fi
+
+# One line per retired spelling: the spelling, a tab, then its replacements
+# separated by tabs. Read from the first table after "**Retired spellings.**".
+retired_list="$(
+  awk '
+    index($0, "**Retired spellings.**") == 1 { found = 1; next }
+    found && /^\|/ { table = 1 }
+    found && table && !/^\|/ { exit }
+    found && table && /^\| `/ {
+      n = split($0, cells, "|")
+      spelling = cells[2]
+      if (!match(spelling, /`[^`]+`/)) next
+      line = substr(spelling, RSTART + 1, RLENGTH - 2)
+      rest = cells[3]
+      while (match(rest, /`[^`]+`/)) {
+        line = line "\t" substr(rest, RSTART + 1, RLENGTH - 2)
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      print line
+    }
+  ' "$CONVENTIONS"
+)"
+if [[ -z "$retired_list" ]]; then
+  echo "no Retired spellings table found in $CONVENTIONS" >&2
+  exit 2
+fi
 
 # Each page is preceded by an awk assignment naming its pattern set.
 pages=()
@@ -107,7 +141,15 @@ done < <(
   find "$ROOT/src/data" -maxdepth 1 -type f -name '*.yaml' -print0
 )
 
-# The awk program reads the BReg baseline first, then every page.
+# The awk program reads the retired-spelling list and the BReg baseline
+# first, then every page. Retired Evidence and Casework terminology fails on
+# every page. Any other retired spelling on a baselined page is counted and
+# reported; anywhere else it fails the check. A Retired spellings table entry
+# is allowed on a line that is a migration note: it names the replacement in
+# code marks, or says renamed, removed, retired or replaced before the
+# spelling. The convention lint (products/platform/scripts/
+# check-config-conventions.py, MIGRATION_WORDS) uses the same words, and its
+# test holds the two alternations equal.
 retired_status=0
 ROOT="$ROOT" CROSS_PRODUCT_RETIRED="$CROSS_PRODUCT_RETIRED" BREG_RETIRED="$BREG_RETIRED" \
   EVIDENCE_CASEWORK_RETIRED="$EVIDENCE_CASEWORK_RETIRED" ALLOWED="$ALLOWED" \
@@ -120,6 +162,36 @@ ROOT="$ROOT" CROSS_PRODUCT_RETIRED="$CROSS_PRODUCT_RETIRED" BREG_RETIRED="$BREG_
       allowed = ENVIRON["ALLOWED"]
       pending = 0
       failures = 0
+    }
+    function literal(text,    out, i, c) {
+      out = ""
+      for (i = 1; i <= length(text); i++) {
+        c = substr(text, i, 1)
+        out = out (index(".$*+?()[]{}|/", c) ? "[" c "]" : c)
+      }
+      return out
+    }
+    function whole(text) {
+      return "(^|[^A-Za-z0-9_-])" literal(text) "([^A-Za-z0-9_-]|$)"
+    }
+    function coded(text) {
+      return "`([^`]*[^A-Za-z0-9_`-])?" literal(text) "([^A-Za-z0-9_`-][^`]*)?`"
+    }
+    function migration(line, index_,    spelling_at, i) {
+      for (i = 1; i <= replacement_count[index_]; i++) {
+        if (line ~ replacement[index_, i]) return 1
+      }
+      match(line, retired_pattern[index_])
+      spelling_at = RSTART
+      return match(tolower(line), /renamed|removed|retired|replac/) && RSTART < spelling_at
+    }
+    mode == "retired" {
+      count_fields = split($0, fields, "\t")
+      retired_count++
+      retired_pattern[retired_count] = whole(fields[1])
+      replacement_count[retired_count] = count_fields - 1
+      for (i = 2; i <= count_fields; i++) replacement[retired_count, i - 1] = coded(fields[i])
+      next
     }
     mode == "baseline" {
       entry = $0
@@ -139,10 +211,14 @@ ROOT="$ROOT" CROSS_PRODUCT_RETIRED="$CROSS_PRODUCT_RETIRED" BREG_RETIRED="$BREG_
       text = $0
       gsub(allowed, "", text)
       retired = (mode == "breg") ? broad : narrow
-      if (text ~ evidence_casework || (text ~ retired && !(page in baselined))) {
+      renamed = 0
+      for (i = 1; i <= retired_count; i++) {
+        if ($0 ~ retired_pattern[i] && !migration($0, i)) renamed = 1
+      }
+      if (text ~ evidence_casework || ((text ~ retired || renamed) && !(page in baselined))) {
         print page ":" FNR ": " $0
         failures++
-      } else if (text ~ retired) {
+      } else if (text ~ retired || renamed) {
         count[page]++
       }
     }
@@ -159,7 +235,7 @@ ROOT="$ROOT" CROSS_PRODUCT_RETIRED="$CROSS_PRODUCT_RETIRED" BREG_RETIRED="$BREG_
       }
       exit (failures > 0)
     }
-  ' mode=baseline "$BASELINE" ${pages[@]+"${pages[@]}"} || retired_status=$?
+  ' mode=retired - mode=baseline "$BASELINE" ${pages[@]+"${pages[@]}"} <<<"$retired_list" || retired_status=$?
 
 if [[ "$retired_status" -eq 1 ]]; then
   echo "retired vocabulary found (BReg exceptions: $BASELINE)" >&2
