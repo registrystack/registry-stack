@@ -179,6 +179,71 @@ async fn subject_access_log_storage_survives_disabled_collection() {
     database.cleanup().await;
 }
 
+/// A database a release before the Proposal subject wrote has no
+/// `subject_reference` column. Applying a successor package installs it in
+/// place and keeps every existing Proposal, with no subject bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_successor_adds_the_proposal_subject_column_in_place() {
+    let database = TestDatabase::create(1).await;
+    let (prior, fingerprint, active, _initial) =
+        activate_without_access_log_collection(&database).await;
+    let existing = Uuid::new_v4();
+    database
+        .admin
+        .execute(
+            "INSERT INTO registry_internal.registry_proposal_state
+             (action_id, proposal_id, owner_reference, state, submission_version, workflow_revision)
+             VALUES ('earlier-action', $1, 'earlier-owner', 'cancelled', 1, 1)",
+            &[&existing],
+        )
+        .await
+        .unwrap();
+    database
+        .admin
+        .batch_execute(
+            "DROP INDEX registry_internal.registry_proposal_subject;
+             ALTER TABLE registry_internal.registry_proposal_state DROP COLUMN subject_reference;",
+        )
+        .await
+        .unwrap();
+
+    let successor = publish_and_load(
+        prepare_package(build_request(
+            Variant::SubjectWithLog,
+            Some(&active.package_digest),
+            &fingerprint,
+            PackageMigrationPlanInput::Successor {
+                prior_registry: Box::new(prior),
+            },
+        ))
+        .unwrap(),
+        local_context(),
+    );
+    let upgraded = apply(
+        &database,
+        &successor,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await
+    .expect("a successor installs the subject column over an earlier catalog");
+    assert_ready_target(&database, &upgraded).await;
+    let row = database
+        .admin
+        .query_one(
+            "SELECT subject_reference, to_regclass('registry_internal.registry_proposal_subject') IS NOT NULL
+               FROM registry_internal.registry_proposal_state WHERE proposal_id=$1",
+            &[&existing],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, Option<String>>(0), None);
+    assert!(
+        row.get::<_, bool>(1),
+        "the partial subject index is installed"
+    );
+    database.cleanup().await;
+}
+
 /// Every activation installs the subject access-log storage, so a catalog
 /// without it is not one an activation left behind. The catalog check refuses
 /// it for a Registry that collects no log exactly as for one that does, and

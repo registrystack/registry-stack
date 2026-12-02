@@ -777,6 +777,13 @@ async fn registry_metadata(
         .as_array()
         .cloned()
         .unwrap_or_default();
+    // A reader sees the effects on the Record types this document shows it.
+    let visible_record_types = metadata["recordTypes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|record_type| record_type["id"].as_str().map(str::to_owned))
+        .collect::<BTreeSet<_>>();
     // A lifecycle reader can describe the inputs it may inspect without
     // acquiring authority to start another Proposal.
     for (action_id, profile_id, operation) in &visible_proposals {
@@ -799,11 +806,12 @@ async fn registry_metadata(
         let crate::model::CompiledActionExecution::Proposal { proposal } = &action.execution else {
             continue;
         };
-        let Some(grant) = proposal
-            .permissions
-            .iter()
-            .find(|grant| &grant.profile_id == profile_id)
-        else {
+        let Some(grant) = proposal.permissions.iter().find(|grant| {
+            &grant.profile_id == profile_id
+                && grant
+                    .operations
+                    .contains(&crate::model::ProposalOperation::Get)
+        }) else {
             continue;
         };
         let mut description =
@@ -818,7 +826,19 @@ async fn registry_metadata(
             .expect("Action description")
             .remove("conditionRoute");
         description["requiredConditionKeys"] = json!([]);
-        description["resultEffects"] = json!([]);
+        description["writableInputs"] = json!([]);
+        // The effects a Proposal applies, limited to Record types this
+        // document already shows the reader; no Action grant is involved.
+        description["resultEffects"] = json!(action
+            .effects
+            .iter()
+            .filter(|effect| visible_record_types.contains(&effect.target.entity_id))
+            .map(|effect| json!({
+                "effect": effect.id,
+                "recordType": effect.target.entity_id,
+                "operation": crate::artifacts::operation_name(effect.operation),
+            }))
+            .collect::<Vec<_>>());
         if let Some(attachments) = description["attachments"].as_array_mut() {
             attachments.retain(|slot| {
                 slot["id"]
@@ -840,6 +860,16 @@ async fn registry_metadata(
                     .is_some_and(|id| grant.readable_inputs.contains(id))
             });
         }
+        // The subject input is named only to a reader that can read it.
+        if !description["subject"]["input"]
+            .as_str()
+            .is_some_and(|id| grant.readable_inputs.contains(id))
+        {
+            description
+                .as_object_mut()
+                .expect("Action description")
+                .remove("subject");
+        }
         action_metadata.push(description);
     }
     if !action_metadata.is_empty() {
@@ -856,34 +886,62 @@ async fn registry_metadata(
             .filter(|(_, _, operation)| *operation == crate::model::ProposalOperation::Get)
             .map(|(_, profile, _)| profile)
             .collect::<BTreeSet<_>>();
-        let mut inventory = BTreeMap::<(&str, &str), Vec<&str>>::new();
-        for (action, profile, operation) in &visible_proposals {
-            inventory
-                .entry((action.as_str(), profile.as_str()))
-                .or_default()
-                .push(operation.as_str());
+        // One entry for each visible grant: a profile with an owner and a
+        // subject entry for one Action has two.
+        let mut inventory = Vec::new();
+        let mut described = BTreeSet::new();
+        for (action_id, profile, _) in &visible_proposals {
+            if !described.insert((action_id, profile)) {
+                continue;
+            }
+            let Some(action) = service
+                .registry
+                .actions()
+                .actions
+                .iter()
+                .find(|candidate| &candidate.id == action_id)
+            else {
+                continue;
+            };
+            let crate::model::CompiledActionExecution::Proposal { proposal } = &action.execution
+            else {
+                continue;
+            };
+            for grant in proposal
+                .permissions
+                .iter()
+                .filter(|grant| &grant.profile_id == profile)
+            {
+                let operations = grant
+                    .operations
+                    .iter()
+                    .filter(|operation| {
+                        visible_proposals.contains(&(
+                            action_id.clone(),
+                            profile.clone(),
+                            **operation,
+                        ))
+                    })
+                    .map(|operation| operation.as_str())
+                    .collect::<Vec<_>>();
+                if operations.is_empty() {
+                    continue;
+                }
+                let mut entry = json!({
+                    "actionId": action_id, "accessProfile": profile, "operations": operations,
+                    "readableInputs": if operations.contains(&"get") { grant.readable_inputs.clone() } else { BTreeSet::new() },
+                    "writableInputs": crate::artifacts::proposal_writable_inputs(action, grant),
+                    "readableContextFields": if operations.contains(&"get-review-context") || operations.contains(&"get-task-grant-context") { grant.readable_context_fields.clone() } else { BTreeSet::new() },
+                });
+                if let Some(party) = grant.party {
+                    entry["party"] = json!(party);
+                }
+                inventory.push(entry);
+            }
         }
         metadata["proposals"] = json!({"method":"GET","path":"/v1/proposals", "accessProfiles":list_profiles,
             "get":{"method":"GET","path":"/v1/proposals/{proposal_id}","accessProfiles":get_profiles},
-            "actions":inventory.into_iter().map(|((action,profile),operations)|json!({
-                "actionId":action,"accessProfile":profile,"operations":operations,
-                "readableInputs":if operations.contains(&"get") { service.registry.actions().actions.iter()
-                    .find(|candidate| candidate.id == action)
-                    .and_then(|candidate| match &candidate.execution {
-                        crate::model::CompiledActionExecution::Proposal { proposal } => proposal.permissions.iter()
-                            .find(|grant| grant.profile_id == profile),
-                        _ => None,
-                    }).map(|grant| grant.readable_inputs.clone()).expect("visible Proposal grant")
-                } else { BTreeSet::new() },
-                "readableContextFields":if operations.contains(&"get-review-context") || operations.contains(&"get-task-grant-context") { service.registry.actions().actions.iter()
-                    .find(|candidate| candidate.id == action)
-                    .and_then(|candidate| match &candidate.execution {
-                        crate::model::CompiledActionExecution::Proposal { proposal } => proposal.permissions.iter()
-                            .find(|grant| grant.profile_id == profile),
-                        _ => None,
-                    }).map(|grant| grant.readable_context_fields.clone()).expect("visible Proposal task-context grant")
-                } else { BTreeSet::new() }
-            })).collect::<Vec<_>>()});
+            "actions":inventory});
     }
     // A peer that runs in lock-step with this engine release, such as a
     // Casework source adapter, compares this header with its own release and
@@ -1470,6 +1528,7 @@ fn proposal_link_access(
                     crate::model::ProposalOperation::Get,
                 ),
                 None,
+                proposals::PartySelection::Any,
             )?;
             authority
                 .task_grant
@@ -2914,6 +2973,7 @@ fn visible_proposal_operations(
                     Some(&grant.profile_id),
                     crate::postgres::ProposalAuthorityOperation::Lifecycle(*operation),
                     None,
+                    proposals::PartySelection::Any,
                 )
                 .is_some()
                 {
@@ -6074,6 +6134,11 @@ fn mutation_problem_response(error: MutationError) -> Response {
             fixed_problem(ProblemCode::MutationConflict)
         }
         MutationError::ProposalRejected => fixed_problem(ProblemCode::ProposalRejected),
+        MutationError::ProposalSubjectNotCaller => refusal_problem(
+            ProblemCode::ProposalSubjectNotCaller,
+            FailedCheck::Ownership,
+        ),
+        MutationError::ProposalSubjectChanged => fixed_problem(ProblemCode::ProposalSubjectChanged),
         MutationError::AttachmentSlotWriteOnce => {
             fixed_problem(ProblemCode::AttachmentSlotWriteOnce)
         }

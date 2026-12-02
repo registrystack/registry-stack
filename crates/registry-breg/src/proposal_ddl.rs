@@ -34,6 +34,7 @@ pub(super) fn target_policies(
                 entity,
                 action,
                 &grant.profile_id,
+                None,
                 &grant.required_purposes,
                 &target.row_boundaries,
                 "preparation",
@@ -54,6 +55,7 @@ pub(super) fn target_policies(
             else {
                 continue;
             };
+            let party = party_qualifier(grant, &proposal.permissions);
             let first_policy = result.len();
             for operation in &grant.operations {
                 let name = match operation {
@@ -78,6 +80,7 @@ pub(super) fn target_policies(
                     entity,
                     action,
                     &grant.profile_id,
+                    party,
                     &grant.required_purposes,
                     &target.row_boundaries,
                     "inspection",
@@ -92,6 +95,7 @@ pub(super) fn target_policies(
                         entity,
                         action,
                         &grant.profile_id,
+                        party,
                         &grant.required_purposes,
                         &target.row_boundaries,
                         "preparation",
@@ -104,6 +108,7 @@ pub(super) fn target_policies(
                         entity,
                         action,
                         &grant.profile_id,
+                        party,
                         &grant.required_purposes,
                         &target.row_boundaries,
                     );
@@ -123,11 +128,32 @@ pub(super) fn target_policies(
     result
 }
 
+/// The party a grant's policies are qualified by. A profile's owner and
+/// subject entries may bound the same target differently, so once a profile
+/// holds a subject entry each of its party entries gets its own policies,
+/// matched against the party the runtime admitted. Every other grant keeps
+/// its unqualified policies and names.
+fn party_qualifier(
+    grant: &crate::model::CompiledProposalPermission,
+    permissions: &[crate::model::CompiledProposalPermission],
+) -> Option<&'static str> {
+    use crate::model::ProposalParty;
+    let qualified = permissions.iter().any(|entry| {
+        entry.profile_id == grant.profile_id && entry.party == Some(ProposalParty::Subject)
+    });
+    match grant.party {
+        Some(ProposalParty::Owner) if qualified => Some("owner"),
+        Some(ProposalParty::Subject) => Some("subject"),
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn common(
     entity: &CompiledEntity,
     action: &CompiledAction,
     profile: &str,
+    party: Option<&str>,
     purposes: &BTreeSet<String>,
     boundaries: &[crate::contract::RowBoundarySource],
     phase: &str,
@@ -173,6 +199,9 @@ fn common(
         format!("record_lifecycle = 'active'"),
         target_boundary_expression(CONTEXT, "rowBoundaries", entity, boundaries),
     ];
+    if let Some(party) = party {
+        expressions.push(format!("{CONTEXT} ->> 'party' = {}", quote_literal(party)));
+    }
     if !purposes.is_empty() {
         expressions.push(format!(
             "NULLIF(current_setting('registry.purpose', true), '') IN ({})",
@@ -192,6 +221,7 @@ fn add_read_policies(
     entity: &CompiledEntity,
     action: &CompiledAction,
     profile: &str,
+    party: Option<&str>,
     purposes: &BTreeSet<String>,
     boundaries: &[crate::contract::RowBoundarySource],
     phase: &str,
@@ -203,6 +233,7 @@ fn add_read_policies(
             entity,
             action,
             profile,
+            party,
             purposes,
             boundaries,
             phase,
@@ -215,6 +246,7 @@ fn add_read_policies(
             action,
             entity,
             profile,
+            party,
             phase,
             authority_operation,
             PolicyCommand::Select,
@@ -233,6 +265,7 @@ fn add_read_policies(
             action,
             entity,
             profile,
+            party,
             phase,
             authority_operation,
             PolicyCommand::Update,
@@ -250,6 +283,7 @@ fn add_application_policies(
     entity: &CompiledEntity,
     action: &CompiledAction,
     profile: &str,
+    party: Option<&str>,
     purposes: &BTreeSet<String>,
     boundaries: &[crate::contract::RowBoundarySource],
 ) {
@@ -257,6 +291,7 @@ fn add_application_policies(
         entity,
         action,
         profile,
+        party,
         purposes,
         boundaries,
         "application",
@@ -272,6 +307,7 @@ fn add_application_policies(
             action,
             entity,
             profile,
+            party,
             "application",
             "get",
             PolicyCommand::Select,
@@ -288,6 +324,7 @@ fn add_application_policies(
             action,
             entity,
             profile,
+            party,
             "application",
             "get",
             PolicyCommand::Update,
@@ -341,6 +378,7 @@ fn add_application_policies(
                 action,
                 entity,
                 profile,
+                party,
                 "application",
                 suffix,
                 PolicyCommand::Select,
@@ -358,7 +396,15 @@ fn add_application_policies(
         };
         result.push(DdlPolicy {
             permissive: true,
-            name: policy_name(action, entity, profile, "application", suffix, command),
+            name: policy_name(
+                action,
+                entity,
+                profile,
+                party,
+                "application",
+                suffix,
+                command,
+            ),
             command,
             access_profile: profile.to_owned(),
             applies_to: ordinary_policy_role(entity),
@@ -522,7 +568,7 @@ fn add_system_policies(
         for command in [PolicyCommand::Select, PolicyCommand::Update] {
             result.push(DdlPolicy {
                 permissive: true,
-                name: policy_name(action, entity, PROFILE, phase, "get", command),
+                name: policy_name(action, entity, PROFILE, None, phase, "get", command),
                 command,
                 access_profile: PROFILE.to_owned(),
                 applies_to: ordinary_policy_role(entity),
@@ -554,6 +600,7 @@ fn add_system_policies(
                 action,
                 entity,
                 PROFILE,
+                None,
                 "application",
                 operation_name(operation),
                 PolicyCommand::Select,
@@ -575,6 +622,7 @@ fn add_system_policies(
                 action,
                 entity,
                 PROFILE,
+                None,
                 "application",
                 operation_name(operation),
                 command,
@@ -596,6 +644,7 @@ fn policy_name(
     action: &CompiledAction,
     entity: &CompiledEntity,
     profile: &str,
+    party: Option<&str>,
     phase: &str,
     operation: &str,
     command: PolicyCommand,
@@ -612,6 +661,11 @@ fn policy_name(
     ] {
         hash.update((value.len() as u64).to_be_bytes());
         hash.update(value.as_bytes());
+    }
+    // A party-qualified policy adds its party; every other name is unchanged.
+    if let Some(party) = party {
+        hash.update((party.len() as u64).to_be_bytes());
+        hash.update(party.as_bytes());
     }
     // PostgreSQL truncates identifiers after 63 bytes. Keep the complete
     // generated name below that boundary so installation and verification

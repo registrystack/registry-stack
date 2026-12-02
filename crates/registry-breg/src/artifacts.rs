@@ -1458,6 +1458,19 @@ pub(crate) fn public_action_metadata_entry(
         }
     });
     if let crate::model::CompiledActionExecution::Proposal { proposal } = &action.execution {
+        if let Some(subject) = &proposal.subject {
+            metadata["subject"] = json!({"input": subject.input});
+        }
+        // The inputs the selected profile's draft may set, from the entry
+        // that governs a draft it starts.
+        if let Some(profile) = selected_profile {
+            if let Some(grant) = proposal.permissions.iter().find(|grant| {
+                grant.profile_id == profile
+                    && matches!(grant.party, None | Some(crate::model::ProposalParty::Owner))
+            }) {
+                metadata["writableInputs"] = json!(proposal_writable_inputs(action, grant));
+            }
+        }
         // Callers learn only whether a request is reviewed and whether an
         // accepted request is applied automatically. The review authority,
         // source, policy selection and attempt limit stay in the build-time
@@ -1500,6 +1513,34 @@ pub(crate) fn public_action_metadata_entry(
     metadata
 }
 
+/// The inputs a Proposal grant may set: its `writableInputs`, every declared
+/// input when it names none, and none when it can neither start the Action
+/// nor Edit, Revise or Rebase.
+pub(crate) fn proposal_writable_inputs(
+    action: &CompiledAction,
+    grant: &crate::model::CompiledProposalPermission,
+) -> Vec<String> {
+    use crate::model::ProposalOperation;
+    let starts = grant.party != Some(crate::model::ProposalParty::Subject)
+        && action.permissions.iter().any(|permission| {
+            permission.profile_id == grant.profile_id
+                && permission.operations.contains(&Operation::Start)
+        });
+    let edits = grant.operations.iter().any(|operation| {
+        matches!(
+            operation,
+            ProposalOperation::Edit | ProposalOperation::Revise | ProposalOperation::Rebase
+        )
+    });
+    if !(starts || edits) {
+        return Vec::new();
+    }
+    match &grant.writable_inputs {
+        Some(writable) => writable.iter().cloned().collect(),
+        None => action.inputs.iter().map(|input| input.id.clone()).collect(),
+    }
+}
+
 /// Shared schema for the distinct Proposal resource, never a Record envelope.
 pub fn proposal_apply_input_schema() -> Value {
     json!({"type":"object","additionalProperties":false,
@@ -1524,6 +1565,7 @@ pub fn proposal_schema() -> Value {
         "application":proposal_application_schema(),
         "applicationStatus":proposal_application_status_schema(),
         "turn":{"enum":["party","official","nobody"]},
+        "partyRole":{"enum":["owner","subject"]},
         "decision":proposal_decision_schema(),
         "asks":proposal_asks_schema(false),
         "handoffRefusal":proposal_handoff_refusal_schema(),
@@ -5117,7 +5159,7 @@ fn query_kind_name(kind: CompiledQueryKind) -> &'static str {
     }
 }
 
-fn operation_name(operation: Operation) -> &'static str {
+pub(crate) fn operation_name(operation: Operation) -> &'static str {
     match operation {
         Operation::Create => "create",
         Operation::Get => "get",

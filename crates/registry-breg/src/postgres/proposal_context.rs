@@ -29,6 +29,8 @@ pub(crate) struct ProposalAuthority {
     /// The party the admitting entry is bound to. `None` for an entry bound
     /// to no party and for Start.
     pub(crate) party: Option<ProposalParty>,
+    /// Submit may name someone other than the submitter as the subject.
+    pub(crate) submits_for_anyone: bool,
     pub(crate) readable_review_progress: bool,
     pub(crate) targets: BTreeMap<String, Vec<RowBoundaryContext>>,
     target_memberships: BTreeMap<String, Vec<CompiledMembershipBoundary>>,
@@ -61,6 +63,7 @@ impl ProposalAuthority {
         operation: ProposalAuthorityOperation,
         principal: &str,
         profile: &str,
+        party: Option<ProposalParty>,
         purpose: Option<&str>,
         targets: BTreeMap<String, Vec<RowBoundaryContext>>,
     ) -> Result<Self> {
@@ -73,7 +76,8 @@ impl ProposalAuthority {
         let CompiledActionExecution::Proposal { proposal } = &action.execution else {
             return Err(invalid_context());
         };
-        let party;
+        let selected_party;
+        let submits_for_anyone;
         let readable_review_progress;
         let expected = match operation {
             ProposalAuthorityOperation::Start => {
@@ -82,7 +86,8 @@ impl ProposalAuthority {
                     .iter()
                     .find(|p| p.profile_id == profile && p.operations.contains(&Operation::Start))
                     .ok_or_else(invalid_context)?;
-                party = None;
+                selected_party = None;
+                submits_for_anyone = false;
                 readable_review_progress = false;
                 permission
                     .entity_target_locks()
@@ -98,9 +103,14 @@ impl ProposalAuthority {
                 let permission = proposal
                     .permissions
                     .iter()
-                    .find(|p| p.profile_id == profile && p.operations.contains(&operation))
+                    .find(|p| {
+                        p.profile_id == profile
+                            && p.party == party
+                            && p.operations.contains(&operation)
+                    })
                     .ok_or_else(invalid_context)?;
-                party = permission.party;
+                selected_party = permission.party;
+                submits_for_anyone = permission.submits_for_anyone;
                 readable_review_progress = permission.readable_review_progress;
                 permission
                     .targets
@@ -142,7 +152,8 @@ impl ProposalAuthority {
                 BTreeSet::new(),
             )?,
             operation,
-            party,
+            party: selected_party,
+            submits_for_anyone,
             readable_review_progress,
             targets,
             target_memberships,
@@ -269,6 +280,7 @@ impl ProposalAuthority {
             )?,
             operation: ProposalAuthorityOperation::Lifecycle(ProposalOperation::Apply),
             party: None,
+            submits_for_anyone: false,
             readable_review_progress: false,
             targets,
             target_memberships: BTreeMap::new(),
@@ -288,6 +300,26 @@ impl ProposalAuthority {
                 read_targets: reads,
                 writes,
             }),
+        })
+    }
+
+    /// The compiled Proposal entry this authority was admitted by. Start
+    /// authority is admitted by an Action grant, so it names the entry the
+    /// starter's draft is governed by: the profile's entry bound to no party,
+    /// or its owner entry.
+    pub(crate) fn permission<'a>(
+        &self,
+        proposal: &'a crate::model::CompiledProposalPolicy,
+    ) -> Option<&'a crate::model::CompiledProposalPermission> {
+        let profile = self.common.access_profile();
+        proposal.permissions.iter().find(|permission| {
+            permission.profile_id == profile
+                && match self.operation {
+                    ProposalAuthorityOperation::Start => {
+                        matches!(permission.party, None | Some(ProposalParty::Owner))
+                    }
+                    ProposalAuthorityOperation::Lifecycle(_) => permission.party == self.party,
+                }
         })
     }
 
@@ -503,6 +535,7 @@ impl ProposalAuthority {
             "targetEntityId": target_entity_id, "targetRecordId": target_record_id,
             "operation": match operation {Operation::Get=>"get",Operation::Create=>"create",Operation::Patch=>"patch",_=>return Err(invalid_context())},
             "selectedAccessProfile": self.common.access_profile(),
+            "party": self.party,
             "principal": self.common.principal(), "purpose": self.common.purpose(),
             "rowBoundaries": boundaries.iter().map(|b| json!({"field":b.field(),"operator":b.operator().as_str(),"values":b.values()})).collect::<Vec<_>>(),
             "fields": fields,

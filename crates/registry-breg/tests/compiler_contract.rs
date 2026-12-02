@@ -6552,6 +6552,8 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
             "profile.not-authorized",
             "proposal.rejected",
             "proposal.review-result-mismatch",
+            "proposal.subject-changed",
+            "proposal.subject-not-caller",
             "proposal.submission-expired",
             "query.cursor-invalid",
             "query.filter-required",

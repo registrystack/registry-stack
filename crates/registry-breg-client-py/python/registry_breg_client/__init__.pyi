@@ -319,8 +319,10 @@ class BRegRecoveredAction: ...
 class BRegProposalActionDescriptor(TypedDict):
     action_id: str
     access_profile: str
+    party: Literal['owner', 'subject'] | None
     operations: Sequence[str]
     readable_inputs: Sequence[str]
+    writable_inputs: Sequence[str] | None
     readable_context_fields: Sequence[str]
 
 class BRegProposalReviewDocument(TypedDict):

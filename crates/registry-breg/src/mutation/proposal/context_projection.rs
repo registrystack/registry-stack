@@ -27,6 +27,7 @@ pub(super) async fn fields(
         .iter()
         .find(|permission| {
             permission.profile_id == authority.common.access_profile()
+                && permission.party == authority.party
                 && permission.operations.contains(&match authority.operation {
                     ProposalAuthorityOperation::Lifecycle(operation) => operation,
                     ProposalAuthorityOperation::Start => return false,

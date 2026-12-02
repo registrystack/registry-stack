@@ -1287,6 +1287,8 @@ fn action_value(value: &breg_client_sdk::BRegActionDescriptor) -> Value {
             "target_record_type": input.target_record_type(),
         })).collect::<Vec<_>>(),
         "required_condition_keys": value.required_condition_keys(),
+        "subject_input": value.subject_input(),
+        "writable_inputs": value.writable_inputs(),
         "result_effects": value.result_effects().iter().map(|effect| json!({
             "effect": effect.effect_identifier(),
             "record_type": effect.record_type_identifier(),
@@ -1566,7 +1568,9 @@ impl Metadata {
     fn proposal_actions<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         json_to_python(py, &Value::Array(self.inner.proposal_actions().iter().map(|entry| json!({
             "action_id": entry.action_identifier(), "access_profile": entry.access_profile(),
+            "party": entry.party(),
             "operations": entry.operations(), "readable_inputs": entry.readable_inputs(),
+            "writable_inputs": entry.writable_inputs(),
             "readable_context_fields": entry.readable_context_fields(),
         })).collect()))
     }

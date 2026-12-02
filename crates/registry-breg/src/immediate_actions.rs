@@ -305,6 +305,21 @@ fn compile_action(
         errors,
     );
     if let crate::contract::ActionExecutionSource::Proposal { proposal } = &action.execution {
+        // Submit reads the subject field of the referenced Record, like a
+        // commit guard reads its field.
+        if let Some(crate::contract::ProposalSubjectSource {
+            input,
+            field: Some(field),
+        }) = &proposal.subject
+        {
+            if let Some(binding) = input_map.get(input.as_str()) {
+                if let FieldTypeSource::Reference { .. } = &binding.field_type {
+                    if let Some(existing) = target_uses.iter_mut().find(|use_| use_.operation == Operation::Get && matches!(&use_.source, CompiledActionTargetUseSource::Input { input: selected } if selected == input)) {
+                        existing.fields.insert(field.clone());
+                    }
+                }
+            }
+        }
         if let Some(context) = &proposal.review_context {
             for projection in context.fields.values() {
                 if let crate::contract::ProposalContextValueSource::Record { input, field } =

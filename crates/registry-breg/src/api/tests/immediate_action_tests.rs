@@ -361,7 +361,15 @@ async fn proposal_task_scopes_and_standing_agent_draft_and_context_permissions_a
         .await
         .unwrap();
     let admit = |claims: &VerifiedRequestClaims, profile: &str, operation, id| {
-        super::super::proposals::authorize(&registry, action, claims, Some(profile), operation, id)
+        super::super::proposals::authorize(
+            &registry,
+            action,
+            claims,
+            Some(profile),
+            operation,
+            id,
+            super::super::proposals::PartySelection::Any,
+        )
     };
     assert!(admit(
         &start,
@@ -572,6 +580,7 @@ fn delegated_standing_agent_reads_only_its_bounded_review_context() {
             Some("casework-source-reader"),
             ProposalAuthorityOperation::Lifecycle(operation),
             Some(Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap()),
+            super::super::proposals::PartySelection::Any,
         )
     };
     let authority = admit(&delegated, ProposalOperation::GetReviewContext)
@@ -1499,6 +1508,143 @@ async fn proposal_metadata_roundtrips_exact_profile_inventory_and_document_requi
     );
 }
 
+/// Each party entry is its own inventory entry, every entry names the inputs
+/// it may write (#2720), and a reader's Action description keeps the effects
+/// on Record types it can see (#2719).
+#[tokio::test]
+async fn proposal_metadata_serves_party_entries_writable_inputs_and_reader_effects() {
+    use registry_breg_client::BRegMetadata;
+    use tower::ServiceExt;
+
+    let source = json!({
+        "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+        "project":{"id":"party-metadata","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://party-metadata.example.test"},
+        "datasets":{"licences": {}},
+        "recordTypes":{
+            "licence": {"route":"licences","primaryDataset":"licences","mutationMode":"mutable","classification":"internal",
+                "fields":[
+                    {"id":"holder","type":"string","maximumLength":64,"required":true,"classification":"internal"},
+                    {"id":"statement","type":"string","maximumLength":64,"required":false,"classification":"internal"}]},
+            "ledger": {"route":"ledger","primaryDataset":"licences","mutationMode":"mutable","classification":"internal",
+                "fields":[{"id":"holder","type":"string","maximumLength":64,"required":true,"classification":"internal"}]}},
+        "actions":{
+            "apply-for-licence": {"execution":{"mode":"proposal","proposal":{
+                    "review":{"type":"none"},"application":{"mode":"manual"},"retention":{"mode":"retain"},
+                    "subject":{"input":"holder"}}},
+                "inputs":[
+                    {"id":"holder","type":"string","maximumLength":64,"required":true,"classification":"internal"},
+                    {"id":"statement","type":"string","maximumLength":64,"required":false,"classification":"internal"}],
+                "plan":{"type":"fixed","effects":[
+                    {"id":"issued","target":{"recordType":"licence"},"operation":"create",
+                        "set":{"holder":{"fromInput":"holder"},"statement":{"fromInput":"statement"}}},
+                    {"id":"logged","target":{"recordType":"ledger"},"operation":"create",
+                        "set":{"holder":{"fromInput":"holder"}}}]}}},
+        "accessProfiles":{
+            "citizen": {"principalClaim":"registry_principal","requiredScopes":["licence:self"],"actorKind":"human",
+                "permissions":{
+                    "actions":[{"action":"apply-for-licence","operations":["start"],"targets":[
+                        {"recordType":"licence","rowBoundaries":"unrestricted"},{"recordType":"ledger","rowBoundaries":"unrestricted"}]}],
+                    "proposals":[
+                        {"action":"apply-for-licence","party":"owner","operations":["get","list","edit","submit","cancel"],
+                            "readableInputs":["holder","statement"],"writableInputs":["statement"],"targets":[
+                            {"recordType":"licence","rowBoundaries":"unrestricted"},{"recordType":"ledger","rowBoundaries":"unrestricted"}]},
+                        {"action":"apply-for-licence","party":"subject","operations":["get","list","cancel"],
+                            "readableInputs":["holder"],"targets":[
+                            {"recordType":"licence","rowBoundaries":"unrestricted"},{"recordType":"ledger","rowBoundaries":"unrestricted"}]}]}},
+            "desk": {"principalClaim":"registry_principal","requiredScopes":["licence:desk"],"actorKind":"human",
+                "permissions":{"proposals":[
+                    {"action":"apply-for-licence","operations":["get","list","edit","submit"],
+                        "submitsFor":"anyone","readableInputs":["holder","statement"],"targets":[
+                        {"recordType":"licence","rowBoundaries":"unrestricted"},{"recordType":"ledger","rowBoundaries":"unrestricted"}]}]}},
+            "reader": {"principalClaim":"registry_principal","requiredScopes":["licence:read"],"actorKind":"human",
+                "permissions":{
+                    "records":[{"recordType":"licence","operations":["get"],"readableFields":["holder"],"rowBoundaries":"unrestricted"}],
+                    "proposals":[{"action":"apply-for-licence","operations":["get"],"readableInputs":["holder"],"targets":[
+                        {"recordType":"licence","rowBoundaries":"unrestricted"},{"recordType":"ledger","rowBoundaries":"unrestricted"}]}]}}}
+    });
+    let project = crate::contract::parse_project_json(&serde_json::to_vec(&source).unwrap())
+        .expect("party metadata project parses");
+    let registry = Arc::new(
+        compile_project(&project, &[], CompileProfile::Authoring).expect("party metadata compiles"),
+    );
+    let service = Arc::new(service_for(registry, true));
+    let document = |scope: &'static str, profile: &'static str| {
+        let service = service.clone();
+        async move {
+            let mut request = axum::http::Request::builder()
+                .uri(format!("/v1/registry?accessProfile={profile}"))
+                .body(Body::empty())
+                .unwrap();
+            request.extensions_mut().insert(
+                VerifiedRequestClaims::authenticated_with_actor_kind(
+                    "registry_principal",
+                    "person-canary",
+                    BTreeSet::from([scope.to_owned()]),
+                    None,
+                    BTreeMap::new(),
+                    registry_platform_oidc::ActorKind::Human,
+                )
+                .unwrap(),
+            );
+            let response = super::super::router(service)
+                .oneshot(request)
+                .await
+                .unwrap();
+            response_json(response).await
+        }
+    };
+
+    let citizen = document("licence:self", "citizen").await;
+    let entries = citizen["proposals"]["actions"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "{citizen}");
+    let owner = entries
+        .iter()
+        .find(|entry| entry["party"] == "owner")
+        .unwrap();
+    let subject = entries
+        .iter()
+        .find(|entry| entry["party"] == "subject")
+        .unwrap();
+    assert_eq!(owner["readableInputs"], json!(["holder", "statement"]));
+    assert_eq!(owner["writableInputs"], json!(["statement"]));
+    assert_eq!(subject["readableInputs"], json!(["holder"]));
+    assert_eq!(subject["writableInputs"], json!([]));
+    let action = &citizen["actions"][0];
+    assert_eq!(action["subject"], json!({"input":"holder"}));
+    assert_eq!(action["writableInputs"], json!(["statement"]));
+    let metadata = BRegMetadata::from_slice(&serde_json::to_vec(&citizen).unwrap()).unwrap();
+    let inventory = metadata.proposal_actions();
+    assert_eq!(inventory.len(), 2);
+    let parsed_subject = inventory
+        .iter()
+        .find(|entry| entry.party() == Some(registry_breg_client::BRegProposalPartyRole::Subject))
+        .unwrap();
+    assert_eq!(parsed_subject.writable_inputs(), Some(&[][..]));
+    assert_eq!(metadata.actions()[0].subject_input(), Some("holder"));
+
+    // A grant without the list writes every declared input.
+    let desk = document("licence:desk", "desk").await;
+    let entry = &desk["proposals"]["actions"][0];
+    assert!(entry.get("party").is_none());
+    assert_eq!(entry["writableInputs"], json!(["holder", "statement"]));
+
+    // A reader writes nothing and keeps the effects on Record types it reads.
+    let reader = document("licence:read", "reader").await;
+    assert_eq!(
+        reader["proposals"]["actions"][0]["writableInputs"],
+        json!([])
+    );
+    let action = &reader["actions"][0];
+    assert_eq!(action["routes"], json!({}));
+    assert_eq!(
+        action["resultEffects"],
+        json!([{"effect":"issued","recordType":"licence","operation":"create"}]),
+        "{action}"
+    );
+    assert_eq!(action["writableInputs"], json!([]));
+    BRegMetadata::from_slice(&serde_json::to_vec(&reader).unwrap()).unwrap();
+}
+
 async fn response_json(response: Response) -> Value {
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
@@ -1995,6 +2141,7 @@ async fn task_granted_proposal_start_binds_the_grant_to_the_request_principal_an
             Some("task-proposer"),
             ProposalAuthorityOperation::Start,
             None,
+            super::super::proposals::PartySelection::Any,
         )
     };
     assert!(admit(&matched).is_some_and(|authority| authority.task_grant.is_some()));
@@ -2030,6 +2177,7 @@ async fn task_review_record_reads_bind_the_grant_to_the_request_principal_and_pu
             Some("task-reviewer"),
             ProposalAuthorityOperation::Lifecycle(operation),
             Some(BOUND_GRANT_PROPOSAL_ID),
+            super::super::proposals::PartySelection::Any,
         )
     };
     let authority = admit(&matched).expect("the matching grant opens the review context");

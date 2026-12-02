@@ -2367,6 +2367,8 @@ fn action_descriptor_value(value: &registry_breg_client::BRegActionDescriptor) -
             "targetRecordType": input.target_record_type(),
         })).collect::<Vec<_>>(),
         "requiredConditionKeys": value.required_condition_keys(),
+        "subjectInput": value.subject_input(),
+        "writableInputs": value.writable_inputs(),
         "resultEffects": value.result_effects().iter().map(|effect| json!({
             "effect": effect.effect_identifier(), "recordType": effect.record_type_identifier(),
             "operation": effect.operation().as_str(),

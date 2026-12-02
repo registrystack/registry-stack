@@ -14,7 +14,7 @@ standards_referenced: []
 This page states what the Base Registry Engine (BReg) security invariants assume, what you must do
 for them to hold, and which limits a deployment accepts.
 The operator obligations are numbered 1 to 22, and each accepted residual risk carries a stable
-identifier from `BREG-RES-01` to `BREG-RES-27`.
+identifier from `BREG-RES-01` to `BREG-RES-28`.
 The invariants themselves, each with its threat, enforcement point, refusal, and negative test, are
 the rows of the machine-checked BReg security invariant matrix in the registry-stack repository.
 This page does not repeat those rows; it names them by identifier (`BREG-SEC-NN`).
@@ -151,6 +151,29 @@ It grants no approval or application authority.
 {/* Evidence: crates/registry-breg/tests/postgres_proposal_security.rs,
     applicant_progress_rechecks_withdrawal_and_audit_before_release;
     crates/registry-breg/src/contract.rs, readable_review_progress. */}
+
+### Proposal parties
+
+A Proposal grant bound to a party admits only that party of each Proposal (`BREG-SEC-263`,
+`BREG-SEC-264`).
+The owner is matched by the stored reference of the issuer and principal that filed it.
+The subject is bound once, at the first Submit, from the input the Action declares.
+It is matched when the caller's verified principal equals that value.
+BReg chooses the governing entry per Proposal, owner first, and the Proposal transaction checks
+the chosen party again.
+Only a verified person acting for themselves is matched as a subject (`BREG-SEC-268`).
+A self-service Submit that names someone else is refused unless the grant says
+`submitsFor: anyone` (`BREG-SEC-265`), and a bound subject cannot be moved (`BREG-SEC-266`,
+`BREG-SEC-267`).
+A subject entry cannot edit, submit, revise or apply (`BREG-SEC-269`).
+The stored subject reference is an unkeyed hash used only for matching.
+It is never served, logged or exported.
+Audit records a keyed pseudonym in its place (`BREG-SEC-270`).
+
+{/* Evidence: crates/registry-breg/tests/postgres_proposal_subject.rs;
+    crates/registry-breg/tests/proposal_party_compiler.rs;
+    crates/registry-breg/tests/support/proposal_review_asks.rs,
+    matching_an_action_input_does_not_make_a_caller_the_proposal_subject. */}
 
 ### Caller authentication
 
@@ -831,6 +854,10 @@ and its ancestors. Deny other write access in every posture and group write acce
     inputs on every grant that is not meant to set all of them.
     A Proposal grant's `party` restricts which Proposal documents the caller may touch,
     not the target Records, which stay bounded by the grant's `rowBoundaries`.
+    Say `submitsFor: anyone` only on profiles whose holders are trusted to file for others, such as
+    a counter desk.
+    Admit to a profile with a `party: subject` entry only issuers whose tokens carry a principal the
+    person cannot choose (`BREG-RES-28`).
     Enable `readableReviewProgress` only on the applicant grants intended to receive it.
     Choose public stage codes at the review provider with the applicant audience in mind.
     A change in code presence can reveal a transition, so assign the same coarse code across stages
@@ -838,7 +865,7 @@ and its ancestors. Deny other write access in every posture and group write acce
     [Configure Proposals](../../configure/breg-proposals/#limit-the-inputs-a-profile-writes) shows
     the grant settings.
     {/* Evidence: crates/registry-breg/src/contract.rs, writable_inputs, readable_review_progress,
-         ProposalOwnership; crates/registry-breg/tests/postgres_proposal.rs,
+         ProposalParty; crates/registry-breg/tests/postgres_proposal.rs,
          standing_officer_grant_revises_only_named_inputs_and_withdraws_exact_review;
          crates/registry-breg/tests/postgres_proposal_security.rs,
          applicant_progress_rechecks_withdrawal_and_audit_before_release. */}
@@ -1502,6 +1529,24 @@ Each lists the condition, the consequence, the mitigation, and the related matri
     known_limit_an_automatic_proposal_cannot_patch_a_record_a_record_condition_hides;
     crates/registry-breg/tests/disclosure_compile.rs,
     a_record_condition_that_binds_a_refresh_profile_is_a_finding. */}
+
+### `BREG-RES-28`: the subject is who the filer and the issuer say it is
+
+- Condition: a profile says `submitsFor: anyone`, or a profile with a `party: subject` entry admits
+  more than one issuer.
+- Consequence: BReg does not check that a filer had the right to act for the person a Proposal
+  names.
+  A holder of a `submitsFor: anyone` grant can open a Proposal's status and answers to any person
+  they name.
+  No issuer takes part in a subject match, so any admitted issuer whose token carries the bound
+  principal reaches the Proposal as its subject.
+- Mitigation: grant `submitsFor: anyone` only to staff profiles.
+  Limit `authentication.oidc.issuers.<id>.accessProfiles` so only issuers that assert a principal the
+  person cannot choose reach profiles with subject entries.
+- Related: `BREG-SEC-265`, `BREG-SEC-268`.
+
+{/* Evidence: crates/registry-breg/tests/postgres_proposal_subject.rs,
+    submit_names_someone_else_only_under_submits_for_anyone. */}
 
 ## Report a vulnerability
 

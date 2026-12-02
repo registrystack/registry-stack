@@ -191,6 +191,7 @@ fn authorize_action_mode<'a>(
                 Some(selected),
                 crate::postgres::ProposalAuthorityOperation::Start,
                 None,
+                proposals::PartySelection::Any,
             )
             .map_err(|err| match err {
                 proposals::ProposalAdmissionError::Refused(check) => check,

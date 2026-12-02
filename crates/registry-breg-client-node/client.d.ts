@@ -517,8 +517,15 @@ export interface BRegOperationDescriptor {
 export interface BRegProposalActionDescriptor {
   readonly actionId: string
   readonly accessProfile: string
+  /** The Proposal party this entry is bound to; absent for an entry bound to no party. */
+  readonly party?: BRegProposalPartyRole
   readonly operations: ReadonlyArray<string>
   readonly readableInputs: ReadonlyArray<string>
+  /**
+   * The inputs this entry may set through Start, Edit, Revise or Rebase;
+   * absent from a server that predates the member. Empty when it writes none.
+   */
+  readonly writableInputs?: ReadonlyArray<string>
   readonly readableContextFields: ReadonlyArray<string>
 }
 
@@ -567,6 +574,13 @@ export interface BRegActionDescriptor {
     readonly targetRecordType: string
   }>
   readonly requiredConditionKeys: ReadonlyArray<string>
+  /** The input that names the person a Proposal is about, or `null` when the Action declares none. */
+  readonly subjectInput: string | null
+  /**
+   * The inputs the selected profile may set, or `null` for an immediate Action
+   * or a server that predates the member.
+   */
+  readonly writableInputs: ReadonlyArray<string> | null
   readonly resultEffects: ReadonlyArray<{
     readonly effect: string
     readonly recordType: string
@@ -1102,6 +1116,8 @@ export interface BRegProposalReviewDocument {
 }
 /** Who is expected to act next, derived by BReg. */
 export type BRegProposalTurn = 'party' | 'official' | 'nobody'
+/** Which party of a Proposal a party-bound entry admitted the caller as. */
+export type BRegProposalPartyRole = 'owner' | 'subject'
 export type BRegProposalStatus = 'draft' | 'awaiting-party' | 'in-review' | 'approved' | 'processing' | 'applied' | 'rejected' | 'cancelled'
 /** The review decision on one submission. The public reason is the only reviewer text BReg serves. */
 export interface BRegProposalDecision { readonly status: 'approved' | 'rejected' | 'changes-requested' | 'answered'; readonly decidedAt: string; readonly publicReason?: string }
@@ -1114,7 +1130,7 @@ export interface BRegProposalSubmission {
   readonly decision?: BRegProposalDecision
   readonly handoffRefusal?: BRegProposalHandoffRefusal
 }
-export interface BRegProposalDocument { readonly id: string; readonly actionId: string; readonly actionRevision: string; readonly submissionVersion: number; readonly revision: number; readonly state: 'draft' | 'submitted' | 'cancelled' | 'applied' | 'rejected'; readonly createdAt?: string; readonly turn?: BRegProposalTurn; readonly status?: BRegProposalStatus; readonly decision?: BRegProposalDecision; readonly handoffRefusal?: BRegProposalHandoffRefusal; readonly title?: string; readonly input?: JsonObject; readonly blockedReason?: 'package-changed'; readonly effectDigest?: string; readonly application?: BRegProposalApplication; readonly applicationStatus?: BRegProposalApplicationStatus; readonly links: Readonly<Partial<Record<BRegProposalTransition | 'self' | 'reviewContext' | 'reviewStatus', BRegProposalLink>>>; readonly attachments?: Readonly<Record<string, BRegProposalAttachment>>; readonly additions?: Readonly<Record<string, BRegProposalAdditionSlot>>; readonly asks?: ReadonlyArray<BRegProposalAsk> }
+export interface BRegProposalDocument { readonly id: string; readonly actionId: string; readonly actionRevision: string; readonly submissionVersion: number; readonly revision: number; readonly state: 'draft' | 'submitted' | 'cancelled' | 'applied' | 'rejected'; readonly createdAt?: string; readonly partyRole?: BRegProposalPartyRole; readonly turn?: BRegProposalTurn; readonly status?: BRegProposalStatus; readonly decision?: BRegProposalDecision; readonly handoffRefusal?: BRegProposalHandoffRefusal; readonly title?: string; readonly input?: JsonObject; readonly blockedReason?: 'package-changed'; readonly effectDigest?: string; readonly application?: BRegProposalApplication; readonly applicationStatus?: BRegProposalApplicationStatus; readonly links: Readonly<Partial<Record<BRegProposalTransition | 'self' | 'reviewContext' | 'reviewStatus', BRegProposalLink>>>; readonly attachments?: Readonly<Record<string, BRegProposalAttachment>>; readonly additions?: Readonly<Record<string, BRegProposalAdditionSlot>>; readonly asks?: ReadonlyArray<BRegProposalAsk> }
 export declare class BRegProposal { private constructor(); private readonly __opaque: void; readonly responseEtag: string | null; readonly identifier: string; readonly actionIdentifier: string; readonly documentJson: string; readonly inputJson?: string | null }
 export declare class BRegProposalGetBinding { private constructor(); private readonly __opaque: void }
 export declare class BRegProposalReviewBinding { private constructor(); private readonly __opaque: void }

@@ -2560,6 +2560,14 @@ pub enum MutationError {
     /// The review authority rejected the Proposal, and a rejection is terminal.
     #[error("the review rejected this Proposal")]
     ProposalRejected,
+    /// Submit names a subject other than the submitter, and the submitting
+    /// grant does not say `submitsFor: anyone`.
+    #[error("the Proposal names someone other than the submitter as its subject")]
+    ProposalSubjectNotCaller,
+    /// A later Submit read a different subject than the one bound at the
+    /// first Submit.
+    #[error("the Proposal's subject changed since it was first submitted")]
+    ProposalSubjectChanged,
     /// A record attachment slot already holds a file. Record slots are
     /// write-once, so a second write is refused whatever its bytes are.
     #[error("the record attachment slot already holds a file")]
@@ -2645,6 +2653,7 @@ impl MutationError {
         match self {
             Self::AuthorizationRefused(check) => Some(*check),
             Self::WriteOutsideBoundary => Some(FailedCheck::RowBoundary),
+            Self::ProposalSubjectNotCaller => Some(FailedCheck::Ownership),
             Self::MembershipWriteOutsideBoundary => Some(FailedCheck::Membership),
             Self::FieldGuardFailed { .. } | Self::ProposalGuardFailed(_) => {
                 Some(FailedCheck::ActionGuard)
@@ -2660,6 +2669,7 @@ impl MutationError {
             | Self::Conflict
             | Self::ProposalUniqueConflict
             | Self::ProposalRejected
+            | Self::ProposalSubjectChanged
             | Self::AttachmentSlotWriteOnce
             | Self::AttachmentTooLarge
             | Self::AttachmentLimitReached

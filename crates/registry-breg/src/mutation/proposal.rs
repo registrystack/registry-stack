@@ -181,6 +181,7 @@ fn validate_attachment_authority(
         .iter()
         .find(|grant| {
             grant.profile_id == authority.common.access_profile()
+                && grant.party == authority.party
                 && grant.operations.contains(&operation)
         })
         .ok_or(MutationError::PreconditionFailed)?;
@@ -274,10 +275,8 @@ fn validate_input_write_authority(
     let CompiledActionExecution::Proposal { proposal } = &action.execution else {
         return Err(MutationError::InvalidRequest);
     };
-    let Some(writable) = proposal
-        .permissions
-        .iter()
-        .find(|grant| grant.profile_id == authority.common.access_profile())
+    let Some(writable) = authority
+        .permission(proposal)
         .and_then(|grant| grant.writable_inputs.as_ref())
     else {
         return Ok(());
@@ -288,6 +287,36 @@ fn validate_input_write_authority(
         )),
         None => Ok(()),
     }
+}
+
+/// Once a subject is bound, Edit, Revise and Rebase restate its input exactly:
+/// answers, files and messages on the Proposal belong to one person. To name
+/// someone else, cancel and file again.
+fn validate_bound_subject_input(
+    action: &CompiledAction,
+    document: &ProposalDocument,
+    values: &Map<String, Value>,
+) -> Result<(), MutationError> {
+    let CompiledActionExecution::Proposal { proposal } = &action.execution else {
+        return Err(MutationError::InvalidRequest);
+    };
+    let (Some(subject), Some(_)) = (&proposal.subject, &document.header.subject_reference) else {
+        return Ok(());
+    };
+    let Some(declared) = action.inputs.iter().find(|input| input.id == subject.input) else {
+        return Err(MutationError::InvalidRequest);
+    };
+    if values.get(&declared.id)
+        != document
+            .input
+            .as_ref()
+            .and_then(|prior| prior.get(&declared.id))
+    {
+        return Err(MutationError::InvalidRequestAt(
+            crate::problem_location::RequestLocation::action_input(&declared.api_name),
+        ));
+    }
+    Ok(())
 }
 
 /// The API name of the first declared input outside `writable` whose value
@@ -680,6 +709,18 @@ impl MutationTransaction {
             },
         )?;
         let entry = disclosure.annotate(entry, correlation);
+        let entry = match authority.party {
+            Some(party) => {
+                let mut record = entry.record().clone();
+                record["partyRole"] = json!(party);
+                registry_platform_audit::AuditEntry::response(
+                    crate::audit::AUDIT_SCHEMA,
+                    correlation.request_id().to_string(),
+                    record,
+                )
+            }
+            None => entry,
+        };
         self.audit
             .append(entry)
             .await
@@ -791,8 +832,7 @@ impl MutationTransaction {
         let CompiledActionExecution::Proposal { proposal: policy } = &action.execution else {
             return Err(MutationError::InvalidRequest);
         };
-        let response_contract=policy.permissions.iter().find(|permission|
-            permission.profile_id==input.authority.common.access_profile())
+        let response_contract=input.authority.permission(policy)
             .map(|permission|{
                 let mut contract=json!({"operations":permission.operations,
                     "readableAttachments":permission.readable_attachments,"writableAttachments":permission.writable_attachments});
@@ -876,6 +916,62 @@ impl MutationTransaction {
             "breg-proposal-owner-v1",
             &[&self.expected.database_id, issuer, principal],
         )
+    }
+
+    /// The internal reference a bound subject is stored and matched under.
+    ///
+    /// Never project this value in a response, event, export or log. Like
+    /// the owner reference it is an unkeyed hash, and person identifiers are
+    /// often a small enough space to enumerate. No issuer takes part: the
+    /// stored value comes from the register, not from a token.
+    pub(crate) fn proposal_subject_reference(&self, value: &str) -> String {
+        crate::idempotency::sha256_reference(
+            "breg-proposal-subject-reference-v1",
+            &[&self.expected.database_id, value],
+        )
+    }
+
+    /// The keyed, database-scoped pseudonym audit records for a bound subject.
+    pub(crate) fn proposal_subject_pseudonym(&self, value: &str) -> Result<String, MutationError> {
+        self.audit
+            .profile()
+            .key_hasher()
+            .audit_reference_hash(
+                "breg-proposal-subject-v1",
+                &self.expected.database_id,
+                value,
+            )
+            .map_err(|_| MutationError::Unavailable)
+    }
+
+    /// Whether `principal` is the subject bound as `subject_reference`. Only
+    /// a person acting for themselves is ever matched: `person` carries the
+    /// admission's human test.
+    pub(crate) fn proposal_subject_matches(
+        &self,
+        subject_reference: Option<&str>,
+        principal: &str,
+        person: bool,
+    ) -> bool {
+        person
+            && subject_reference
+                .is_some_and(|stored| stored == self.proposal_subject_reference(principal))
+    }
+
+    /// The entry of the caller's profile that governs them on `document`.
+    pub(crate) fn party_selection(
+        &self,
+        document: &ProposalDocument,
+        authority: &ProposalAuthority,
+    ) -> crate::api::proposals::PartySelection {
+        crate::api::proposals::PartySelection::Proposal {
+            owner: document.header.owner_reference == self.proposal_owner_of(&authority.common),
+            subject: self.proposal_subject_matches(
+                document.header.subject_reference.as_deref(),
+                authority.common.principal(),
+                authority.receives_review_answers,
+            ),
+        }
     }
 
     /// The owner reference of the caller `authority` names.
@@ -995,6 +1091,13 @@ impl MutationTransaction {
             authority.party,
             &document.header.owner_reference,
             || self.proposal_owner_of(&authority.common),
+            || {
+                self.proposal_subject_matches(
+                    document.header.subject_reference.as_deref(),
+                    authority.common.principal(),
+                    authority.receives_review_answers,
+                )
+            },
         ) {
             return Err(MutationError::AuthorizationRefused(check));
         }
@@ -1223,6 +1326,7 @@ impl MutationTransaction {
                 0,
                 &[],
                 replayed_public_reason(stored.response.body())?,
+                None,
             )?;
             check_current_proposal_grant(input.authority)?;
             guarded
@@ -1460,6 +1564,7 @@ impl MutationTransaction {
                 0,
                 &[],
                 replayed_public_reason(stored.response.body())?,
+                None,
             )?;
             check_current_proposal_grant(input.authority)?;
             guarded
@@ -1480,6 +1585,7 @@ impl MutationTransaction {
         let mut result_count = 0u16;
         let mut changed_inputs = Vec::new();
         let mut terminal_error = None;
+        let mut bound_subject = None;
         let (id, from_state, transition) = match input.operation {
             ProposalAuthorityOperation::Start => {
                 if existing.is_some() {
@@ -1738,7 +1844,7 @@ impl MutationTransaction {
                         let resolved = proposal_prepare::resolve_targets(
                             registry, action, &values, effects, &creates,
                         )?;
-                        let (bases, guards) = self
+                        let (bases, guards, subject_field) = self
                             .load_submission_bases(
                                 tx,
                                 registry,
@@ -1748,6 +1854,16 @@ impl MutationTransaction {
                                 &resolved,
                                 &values,
                                 trusted_now,
+                            )
+                            .await?;
+                        bound_subject = self
+                            .bind_proposal_subject(
+                                tx,
+                                action,
+                                document,
+                                input.authority,
+                                &values,
+                                subject_field,
                             )
                             .await?;
                         // The exact-command replay lookup ran before plan evaluation.
@@ -1927,6 +2043,7 @@ impl MutationTransaction {
                             &values,
                             document.input.as_ref(),
                         )?;
+                        validate_bound_subject_input(action, document, &values)?;
                         changed_inputs = action
                             .inputs
                             .iter()
@@ -2298,6 +2415,7 @@ impl MutationTransaction {
                 0,
                 &[],
                 ProposalReadDisclosure::default(),
+                None,
             )?;
             if tokio::time::Instant::now() >= deadline {
                 return Err(MutationError::Unavailable);
@@ -2411,6 +2529,7 @@ impl MutationTransaction {
             result_count,
             &changed_inputs,
             ProposalReadDisclosure::for_value(&value),
+            bound_subject.as_deref(),
         )?;
         if tokio::time::Instant::now() >= deadline {
             return Err(MutationError::Unavailable);
@@ -2495,6 +2614,7 @@ impl MutationTransaction {
         count: u16,
         changed_inputs: &[String],
         disclosure: ProposalReadDisclosure,
+        bound_subject: Option<&str>,
     ) -> Result<AuditEntry, MutationError> {
         let terminal = TerminalAudit {
             context: input.authority.common.audit_context().cloned(),
@@ -2551,6 +2671,12 @@ impl MutationTransaction {
         });
         if let Some(revision) = input.authority.system_grant_revision() {
             record["systemApplyGrantRevision"] = json!(revision);
+        }
+        if let Some(party) = input.authority.party {
+            record["partyRole"] = json!(party);
+        }
+        if let Some(pseudonym) = bound_subject {
+            record["subjectPseudonym"] = json!(pseudonym);
         }
         Ok(disclosure.annotate(
             registry_platform_audit::AuditEntry::response(
@@ -2623,6 +2749,7 @@ impl MutationTransaction {
         (
             proposal_prepare::ProposalPatchBases,
             BTreeMap<String, (Uuid, i64, Map<String, Value>)>,
+            Option<Value>,
         ),
         MutationError,
     > {
@@ -2718,7 +2845,84 @@ impl MutationTransaction {
                 .clone();
             guards.insert(input_id.clone(), (id, revision, row));
         }
-        Ok((bases, guards))
+        // The `field` form of a subject reads the referenced Record's field
+        // under the same Preparation read a commit guard uses. The value is
+        // compared and hashed, never returned to the submitter.
+        let subject_field = match &action.execution {
+            CompiledActionExecution::Proposal { proposal } => match &proposal.subject {
+                Some(crate::contract::ProposalSubjectSource {
+                    input: input_id,
+                    field: Some(field),
+                }) => {
+                    let entity = reference_input_entity(action, input_id)?;
+                    let id = input
+                        .get(input_id)
+                        .and_then(Value::as_str)
+                        .and_then(|id| Uuid::parse_str(id).ok())
+                        .ok_or(MutationError::InvalidRequest)?;
+                    let (_, row) = rows
+                        .get(&(entity.to_owned(), id))
+                        .ok_or(MutationError::PreconditionFailed)?;
+                    Some(row.get(field).cloned().unwrap_or(Value::Null))
+                }
+                _ => None,
+            },
+            CompiledActionExecution::Immediate => None,
+        };
+        Ok((bases, guards, subject_field))
+    }
+
+    /// Bind the Proposal's subject at Submit, or confirm the bound one. The
+    /// subject is the declared input's value, or the field the reference
+    /// input's Record holds. A Submit that names someone other than the
+    /// submitter needs `submitsFor: anyone`. Returns the subject pseudonym
+    /// audit records when this Submit bound it.
+    async fn bind_proposal_subject(
+        &self,
+        tx: &Transaction<'_>,
+        action: &CompiledAction,
+        document: &ProposalDocument,
+        authority: &ProposalAuthority,
+        values: &Map<String, Value>,
+        subject_field: Option<Value>,
+    ) -> Result<Option<String>, MutationError> {
+        let CompiledActionExecution::Proposal { proposal } = &action.execution else {
+            return Err(MutationError::InvalidRequest);
+        };
+        let Some(subject) = &proposal.subject else {
+            return Ok(None);
+        };
+        let declared = action
+            .inputs
+            .iter()
+            .find(|input| input.id == subject.input)
+            .ok_or(MutationError::InvalidRequest)?;
+        let at_input = || {
+            MutationError::InvalidRequestAt(crate::problem_location::RequestLocation::action_input(
+                &declared.api_name,
+            ))
+        };
+        let value = match subject_field {
+            Some(field) => field,
+            None => values.get(&subject.input).cloned().unwrap_or(Value::Null),
+        };
+        let value = value
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(at_input)?;
+        if value != authority.common.principal() && !authority.submits_for_anyone {
+            return Err(MutationError::ProposalSubjectNotCaller);
+        }
+        let reference = self.proposal_subject_reference(value);
+        match &document.header.subject_reference {
+            Some(stored) if *stored == reference => Ok(None),
+            Some(_) => Err(MutationError::ProposalSubjectChanged),
+            None => {
+                proposal_store::bind_subject(tx, &action.id, document.proposal_id, &reference)
+                    .await?;
+                Ok(Some(self.proposal_subject_pseudonym(value)?))
+            }
+        }
     }
 
     async fn lock_apply_memberships(
@@ -3452,10 +3656,8 @@ impl MutationTransaction {
         let CompiledActionExecution::Proposal { proposal } = &action.execution else {
             return Err(MutationError::PreconditionFailed);
         };
-        let permission = proposal
-            .permissions
-            .iter()
-            .find(|permission| permission.profile_id == authority.common.access_profile())
+        let permission = authority
+            .permission(proposal)
             .ok_or(MutationError::PreconditionFailed)?;
         if authority.operation
             == ProposalAuthorityOperation::Lifecycle(ProposalOperation::GetTaskGrantContext)
@@ -3891,6 +4093,10 @@ impl MutationTransaction {
         if let Some(title) = &document.action_title {
             value["title"] = json!(title);
         }
+        // The party whose entry admitted the caller; staff reads carry none.
+        if let Some(party) = current.party {
+            value["partyRole"] = json!(party);
+        }
         // `blockedReason` is the public package-compatibility marker. A
         // refused manual application is exposed through `applicationStatus`
         // instead, whose reason vocabulary already includes that outcome.
@@ -3953,6 +4159,7 @@ impl MutationTransaction {
             Some(current.common.access_profile()),
             ProposalAuthorityOperation::Lifecycle(ProposalOperation::Get),
             Some(document.proposal_id),
+            self.party_selection(document, current),
         ) {
             Some(authority) => link_readable(
                 self.check_proposal_document(tx, registry, document, &authority, false)
@@ -4012,11 +4219,7 @@ impl MutationTransaction {
             let CompiledActionExecution::Proposal { proposal } = &action.execution else {
                 return Err(MutationError::InvalidRequest);
             };
-            if let Some(permission) = proposal
-                .permissions
-                .iter()
-                .find(|permission| permission.profile_id == get_authority.common.access_profile())
-            {
+            if let Some(permission) = get_authority.permission(proposal) {
                 if let Some(inputs) =
                     public_inputs(action, &permission.readable_inputs, document.input.as_ref())
                 {
@@ -4109,6 +4312,7 @@ impl MutationTransaction {
                     Some(current.common.access_profile()),
                     ProposalAuthorityOperation::Lifecycle(operation),
                     Some(document.proposal_id),
+                    self.party_selection(document, current),
                 )
             };
             let Some(authority) = authority else {
@@ -4122,6 +4326,7 @@ impl MutationTransaction {
                     Some(current.common.access_profile()),
                     ProposalAuthorityOperation::Start,
                     None,
+                    crate::api::proposals::PartySelection::Any,
                 )
                 .is_none()
             {
@@ -4287,10 +4492,7 @@ impl MutationTransaction {
         let CompiledActionExecution::Proposal { proposal: policy } = &action.execution else {
             return Err(MutationError::Unavailable);
         };
-        let permission = policy
-            .permissions
-            .iter()
-            .find(|permission| permission.profile_id == current.common.access_profile());
+        let permission = current.permission(policy);
         if let Some(permission) = permission {
             // Attachments are Get-scoped like the inputs: the same gate decides them.
             let read = get_authority.as_ref();
@@ -4301,6 +4503,7 @@ impl MutationTransaction {
                 Some(current.common.access_profile()),
                 ProposalAuthorityOperation::Lifecycle(ProposalOperation::Edit),
                 Some(document.proposal_id),
+                self.party_selection(document, current),
             );
             let write = match write {
                 Some(authority) => link_readable(
@@ -4621,6 +4824,7 @@ fn application_actor_disclosed(
     };
     Ok(proposal.permissions.iter().any(|permission| {
         permission.profile_id == authority.common.access_profile()
+            && permission.party == authority.party
             && permission
                 .operations
                 .contains(&ProposalOperation::GetApplicationActor)
@@ -5416,6 +5620,7 @@ mod disclosure_tests {
                 current_proposal_erased: false,
                 applier_reference: None,
                 application_reason_present: false,
+                subject_reference: None,
             },
         };
         let authority_for = |issuer: Option<&str>| {
@@ -5425,6 +5630,7 @@ mod disclosure_tests {
                 ProposalAuthorityOperation::Lifecycle(ProposalOperation::Get),
                 "alice",
                 "directory-editor",
+                Some(ProposalParty::Owner),
                 Some("directory-administration"),
                 BTreeMap::from([(
                     "contact".to_owned(),
@@ -5508,6 +5714,7 @@ mod disclosure_tests {
 /// The check a Proposal document fails against the caller's authority, if
 /// any: another action, a Proposal outside the grant's bound scope, or a
 /// Proposal another caller owns.
+#[allow(clippy::too_many_arguments)]
 fn proposal_document_refusal(
     document_action_id: &str,
     authority_action_id: &str,
@@ -5516,6 +5723,7 @@ fn proposal_document_refusal(
     party: Option<ProposalParty>,
     document_owner: &str,
     caller_owner: impl FnOnce() -> String,
+    caller_subject: impl FnOnce() -> bool,
 ) -> Option<registry_platform_authcommon::FailedCheck> {
     use registry_platform_authcommon::FailedCheck;
     if document_action_id != authority_action_id {
@@ -5528,8 +5736,9 @@ fn proposal_document_refusal(
         Some(ProposalParty::Owner) if document_owner != caller_owner() => {
             return Some(FailedCheck::Ownership);
         }
-        // Fails closed until the subject binding is checked here.
-        Some(ProposalParty::Subject) => return Some(FailedCheck::Ownership),
+        Some(ProposalParty::Subject) if !caller_subject() => {
+            return Some(FailedCheck::Ownership);
+        }
         _ => {}
     }
     None
@@ -5548,7 +5757,14 @@ mod document_refusal_tests {
         let check =
             |action: &str, scope: Option<&BTreeSet<Uuid>>, proposal: Uuid, ownership, who: &str| {
                 proposal_document_refusal(
-                    action, "action-a", scope, proposal, ownership, who, owner,
+                    action,
+                    "action-a",
+                    scope,
+                    proposal,
+                    ownership,
+                    who,
+                    owner,
+                    || false,
                 )
             };
         assert_eq!(
@@ -5587,6 +5803,28 @@ mod document_refusal_tests {
         );
         // Another owner's Proposal is admitted when ownership is not the caller's.
         assert_eq!(check("action-a", None, id, None, "owner-b"), None);
+        // A subject entry admits only the bound subject, whoever owns it.
+        assert_eq!(
+            check(
+                "action-a",
+                None,
+                id,
+                Some(ProposalParty::Subject),
+                "owner-a"
+            ),
+            Some(FailedCheck::Ownership)
+        );
+        let subject = proposal_document_refusal(
+            "action-a",
+            "action-a",
+            None,
+            id,
+            Some(ProposalParty::Subject),
+            "owner-b",
+            owner,
+            || true,
+        );
+        assert_eq!(subject, None);
     }
 }
 
