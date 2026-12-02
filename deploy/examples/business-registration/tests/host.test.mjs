@@ -3,9 +3,26 @@ import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { createHolderActionHandler } from '../../../../clients/typescript/holder-function.ts'
 import { bundleDigest, startHost } from '../host.mjs'
 
-async function fixture(t) {
+const route = '/functions/register-business'
+const attemptKey = '00000000-0000-4000-8000-000000000052'
+const recordId = '00000000-0000-4000-8000-000000000001'
+const submission = { legalName: ' Harbour Bicycle Cooperative ', registrationNumber: 'br-2026-001' }
+
+// The bundle's function: prepare normalises, and records what it received. Its default export
+// is the rstack dev wiring, which the reference host must never call.
+const registrationModule = `
+  export function prepare(value, options) {
+    globalThis.referencePrepareCalls?.push({ value, keys: Object.keys(options ?? {}) })
+    if (value.legalName === 'name an owner') return { ...value, owner: 'someone-else' }
+    return { legalName: value.legalName.trim(), registrationNumber: value.registrationNumber.trim().toUpperCase() }
+  }
+  export default () => { globalThis.referenceDefaultCalled = true; throw new Error('never call the preview wiring') }
+`
+
+async function fixture(t, module = registrationModule) {
   const root = await mkdtemp(join(tmpdir(), 'reference-host-test-'))
   t.after(() => rm(root, { recursive: true }))
   await mkdir(join(root, 'functions'))
@@ -16,32 +33,136 @@ async function fixture(t) {
     staticOutput: 'project/web/dist',
   }
   await writeFile(join(root, 'manifest.json'), JSON.stringify(manifest))
-  await writeFile(join(root, 'functions/register-business.mjs'), `
-    export default ({ products }) => request => {
-      if (products.businesses.baseUrl !== 'http://127.0.0.1:8100') throw new Error('Wrong upstream')
-      return Response.json({ caller: request.headers.get('authorization') === 'Bearer synthetic.caller.token' })
-    }
-  `)
+  await writeFile(join(root, 'functions/register-business.mjs'), module)
   for (const name of ['index.html', 'app.js', 'service.css']) {
     await writeFile(join(root, 'project/web/dist', name), name)
   }
   return root
 }
 
-test('loads the checked bundle and serves only the declared function and page assets', async t => {
-  const root = await fixture(t)
-  const host = await startHost(root, await bundleDigest(root), { functionsPort: 0, pagesPort: 0 })
+// The generated server client, standing in for the one the recipe step generates.
+function generatedClient() {
+  const calls = []
+  return {
+    calls,
+    client: {
+      createHolderActionHandler,
+      createRegistryServerClient({ baseUrl, token }) {
+        return {
+          businesses: {
+            async invoke(action, input, options) {
+              calls.push({ baseUrl, credential: token(), action, input, options: { ...options, signal: !!options.signal } })
+              return { data: { results: { business: { recordId, revision: 1 } } } }
+            },
+          },
+        }
+      },
+    },
+  }
+}
+
+async function start(t, root, generated = generatedClient()) {
+  const outcomes = []
+  globalThis.referencePrepareCalls = []
+  globalThis.referenceDefaultCalled = false
+  const host = await startHost(root, await bundleDigest(root), {
+    functionsPort: 0, pagesPort: 0, client: generated.client, report: outcome => outcomes.push(outcome),
+  })
   t.after(host.close)
-  const route = host.functionsOrigin + '/functions/register-business'
-  const headers = { authorization: 'Bearer synthetic.caller.token' }
+  return { host, outcomes, calls: generated.calls }
+}
 
-  assert.equal((await fetch(route, { method: 'POST' })).status, 401)
-  assert.equal((await fetch(route, { method: 'POST', headers: { authorization: 'Bearer a, Bearer b' } })).status, 401)
-  assert.equal((await fetch(route, { headers })).status, 405)
-  assert.equal((await fetch(route + '?unexpected=true', { method: 'POST', headers })).status, 404)
-  assert.deepEqual(await (await fetch(route, { method: 'POST', headers })).json(), { caller: true })
-  assert.equal((await fetch(route, { method: 'POST', headers, body: 'x'.repeat(32_769) })).status, 413)
+function post(origin, { path = route, body = submission, authorization = 'Bearer synthetic.caller.token', key = attemptKey, type = 'application/json' } = {}) {
+  const headers = { 'content-type': type, 'idempotency-key': key }
+  if (authorization) headers.authorization = authorization
+  return fetch(origin + path, { method: 'POST', headers, body: typeof body === 'string' ? body : JSON.stringify(body) })
+}
 
+test('the host prepares with the bundle and invokes register-business with the caller credential', async t => {
+  const { host, outcomes, calls } = await start(t, await fixture(t))
+  const response = await post(host.functionsOrigin)
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { recordId })
+  assert.deepEqual(calls, [{
+    baseUrl: 'http://127.0.0.1:8100',
+    credential: 'synthetic.caller.token',
+    action: 'register-business',
+    input: { legalName: 'Harbour Bicycle Cooperative', registrationNumber: 'BR-2026-001' },
+    options: { accessProfile: 'business-registrar', idempotencyKey: attemptKey, signal: true },
+  }])
+  // The function saw the projected value and a signal, never the request or the credential.
+  assert.deepEqual(globalThis.referencePrepareCalls, [{ value: submission, keys: ['signal'] }])
+  assert.equal(globalThis.referenceDefaultCalled, false)
+  assert.deepEqual(outcomes, [{ class: 'succeeded', attemptKey, status: 200 }])
+})
+
+test('the host serves only the relayed function path', async t => {
+  const { host, outcomes, calls } = await start(t, await fixture(t))
+  for (const path of ['/api/functions/register-business', route + '?unexpected=true', '/functions/other', route + '/']) {
+    assert.equal((await post(host.functionsOrigin, { path })).status, 404, path)
+  }
+  assert.equal((await fetch(host.functionsOrigin + route)).status, 404)
+  assert.equal(calls.length, 0)
+  assert.equal(globalThis.referencePrepareCalls.length, 0)
+  assert.ok(outcomes.every(outcome => outcome.class === 'request-refused' && outcome.status === 404))
+})
+
+test('the host refuses requests outside the binding before preparation', async t => {
+  const { host, calls } = await start(t, await fixture(t))
+  for (const [name, options, status] of [
+    ['no bearer', { authorization: null }, 401],
+    ['two bearers', { authorization: 'Bearer a, Bearer b' }, 401],
+    ['no attempt key', { key: '' }, 400],
+    ['not JSON', { type: 'text/plain' }, 400],
+    ['extra member', { body: { ...submission, note: 'dropped' } }, 400],
+    ['owner member', { body: { ...submission, owner: 'someone-else' } }, 400],
+    ['name too long', { body: { ...submission, legalName: 'x'.repeat(161) } }, 400],
+    ['blank number', { body: { ...submission, registrationNumber: '   ' } }, 400],
+    ['too large', { body: 'x'.repeat(32_769) }, 413],
+  ]) {
+    assert.equal((await post(host.functionsOrigin, options)).status, status, name)
+  }
+  assert.equal(calls.length, 0)
+  assert.equal(globalThis.referencePrepareCalls.length, 0)
+})
+
+test('a preparation that names an owner is refused before BReg', async t => {
+  const { host, outcomes, calls } = await start(t, await fixture(t))
+  const response = await post(host.functionsOrigin, { body: { ...submission, legalName: 'name an owner' } })
+  assert.equal(response.status, 502)
+  assert.equal(calls.length, 0)
+  assert.deepEqual(outcomes, [{ class: 'preparation-refused', attemptKey, status: 502 }])
+})
+
+test('the outcome log carries no submitted value and no credential', async t => {
+  const lines = []
+  t.mock.method(console, 'log', line => lines.push(line))
+  const root = await fixture(t)
+  globalThis.referencePrepareCalls = []
+  const generated = generatedClient()
+  const host = await startHost(root, await bundleDigest(root), { functionsPort: 0, pagesPort: 0, client: generated.client })
+  t.after(host.close)
+  await post(host.functionsOrigin)
+  await post(host.functionsOrigin, { authorization: null })
+  assert.deepEqual(lines.map(line => JSON.parse(line)), [
+    { event: 'holder-outcome', class: 'succeeded', attemptKey, status: 200 },
+    { event: 'holder-outcome', class: 'unauthenticated', status: 401 },
+  ])
+  for (const value of ['synthetic.caller.token', 'Harbour', 'BR-2026-001', recordId]) {
+    assert.ok(!lines.join('\n').includes(value), value)
+  }
+})
+
+test('a bundle without prepare is refused at start', async t => {
+  const root = await fixture(t, 'export default () => request => new Response(null)')
+  await assert.rejects(
+    startHost(root, await bundleDigest(root), { functionsPort: 0, pagesPort: 0, client: generatedClient().client }),
+    /must export prepare/,
+  )
+})
+
+test('the host serves only the page assets', async t => {
+  const { host } = await start(t, await fixture(t))
   const page = await fetch(host.pagesOrigin)
   assert.equal((await page.text()), 'index.html')
   assert.equal(page.headers.get('content-type'), 'text/html; charset=utf-8')
@@ -61,7 +182,7 @@ test('refuses changed bundles before importing function code', async t => {
   const root = await fixture(t)
   const expected = await bundleDigest(root)
   await writeFile(join(root, 'functions/register-business.mjs'), 'throw new Error("never import this")')
-  await assert.rejects(startHost(root, expected), /bundle digest differs/)
+  await assert.rejects(startHost(root, expected, { client: generatedClient().client }), /bundle digest differs/)
 })
 
 test('refuses files that resolve outside the bundle', async t => {

@@ -1,7 +1,8 @@
 # Business registration on the Compose reference host
 
 Run the business-registration preview's compiled function and static page with
-Registry Session, Envoy, ThunderID, BReg and PostgreSQL. The application opens
+Registry Session, Envoy, ThunderID, BReg and PostgreSQL. The Node host serves
+the function as a holder binding from `@registrystack/client/holder-function`. The application opens
 at `https://127.0.0.1:8443/apply/`. Use a disposable project and synthetic
 registrars. The example uses production posture and loopback host bindings.
 Product, Session and database connections use verified TLS. Two issuer hops on
@@ -10,9 +11,25 @@ internal Docker networks are plain HTTP, as described in
 
 The browser receives an opaque Session cookie. Envoy checks it and supplies
 the registrar's access token on the private function and registry routes.
-The function uses that token for the existing BReg Action. BReg applies its
-own access profile, issuer, scope and row rules. The Node host has read-only
-bundle files and no database or issuer credentials.
+The Node host checks the request against its binding and runs only the
+bundle's `prepare` export, over the two registration fields. The host then
+calls the existing `register-business` Action with the registrar's token,
+through a client generated from the sealed project. The function never
+receives the token, the Request or a product client, and its result may name
+only the two fields, so it cannot choose another Action or target, or name
+who registers the business. The Action declares only those two inputs. BReg
+takes the registering office from the verified token's `registry_office`
+claim and applies its own access profile, issuer, scope and row rules. The
+Node host has read-only bundle files and no database or issuer credentials.
+
+The binding minimises the function's arguments. It does not isolate the
+function: `prepare` runs in the host's process. Serve only reviewed function
+code this way.
+
+For each answer the host logs one line with the outcome class, the attempt key
+and the HTTP status, for example
+`{"event":"holder-outcome","class":"succeeded","attemptKey":"...","status":200}`.
+The line carries no submitted value, Record value or token.
 
 ## Plain HTTP issuer hops
 
@@ -41,10 +58,17 @@ Other reach is wider than the function needs:
   `postgres` superuser, from any address on the database network.
 - The `ingress` network is not internal, so the Session and gateway namespace
   has outbound internet access.
-- The Node host accepts any well-formed bearer token on its private function
-  route. Any host process running as `REFERENCE_UID` can connect to the relay
-  sockets directly. BReg still verifies every token, so such a caller gains no
-  registry authority.
+- The gateway check for the function route is the network path, not a shared
+  secret. The host's function listener binds private loopback inside the
+  upstream namespace, and only Session's Envoy reaches it, through the
+  owner-only relay socket. The host serves only `/functions/register-business`,
+  hands it to the binding as `/api/functions/register-business`, and refuses
+  every other path. It checks only the token's shape: BReg verifies the token
+  when the Action is called, after `prepare` has run. Any host process running
+  as `REFERENCE_UID` can connect to the relay sockets directly and make the
+  host run `prepare`. BReg still verifies every token, so such a caller gains
+  no registry authority. Session cannot yet add a secret header on an upstream
+  route, which would let the host tell Envoy's requests from others.
 
 ## Run the browser smoke on a disposable host
 
@@ -117,6 +141,7 @@ per host: the host ports 8443 and 9443 are fixed.
 | `REFERENCE_ARTIFACTS` | Directory with the verified executables |
 | `BUSINESS_BUNDLE` | Build output of the business-registration preview |
 | `BUSINESS_BUNDLE_SHA256` | Runtime file digest of the reviewed preview build |
+| `REFERENCE_HOST_CLIENT` | Generated `host-client.mjs` and its `host-client.json` record |
 
 Build the preview bundle by starting the preview with `rstack dev`. Set
 `PREVIEW` to the `products/platform/examples/service-previews/business-registration`
@@ -138,6 +163,29 @@ install -m 0644 "$built/$static/"{index.html,app.js,service.css} "$BUSINESS_BUND
 rstack dev stop --clean "$run"
 ```
 
+Generate the host's `register-business` client. The host image copies it in,
+so the image digest binds its bytes, but it never comes from the function
+bundle. `tests/build-host-client.mjs` runs `registry-generate` from the
+`@registrystack/client` package the preview's `package-lock.json` pins, over
+the sealed project in `$PREVIEW/project`, with the same `bregctl` the instance
+serves with, and bundles the server client and the holder binding into
+`host-client.mjs`. It writes `host-client.json` beside it, recording the client
+version, lock source and integrity, the project's file-tree digest and the
+output digest. Install the preview's locked dependencies into
+`$PREVIEW/node_modules` first. Set `REFERENCE_HOST_CLIENT` to a new private
+directory.
+
+```bash
+export RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl"
+node "$RECIPE/tests/build-host-client.mjs" "$PREVIEW" "$REFERENCE_HOST_CLIENT"
+node "$RECIPE/tests/build-host-client.mjs" --check "$PREVIEW" "$REFERENCE_HOST_CLIENT"
+```
+
+The `--check` run regenerates into a scratch directory and refuses a missing or
+stale `host-client.mjs` or `host-client.json`. Run it again before every image
+build. Compose passes the directory to the image build as the `host-client`
+build context.
+
 The recipe uses the bundle's `manifest.json`, `functions/register-business.mjs`, and the three files in
 the manifest's `staticOutput` directory, `index.html`, `app.js` and
 `service.css`. The page loads its assets by relative URL, so the same page
@@ -146,7 +194,7 @@ these five files and its relative path. Derive it once from the reviewed build,
 then include that value in the instance's input file.
 
 ```bash
-bundle_host=$(docker build --quiet "$RECIPE")
+bundle_host=$(docker build --quiet --build-context host-client="$REFERENCE_HOST_CLIENT" "$RECIPE")
 docker run --rm --network none \
   --mount "type=bind,source=$BUSINESS_BUNDLE,target=/run/bundle,readonly" \
   "$bundle_host" --digest /run/bundle

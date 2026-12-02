@@ -51,6 +51,7 @@ fi
 scratch=$(realpath -- "$(mktemp -d)")
 project=reference-${profile}-$(openssl rand -hex 6)
 export REFERENCE_CONFIG="$scratch/input"
+export REFERENCE_HOST_CLIENT="$scratch/host-client"
 export BUSINESS_BUNDLE="$scratch/bundle"
 export BUSINESS_BUNDLE_SHA256=building
 export RSTACK_BREG_BIN="$REFERENCE_ARTIFACTS/breg"
@@ -143,6 +144,11 @@ issue "$REFERENCE_CONFIG/postgres" server DNS:postgres
 install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/https-ca.pem"
 install -m 0644 "$ca.pem" "$REFERENCE_CONFIG/trust/postgres-ca.pem"
 node "$recipe/tests/prepare-inputs.mjs" "$profile" "$REFERENCE_CONFIG" "$yaml" "$preview/project"
+# The host's register-business client, generated from the sealed project with the same bregctl.
+RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl" \
+  node "$recipe/tests/build-host-client.mjs" "$preview" "$REFERENCE_HOST_CLIENT"
+RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl" \
+  node "$recipe/tests/build-host-client.mjs" --check "$preview" "$REFERENCE_HOST_CLIENT"
 
 "${compose[@]}" build application
 BUSINESS_BUNDLE_SHA256=$(docker run --rm --network none --user "$REFERENCE_UID:$REFERENCE_GID" --mount "type=bind,source=$BUSINESS_BUNDLE,target=/run/bundle,readonly" "$project-application" --digest /run/bundle)
