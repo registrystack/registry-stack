@@ -4359,12 +4359,31 @@ on:
             ],
         ])
 
+    def test_the_shared_preview_bundle_fixture_runs_the_export_pin(self) -> None:
+        # registry-rstack-dev pins the digest of this fixture, which the
+        # reference host pins too.
+        outputs = classify(
+            self.workspace,
+            ("deploy/examples/business-registration/tests/bundle/manifest.json",),
+            pull_request=True,
+        )
+        self.assertIn("registry-rstack-dev", outputs["rust_packages"])
+        self.assertTrue(outputs["deployment"])
+        unrelated = classify(
+            self.workspace,
+            ("deploy/examples/business-registration/README.md",),
+            pull_request=True,
+        )
+        self.assertNotIn("registry-rstack-dev", unrelated["rust_packages"])
+
     def test_service_preview_inputs_select_installed_browser_proof(self) -> None:
         for path in (
             "crates/registry-rstack-service/src/lib.rs",
             "clients/typescript/preview/host.mjs",
             "products/platform/examples/service-previews/medical-renewal/dev.yaml",
             "products/platform/scripts/test-service-previews.mjs",
+            # The end-to-end export check serves the bundle with the reference host.
+            "deploy/examples/business-registration/host.mjs",
             # permit-review starts Casework and the Coordinator.
             "crates/registry-casework/src/lib.rs",
             "crates/registry-caseworkctl/src/main.rs",
