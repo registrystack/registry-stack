@@ -31,9 +31,10 @@ test('Coordinator project and runtime references carry the keys authors and oper
   const keys = (id) => new Set(document.contracts.find((contract) => contract.id === id)
     .fields.map((field) => field.key_path));
   const project = keys('project');
-  for (const path of ['workflow.steps', 'workflow.start', 'operations.*.uses', 'functions.*.entrypoint']) {
+  for (const path of ['workflow.steps', 'workflow.start', 'operations.*.uses', 'transforms.*.entrypoint']) {
     assert.ok(project.has(path), path);
   }
+  assert.ok(!project.has('functions.*.entrypoint'));
   const runtime = keys('runtime');
   for (const path of [
     'connections',

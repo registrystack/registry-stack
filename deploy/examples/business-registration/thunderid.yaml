@@ -1,0 +1,57 @@
+server:
+  hostname: 0.0.0.0
+  port: 8090
+  http_only: true
+  public_url: https://identity.reference.test:9443
+  security:
+    direct_auth_secret: file://config/secrets/direct_auth_secret
+jwt:
+  issuer: https://identity.reference.test:9443
+  preferred_key_id: default-key
+crypto:
+  encryption:
+    key: file://config/certs/crypto.key
+  keys:
+    - id: default-key
+      cert_file: config/certs/signing.cert
+      key_file: config/certs/signing.key
+    - id: ecdsa-key
+      cert_file: config/certs/ecdsa-signing.cert
+      key_file: config/certs/ecdsa-signing.key
+database:
+  config:
+    type: postgres
+    postgres:
+      hostname: postgres
+      port: 5432
+      name: thunderid_config
+      username: thunderid
+      password: "{{.DB_CONFIG_PASSWORD}}"
+      sslmode: verify-full
+  runtime_transient:
+    type: postgres
+    postgres:
+      hostname: postgres
+      port: 5432
+      name: thunderid_runtime_transient
+      username: thunderid
+      password: "{{.DB_RUNTIME_TRANSIENT_PASSWORD}}"
+      sslmode: verify-full
+  entity:
+    type: postgres
+    postgres:
+      hostname: postgres
+      port: 5432
+      name: thunderid_entity
+      username: thunderid
+      password: "{{.DB_ENTITY_PASSWORD}}"
+      sslmode: verify-full
+  runtime_persistent:
+    type: postgres
+    postgres:
+      hostname: postgres
+      port: 5432
+      name: thunderid_runtime_persistent
+      username: thunderid
+      password: "{{.DB_RUNTIME_PERSISTENT_PASSWORD}}"
+      sslmode: verify-full

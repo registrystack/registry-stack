@@ -13,6 +13,7 @@ import {
   RETIRED_RELAY_ROUTES,
 } from '../src/lib/relay-retirement-redirects.mjs';
 import { flattenSidebarGroups } from '../src/lib/sidebar.mjs';
+import { readJourney } from './tutorial-runner/page.mjs';
 import {
   docsetPublishesBregOpenApi,
   docsetPublishesEvidenceOid4vciOpenApi,
@@ -890,6 +891,7 @@ test('keeps the BReg guide and references in one adoption path', () => {
   assert.deepEqual(slugs, [
     'start/breg-quickstart',
     'tutorials/first-breg',
+    'tutorials/preview-a-breg-service',
     'explanation/configuration-defined-registry',
     'tutorials/change-a-registry-with-an-action',
     'tutorials/extend-a-registry-with-a-module',
@@ -943,6 +945,7 @@ test('keeps the BReg guide and references in one adoption path', () => {
     breg,
     [
       "slug: 'tutorials/first-breg'",
+      "slug: 'tutorials/preview-a-breg-service'",
       "label: 'Tutorials'",
       "label: 'Author a registry'",
       "label: 'Deploy and operate'",
@@ -952,6 +955,8 @@ test('keeps the BReg guide and references in one adoption path', () => {
     ],
     'Base Registry Engine',
   );
+  const overview = readFileSync(resolve(siteRoot, 'src/content/docs/start/breg-quickstart.mdx'), 'utf8');
+  assert.match(overview, /\]\(\.\.\/\.\.\/tutorials\/preview-a-breg-service\/\)/u);
 
   // The homepage names the doors into the path, not every room: the overview,
   // the first tutorial, the deployment page, and the tutorial
@@ -970,6 +975,17 @@ test('keeps the BReg guide and references in one adoption path', () => {
       `${slug} must be linked from the homepage`,
     );
   }
+});
+
+test('reads the first BReg tutorial development files from the scaffold', () => {
+  const firstBreg = readFileSync(resolve(siteRoot, 'src/content/docs/tutorials/first-breg.mdx'), 'utf8');
+  const { steps, errors } = readJourney(firstBreg);
+  assert.deepEqual(errors, []);
+  const devFiles = steps.filter(({ path }) => path === 'dev.yaml' || path === 'dev-journeys.yaml');
+  assert.deepEqual(devFiles.map(({ kind, path }) => [kind, path]), [
+    ['excerpt', 'dev.yaml'],
+    ['excerpt', 'dev-journeys.yaml'],
+  ]);
 });
 
 // Both runtime products ask an adopter for infrastructure before they serve

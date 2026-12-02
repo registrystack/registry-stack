@@ -96,7 +96,18 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         };
         let result = if let Some(assembled) = arguments.get_one::<PathBuf>("verify-assembled") {
-            gateway::verify_assembled(path, assembled, posture)
+            match arguments.get_one::<PathBuf>("route-inventory-out") {
+                Some(out) => gateway::write_verified_route_inventory(
+                    path,
+                    assembled,
+                    out,
+                    arguments
+                        .get_one::<String>("checked-route")
+                        .expect("inventory requires a module"),
+                    posture,
+                ),
+                None => gateway::verify_assembled(path, assembled, posture),
+            }
         } else if let Some(out) = arguments.get_one::<PathBuf>("standalone-out") {
             let listen = *arguments
                 .get_one::<SocketAddr>("listen")
@@ -106,7 +117,11 @@ async fn main() -> ExitCode {
                 .into_iter()
                 .flatten()
                 .map(String::as_str);
-            gateway::write_standalone(path, out, listen, upstreams, posture)
+            let tls = arguments
+                .get_one::<PathBuf>("tls-certificate")
+                .zip(arguments.get_one::<PathBuf>("tls-key"))
+                .map(|(certificate, key)| gateway::StandaloneTls { certificate, key });
+            gateway::write_standalone(path, out, listen, upstreams, tls, posture)
         } else {
             let mode = match (
                 arguments.get_one::<PathBuf>("out"),

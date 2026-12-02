@@ -138,6 +138,21 @@ pub fn command() -> Command {
                                 .value_parser(value_parser!(PathBuf)),
                         )
                         .arg(
+                            Arg::new("route-inventory-out")
+                                .long("route-inventory-out")
+                                .value_name("FILE")
+                                .help("Write browser paths for the selected BReg route from a verified loopback HTTPS assembly")
+                                .requires_all(["verify-assembled", "checked-route"])
+                                .value_parser(value_parser!(PathBuf)),
+                        )
+                        .arg(
+                            Arg::new("checked-route")
+                                .long("checked-route")
+                                .value_name("ID")
+                                .help("Select the BReg product module for the browser route inventory")
+                                .requires("route-inventory-out"),
+                        )
+                        .arg(
                             Arg::new("standalone-out")
                                 .long("standalone-out")
                                 .value_name("FILE")
@@ -162,6 +177,22 @@ pub fn command() -> Command {
                                 .requires("standalone-out")
                                 .conflicts_with_all(["out", "check", "verify-assembled"])
                                 .action(ArgAction::Append),
+                        )
+                        .arg(
+                            Arg::new("tls-certificate")
+                                .long("tls-certificate")
+                                .value_name("FILE")
+                                .help("Absolute filename of the certificate chain for dedicated loopback HTTPS")
+                                .requires_all(["standalone-out", "tls-key"])
+                                .value_parser(value_parser!(PathBuf)),
+                        )
+                        .arg(
+                            Arg::new("tls-key")
+                                .long("tls-key")
+                                .value_name("FILE")
+                                .help("Absolute filename of the Envoy TLS private key")
+                                .requires("tls-certificate")
+                                .value_parser(value_parser!(PathBuf)),
                         ),
                 ),
         )
