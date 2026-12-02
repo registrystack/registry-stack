@@ -385,9 +385,9 @@ its class (`succeeded`, `unauthenticated`, `request-refused`,
 `preparation-failed`, `preparation-refused`, `preparation-deadline`,
 `cancelled`, `product-refused` or `unresolved`), the attempt key once the
 handler has checked it, and the HTTP status. An outcome carries no submitted
-or prepared value and no credential, so a host can log it whole. A hook that
-throws is logged as `The holder outcome hook failed.` and leaves the answer
-unchanged.
+or prepared value and no credential, so a host can log it whole. The hook may
+be async. A hook that throws or rejects is logged as `The holder outcome hook
+failed.` and leaves the answer unchanged.
 
 An answer with code `holder-action.outcome-unresolved` means BReg may have
 acted. Keep the original attempt key and body until a matching receipt
