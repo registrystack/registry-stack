@@ -422,3 +422,23 @@ test('an ordinary product conflict keeps its refusal response', async () => {
   assert.deepEqual(await conflict.json(), { message: 'BReg refused the request.' })
   assert.deepEqual(writes, [licenceId])
 })
+
+test('a target submission needs a string UUID record and a strong condition', async () => {
+  for (const [name, parse] of [
+    ['weak condition', (value: unknown) => ({ ...parseSubmission(value)!, ifMatch: 'W/"reviewed-revision"' })],
+    ['unquoted condition', (value: unknown) => ({ ...parseSubmission(value)!, ifMatch: 'reviewed-revision' })],
+    // A one-element array stringifies to a valid value, so only the type check refuses it.
+    ['array record', (value: unknown) => {
+      const parsed = parseSubmission(value)!
+      return { ...parsed, recordId: [parsed.recordId] as unknown as string }
+    }],
+    ['array condition', (value: unknown) => {
+      const parsed = parseSubmission(value)!
+      return { ...parsed, ifMatch: [parsed.ifMatch] as unknown as string }
+    }],
+  ] as const) {
+    const { handle, preparations, calls } = setup(prepareRenewal, { parse })
+    assert.equal((await handle(request())).status, 400, name)
+    assert.deepEqual([preparations.length, calls.length], [0, 0], name)
+  }
+})

@@ -368,7 +368,15 @@ the next caller's request. Use it only for trusted, reviewed function code,
 and run unreviewed functions outside the host's process. Who owns a created
 Record comes from the host's preparation parser, which admits only the
 Action's inputs, and the BReg Action's own plan and row boundaries, not from
-this handler. BReg scopes attempt keys per issuer, subject and key.
+this handler. BReg scopes attempt keys per issuer, subject and key. Bind
+`create` only to an Action that inserts a Record. Bound to one that patches, the
+patch commits with no condition and every answer is unresolved.
+
+The handler checks only the bearer's shape. BReg verifies the bearer when the
+Action is called, after `prepare` has run, so serve the handler only behind the
+Session gateway, on a listener nothing else can reach. The binding's path is
+the browser-facing `/api/functions/<name>`. If your gateway relays to
+`/functions/<name>`, hand the handler a request with the browser-facing path.
 
 An answer with code `holder-action.outcome-unresolved` means BReg may have
 acted. Keep the original attempt key and body until a matching receipt

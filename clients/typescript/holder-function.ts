@@ -43,7 +43,9 @@ export interface HolderCreateCommand<Input extends object> {
  * Host-owned parsing and invocation for one generated BReg Action that creates one new Record.
  * The submission names no target and no condition. Neither the page nor the function can name
  * the new Record's owner, as long as the host's preparation parser admits only the Action's
- * inputs: the Action's own plan and row boundaries then decide it.
+ * inputs: the Action's own plan and row boundaries then decide it. Bind it only to an Action that
+ * inserts a Record: bound to one that patches, the patch commits with no condition and every
+ * answer is unresolved.
  */
 export interface HolderCreateBinding<Preparation extends object, Input extends object> {
   kind: 'create'
@@ -159,6 +161,11 @@ function productRefusal(error: unknown): Response | undefined {
 /**
  * Use on the trusted invoker's gateway-only listener. Preparation must reproduce the same input on retry.
  *
+ * The handler checks only the bearer's shape. BReg verifies it at dispatch, after `prepare` has run, so
+ * serve the handler only behind the Session gateway, on a listener nothing else can reach. The binding's
+ * path is the browser-facing `/api/functions/<name>`: a gateway that relays to `/functions/<name>`
+ * needs the host to hand the handler a request with the browser-facing path.
+ *
  * The binding minimises the arguments `prepare` receives: one projected value and a signal, never the
  * Request, a header, the caller's credential or a product client. It does not isolate `prepare`. The
  * callback runs in the invoker's process, so code there can reach whatever that process can, including
@@ -178,7 +185,7 @@ export function createHolderActionHandler<Preparation extends object, Input exte
   const { kind, path, preparationTimeoutMs, parsePreparation } = binding
   if (kind !== 'target' && kind !== 'create') throw new TypeError('Expected a target or create holder binding.')
   const target = kind === 'target' ? { parseSubmission: binding.parseSubmission, invoke: binding.invoke } : undefined
-  const create = binding.kind === 'create' ? { parseSubmission: binding.parseSubmission, invoke: binding.invoke } : undefined
+  const create = kind === 'create' && binding.kind === 'create' ? { parseSubmission: binding.parseSubmission, invoke: binding.invoke } : undefined
   if (!/^\/api\/functions\/[a-z][a-z0-9_-]{0,63}$/u.test(path)) throw new TypeError('Expected a declared function path.')
   if (!Number.isSafeInteger(preparationTimeoutMs) || preparationTimeoutMs < 1 || preparationTimeoutMs > 2_147_483_647) {
     throw new TypeError('Expected a bounded preparation deadline.')
@@ -223,9 +230,9 @@ export function createHolderActionHandler<Preparation extends object, Input exte
       if (!input || request.signal.aborted) return reply({ message: 'The function could not prepare the request.' }, 502)
       try {
         const result = await create.invoke(credential, { idempotencyKey, input, signal: request.signal })
-        // A Record at its first revision answers. Revision 1 shows the Record has not changed
-        // since it was created, not that this attempt created it: BReg's idempotency per issuer,
-        // subject and key gives the single effect, and a same-key replay returns the same receipt.
+        // A receipt at revision 1 names a Record this attempt key inserted: BReg writes revision 1
+        // on insert, and a same-key replay returns the stored receipt, revision 1 included, even
+        // after later changes. BReg's idempotency per issuer, subject and key gives the single effect.
         if (typeof result.recordId === 'string' && uuid.test(result.recordId) && result.revision === 1) {
           return reply({ recordId: result.recordId }, 200)
         }

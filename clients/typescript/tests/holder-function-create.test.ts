@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Transport, type CallOptions, type Operation } from '../core.ts'
+import { RegistryError, Transport, type CallOptions, type Operation } from '../core.ts'
 import { createHolderActionHandler } from '../holder-function.ts'
 
 // A create-shaped holder binding: the Action makes one new Record, so the
@@ -76,7 +76,8 @@ function request(options: { path?: string; method?: string; authorization?: stri
 
 function setup(prepare: (input: RegistrationInput) => unknown = prepareRegistration,
   { loseFirstReceipt = false, receiptRevision = 1, omitReceipt = false, replayProblem, preparationTimeoutMs = 1000,
-    receiptRecordId, parse = parseSubmission }: {
+    receiptRecordId, parse = parseSubmission, answer }: {
+    answer?: (signal: AbortSignal | null | undefined) => Response | Promise<Response>
     loseFirstReceipt?: boolean; receiptRevision?: number; omitReceipt?: boolean; preparationTimeoutMs?: number
     replayProblem?: 'idempotency.key-reused' | 'idempotency.expired'; receiptRecordId?: string
     parse?: (value: unknown) => { preparation: RegistrationInput } | undefined
@@ -96,6 +97,7 @@ function setup(prepare: (input: RegistrationInput) => unknown = prepareRegistrat
     const headers = new Headers(options?.headers)
     const body = JSON.parse(String(options?.body))
     calls.push({ url: url.href, headers: Object.fromEntries(headers), body })
+    if (answer) return answer(options?.signal)
     if (url.pathname !== registration.path || options?.method !== 'POST' ||
       url.searchParams.get('accessProfile') !== 'business-registrar') {
       throw new Error('The caller changed the checked Action contract.')
@@ -439,4 +441,79 @@ test('a binding kind changed after construction has no effect', async () => {
   binding.kind = 'target'
   const answer = await handle(request())
   assert.equal(answer.status, 200)
+})
+
+test('an answer that is not a product refusal leaves the attempt unresolved', async () => {
+  // A 5xx may follow a commit, and a 2xx the client cannot read may carry one: neither is a refusal.
+  for (const [name, answer] of [
+    ['5xx problem', () => Response.json({ status: 503, code: 'service.unavailable', detail: 'd', title: 't', traceId,
+      type: 'https://id.registrystack.org/problems/registry-breg/service/unavailable' },
+    { status: 503, headers: { 'Content-Type': 'application/problem+json', traceparent } })],
+    ['unreadable 2xx', () => new Response('not json', { status: 200, headers: { 'Content-Type': 'application/json' } })],
+    // A 4xx with no problem body may come from a proxy, not from BReg's decision.
+    ['4xx without a problem', () => new Response('denied', { status: 403, headers: { 'Content-Type': 'text/plain' } })],
+  ] as const) {
+    const { handle, calls } = setup(prepareRegistration, { answer })
+    const result = await handle(request())
+    assert.equal(result.status, 502, name)
+    assert.equal((await result.json() as { code: string }).code, 'holder-action.outcome-unresolved', name)
+    assert.equal(calls.length, 1, name)
+  }
+})
+
+test('a caller abort after dispatch leaves the attempt unresolved', { timeout: 3000 }, async () => {
+  const controller = new AbortController()
+  const { handle, calls } = setup(prepareRegistration, {
+    answer: signal => new Promise((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+      controller.abort()
+    }),
+  })
+  const result = await handle(request({ signal: controller.signal }))
+  assert.equal(result.status, 502)
+  assert.equal((await result.json() as { code: string }).code, 'holder-action.outcome-unresolved')
+  assert.equal(calls.length, 1)
+})
+
+test('a create request that is not JSON is refused before preparation', async () => {
+  // A cross-site form cannot send application/json without a preflight.
+  for (const type of ['text/plain', 'application/x-www-form-urlencoded', 'multipart/form-data']) {
+    const { handle, preparations, calls } = setup()
+    const forged = new Request('https://service.test' + route, {
+      method: 'POST', body: JSON.stringify(submission),
+      headers: { 'Content-Type': type, 'Idempotency-Key': attemptId, Authorization: registrarAuthorization },
+    })
+    assert.equal((await handle(forged)).status, 400, type)
+    assert.deepEqual([preparations.length, calls.length], [0, 0], type)
+  }
+})
+
+test('every handler answer is marked no-store', async () => {
+  const { handle } = setup()
+  for (const answer of [await handle(request()), await handle(request({ authorization: null })),
+    await handle(request({ path: '/api/functions/other' }))]) {
+    assert.equal(answer.headers.get('cache-control'), 'no-store')
+  }
+})
+
+test('a host invoke error is a refusal only when refused, settled and 4xx', async () => {
+  // Each error fails exactly one of the three conditions, so each condition is needed on its own.
+  const refusal = (kind: 'refused' | 'unexpected', status: number, outcomeUnknown: boolean) =>
+    new RegistryError({ kind, reason: 'status', status, outcomeUnknown })
+  for (const [name, error, expected] of [
+    ['settled 4xx refusal', refusal('refused', 403, false), 403],
+    ['4xx refusal with an unknown outcome', refusal('refused', 403, true), 502],
+    ['5xx marked refused', refusal('refused', 503, false), 502],
+    ['unexpected 4xx', refusal('unexpected', 403, false), 502],
+  ] as const) {
+    const handle = createHolderActionHandler({
+      kind: 'create', path: route, preparationTimeoutMs: 1000, parseSubmission, parsePreparation,
+      async invoke() { throw error },
+    }, prepareRegistration)
+    const result = await handle(request())
+    assert.equal(result.status, expected, name)
+    if (expected === 502) {
+      assert.equal((await result.json() as { code: string }).code, 'holder-action.outcome-unresolved', name)
+    }
+  }
 })
