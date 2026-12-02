@@ -22,7 +22,7 @@ const query = {
   filterableFields: [{id: 'wide', apiName: 'wide', operators: ['equals', 'in']}],
   sortableFields: [], allowCount: true, defaultPageSize: 20, maximumPageSize: 100,
   maximumFilterClauses: 10, maximumInValues: 20,
-  pagination: {parameter:'$skiptoken', responsePath:'pageInfo.nextCursor', exclusive:true}, temporal:{mode:'current'},
+  pagination: {parameter:'cursor', responsePath:'pageInfo.nextCursor', exclusive:true}, temporal:{mode:'current'},
 };
 function operation(kind) {
   return {id:`records.item.${kind}`, method:kind === 'create' ? 'POST' : kind === 'patch' ? 'PATCH' : 'GET',
@@ -33,7 +33,7 @@ function operation(kind) {
     readableFields:fields.map(f=>f.id),
     createWritableFields:kind === 'create' ? fields.map(f=>f.id) : [],
     patchWritableFields:kind === 'patch' ? fields.map(f=>f.id) : [], selectors:[], query:kind === 'list' ? query : null,
-    request:kind === 'list' ? {fieldNames:'api',queryParameters:['$filter','$skiptoken']} : {
+    request:kind === 'list' ? {fieldNames:'api',queryParameters:['$filter','cursor']} : {
       fieldNames:'api',queryParameters:[],body:kind === 'create' ? 'data_envelope' : 'json_patch',
       contentType:kind === 'create' ? 'application/json' : 'application/json-patch+json',
       idempotencyKeyRequired:true,mutationSemantics:'direct',schema:{type:kind === 'create' ? 'object' : 'array'},
@@ -114,7 +114,7 @@ test('native JSON methods preserve values, metadata, cursors and mutation precon
     const exactRecord = record.replace('9007199254740992', responseNumber);
     if (request.method === 'GET' && !request.url.split('?')[0].endsWith(id)) {
       response.removeHeader('etag');
-      return response.end(`{"items":[${exactRecord}],"meta":${JSON.stringify(meta)},"pageInfo":{"nextCursor":${request.url.includes('$skiptoken=') ? 'null' : '"cursor-1"'}}}`);
+      return response.end(`{"items":[${exactRecord}],"meta":${JSON.stringify(meta)},"pageInfo":{"nextCursor":${request.url.includes('cursor=') ? 'null' : '"cursor-1"'}}}`);
     }
     if (request.method === 'POST') {
       response.statusCode = 201;
@@ -240,9 +240,9 @@ test('native JSON methods preserve values, metadata, cursors and mutation precon
     assert.equal(requests.length,mutationRequestCount);
     const page = await client.listRecordsJson('items',{accessProfile:profile,filter:"wide eq 1"});
     assert.match(page.valueJson,/9007199254740992/);
-    assert.equal(page.continuation.skiptoken,'cursor-1');
+    assert.equal(page.continuation.cursor,'cursor-1');
     await client.continueListJson(page.continuation);
-    assert.match(requests.at(-1).url,/\$skiptoken=cursor-1/);
+    assert.match(requests.at(-1).url,/cursor=cursor-1/);
     responseNumber = '9007199254740993';
     const read = await client.getRecordJson('items',id,{accessProfile:profile});
     assert.match(read.valueJson,/9007199254740993/);

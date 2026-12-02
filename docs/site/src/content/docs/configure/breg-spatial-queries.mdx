@@ -116,7 +116,7 @@ If `$select` omits the readable primary geometry, GeoJSON emits `geometry: null`
 A profile that cannot read the primary geometry cannot request this representation or use bbox.
 A GeoJSON get does not supply a mutation ETag.
 
-Follow `registry.pageInfo.nextCursor` with the native `$skiptoken` option and normal authorisation on every request.
+Follow `registry.pageInfo.nextCursor` with the native `cursor` option and normal authorisation on every request.
 A cursor binds the effective query, selection, page size, profile, authority, package, and representation, so do not change those options on continuation.
 Pages read live data, not a frozen snapshot, so concurrent writes can affect traversal.
 Count remains separately authorised and opt-in.

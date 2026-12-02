@@ -182,7 +182,7 @@ is `items[0].domainData`, not `items[0].data.domainData`:
 }
 ```
 
-`nextCursor` is `null` on the last page. To continue, send it as `$skiptoken` with no other option
+`nextCursor` is `null` on the last page. To continue, send it as `cursor` with no other option
 except `accessProfile`. The cursor is signed with the runtime `cursor.secretRef`, binds the whole
 original query, and expires after `cursor.maximumAgeSeconds`; a cursor that fails any of those
 checks answers `400 query.cursor-invalid`. With `$count`, the response carries the matching total.
@@ -761,7 +761,7 @@ Display labels and safe instance titles help applications present the contract, 
 A title exposes only fields the current profile can read.
 Reference descriptors and bounded forward and inverse navigation reuse normal Record authority, and a link or relationship never grants target disclosure.
 
-Use the advertised `$filter`, `$orderby`, `$select`, `$top`, and `$count` query capabilities and bounds.
+Use the advertised `$filter`, `$orderby`, `$select`, `limit`, and `$count` query capabilities and bounds.
 Filters reduce a permitted collection; they do not supply authorisation.
 Continuation uses the opaque cursor and selected profile.
 References, spatial reads, historical reads, and statistical datasets expose only their declared capability variants.
@@ -925,7 +925,7 @@ counted on the metrics listener rather than journaled; see
 | Patch document | `/<n>` for operation `n`, `/<n>/op`, `/<n>/path` for a path outside `/data/` or a field you may not write, known or not, and `/<n>/value`. |
 | Batch body | `/items`, `/changeContext`, `/items/<n>`, `/items/<n>/operation`, `/items/<n>/recordId`, `/items/<n>/ifMatch`, `/items/<n>/patch`, and the create and patch forms above under `/items/<n>` and `/items/<n>/patch`. |
 | Header | `Idempotency-Key` when it is missing or malformed; `If-Match` when a batch request sends one, because each batch item carries its own `ifMatch`. |
-| Query | The parameter: `$select`, `$filter`, `$orderby`, `$top`, `$count`, `$skiptoken`, `bbox`, `accessProfile`, `asOf`, `snapshot`, or `validAt`; on statistics routes also `from`, `to`, `status`, `limit`, or `cursor`. A revision route takes none but `accessProfile` and names the first other one you sent. |
+| Query | The parameter: `$select`, `$filter`, `$orderby`, `limit`, `$count`, `cursor`, `bbox`, `accessProfile`, `asOf`, `snapshot`, or `validAt`; on statistics routes also `from`, `to`, or `status`. A revision route takes none but `accessProfile` and names the first other one you sent. |
 
 A name you sent is never echoed: an unknown member and a withheld one stop at the same location.
 An oversized or non-JSON body, an undefined query parameter, a malformed query string, and the

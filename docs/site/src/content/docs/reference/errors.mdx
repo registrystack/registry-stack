@@ -149,10 +149,10 @@ Client retry rules are in the client crates' documentation.
 
 {/* TODO[evidence]: the `Retry-After` and no-source-probe readiness claims are carried from the source; no single test anchors them. */}
 
-BReg pagination uses `$top` and `$skiptoken` (Python `top`); Casework, Scheduling, and Coordinator use `limit` and `cursor`.
+BReg, Casework, Scheduling and Coordinator use `limit` and `cursor` on paginated list routes.
 SDKs expose each actual contract and do not automatically follow continuations.
 
-{/* Evidence: crates/registry-breg/src/api/metadata.rs $skiptoken. */}
+{/* Evidence: crates/registry-breg/src/api/metadata.rs cursor. */}
 {/* TODO[evidence]: Casework, Scheduling, and Coordinator `limit` and `cursor` pagination anchors were not located. */}
 
 ## Product problem contracts

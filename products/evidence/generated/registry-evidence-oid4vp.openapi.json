@@ -174,10 +174,22 @@
               "invalid_request",
               "temporarily_unavailable"
             ]
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
+      "OAuthRateLimit": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "const": "temporarily_unavailable"
           },
           "failedCheck": {
-            "description": "The check that refused the request, included only in development.",
-            "type": "string"
+            "const": "rate-limit",
+            "description": "The check that refused the request, included only in development."
           }
         },
         "required": [
@@ -1412,7 +1424,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OAuthError"
+                  "$ref": "#/components/schemas/OAuthRateLimit"
                 }
               }
             },

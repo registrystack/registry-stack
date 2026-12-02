@@ -2053,7 +2053,7 @@ where
             &plan.route_path,
             &[
                 ("accessProfile", plan.profile_id.as_str()),
-                ("$skiptoken", cursor),
+                ("cursor", cursor),
             ],
         )
     } else {
@@ -2062,7 +2062,7 @@ where
             &[
                 ("accessProfile", plan.profile_id.as_str()),
                 ("$select", fields.as_str()),
-                ("$top", page_size.as_str()),
+                ("limit", page_size.as_str()),
             ],
         )
     };

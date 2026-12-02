@@ -29,7 +29,7 @@ Three inputs select the state a query reproduces:
 |---|---|
 | `snapshot` | Which committed registry state to reproduce. Omit it to capture the latest committed state once. |
 | `validAt` | Optional effective date or UTC timestamp within that recorded state. Omit it to return recorded state without an effective-time filter. |
-| `$skiptoken` | Expiring continuation of an already authorised query, including its exact snapshot. |
+| `cursor` | Expiring continuation of an already authorised query, including its exact snapshot. |
 
 A snapshot reference is a bookmark, not a credential.
 Current access rules apply on every request, including after a package or policy upgrade.
@@ -120,7 +120,7 @@ Any other `asOf` value answers `400 query.invalid` naming `asOf`.
 On a date interval, `:current` uses the registry's local date; on a timestamp interval it uses the current instant.
 Every `:current` and `:as-of` response echoes the `asOf` it used in collection `meta`, so a caller can record the date its answer was for.
 
-To tell one Record in force from several without paging, read with `$top=2` and no `$count` or `$orderby`.
+To tell one Record in force from several without paging, read with `limit=2` and no `$count` or `$orderby`.
 BReg then returns at most two items, selected after access rules, and the item count (0, 1 or 2) is the answer; `nextCursor` need not be followed.
 Coordinator's `breg.read-in-force/v1` uses this read with an equality filter built from its structured subject.
 
@@ -132,7 +132,7 @@ Only a successful read with zero rows means that nothing matched.
     crates/registry-breg/tests/temporal_reads.rs current_and_as_of_responses_echo_the_as_of_they_used_in_meta;
     crates/registry-breg/tests/postgres_historical.rs snapshot_http_reconstructs_before_filters_and_keeps_pages_pinned. */}
 
-{/* TODO[evidence]: the $top=2 in-force read and the missing or empty row-boundary claim answers (404 resource.not-found, 401 authentication.refused) have no located test. */}
+{/* TODO[evidence]: the limit=2 in-force read and the missing or empty row-boundary claim answers (404 resource.not-found, 401 authentication.refused) have no located test. */}
 
 ## Query a saved state
 
@@ -147,8 +147,8 @@ After correcting the move's effective date to June 15, a newly captured snapshot
 The original saved reference still returns B, subject to current authorisation and retained history.
 
 Responses contain `items` with `recordId`, `revisionId`, and selected `domainData`, plus collection `meta`, `snapshot`, `pageInfo.nextCursor`, optional `count`, and `validAt` when supplied.
-Use the usual `$select`, `$filter`, `$orderby`, `$top` and `$count` options.
-Follow a continuation using only `$skiptoken` and, if needed, `accessProfile`; do not repeat or override its snapshot, effective time or query options.
+Use the usual `$select`, `$filter`, `$orderby`, `limit` and `$count` options.
+Follow a continuation using only `cursor` and, if needed, `accessProfile`; do not repeat or override its snapshot, effective time or query options.
 
 Date intervals accept calendar dates such as `2026-06-05`.
 Timestamp intervals require a UTC RFC 3339 timestamp.

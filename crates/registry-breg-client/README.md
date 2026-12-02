@@ -72,7 +72,7 @@ let options = BRegRecordOptions::default()
     .access_profile("caseworker.v1")?
     .select(["legalName", "status"])?
     .format(BRegRecordFormat::JsonLd);
-let request = BRegListRequest::default().options(options).top(25)?;
+let request = BRegListRequest::default().options(options).limit(25)?;
 let first = client.list_records("companies", &request).await?;
 if let Some(next) = first.value.continuation {
     let _next_page = client.continue_list(&next).await?;

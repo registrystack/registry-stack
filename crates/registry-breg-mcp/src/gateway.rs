@@ -214,7 +214,7 @@ impl Gateway {
     /// The citizen's own record, through the registry's linked lookup under
     /// the delegated token. Anything but exactly one record is a refusal.
     async fn resolve_own(&self, session: &Session) -> Result<RegistryRecord, ToolError> {
-        let request = BRegListRequest::default().options(self.options()?).top(2)?;
+        let request = BRegListRequest::default().options(self.options()?).limit(2)?;
         let page = session
             .client
             .list_records(&session.contract.details_route, &request)

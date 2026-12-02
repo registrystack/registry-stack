@@ -252,7 +252,7 @@ impl Observable for BatchRecords {
         let request = BRegSnapshotListRequest::default()
             .snapshot(correlation)
             .map_err(|_| ConnectorFault::InvalidInput)?
-            .top(1)
+            .limit(1)
             .map_err(|_| ConnectorFault::InvalidInput)?;
         let answer = self.connector.block(
             self.connector

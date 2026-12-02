@@ -135,7 +135,7 @@ async fn sdk_bbox_geojson_and_continuations_use_real_postgis() {
                 .unwrap(),
         )
         .bbox(bbox)
-        .top(2)
+        .limit(2)
         .unwrap();
     let mut page = client
         .list_geojson_records("service-sites", &request)
