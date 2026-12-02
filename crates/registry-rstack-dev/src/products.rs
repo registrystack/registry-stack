@@ -284,6 +284,52 @@ fn node_warnings(node: &Path) -> Result<Vec<String>> {
     Ok(warnings)
 }
 
+/// The URL observer destinations the checked project declares. A development
+/// run binds each to its signed hook sink, and the owner facts check declares
+/// the same set, so the two runtime documents agree.
+pub(super) fn signed_hook_destinations(
+    product: Product,
+    project: &Path,
+) -> Result<BTreeSet<String>> {
+    use registry_platform_yaml::LocalId;
+
+    let project_file = match product {
+        Product::Documents => "documents.yaml",
+        Product::Scheduling => "scheduling.yaml",
+        _ => return Ok(BTreeSet::new()),
+    };
+    // The product has already validated and packaged the authored policy.
+    // Read only the URL destination names the development runtime must bind.
+    let document = authored_document(&project.join(project_file))?;
+    let hooks = match &document["hooks"] {
+        Value::Null => Vec::new(),
+        Value::Array(hooks) if product == Product::Documents => hooks.iter().collect(),
+        Value::Object(hooks) if product == Product::Scheduling => hooks.values().collect(),
+        _ => anyhow::bail!("unexpected observer hook inventory in the checked project"),
+    };
+    hooks
+        .into_iter()
+        .filter(|hook| hook["handler"]["type"] == "url")
+        .map(|hook| {
+            let id = hook["handler"]["destinationId"]
+                .as_str()
+                .context("the URL observer must name a destination")?;
+            LocalId::new(id).context("invalid URL observer destination identifier")?;
+            Ok(id.to_owned())
+        })
+        .collect()
+}
+
+/// The runtime destination of one URL observer bound to a signed hook sink.
+pub(super) fn signed_hook_destination(origin: &str, id: &str, key_reference: &str) -> Value {
+    json!({
+        "url": format!("{origin}/events/{id}"),
+        "hmacSha256KeyRef": key_reference,
+        "attemptTimeoutMilliseconds": 2000,
+        "maximumAttempts": 5,
+    })
+}
+
 #[cfg(test)]
 fn preflight_application_with_node(
     root: &Path,
@@ -1371,33 +1417,8 @@ impl<'a> ProductRunner<'a> {
         runtime: &mut Value,
     ) -> Result<()> {
         use registry_platform_crypto::delivery_signature::{DeliveryKey, DeliveryKeys};
-        use registry_platform_yaml::LocalId;
 
-        let project_file = match product {
-            Product::Documents => "documents.yaml",
-            Product::Scheduling => "scheduling.yaml",
-            _ => return Ok(()),
-        };
-        // The product has already validated and packaged the authored policy.
-        // Read only the URL destination names the development runtime must bind.
-        let document = authored_document(&project.join(project_file))?;
-        let hooks = match &document["hooks"] {
-            Value::Null => Vec::new(),
-            Value::Array(hooks) if product == Product::Documents => hooks.iter().collect(),
-            Value::Object(hooks) if product == Product::Scheduling => hooks.values().collect(),
-            _ => anyhow::bail!("unexpected observer hook inventory in the checked project"),
-        };
-        let destinations = hooks
-            .into_iter()
-            .filter(|hook| hook["handler"]["type"] == "url")
-            .map(|hook| {
-                let id = hook["handler"]["destinationId"]
-                    .as_str()
-                    .context("the URL observer must name a destination")?;
-                LocalId::new(id).context("invalid URL observer destination identifier")?;
-                Ok::<_, anyhow::Error>(id)
-            })
-            .collect::<Result<BTreeSet<_>>>()?;
+        let destinations = signed_hook_destinations(product, project)?;
         if destinations.is_empty() {
             return Ok(());
         }
@@ -1408,25 +1429,18 @@ impl<'a> ProductRunner<'a> {
             let key = random_key_bytes()?;
             let reference =
                 self.secret(&format!("{}-hook-{id}", product.name()), key.as_slice())?;
-            references.insert(id, reference);
             keys.insert(
-                id.to_owned(),
+                id.clone(),
                 DeliveryKeys::new(DeliveryKey::new(key.as_slice())?, None)?,
             );
+            references.insert(id, reference);
         }
         let sink = GatewayServer::start_signed_hooks(keys)?;
         let configs: serde_json::Map<String, Value> = references
             .into_iter()
             .map(|(id, reference)| {
-                (
-                    id.to_owned(),
-                    json!({
-                        "url": format!("{}/events/{id}", sink.origin),
-                        "hmacSha256KeyRef": reference,
-                        "attemptTimeoutMilliseconds": 2000,
-                        "maximumAttempts": 5,
-                    }),
-                )
+                let destination = signed_hook_destination(&sink.origin, &id, &reference);
+                (id, destination)
             })
             .collect();
         runtime["destinations"]["hooks"] = json!(configs);
