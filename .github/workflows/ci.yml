@@ -1660,15 +1660,16 @@ jobs:
       - name: Registry Adapter facade recovery runner
         run: products/adapter/scripts/test-facade-recovery-runner.sh
 
-  adapter-postgres:
-    name: Registry Adapter PostgreSQL and recovery suites
+  adapter-job-postgres:
+    name: Registry Adapter ingestion-job PostgreSQL recovery
     needs: [changes, rust-policy]
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.adapter_contracts == 'true' }}
     runs-on: ubuntu-24.04
-    # The scripts start their own disposable PostgreSQL containers: the
-    # ingestion-job recovery suite and the live PostgreSQL source suite.
-    # They are a separate job from the contract script so that each keeps
-    # its own 40-minute budget and a timeout names the suite that ran long.
+    # The script starts its own disposable PostgreSQL and RabbitMQ
+    # containers. Each Adapter PostgreSQL suite is its own job, apart from
+    # the contract script and from each other, so they run in parallel,
+    # each keeps its own 40-minute budget, and a timeout names the suite
+    # that ran long.
     timeout-minutes: 40
     steps:
       - name: Checkout
@@ -1688,6 +1689,28 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: products/adapter/scripts/test-job-postgres.sh
+
+  adapter-live-postgres:
+    name: Registry Adapter live PostgreSQL suites
+    needs: [changes, rust-policy]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.adapter_contracts == 'true' }}
+    runs-on: ubuntu-24.04
+    # The script starts its own disposable PostgreSQL container for the
+    # live PostgreSQL source suites.
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Cache Cargo registry
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          shared-key: workspace-registry
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Registry Adapter live PostgreSQL suites
         env:
@@ -2546,7 +2569,8 @@ jobs:
       - documents-contracts
       - documents-postgres
       - adapter-contracts
-      - adapter-postgres
+      - adapter-job-postgres
+      - adapter-live-postgres
       - adapter-openbao
       - coordinator-postgres
       - config-conformance
@@ -4242,7 +4266,8 @@ jobs:
       - documents-contracts
       - documents-postgres
       - adapter-contracts
-      - adapter-postgres
+      - adapter-job-postgres
+      - adapter-live-postgres
       - adapter-openbao
       - coordinator-postgres
       - config-conformance

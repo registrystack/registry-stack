@@ -502,7 +502,10 @@ class CiChangesTest(unittest.TestCase):
             "adapter-contracts": (
                 "needs.changes.outputs.adapter_contracts == 'true'"
             ),
-            "adapter-postgres": (
+            "adapter-job-postgres": (
+                "needs.changes.outputs.adapter_contracts == 'true'"
+            ),
+            "adapter-live-postgres": (
                 "needs.changes.outputs.adapter_contracts == 'true'"
             ),
             "adapter-openbao": "needs.changes.outputs.adapter_openbao == 'true'",
@@ -654,7 +657,8 @@ class CiChangesTest(unittest.TestCase):
             "documents-contracts",
             "documents-postgres",
             "adapter-contracts",
-            "adapter-postgres",
+            "adapter-job-postgres",
+            "adapter-live-postgres",
             "adapter-openbao",
             "coordinator-postgres",
             "release-tool",
@@ -705,7 +709,8 @@ class CiChangesTest(unittest.TestCase):
                 "documents-contracts",
                 "documents-postgres",
                 "adapter-contracts",
-                "adapter-postgres",
+                "adapter-job-postgres",
+                "adapter-live-postgres",
                 "adapter-openbao",
                 "coordinator-postgres",
                 "config-conformance",
@@ -740,7 +745,8 @@ class CiChangesTest(unittest.TestCase):
                 "documents-contracts",
                 "documents-postgres",
                 "adapter-contracts",
-                "adapter-postgres",
+                "adapter-job-postgres",
+                "adapter-live-postgres",
                 "adapter-openbao",
                 "coordinator-postgres",
                 "config-conformance",
@@ -810,7 +816,7 @@ class CiChangesTest(unittest.TestCase):
             final_needs,
             previous_final_needs.difference({"rust-result"}).union(rust_needs),
         )
-        self.assertEqual(47, len(final_needs))
+        self.assertEqual(48, len(final_needs))
         # Platform line coverage publishes from main and the nightly sweep;
         # it does not hold the merge queue.
         self.assertNotIn("platform-coverage", final_needs)
@@ -1629,24 +1635,20 @@ class CiChangesTest(unittest.TestCase):
             transit["env"],
         )
 
-    def test_adapter_postgres_job_runs_the_live_postgres_suites(self) -> None:
-        steps = self.workflow_jobs["adapter-postgres"]["steps"]
-        scripts = {
-            step["run"]: step["env"]["CARGO_TARGET_DIR"]
-            for step in steps
-            if step.get("run", "").startswith("products/adapter/scripts/")
-        }
-        self.assertEqual(
-            scripts,
-            {
-                "products/adapter/scripts/test-job-postgres.sh": (
-                    "${{ github.workspace }}/target"
-                ),
-                "products/adapter/scripts/test-postgres.sh": (
-                    "${{ github.workspace }}/target"
-                ),
-            },
-        )
+    def test_adapter_postgres_suites_run_in_parallel_jobs(self) -> None:
+        # Each suite owns its disposable PostgreSQL and its build, so the two
+        # run side by side instead of serially in one job.
+        for job, script in (
+            ("adapter-job-postgres", "products/adapter/scripts/test-job-postgres.sh"),
+            ("adapter-live-postgres", "products/adapter/scripts/test-postgres.sh"),
+        ):
+            with self.subTest(job=job):
+                scripts = {
+                    step["run"]: step["env"]["CARGO_TARGET_DIR"]
+                    for step in self.workflow_jobs[job]["steps"]
+                    if step.get("run", "").startswith("products/adapter/scripts/")
+                }
+                self.assertEqual({script: "${{ github.workspace }}/target"}, scripts)
 
     def test_adapter_contract_job_leaves_the_postgres_suites_to_their_job(
         self,
@@ -1658,8 +1660,8 @@ class CiChangesTest(unittest.TestCase):
         self.assertNotIn("products/adapter/scripts/test-job-postgres.sh", runs)
         self.assertNotIn("products/adapter/scripts/test-postgres.sh", runs)
 
-    def test_adapter_postgres_job_runs_the_ingestion_postgres_suite(self) -> None:
-        steps = self.workflow_jobs["adapter-postgres"]["steps"]
+    def test_adapter_job_postgres_job_runs_the_ingestion_postgres_suite(self) -> None:
+        steps = self.workflow_jobs["adapter-job-postgres"]["steps"]
         postgres = next(
             step
             for step in steps
