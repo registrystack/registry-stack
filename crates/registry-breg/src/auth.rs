@@ -151,6 +151,10 @@ pub enum AuthenticationConfigError {
     ConflictingClaimExpectation,
     #[error("an issuer entry names an access profile that the compiled registry does not declare")]
     UnknownAccessProfile,
+    #[error(
+        "an issuer entry explicitly reaches a proposing Record hook's internal access profile"
+    )]
+    HookProfileHttpReachable,
     #[error("an access profile that reads the principal or names requester clients is reachable from more than one issuer entry")]
     PrincipalAcrossIssuers,
 }
@@ -412,6 +416,18 @@ pub(crate) fn compiled_profile_facts(
     facts
 }
 
+/// Access profiles selected by governed Record hooks that may return Action
+/// proposals. They are internal worker authority and are never HTTP caller
+/// profiles, even when an issuer entry omits its `accessProfiles` list.
+pub fn proposing_hook_profiles(registry: &CompiledRegistry) -> BTreeSet<String> {
+    registry
+        .event_deliveries()
+        .deliveries
+        .iter()
+        .filter_map(|delivery| delivery.principal.clone())
+        .collect()
+}
+
 /// Production OIDC verifiers plus the only claim mapping allowed to construct
 /// [`VerifiedRequestClaims`].
 pub struct RegistryAuthenticator {
@@ -471,15 +487,22 @@ impl RegistryAuthenticator {
             .collect::<Vec<_>>();
         let direct_claims = validate_claim_mapping(registry, &profiles, &claims)?;
         let profile_facts = compiled_profile_facts(registry);
+        let hook_profiles = proposing_hook_profiles(registry);
         for issuer in &issuers {
             if let Some(listed) = &issuer.access_profiles {
                 if listed.is_empty() || listed.iter().any(|id| !profile_facts.contains_key(id)) {
                     return Err(AuthenticationConfigError::UnknownAccessProfile);
                 }
+                if listed.iter().any(|id| hook_profiles.contains(id)) {
+                    return Err(AuthenticationConfigError::HookProfileHttpReachable);
+                }
             }
         }
         if issuers.len() > 1 {
             for (profile_id, facts) in &profile_facts {
+                if hook_profiles.contains(profile_id) {
+                    continue;
+                }
                 if !facts.reads_principal && !facts.has_requester_clients {
                     continue;
                 }
@@ -510,6 +533,17 @@ impl RegistryAuthenticator {
                 declared,
                 access_profiles,
             } = issuer;
+            let access_profiles = if hook_profiles.is_empty() || access_profiles.is_some() {
+                access_profiles
+            } else {
+                Some(
+                    profile_facts
+                        .keys()
+                        .filter(|profile_id| !hook_profiles.contains(*profile_id))
+                        .cloned()
+                        .collect(),
+                )
+            };
             let namespace = several.then(|| verifier.issuer.clone());
             let repeated = rules
                 .insert(

@@ -226,6 +226,25 @@ fn real_bregctl_facility_generates_and_reruns_every_approval_pattern() {
             report["providerId"], "correct-address-context",
             "{pattern}: {report}"
         );
+        let generated = read_yaml(&project.join("casework.yaml"));
+        assert_eq!(
+            generated["accessProfiles"]["requester"]["principalClaim"], "sub",
+            "{pattern}: the Casework service keeps its own subject claim"
+        );
+        assert_eq!(
+            generated["trustedProducers"]["correct-address-review-producer"]
+                ["trustedInitiatorPrincipalClaim"],
+            "registry_principal",
+            "{pattern}: the producer pins the human claim inferred from BReg"
+        );
+        for (id, profile) in generated["accessProfiles"].as_object().unwrap() {
+            if id != "requester" {
+                assert_eq!(
+                    profile["principalClaim"], "registry_principal",
+                    "{pattern}: human profile {id} uses the BReg claim"
+                );
+            }
+        }
 
         for arguments in [
             vec!["--format", "json", "check", project.to_str().unwrap()],

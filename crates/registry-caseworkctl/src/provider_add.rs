@@ -1353,7 +1353,7 @@ fn plan(
         }
         let mut profile = json!({
             "actorKind":"human", "requesterClients":human_clients,
-            "principalClaim":human_permission.and_then(|permission|permission["principalClaim"].as_str()).unwrap_or("registry_principal"),
+            "principalClaim":human_principal_claim,
             "requiredScopes":required_scopes,
             "permissions":permissions
         });
@@ -1371,7 +1371,7 @@ fn plan(
         changes.push(ProviderAddChange {
             path: format!("accessProfiles/{service_profile}"),
             explanation: "Lets one purpose-specific service client read Review status only for this Review authority.".into(),
-            yaml: json!({"accessProfiles":{(service_profile.clone()):{"actorKind":"service","principalClaim":"registry_principal","requesterClients":service_clients.clone(),"requiredScopes":["registry:proposal:review-status"],"requiredPurposes":["registry-review"],"permissions":{"proposals":[{"action":action_id,"operations":["get-review-status"],"reviewAuthority":authority_id}]}}}}),
+            yaml: json!({"accessProfiles":{(service_profile.clone()):{"actorKind":"service","principalClaim":human_principal_claim,"requesterClients":service_clients.clone(),"requiredScopes":["registry:proposal:review-status"],"requiredPurposes":["registry-review"],"permissions":{"proposals":[{"action":action_id,"operations":["get-review-status"],"reviewAuthority":authority_id}]}}}}),
         });
     }
     let deployment = vec![
@@ -1488,10 +1488,11 @@ fn configure_project(
     let provider_id = local_id(action_id, "context");
     let description = format!("context-providers/{provider_id}.json");
     let mut document = crate::templates::approval_project(pattern)?;
-    for profile in document["accessProfiles"]
+    for (_, profile) in document["accessProfiles"]
         .as_object_mut()
         .into_iter()
-        .flat_map(|profiles| profiles.values_mut())
+        .flat_map(|profiles| profiles.iter_mut())
+        .filter(|(id, _)| id.as_str() != "requester")
     {
         profile["principalClaim"] = json!(plan.human_principal_claim);
     }
@@ -2813,6 +2814,46 @@ exit 1
             reviewer["permissions"]["proposals"][0]["targets"][0]["rowBoundaries"],
             "unrestricted"
         );
+    }
+
+    #[test]
+    fn generated_breg_profiles_use_the_inferred_claim_contract() {
+        let context = json!({"id":"address-context","fields":{"facilityId":{"type":"input","input":"facility"},"changes":{"type":"changes","recordType":"facility","fields":["address-line"]}}});
+        let permissions = json!([
+            {"profileId":"human-reviewer","actorKind":"human","requesterClients":["review-ui"],"operations":["get-review-context"],"readableContextFields":["facilityId"],"requiredScopes":[],"requiredPurposes":[],"targets":[{"recordType":"facility","rowBoundaries":[]}]}
+        ]);
+        let review = json!({"type":"required","authority":"casework","source":"facility-registry","policy":{"id":"facility-address-review"}});
+        let (proposals, actions, mut access) = explanations(
+            action(review, context, permissions),
+            json!([{"id":"casework","protocol":"id.registrystack.org/protocols/review/v1"}]),
+        );
+        access["claimContract"] = json!({"principalClaims":["person_id"]});
+
+        let planned = plan(
+            "correct-address",
+            "single-reviewer-approval",
+            &proposals,
+            &actions,
+            &access,
+        )
+        .unwrap();
+        for path in [
+            "accessProfiles/human-reviewer",
+            "accessProfiles/correct-address-review-status",
+        ] {
+            let profile = &planned
+                .changes
+                .iter()
+                .find(|change| change.path == path)
+                .unwrap_or_else(|| panic!("missing generated profile {path}"))
+                .yaml["accessProfiles"]
+                .as_object()
+                .unwrap()
+                .values()
+                .next()
+                .unwrap();
+            assert_eq!(profile["principalClaim"], "person_id", "{path}");
+        }
     }
 
     #[test]

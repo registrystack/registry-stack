@@ -516,6 +516,72 @@ async fn seed_retention_initiator(
     fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_review_submissions SET create_request=$2,expected_submission_digest=$3 WHERE proposal_id=$1",&[&id,&json!(request),&digest.as_str()]).await.unwrap();
 }
 
+#[tokio::test]
+async fn retained_review_preflight_requires_an_initiator_claim_binding() {
+    use registry_breg::review_store::verify_retained_bindings;
+
+    let policy =
+        json!({"id":"name-correction","version":"1","digest":format!("sha256:{}","b".repeat(64))});
+    let authority = proposal_review_authority::LocalAuthority::start(
+        serde_json::from_value(policy.clone()).unwrap(),
+    )
+    .await;
+    let mut source = registry_source(false);
+    source["reviewAuthorities"] =
+        json!({"local-review": {"protocol":"id.registrystack.org/protocols/review/v1"}});
+    source["actions"]["correct-name"]["execution"]["proposal"]["review"] = json!({
+        "type":"required","authority":"local-review","source":"proposal-test","policy":policy
+    });
+    let configured = authority.registry.clone();
+    let fixture = client_http::ClientFixture::start_with_mutations(
+        compile(source),
+        claims("clerk", "zone-a"),
+        move |mutations| {
+            mutations.with_proposal_review_substitute_for_test(configured.clone(), configured)
+        },
+    )
+    .await;
+    let client = &fixture.http.client;
+    let draft = start(&fixture, "upgrade-test", "upgrade-start").await;
+    let submit = client
+        .prepare_proposal(&draft, "submit", json!({}), &key("upgrade-submit"))
+        .unwrap();
+    let submitted = client.execute_proposal(&submit).await.unwrap().value;
+    let id = uuid::Uuid::parse_str(submitted.id()).unwrap();
+    verify_retained_bindings(&fixture.pool, &fixture.registry, Some(&authority.registry))
+        .await
+        .expect("a request without a named initiator can be resumed");
+
+    seed_retention_initiator(&fixture, &submitted).await;
+    verify_retained_bindings(&fixture.pool, &fixture.registry, Some(&authority.registry))
+        .await
+        .expect("the current claim binding can be resumed");
+    fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_review_submissions
+         SET create_request = create_request #- '{initiator,principalClaim}'
+         WHERE proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    let error =
+        verify_retained_bindings(&fixture.pool, &fixture.registry, Some(&authority.registry))
+            .await
+            .expect_err("the preflight refuses a retained request from the previous release");
+    assert!(error.to_string().contains("previous release"));
+    let state = fixture.database.admin.query_one(
+        "SELECT state, attempt_count FROM registry_internal.registry_proposal_review_submissions
+         WHERE proposal_id=$1",
+        &[&id],
+    ).await.unwrap();
+    assert_eq!(state.get::<_, String>(0), "pending");
+    assert_eq!(state.get::<_, i32>(1), 0);
+    fixture.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_erasure_reports_sensitive_copies_and_preserves_only_bounded_review_recovery() {
     use registry_breg::review_store::run_review_authority_once_for_test;

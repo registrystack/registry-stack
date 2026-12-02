@@ -1619,7 +1619,7 @@
         "readReceipt": false,
         "recovery": "same-command",
         "requiresPreparation": false,
-        "version": 1
+        "version": 2
       },
       "limits": {
         "attemptTimeoutSeconds": 10,

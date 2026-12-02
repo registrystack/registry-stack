@@ -215,19 +215,7 @@ pub(crate) fn compare_pinned_work(
             .trusted_producers
             .iter()
             .find(|producer| producer.id == group.producer_id)
-            .and_then(|producer| {
-                let claim = producer.trusted_initiator_principal_claim.as_deref()?;
-                (human_principal_claim(
-                    &group.policy.dependencies.access_profiles,
-                    group
-                        .policy
-                        .dependencies
-                        .trusted_producers
-                        .iter()
-                        .map(|producer| producer.profile.as_str()),
-                ) == Some(claim))
-                .then_some(claim)
-            });
+            .and_then(|producer| producer.trusted_initiator_principal_claim.as_deref());
         let reason = match (retained_claim, active_human_claim) {
             (Some(retained), Some(active)) if retained == active => continue,
             (Some(_), Some(_)) => "the retained initiator principal claim changed",

@@ -2820,8 +2820,9 @@ impl AuthenticationConfig {
     }
 
     /// Check `accessProfiles` on every issuer entry against the compiled
-    /// registry: unknown profile references and principal-reading or
-    /// client-restricted profiles reachable from two or more issuer entries.
+    /// registry: unknown references, internal hook profiles exposed to HTTP,
+    /// and principal-reading or client-restricted profiles reachable from two
+    /// or more issuer entries.
     fn access_profile_diagnostics(
         &self,
         registry: &CompiledRegistry,
@@ -2829,6 +2830,7 @@ impl AuthenticationConfig {
         check: Option<&registry_platform_config::RuntimeFileCheck<RawRuntimeConfig>>,
     ) -> Vec<Diagnostic> {
         let profile_facts = crate::auth::compiled_profile_facts(registry);
+        let hook_profiles = crate::auth::proposing_hook_profiles(registry);
         let mut diagnostics = Vec::new();
         for entry in self.oidc.issuers() {
             if let Some(listed) = entry.access_profiles() {
@@ -2850,6 +2852,23 @@ impl AuthenticationConfig {
                             diag
                         };
                         diagnostics.push(diag);
+                    } else if hook_profiles.contains(profile_id) {
+                        let pointer = format!("{}/accessProfiles/{index}", entry.pointer());
+                        let code = "breg.runtime.hook-profile-http-reachable";
+                        let message = "This issuer entry explicitly reaches an internal access profile selected by a proposing Record hook.";
+                        let action = "Remove this profile from the issuer entry. Omit accessProfiles to let BReg exclude proposing-hook profiles from HTTP automatically.";
+                        let diag = if let Some(check) = check {
+                            check.error_at(RUNTIME_CONFIG_KIND, code, &pointer, message, action)
+                        } else {
+                            let mut diag = Diagnostic::error(code, &pointer, message, action);
+                            diag.source = runtime_path.map(|path| Source {
+                                file: path.display().to_string(),
+                                line: None,
+                                column: None,
+                            });
+                            diag
+                        };
+                        diagnostics.push(diag);
                     }
                 }
             }
@@ -2857,6 +2876,9 @@ impl AuthenticationConfig {
         if self.oidc.issuers().count() > 1 {
             let mut reported_pairs = BTreeSet::<(String, String)>::new();
             for (profile_id, facts) in &profile_facts {
+                if hook_profiles.contains(profile_id) {
+                    continue;
+                }
                 if !facts.reads_principal && !facts.has_requester_clients {
                     continue;
                 }
@@ -2922,8 +2944,12 @@ impl AuthenticationConfig {
         registry: &CompiledRegistry,
     ) -> Vec<FoundExplicitSetting> {
         let profile_facts = crate::auth::compiled_profile_facts(registry);
+        let hook_profiles = crate::auth::proposing_hook_profiles(registry);
         let mut settings = Vec::new();
         for (profile_id, facts) in &profile_facts {
+            if hook_profiles.contains(profile_id) {
+                continue;
+            }
             if facts.has_subject_row_rule {
                 continue;
             }

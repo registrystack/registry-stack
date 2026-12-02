@@ -2,13 +2,20 @@
 
 ## Unreleased
 
-- BREAKING: A Record hook that declares a proposal `principal` must bind a
-  project access profile with unrestricted scopes and no live caller
-  requirements. Use a dedicated compatible profile for the hook's permitted
-  Actions. Omit `principal` for a notification-only hook.
+- BREAKING: A Record hook that declares a proposal `principal` makes that
+  project access profile internal-only. It must use unrestricted scopes and
+  have no live caller requirements. BReg automatically excludes it from
+  issuer HTTP reach when `accessProfiles` is omitted and refuses a runtime
+  issuer that lists it explicitly. Keep ordinary HTTP access on another
+  profile, and omit `principal` for a notification-only hook.
 - PublicSchema derivation classifies application and decision subject
   references as restricted in their respective Record types. Review the
   `reader` permissions of existing derived projects before redeploying.
+- BREAKING: Before upgrading BReg, settle or cancel outstanding Proposal
+  reviews with a named initiator using the previous matching release.
+  Startup, plan and apply refuse retained work that lacks the initiator's
+  claim binding. Export any needed historical review status before upgrading
+  because older named-initiator status reads require the previous release.
 - Record and read-path permissions can select stored fields with
   `readableFields.upToClassification`. Consent-gated permissions require
   explicit fields.

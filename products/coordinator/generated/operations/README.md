@@ -19,7 +19,7 @@ Each catalog operation has an input contract, the type its adapter decodes, and 
 | [`breg.invoke-action/v1`](#breg.invoke-action/v1) | 1 | `breg` | mutation | required | required | same-command | none | [`onDeclaredRefusal`](breg.invoke-action.v1.declared-refusal.schema.json) |
 | [`external.get/v1`](#external.get/v1) | 1 | `external-http` | read | none | none | read-again | none | none |
 | [`evaluation.evaluate/v1`](#evaluation.evaluate/v1) | 1 | `evaluation` | evaluation | none | required | hold-after-dispatch | none | none |
-| [`casework.submit-review-request/v1`](#casework.submit-review-request/v1) | 1 | `casework` | mutation | required | none | same-command | none | none |
+| [`casework.submit-review-request/v1`](#casework.submit-review-request/v1) | 2 | `casework` | mutation | required | none | same-command | none | none |
 | [`casework.cancel-review-request/v1`](#casework.cancel-review-request/v1) | 1 | `casework` | mutation | required | none | same-command | none | none |
 | [`scheduling.preview-availability/v1`](#scheduling.preview-availability/v1) | 1 | `scheduling` | read | none | none | read-again | none | none |
 | [`external.command/v1`](#external.command/v1) | 1 | `external-http` | mutation | required | none | same-command | none | [`onDeclaredRefusal`](external.command.v1.declared-refusal.schema.json) |
@@ -1074,7 +1074,7 @@ Host execution and completion contract:
     "readReceipt": false,
     "recovery": "same-command",
     "requiresPreparation": false,
-    "version": 1
+    "version": 2
   },
   "limits": {
     "attemptTimeoutSeconds": 10,

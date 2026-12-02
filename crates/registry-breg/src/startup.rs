@@ -195,6 +195,8 @@ pub enum StartupError {
     },
     #[error("the Registry retained review bindings were refused")]
     ReviewBindings,
+    #[error("{}", crate::review_store::REVIEW_INITIATOR_UPGRADE_ADVICE)]
+    ReviewInitiatorUpgrade,
     #[error(
         "review authority {authority} is required by {retained_submissions} retained submissions"
     )]
@@ -931,6 +933,7 @@ impl StartupError {
             Self::ReviewBindings | Self::ReviewAuthorityMissing { .. } => {
                 "the Registry retained review bindings were refused"
             }
+            Self::ReviewInitiatorUpgrade => crate::review_store::REVIEW_INITIATOR_UPGRADE_ADVICE,
             Self::Listener => "the Registry listener could not be started",
             Self::Shutdown => "the Registry shutdown signal failed",
             Self::BackgroundTaskStopped => {
@@ -2487,6 +2490,9 @@ fn review_binding_startup_error(
             authority,
             retained_submissions,
         },
+        crate::review_store::RetainedReviewBindingError::ReviewInitiatorUpgrade => {
+            StartupError::ReviewInitiatorUpgrade
+        }
         crate::review_store::RetainedReviewBindingError::Refused
         | crate::review_store::RetainedReviewBindingError::Unavailable => {
             StartupError::ReviewBindings

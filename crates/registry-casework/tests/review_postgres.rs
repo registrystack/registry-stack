@@ -404,6 +404,34 @@ fn project(version: &str) -> CaseworkProject {
     }
 }
 
+fn multi_producer_project(version: &str) -> CaseworkProject {
+    let mut project = project(version);
+    project
+        .access_profiles
+        .iter_mut()
+        .find(|profile| profile.id == "producer")
+        .expect("primary producer profile")
+        .principal_claim = "client_id".to_owned();
+    let mut other_producer_profile = profile("other-producer", CaseworkActsAs::Requester);
+    other_producer_profile.principal_claim = "client_id".to_owned();
+    project.access_profiles.push(other_producer_profile);
+
+    let mut other_policy = project.review_policies[0].clone();
+    other_policy.id = "other-review".to_owned();
+    project.review_policies.push(other_policy);
+
+    let mut other_producer = project.trusted_producers[0].clone();
+    other_producer.id = "other-registry".to_owned();
+    other_producer.profile = "other-producer".to_owned();
+    other_producer.subject = "other-registry-service".to_owned();
+    other_producer.source_namespaces = vec!["other-registry".to_owned()];
+    other_producer.review_policies = vec!["other-review".to_owned()];
+    other_producer.completion = None;
+    project.trusted_producers.push(other_producer);
+    project.check().expect("multi-producer project");
+    project
+}
+
 fn answer_project(completion: bool) -> CaseworkProject {
     let mut project = project("answer-1");
     let kind = &mut project.review_policies[0];
@@ -3026,6 +3054,55 @@ async fn activation_preserves_the_claim_binding_of_retained_initiators() {
             reviews: 1,
             reason: "the retained initiator principal claim cannot be established".into(),
         }]
+    );
+}
+
+#[tokio::test]
+async fn activation_uses_the_accepted_producers_pin_in_a_multi_producer_project() {
+    let fixture = fixture().await;
+    let retained_project = multi_producer_project("1");
+    let service = CaseworkService::new(
+        fixture.store.clone(),
+        retained_project,
+        Vec::<Arc<dyn registry_casework_core::ReviewContextProvider>>::new(),
+    )
+    .expect("multi-producer service");
+    let cancelled = bind_request(
+        &service,
+        request(
+            "record-retained-multi-producer",
+            "producer-ref-retained-multi-producer",
+        ),
+    );
+    let request_id = service
+        .create_review_request(
+            &fixture.producer,
+            cancelled.clone(),
+            "create-retained-multi-producer",
+        )
+        .await
+        .expect("create review under the primary producer")
+        .accepted
+        .request_id;
+    service
+        .cancel_review_request(
+            &fixture.producer,
+            request_id,
+            ReviewCancelRequest {
+                subject: cancelled.subject,
+                reason: "no longer needed".to_owned(),
+            },
+            "cancel-retained-multi-producer",
+        )
+        .await
+        .expect("retain the cancelled review result");
+
+    assert!(
+        registry_casework::stranded_pinned_work(&fixture.store, &multi_producer_project("2"), &[],)
+            .await
+            .expect("preflight the retained multi-producer review")
+            .is_empty(),
+        "an unrelated producer profile is not a human claim"
     );
 }
 

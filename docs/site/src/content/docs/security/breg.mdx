@@ -40,7 +40,7 @@ product can take back.
 | Host users who can write audit files | Nothing. | Rewriting or removing lines of a local audit file. Ship the stream to append-only storage (obligation 2). |
 | Package authors | Authoring the project under review. | A reviewed package that is wrong. Deployment-only values (environment, instance, database) are refused in a package, so the same bytes are promoted unchanged (`BREG-SEC-01`). |
 | BReg's in-process refresh worker | Running each configured refresh plan as that plan's service principal, inside the worker profile's root List boundary, its pinned row claims, and its `refreshExternalProjections` grant (`BREG-SEC-204`). | A plan that names a wider identity than intended. The worker presents no token from the issuer, so revoking that identity at the identity provider does not stop it. Removing the plan from the runtime file and restarting does. |
-| BReg's Record hook worker | Applying a canonical proposal answer only under the hook's authored project profile and its bounded Action grant (`BREG-SEC-246`). | A reviewed package that deliberately grants the hook wider caller-independent Action authority than intended. The worker presents no caller token and cannot satisfy scope, purpose, actor, requester-client, task-grant or row-claim conditions. |
+| BReg's Record hook worker | Applying a canonical proposal answer only under the hook's internal authored project profile and its bounded Action grant (`BREG-SEC-246`). | A reviewed package that deliberately grants the hook wider caller-independent Action authority than intended. The worker presents no caller token, the profile is unreachable from HTTP, and the worker cannot satisfy scope, purpose, actor, requester-client, task-grant or row-claim conditions. |
 
 {/* Evidence: products/breg/contracts/security-invariant-matrix.yaml, invariants;
     crates/registry-breg/tests/compiler_contract.rs,
@@ -135,10 +135,13 @@ ordinary authenticated callers. BReg does not create a token claim from it.
 
 The compiler accepts a proposing hook profile only with unrestricted scopes and no required
 purpose, actor kind, requester client or task grant. The Action grant must also have unrestricted
-target row boundaries. The loaded delivery inventory must retain the exact authored principal, and
-the worker rechecks the compiled grant immediately before apply. A mismatch or caller-dependent
-grant is refused without a Record mutation. A hook without `principal` remains a notification-only
-hook and cannot apply a proposal.
+target row boundaries. Authentication removes that profile from every issuer's HTTP reach when an
+issuer omits `accessProfiles`, while an issuer that lists it explicitly is refused.
+
+The loaded delivery inventory must retain the exact authored principal, and the worker rechecks the
+compiled grant immediately before apply. A mismatch or caller-dependent grant is refused without a
+Record mutation. A hook without `principal` remains a notification-only hook and cannot apply a
+proposal.
 
 {/* Evidence: products/breg/contracts/security-invariant-matrix.yaml, BREG-SEC-246;
     crates/registry-breg/tests/compiler_webhook.rs;

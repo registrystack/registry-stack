@@ -313,6 +313,15 @@ const fn unkeyed_mutation(id: &'static str, product: &'static str) -> OperationD
     }
 }
 
+const fn submit_review(id: &'static str) -> OperationDescriptor {
+    // The retained execution binding includes the initiator's claim name.
+    // A snapshot sealed for the previous binding cannot dispatch under it.
+    OperationDescriptor {
+        version: 2,
+        ..mutation(id, "casework", false, false)
+    }
+}
+
 const fn evaluation(id: &'static str, product: &'static str) -> OperationDescriptor {
     OperationDescriptor {
         id,
@@ -346,7 +355,7 @@ macro_rules! operation_catalog {
             InvokeBregAction => "breg.invoke-action/v1", declared_mutation("breg", false, true), invoke_breg_action;
             ExternalGet => "external.get/v1", read("external-http"), external_get;
             EvaluateDecision => "evaluation.evaluate/v1", evaluation("evaluation"), evaluate;
-            SubmitReviewRequest => "casework.submit-review-request/v1", mutation("casework", false, false), submit_review_request;
+            SubmitReviewRequest => "casework.submit-review-request/v1", submit_review(), submit_review_request;
             CancelReviewRequest => "casework.cancel-review-request/v1", mutation("casework", false, false), cancel_review_request;
             PreviewAvailability => "scheduling.preview-availability/v1", read("scheduling"), preview_availability;
             ExternalCommand => "external.command/v1", declared_mutation("external-http", false, false), external_command;
