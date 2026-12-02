@@ -68,11 +68,15 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
   } else {
     checkActors(artifact, run, actors)
   }
-  const functionPort = functionHost?.port
-  if (!Number.isInteger(functionPort) || functionPort < 1 || functionPort > 65535 || functionPort === port
-    || `http://127.0.0.1:${functionPort}` === run.breg.baseUrl
-    || typeof functionHost.keyFile !== 'string' || !isAbsolute(functionHost.keyFile)) {
-    throw new Error('The preview needs the reserved function host port and owner-only host key file.')
+  if (artifact.preview.functions.length) {
+    const functionPort = functionHost?.port
+    if (!Number.isInteger(functionPort) || functionPort < 1 || functionPort > 65535 || functionPort === port
+      || `http://127.0.0.1:${functionPort}` === run.breg.baseUrl
+      || typeof functionHost.keyFile !== 'string' || !isAbsolute(functionHost.keyFile)) {
+      throw new Error('The preview needs the reserved function host port and owner-only host key file.')
+    }
+  } else if (functionHost !== undefined) {
+    throw new Error('A preview without functions takes no function host.')
   }
   return { schema, runId: run.runId, origin, port, breg: run.breg, preview: run.preview }
 }
@@ -138,7 +142,7 @@ export async function configure({ artifact, deployment, runFile }) {
       for (const product of Object.values(actor.products)) await checkCredentialPath(product.authorizationFile, runFile)
     }
   }
-  await checkCredentialPath(config.preview.functionHost.keyFile, runFile)
+  if (config.preview.functionHost) await checkCredentialPath(config.preview.functionHost.keyFile, runFile)
   return config
 }
 

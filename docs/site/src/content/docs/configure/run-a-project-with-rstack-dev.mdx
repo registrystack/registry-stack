@@ -46,11 +46,15 @@ The `--clean` flag permanently removes that example's managed development data.
 
 Write the inventory in `service.yaml` and select the test actor, initial page, BReg routes,
 and functions in `dev.yaml` under `preview`. Key `audiences` by project ID and set
-`issuer: run`. The preview accepts one BReg project with a UI and TypeScript functions.
+`issuer: run`. The preview accepts one BReg project with a UI and optional TypeScript functions.
 Stack typechecks and bundles `ui.project/src/page.ts`, copies `ui.project/public/`, and
 writes `app.js` into `ui.output` in the run's staging directory. Your HTML loads that bundle.
 Each `functions/<id>/index.ts` exports its handler through the generated server binding.
 Start again after changing a page or function to build from the updated source.
+
+If your page only calls declared BReg routes, omit `functions` from `service.yaml`
+and set `functions: []` under `preview` in `dev.yaml`. You can omit the
+`functions/` directory. The gateway serves the page and relays the declared BReg routes.
 
 Use `rstack service check FILE` to check the inventory and
 `rstack service plan FILE --format json` to inspect resolved paths.
@@ -65,8 +69,8 @@ access profile and Action rules.
 The numeric loopback listener is local to the host. Other processes and operating
 system users on the same host can reach it. The gateway's headers enforce browser
 origin policy and provide no authentication of local processes.
-The separate function listener requires a private handoff from the gateway and
-returns 401 to an anonymous function request.
+When the preview declares functions, the gateway calls a separate listener
+through a private handoff. The listener returns 401 to an anonymous request.
 
 To show several identities at once, replace `actor` and `breg` with `actors`. Each actor is a
 declared person with a BReg grant, and lists the BReg, Casework and Coordinator paths it may
@@ -127,6 +131,7 @@ window and receive the key.
     clients/typescript/preview/build.mjs;
     clients/typescript/preview/gateway.mjs;
     clients/typescript/preview/host.mjs, functionHostAuthorizer, coordinatorBearer;
+    clients/typescript/preview/run.mjs;
     clients/typescript/tests/generate-preview.test.ts;
     products/platform/examples/service-previews/README.md;
     products/platform/scripts/test-service-previews.mjs. */}

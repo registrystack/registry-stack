@@ -128,7 +128,7 @@ impl Preview {
         let refusal = || {
             plan::refuse(
             "/preview",
-            "A browser preview requires one named BReg in service.yaml, a UI, declared functions, and issuer run.",
+            "A browser preview requires one named BReg in service.yaml, a UI, and issuer run.",
             "Declare the one BReg project under products in service.yaml, set its audience in dev.yaml, and remove any explicit application or external issuer from this preview.",
         )
         };
@@ -198,7 +198,6 @@ impl Preview {
             _ => None,
         };
         if service.file != service_file
-            || service.functions.is_empty()
             || service
                 .products
                 .iter()
@@ -282,7 +281,7 @@ impl Preview {
             check_routes(routes, "/preview/breg")?;
         }
         let selected = &self.functions;
-        if selected.is_empty()
+        if (selected.is_empty() && !service.functions.is_empty())
             || selected.len() > 64
             || selected
                 .iter()
@@ -290,8 +289,8 @@ impl Preview {
         {
             return plan::refuse(
                 "/preview/functions",
-                "Select one or more declared functions.",
-                "Use names from functions in service.yaml.",
+                "Select preview functions from the service inventory.",
+                "Use the names in service.yaml, or select an empty list for a service without functions.",
             )
             .map_err(Into::into);
         }
@@ -799,6 +798,27 @@ functions: [assess-permit]
             .downcast_ref::<plan::SemanticRefusal>()
             .unwrap_or_else(|| panic!("not a semantic refusal: {error:#}"))
             .to_string()
+    }
+
+    #[test]
+    fn a_preview_accepts_an_empty_function_inventory_and_selection() {
+        let without_functions = |root: &Path| {
+            fs::remove_dir_all(root.join("functions")).unwrap();
+            fs::write(
+                root.join("service.yaml"),
+                SERVICE.replace("functions: [assess-permit]\n", ""),
+            )
+            .unwrap();
+        };
+        let mut preview = actors();
+        preview["functions"] = json!([]);
+        let build = build_with(preview.clone(), without_functions).unwrap();
+        assert!(build.functions.is_empty());
+
+        // An empty selection still cannot silently discard a declared function.
+        assert!(pointer(preview).contains("/preview/functions"));
+        // Conversely, choosing a function requires declaring it.
+        assert!(refusal(build_with(actors(), without_functions)).contains("/preview/functions"));
     }
 
     #[test]

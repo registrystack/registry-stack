@@ -114,8 +114,11 @@ async function stagePreview(plan, directory) {
     throw new Error('The preview output must resolve below the UI project.')
   }
   const policy = previewPolicy(plan.preview)
+  if (!plan.functions || typeof plan.functions !== 'object' || Array.isArray(plan.functions)) {
+    throw new Error('Declare each preview function in the service inventory.')
+  }
   const entries = Object.entries(plan.functions)
-  if (!entries.length || entries.some(([name]) => !localId.test(name)) ||
+  if ((!policy.functions.size && entries.length) || entries.some(([name]) => !localId.test(name)) ||
     [...policy.functions].some(name => !Object.hasOwn(plan.functions, name))) {
     throw new Error('Declare each preview function in the service inventory.')
   }
@@ -136,7 +139,7 @@ async function stagePreview(plan, directory) {
   const stagedUi = join(staged, relative(project, ui))
   await mkdir(staged, { mode: 0o700 })
   await copySource(ui, stagedUi, output)
-  await copySource(join(project, 'functions'), join(staged, 'functions'))
+  if (entries.length) await copySource(join(project, 'functions'), join(staged, 'functions'))
   await writeFile(join(staged, 'package.json'), '{"type":"module"}\n', { flag: 'wx' })
 
   const installedModules = join(project, 'node_modules')
