@@ -27,7 +27,7 @@ Use the editor's record read authority. Address the starter register and record 
 
 ## casework
 
-Use the staff profile for the authenticated review-policy list. The service and human callers have distinct authority. Select the access profile named for the human route.
+Use the staff profile to list review policies on the managed path. Use the requester profile on the own-provider path. Select the profile in the request, since the service and human callers have distinct authority.
 
 ## messaging
 
@@ -35,7 +35,7 @@ Use the configured sender profile and an authorized caller. Send the starter rem
 
 ## evidence
 
-Use an authorized caller and select the assertion definition and source binding from the starter. The loopback source supplies the fixture data. Request the answer using the route configured for that definition.
+Use an authorized caller to read the available assertion definitions. Check that the selected issuer admits that caller. The starter binds a fixture source for the service to use when answering an assertion request.
 
 ## scheduling
 
@@ -51,11 +51,11 @@ Use the admitted caller for the starter workflow and read the published workflow
 
 ## adapter
 
-Start the fixture source and use the adapter's configured operation and allowed caller. Submit the starter request as JSON. The facade uses its own binding when it calls the source.
+Start the fixture source and use an allowed caller. Read the effective contract on the managed path. Submit the starter JSON request to the configured operation on the own-provider path. The facade uses its own binding when it calls the source.
 
 ## render
 
-Package the starter bundle and select its declared document type. Use the authorized render caller. Send the fixture fields and the issuance time to the render route and check the returned PDF.
+Package the starter bundle and use the authorized render caller. Read the document types on the managed path. On the own-provider path, select a declared type, send the fixture fields and issuance time, and check the returned PDF.
 
 ## discovery
 
