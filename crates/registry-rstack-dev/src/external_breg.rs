@@ -101,10 +101,28 @@ impl TaskGrant {
         )
     }
 
-    pub(super) fn validate_for_scheduling(
+    /// Once people are resolved from their roles, the assertion client must
+    /// name exactly one planned Scheduling caller.
+    pub(super) fn validate_scheduling_caller(&self, plan: &Plan) -> SemanticResult<()> {
+        require(
+            plan.people
+                .values()
+                .filter(|person| {
+                    person.client == self.assertion_client
+                        && person.grants.contains_key(&Product::Scheduling)
+                })
+                .count()
+                == 1,
+            "/externalScheduling/taskGrant/assertionClient",
+            "The assertion client must name exactly one planned Scheduling caller.",
+            "Use the exact external booking client in one Scheduling grant entry.",
+        )
+    }
+
+    pub(super) fn validate_for_scheduling<Person>(
         &self,
         root: &Path,
-        plan: &Plan,
+        plan: &Plan<Person>,
         audience: &str,
     ) -> SemanticResult<()> {
         let same_origin = |endpoint: &str| {
@@ -134,16 +152,7 @@ impl TaskGrant {
             "Use the issuer name in the Casework task grant.",
         )?;
         check(
-            identifier(&self.assertion_client)
-                && plan
-                    .people
-                    .values()
-                    .filter(|person| {
-                        person.client == self.assertion_client
-                            && person.grants.contains_key(&Product::Scheduling)
-                    })
-                    .count()
-                    == 1,
+            identifier(&self.assertion_client),
             "assertionClient",
             "The assertion client must name exactly one planned Scheduling caller.",
             "Use the exact external booking client in one Scheduling grant entry.",

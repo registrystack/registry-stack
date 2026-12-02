@@ -10,6 +10,9 @@ const maxStaticSize = 32 * 1024 * 1024
 const timeout = 15_000
 const segment = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu
+const revision = /^[1-9][0-9]{0,18}$/u
+const maximumRevision = '9223372036854775807'
+const recordParameter = part => part === '{recordId}' || part === '{record_id}'
 const contentTypes = new Map([
   ['.css', 'text/css; charset=utf-8'],
   ['.html', 'text/html; charset=utf-8'],
@@ -31,9 +34,10 @@ class RequestError extends Error {
 function compilePaths(paths = []) {
   if (!Array.isArray(paths)) throw new Error('Expected a list of preview routes per method.')
   return paths.map((path) => {
-    const parts = typeof path === 'string' && path.startsWith('/v1/') ? path.slice(1).split('/') : []
-    if (parts.length < 2 || parts.filter(part => part === '{recordId}').length > 1 || !parts.every(part => segment.test(part) || part === '{recordId}')) {
-      throw new Error('Expected an exact /v1/ preview route with {recordId} for a Record ID.')
+    const parts = typeof path === 'string' && path.length <= 256 && path.startsWith('/v1/') ? path.slice(1).split('/') : []
+    if (parts.length < 2 || parts.filter(recordParameter).length > 1 || parts.filter(part => part === '{revision}').length > 1
+      || !parts.every(part => segment.test(part) || recordParameter(part) || part === '{revision}')) {
+      throw new Error('Expected an exact /v1/ preview route with distinct Record ID and revision parameters.')
     }
     return parts
   })
@@ -58,8 +62,12 @@ export function previewPolicy(preview) {
     allowsBreg(method, path) {
       const parts = path.slice(1).split('/')
       return routes.get(method)?.some(route =>
-        route.length === parts.length && route.every((part, index) =>
-          part === '{recordId}' ? uuid.test(parts[index]) : part === parts[index]),
+        route.length === parts.length && route.every((part, index) => {
+          const value = parts[index]
+          if (recordParameter(part)) return uuid.test(value)
+          if (part === '{revision}') return revision.test(value) && (value.length < maximumRevision.length || value <= maximumRevision)
+          return part === value
+        }),
       )
     },
   }
