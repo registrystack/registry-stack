@@ -310,6 +310,14 @@
       "description": "Registry Stack session service runtime configuration JSON Schema."
     },
     {
+      "glob": "products/platform/generated/session-runtime/session-route-inventory.v1alpha1.schema.json",
+      "sourcePath": "crates/registry-session/src/schema.rs",
+      "owner": "platform",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "description": "Checked Registry Session browser route inventory JSON Schema."
+    },
+    {
       "glob": "products/platform/generated/mcp-runtime/*.schema.json",
       "sourcePath": "crates/registry-mcp/src/schema.rs",
       "owner": "platform",

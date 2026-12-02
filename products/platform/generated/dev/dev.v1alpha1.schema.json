@@ -390,6 +390,18 @@
       "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
       "type": "string"
     },
+    "ExternalScheduling": {
+      "additionalProperties": false,
+      "properties": {
+        "taskGrant": {
+          "$ref": "#/$defs/TaskGrant"
+        }
+      },
+      "required": [
+        "taskGrant"
+      ],
+      "type": "object"
+    },
     "Hook": {
       "additionalProperties": false,
       "properties": {
@@ -767,6 +779,10 @@
     "externalJwksUri": {
       "$ref": "#/$defs/Url",
       "description": "JWKS endpoint for an externally managed issuer. When set, the runner\ndelegates authentication to that issuer and does not mint person tokens."
+    },
+    "externalScheduling": {
+      "$ref": "#/$defs/ExternalScheduling",
+      "description": "One external task grant and its live status provider for a Scheduling fixture."
     },
     "issuer": {
       "anyOf": [

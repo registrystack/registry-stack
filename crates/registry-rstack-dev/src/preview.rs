@@ -181,7 +181,7 @@ impl Preview {
                 return plan::refuse(
                     &format!("/preview/breg/{method}"),
                     "Preview routes need bounded literal BReg paths.",
-                    "Use /v1/ paths with at most one {recordId} path segment, without query strings.",
+                    "Use /v1/ paths with distinct Record ID and revision segments ({recordId}, {record_id}, {revision}), without query strings.",
                 ).map_err(Into::into);
             }
         }
@@ -253,23 +253,27 @@ pub(super) fn valid_path(path: &str, parameter: bool) -> bool {
     let Some(rest) = path.strip_prefix('/') else {
         return false;
     };
-    let mut segments = rest.split('/');
+    let mut record_id = false;
+    let mut revision = false;
     path.len() <= 256
-        && segments
-            .clone()
-            .filter(|segment| *segment == "{recordId}")
-            .count()
-            <= 1
-        && segments.all(|part| {
-            (parameter && part == "{recordId}")
-                || (part.len() <= 128
-                    && part
-                        .as_bytes()
-                        .first()
-                        .is_some_and(u8::is_ascii_alphanumeric)
-                    && part.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
-                    }))
+        && rest.split('/').all(|part| {
+            if parameter {
+                match part {
+                    "{recordId}" | "{record_id}" => {
+                        return !std::mem::replace(&mut record_id, true)
+                    }
+                    "{revision}" => return !std::mem::replace(&mut revision, true),
+                    _ => {}
+                }
+            }
+            part.len() <= 128
+                && part
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphanumeric)
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
         })
 }
 

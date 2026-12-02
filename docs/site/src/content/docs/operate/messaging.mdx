@@ -216,7 +216,53 @@ breaks the join between records written before and after.
 
 ### Mount secret files with Docker Compose
 
-Use the release image's default UID and GID `65532:65532` on a Linux Docker host.
+Compose's native file secrets are the shortest route. Compose ignores the `uid`, `gid`, and
+`mode` you declare for a file-backed secret, and on some hosts the container sees each file
+owned by root at mode `0444`. The default secret rule refuses that shape. Accept it explicitly in
+the runtime file:
+
+```yaml
+secretProviders:
+  file:
+    root: /run/secrets
+    mountPolicy: compose-native
+```
+
+The setting admits only a regular file owned by root, with one hard link and mode exactly `0444`,
+under the declared root. Every user in the container can read those files, so run Messaging alone
+in its container under one runtime identity. Group or world write access, another owner, a
+second link, and a path outside the root are still refused. A static JWKS or a CA bundle is a
+public document and needs no setting.
+
+Compose mounts each secret at `/run/secrets/<name>`. Declare each serving credential as a
+Compose secret whose name matches its `secret:file/<name>` reference:
+
+```yaml
+services:
+  messaging:
+    read_only: true
+    secrets:
+      - smtp-password
+secrets:
+  smtp-password:
+    file: ${MESSAGING_SMTP_PASSWORD_FILE:?set MESSAGING_SMTP_PASSWORD_FILE}
+```
+
+Declare `runtime-database-url`, `messaging-audit-key`, `smtp-username`, `sms-gateway-token`, and
+`sms-gateway-callback-key` the same way. Keep the migration credential out of the serving service.
+
+`messagingctl check --production` prints
+`Explicit production setting platform.posture.compose-native-secret-mount at /secretProviders/file/mountPolicy`,
+and startup logs `explicit production setting in use` with the same code. Without the setting,
+startup refuses the first secret file with `platform.secret-file.world-readable`.
+
+{/* Evidence: crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT;
+    crates/registry-platform-config/src/secrets.rs, judge and resolve_public_document;
+    crates/registry-platform-config/src/posture.rs, log_startup. */}
+
+#### Use a hardened secret directory
+
+Omit `mountPolicy` to keep the stricter rule. Use the release image's default UID and GID `65532:65532` on a Linux Docker host.
 Have the secret custodian create a dedicated directory owned by root, group `65532`, mode
 `0750`. Use regular files owned by root, group `65532`, mode `0440`, with exactly one hard link
 each. On the host, grant group `65532` only to the secret custodian. Restrict ACLs to the
