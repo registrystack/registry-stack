@@ -827,13 +827,50 @@ functions: [assess-permit]
         let mut preview = actors();
         preview["functions"] = json!([]);
         preview["coordinatorFunctions"] = json!(["assess-permit"]);
-        assert!(build(preview.clone()).is_ok());
+        let input = native(preview.clone());
+        let selected = input.preview.as_ref().unwrap();
+        assert_eq!(
+            selected
+                .function_names()
+                .map(LocalId::as_str)
+                .collect::<Vec<_>>(),
+            ["assess-permit"]
+        );
+        build(preview.clone()).unwrap();
 
         preview["functions"] = json!(["assess-permit"]);
         assert!(pointer(preview.clone()).contains("/preview/coordinatorFunctions"));
         preview["functions"] = json!([]);
         preview["coordinatorFunctions"] = json!(["unlisted"]);
         assert!(pointer(preview).contains("/preview/coordinatorFunctions"));
+    }
+
+    #[test]
+    fn the_combined_function_selection_cannot_exceed_64() {
+        let names = (0..65)
+            .map(|index| format!("function-{index}"))
+            .collect::<Vec<_>>();
+        let with_inventory = |root: &Path| {
+            let declaration = SERVICE.replace(
+                "functions: [assess-permit]",
+                &format!("functions: [{}]", names.join(", ")),
+            );
+            fs::write(root.join("service.yaml"), declaration).unwrap();
+            for name in &names {
+                let directory = root.join("functions").join(name);
+                fs::create_dir(&directory).unwrap();
+                fs::write(directory.join("index.ts"), "").unwrap();
+            }
+        };
+        let mut preview = actors();
+        preview["functions"] = json!(&names[..32]);
+        preview["coordinatorFunctions"] = json!(&names[32..64]);
+        build_with(preview.clone(), with_inventory).unwrap();
+
+        preview["coordinatorFunctions"] = json!(&names[32..]);
+        assert!(
+            refusal(build_with(preview, with_inventory)).contains("/preview/coordinatorFunctions")
+        );
     }
 
     #[test]

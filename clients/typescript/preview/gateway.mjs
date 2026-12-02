@@ -109,6 +109,9 @@ export function previewPolicy(preview) {
     || new Set(coordinatorFunctions).size !== coordinatorFunctions.length) {
     throw new Error('Expected distinct Coordinator-only function IDs outside the page selection.')
   }
+  if (preview.functions.length + coordinatorFunctions.length > 64) {
+    throw new Error('The preview exceeds the 64-function limit.')
+  }
   if ((preview.actors === undefined) === (preview.breg === undefined)) {
     throw new Error('Expected either one actor with BReg routes or an actors map.')
   }
