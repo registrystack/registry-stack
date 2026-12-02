@@ -49,7 +49,7 @@ kind: CoordinatorProject
 project: {id: synthetic-declared-refusal, version: v1}
 contracts:
   applications: {type: breg, source: applications.json}
-functions:
+transforms:
   action:
     runtime: rhai
     source: functions.rhai
@@ -75,14 +75,14 @@ workflow:
     action:
       type: call
       operation: invoke-breg-action
-      input: {type: function, function: action, inputs: {input: {type: input}}}
+      input: {type: transform, transform: action, inputs: {input: {type: input}}}
       next: applied
       onDeclaredRefusal: refused
     applied: {type: finish, outcome: applied}
     refused:
       type: finish
       outcome: refused
-      output: {type: function, function: keep, inputs: {value: {type: step, step: action}}}
+      output: {type: transform, transform: keep, inputs: {value: {type: step, step: action}}}
   outcomes:
     applied: {type: 'null'}
     refused: {operationRefusal: invoke-breg-action}
@@ -99,7 +99,7 @@ kind: CoordinatorProject
 project: {id: synthetic-declared-refusal-deadline, version: v1}
 contracts:
   applications: {type: breg, source: applications.json}
-functions:
+transforms:
   action:
     runtime: rhai
     source: functions.rhai
@@ -125,13 +125,13 @@ workflow:
     action:
       type: call
       operation: invoke-breg-action
-      input: {type: function, function: action, inputs: {input: {type: input}}}
+      input: {type: transform, transform: action, inputs: {input: {type: input}}}
       next: applied
       onDeclaredRefusal: later
     later:
       type: call
       operation: invoke-breg-action
-      input: {type: function, function: action, inputs: {input: {type: input}}}
+      input: {type: transform, transform: action, inputs: {input: {type: input}}}
       next: applied
     applied: {type: finish, outcome: applied}
   outcomes:
@@ -143,7 +143,7 @@ kind: CoordinatorProject
 project:
   id: synthetic-reminder
   version: v1
-functions:
+transforms:
   timer:
     runtime: rhai
     source: functions.rhai
@@ -214,8 +214,8 @@ workflow:
     wait:
       type: wait-until
       waitUntil:
-        type: function
-        function: timer
+        type: transform
+        transform: timer
         inputs:
           input:
             type: input
@@ -224,8 +224,8 @@ workflow:
       type: call
       operation: read-record
       input:
-        type: function
-        function: record
+        type: transform
+        transform: record
         inputs:
           input:
             type: input
@@ -233,8 +233,8 @@ workflow:
     choose:
       type: choose
       choose:
-        type: function
-        function: permission
+        type: transform
+        transform: permission
         inputs:
           record:
             type: step
@@ -246,8 +246,8 @@ workflow:
       type: call
       operation: submit-message
       input:
-        type: function
-        function: message
+        type: transform
+        transform: message
         inputs:
           record:
             type: step
@@ -257,8 +257,8 @@ workflow:
       type: finish
       outcome: sent
       output:
-        type: function
-        function: receipt
+        type: transform
+        transform: receipt
         inputs:
           message:
             type: step
@@ -311,7 +311,7 @@ async fn harness() -> Harness {
     .unwrap();
     std::fs::write(project.path().join("applications.json"), include_str!("../../../products/coordinator/examples/governed-action-follow-up/generated/applications.contract.json")).unwrap();
     std::fs::write(project.path().join("workflow.yaml"), WORKFLOW).expect("workflow");
-    std::fs::write(project.path().join("functions.rhai"), FUNCTIONS).expect("functions");
+    std::fs::write(project.path().join("functions.rhai"), FUNCTIONS).expect("transforms");
     let definition = Definition::load(project.path()).expect("valid synthetic definition");
     Harness {
         url,
@@ -1865,7 +1865,7 @@ async fn a_call_input_outside_the_operation_input_is_refused_before_dispatch_wit
         // A permissive Function result still cannot bypass the host's exact
         // Operation contract or freeze an invalid command.
         let mut workflow = authored_workflow_value(WORKFLOW);
-        workflow["functions"]["message"]["output"] = json!({"type":"object"});
+        workflow["transforms"]["message"]["output"] = json!({"type":"object"});
         std::fs::write(h.project.path().join("workflow.yaml"), workflow.to_string()).unwrap();
         let definition = Definition::load(h.project.path()).unwrap();
         let run = h
@@ -1925,7 +1925,7 @@ async fn invalid_dictionary_values_never_disclose_member_names_or_dispatch() {
 apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
 kind: CoordinatorProject
 project: {id: synthetic-dictionary-privacy, version: '1'}
-functions:
+transforms:
   request:
     runtime: rhai
     source: functions.rhai
@@ -1949,7 +1949,7 @@ workflow:
     read:
       type: call
       operation: read-job
-      input: {type: function, function: request, inputs: {request: {type: input}}}
+      input: {type: transform, transform: request, inputs: {request: {type: input}}}
       next: done
     done: {type: finish, outcome: done}
   outcomes: {done: {type: 'null'}}
@@ -3946,36 +3946,36 @@ async fn invalid_following_wait(prior: &str, body: &str) -> Harness {
     let mut workflow = authored_workflow_value(WORKFLOW);
     let mut steps = serde_json::Map::new();
     let input_mapping =
-        json!({"type":"function","function":"record","inputs":{"input":{"type":"input"}}});
+        json!({"type":"transform","transform":"record","inputs":{"input":{"type":"input"}}});
     let start = match prior {
         "read" => {
             steps.insert("read".into(),json!({"type":"call","operation":"read-record","input":input_mapping,"next":"later"}));
             "read"
         }
         "choose" => {
-            steps.insert("choose".into(),json!({"type":"choose","choose":{"type":"function","function":"choose-input","inputs":{"input":{"type":"input"}}},"cases":{"yes":"later"}}));
+            steps.insert("choose".into(),json!({"type":"choose","choose":{"type":"transform","transform":"choose-input","inputs":{"input":{"type":"input"}}},"cases":{"yes":"later"}}));
             "choose"
         }
         "wait" => {
-            steps.insert("wait".into(),json!({"type":"wait-until","waitUntil":{"type":"function","function":"timer","inputs":{"input":{"type":"input"}}},"next":"later"}));
+            steps.insert("wait".into(),json!({"type":"wait-until","waitUntil":{"type":"transform","transform":"timer","inputs":{"input":{"type":"input"}}},"next":"later"}));
             "wait"
         }
         "message" => {
             steps.insert("read".into(),json!({"type":"call","operation":"read-record","input":input_mapping,"next":"message"}));
-            steps.insert("message".into(),json!({"type":"call","operation":"submit-message","input":{"type":"function","function":"message","inputs":{"record":{"type":"step","step":"read"}}},"next":"later"}));
+            steps.insert("message".into(),json!({"type":"call","operation":"submit-message","input":{"type":"transform","transform":"message","inputs":{"record":{"type":"step","step":"read"}}},"next":"later"}));
             "read"
         }
         _ => panic!("unknown test prior step"),
     };
-    steps.insert("later".into(),json!({"type":"wait-until","waitUntil":{"type":"function","function":"broken-wait","inputs":{"input":{"type":"input"}}},"next":"future-read"}));
+    steps.insert("later".into(),json!({"type":"wait-until","waitUntil":{"type":"transform","transform":"broken-wait","inputs":{"input":{"type":"input"}}},"next":"future-read"}));
     steps.insert(
         "future-read".into(),
         json!({"type":"call","operation":"read-record","input":input_mapping,"next":"done"}),
     );
     steps.insert("done".into(), json!({"type":"finish","outcome":"done"}));
     workflow["workflow"] = json!({"input":{"type":"object"},"deadlineSeconds":3600,"start":start,"steps":steps,"outcomes":{"done":{"type":"null"}}});
-    workflow["functions"]["choose-input"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"choose_input","inputs":{"input":{"type":"object"}},"output":{"type":"string","enum":["yes"]}});
-    workflow["functions"]["broken-wait"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"broken_wait","inputs":{"input":{"type":"object"}},"output":{}});
+    workflow["transforms"]["choose-input"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"choose_input","inputs":{"input":{"type":"object"}},"output":{"type":"string","enum":["yes"]}});
+    workflow["transforms"]["broken-wait"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"broken_wait","inputs":{"input":{"type":"object"}},"output":{}});
     std::fs::write(h.project.path().join("workflow.yaml"), workflow.to_string()).unwrap();
     std::fs::write(h.project.path().join("functions.rhai"),format!("{FUNCTIONS}\nfn choose_input(args) {{ \"yes\" }}\nfn broken_wait(args) {{let input=args.input; {body}}}")).unwrap();
     h.definition = Definition::load(h.project.path()).unwrap();
@@ -4681,9 +4681,8 @@ async fn interrupted_mutation(kind: &str, prepared: bool) -> (Harness, Uuid, Arc
         .as_object_mut()
         .unwrap()
         .remove("read");
-    document["workflow"]["steps"]["message"]["input"] =
-        json!({"type":"function","function":"pre-io-command","inputs":{"input":{"type":"input"}}});
-    document["functions"]["pre-io-command"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"pre_io_command","inputs":{"input":{"type":"object"}},"output":{"operationInput":"submit-message"}});
+    document["workflow"]["steps"]["message"]["input"] = json!({"type":"transform","transform":"pre-io-command","inputs":{"input":{"type":"input"}}});
+    document["transforms"]["pre-io-command"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"pre_io_command","inputs":{"input":{"type":"object"}},"output":{"operationInput":"submit-message"}});
     if kind == "appointment" {
         document["operations"]["submit-message"]["uses"] =
             json!("scheduling.create-appointment/v1");

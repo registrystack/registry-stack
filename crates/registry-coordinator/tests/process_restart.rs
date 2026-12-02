@@ -346,7 +346,7 @@ async fn exited_decision_workers_hold_unknown_results_and_reuse_completed_result
 apiVersion: id.registrystack.org/formats/coordinator/project/v1alpha1
 kind: CoordinatorProject
 project: {id: process-decision, version: '1'}
-functions:
+transforms:
   decision-request:
     runtime: rhai
     source: functions.rhai
@@ -371,11 +371,11 @@ workflow:
     evaluate:
       type: call
       operation: evaluate
-      input: {type: function, function: decision-request, inputs: {input: {type: input}}}
+      input: {type: transform, transform: decision-request, inputs: {input: {type: input}}}
       next: wait
     wait:
       type: wait-until
-      waitUntil: {type: function, function: timer, inputs: {input: {type: input}}}
+      waitUntil: {type: transform, transform: timer, inputs: {input: {type: input}}}
       next: done
     done:
       type: finish

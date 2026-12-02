@@ -28,8 +28,8 @@ fn project() -> Value {
                     "type": "finish",
                     "outcome": "accepted",
                     "output": {
-                        "type": "function",
-                        "function": "identity",
+                        "type": "transform",
+                        "transform": "identity",
                         "inputs": {
                             "arg0": {
                                 "type": "input"
@@ -70,8 +70,8 @@ fn declared_refusal_project() -> Value {
                     "type": "call",
                     "operation": "invoke-breg-action",
                     "input": {
-                        "type": "function",
-                        "function": "command",
+                        "type": "transform",
+                        "transform": "command",
                         "inputs": {
                             "arg0": {
                                 "type": "input"
@@ -174,10 +174,10 @@ fn authored_project_converts_to_the_versioned_snapshot_abi() {
 fn project_check_keeps_a_positioned_duplicate_function_title_warning() {
     let root = tempfile::tempdir().unwrap();
     let mut authored = declare_test_functions(&project());
-    authored["functions"]["identity"]["label"] = json!("Identity function");
-    let mut copy = authored["functions"]["identity"].clone();
+    authored["transforms"]["identity"]["label"] = json!("Identity function");
+    let mut copy = authored["transforms"]["identity"].clone();
     copy["label"] = json!("identity function");
-    authored["functions"]["identity-copy"] = copy;
+    authored["transforms"]["identity-copy"] = copy;
     let bytes = serde_json::to_vec(&authored).unwrap();
     fs::write(
         root.path().join("functions.rhai"),
@@ -191,10 +191,10 @@ fn project_check_keeps_a_positioned_duplicate_function_title_warning() {
     let finding = warnings
         .diagnostics()
         .iter()
-        .find(|diagnostic| diagnostic.code == "coordinator.project.duplicate-function-label")
+        .find(|diagnostic| diagnostic.code == "coordinator.project.duplicate-transform-label")
         .expect("the duplicate title warning survives project compilation");
-    assert_eq!(finding.path, "/functions/identity-copy/label");
-    assert_eq!(finding.related[0].path, "/functions/identity/label");
+    assert_eq!(finding.path, "/transforms/identity-copy/label");
+    assert_eq!(finding.related[0].path, "/transforms/identity/label");
     assert!(finding.message.contains("`identity`"));
     assert!(finding.message.contains("`identity-copy`"));
     assert!(!finding.message.contains("Identity function"));
@@ -204,10 +204,10 @@ fn project_check_keeps_a_positioned_duplicate_function_title_warning() {
 fn project_check_keeps_duplicate_title_warnings_beside_compile_errors() {
     let root = tempfile::tempdir().unwrap();
     let mut authored = declare_test_functions(&project());
-    authored["functions"]["identity"]["label"] = json!("Identity function");
-    let mut copy = authored["functions"]["identity"].clone();
+    authored["transforms"]["identity"]["label"] = json!("Identity function");
+    let mut copy = authored["transforms"]["identity"].clone();
     copy["label"] = json!("identity function");
-    authored["functions"]["identity-copy"] = copy;
+    authored["transforms"]["identity-copy"] = copy;
     authored["workflow"]["steps"]["done"] = json!({
         "type": "call",
         "operation": "missing-operation",
@@ -220,7 +220,7 @@ fn project_check_keeps_duplicate_title_warnings_beside_compile_errors() {
     let error = authoring::parse_project(&path, fs::read(&path).unwrap())
         .expect_err("the missing operation refuses compilation");
     for code in [
-        "coordinator.project.duplicate-function-label",
+        "coordinator.project.duplicate-transform-label",
         "coordinator.definition.operation",
     ] {
         assert!(
@@ -237,7 +237,7 @@ fn project_check_keeps_duplicate_title_warnings_beside_compile_errors() {
 fn project_check_refuses_separator_lookalikes_in_the_function_namespace() {
     let root = tempfile::tempdir().unwrap();
     let mut authored = project();
-    authored["functions"] = json!({
+    authored["transforms"] = json!({
         "identity-fn": {
             "runtime": "rhai",
             "source": "functions.rhai",
@@ -259,10 +259,10 @@ fn project_check_refuses_separator_lookalikes_in_the_function_namespace() {
     let finding = error
         .diagnostics
         .iter()
-        .find(|diagnostic| diagnostic.code == "coordinator.project.function-id-collision")
+        .find(|diagnostic| diagnostic.code == "coordinator.project.transform-id-collision")
         .expect("the function collision has its own finding");
-    assert_eq!(finding.path, "/functions/identity_fn");
-    assert_eq!(finding.related[0].path, "/functions/identity-fn");
+    assert_eq!(finding.path, "/transforms/identity_fn");
+    assert_eq!(finding.related[0].path, "/transforms/identity-fn");
     assert!(finding.message.contains("`identity-fn`"));
     assert!(finding.message.contains("`identity_fn`"));
 }
@@ -433,7 +433,7 @@ fn declared_refusal_is_available_only_on_its_edge_and_not_after_a_mixed_join() {
         .remove("refused");
     joined["workflow"]["steps"]["joined"] = json!({
         "type":"finish", "outcome":"joined", "output":{
-            "type":"function", "function":"identity", "inputs": {"arg0": {"type":"step", "step":"act"}}
+            "type":"transform", "transform":"identity", "inputs": {"arg0": {"type":"step", "step":"act"}}
         }
     });
     joined["workflow"]["outcomes"] = json!({"joined":{}});
@@ -569,7 +569,7 @@ fn reads_and_evaluations_accept_on_failure_but_mutations_refuse_it() {
         "apiVersion":"id.registrystack.org/formats/coordinator/project/v1alpha1",
         "kind":"CoordinatorProject",
         "project":{"id":"evaluation-failure-route","version":"1"},
-        "functions":{"command":{
+        "transforms":{"command":{
             "runtime":"rhai","source":"functions.rhai","entrypoint":"command",
             "inputs":{"arg0":{"type":"object"}},
             "output":{"operationInput":"evaluate"}
@@ -579,7 +579,7 @@ fn reads_and_evaluations_accept_on_failure_but_mutations_refuse_it() {
             "input":{"type":"object"},"deadlineSeconds":60,"start":"act",
             "steps":{
                 "act":{"type":"call","operation":"evaluate",
-                    "input":{"type":"function","function":"command","inputs":{"arg0":{"type":"input"}}},
+                    "input":{"type":"transform","transform":"command","inputs":{"arg0":{"type":"input"}}},
                     "next":"accepted","onFailure":"refused"},
                 "accepted":{"type":"finish","outcome":"accepted"},
                 "refused":{"type":"finish","outcome":"refused"}
@@ -636,7 +636,7 @@ fn a_failure_route_has_no_call_output_and_names_a_declared_step() {
     project["workflow"]["steps"]["refused"] = json!({
         "type":"finish",
         "outcome":"refused",
-        "output":{"type":"function","function":"identity","inputs":{"arg0":{"type":"step","step":"act"}}}
+        "output":{"type":"transform","transform":"identity","inputs":{"arg0":{"type":"step","step":"act"}}}
     });
     project["workflow"]["outcomes"]["refused"] = json!({});
     write_project(root.path(), &project, source);
@@ -706,7 +706,7 @@ fn function_compile_diagnostics_keep_the_function_file_and_position() {
         .err()
         .expect("must refuse syntax");
     let finding = &error.diagnostics[0];
-    assert_eq!(finding.code, "coordinator.function.definition");
+    assert_eq!(finding.code, "coordinator.transform.definition");
     assert_eq!(finding.path, "");
     let source = finding.source.as_ref().unwrap();
     assert!(source.file.ends_with("functions.rhai"));
@@ -746,7 +746,7 @@ fn linked_function_source_refusal_points_to_the_authored_reference() {
         .err()
         .expect("a linked source must refuse");
     let finding = error.diagnostics.first().expect("a positioned finding");
-    assert_eq!(finding.path, "/functions/identity/source");
+    assert_eq!(finding.path, "/transforms/identity/source");
     assert!(finding
         .source
         .as_ref()
@@ -770,7 +770,7 @@ fn missing_function_source_keeps_the_operational_exit_and_authored_position() {
         .err()
         .expect("missing source must refuse");
     assert_eq!(error.exit_code, 3);
-    assert_eq!(error.diagnostics[0].path, "/functions/identity/source");
+    assert_eq!(error.diagnostics[0].path, "/transforms/identity/source");
     assert!(error.diagnostics[0]
         .source
         .as_ref()
@@ -786,7 +786,7 @@ fn execution_member_diagnostics_preserve_authored_step_names() {
         let mut project = project();
         project["workflow"]["start"] = json!(name);
         project["workflow"]["steps"] = json!({name: {
-            "type":"wait-until", "waitUntil":{"type":"function", "function":"identity", "inputs": {"arg0": {"type":"input"}}},
+            "type":"wait-until", "waitUntil":{"type":"transform", "transform":"identity", "inputs": {"arg0": {"type":"input"}}},
             "next":"missing"
         }});
         write_project(
@@ -883,7 +883,7 @@ fn project_schema_matches_local_keys_bounds_and_foreign_schema_members() {
     assert!(schema["properties"].get("functionsFile").is_none());
     for (pointer, minimum, maximum) in [
         ("/properties/operations", 0, 64),
-        ("/properties/functions", 0, 128),
+        ("/properties/transforms", 0, 128),
         ("/properties/types", 0, 128),
         ("/$defs/AuthoredWorkflow/properties/steps", 1, 64),
         ("/$defs/AuthoredWorkflow/properties/outcomes", 1, 64),
@@ -904,11 +904,11 @@ fn project_schema_matches_local_keys_bounds_and_foreign_schema_members() {
         .collect::<Vec<_>>();
     assert_eq!(
         tags,
-        ["function", "fields", "compare", "input", "step", "literal"]
+        ["transform", "fields", "compare", "input", "step", "literal"]
     );
     let function = variants
         .iter()
-        .find(|variant| variant["properties"]["type"]["const"] == "function")
+        .find(|variant| variant["properties"]["type"]["const"] == "transform")
         .unwrap();
     assert_eq!(function["properties"]["inputs"]["maxProperties"], 16);
     assert_eq!(schema["$defs"]["Fields"]["maxProperties"], 64);
@@ -1111,9 +1111,9 @@ fn authoring_schemas_describe_every_member_and_form() {
 fn declare_test_functions(project: &Value) -> Value {
     fn mapping(value: &Value, functions: &mut serde_json::Map<String, Value>) {
         if let Some(object) = value.as_object() {
-            if object.get("type") == Some(&json!("function")) {
+            if object.get("type") == Some(&json!("transform")) {
                 if let (Some(name), Some(inputs)) = (
-                    object.get("function").and_then(Value::as_str),
+                    object.get("transform").and_then(Value::as_str),
                     object.get("inputs").and_then(Value::as_object),
                 ) {
                     let signature = inputs
@@ -1135,6 +1135,6 @@ fn declare_test_functions(project: &Value) -> Value {
     let mut project = project.clone();
     let mut functions = serde_json::Map::new();
     mapping(&project["workflow"]["steps"], &mut functions);
-    project["functions"] = Value::Object(functions);
+    project["transforms"] = Value::Object(functions);
     project
 }

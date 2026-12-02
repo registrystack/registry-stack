@@ -17,7 +17,7 @@ import ApiReferenceTable from '../../../../components/ApiReferenceTable.astro';
 Registry Coordinator serves one HTTP surface for starting a run of a served workflow, following and
 recovering that run, operating the deployment, and taking Casework completion wake-ups.
 Every route except `/health`, `/ready`, `/v1/review-completions`, and
-`/v1/events/{workflow}/{trigger}` takes a caller access token, and the access profile that token
+`/v1/events/{workflowId}/{triggerId}` takes a caller access token, and the access profile that token
 resolves to decides what the caller may do. A Casework completion authenticates with its
 Standard Webhooks signature, as does a product event.
 [API stability](../../api-stability/) states the versioning contract.
@@ -66,7 +66,7 @@ configured for that connection, and the receiving product decides it.
 
 ## Discover a workflow
 
-`GET /v1/workflows/{workflow}` returns the active permitted contract, including `workflowRevision`,
+`GET /v1/workflows/{workflowId}` returns the active permitted contract, including `workflowRevision`,
 input, and declared outcomes. It requires the caller's `start` action for that Workflow.
 Use that revision for fresh starts or a generated revision-pinned TypeScript/Python wrapper.
 Generated wrappers provide typed `start`, `get`, and `cancel` over the maintained public generic
@@ -106,7 +106,7 @@ A start is refused before admission when:
 
 ## Start a run from a product event
 
-`POST /v1/events/{workflow}/{trigger}` admits a run from a signed product event, when the workflow
+`POST /v1/events/{workflowId}/{triggerId}` admits a run from a signed product event, when the workflow
 declares that trigger and the runtime file lists its source under `eventSources`. The body is the
 platform hook envelope, at most 1,048,576 canonical JSON bytes, above which it answers
 `413 request.body-too-large`; the admitted event value must then fit the 131,072-byte value
@@ -130,7 +130,7 @@ The event grants no authority for the calls the run then makes.
 
 ## Read and inspect runs
 
-`GET /v1/runs/{run}` answers the run's `RunStatus`: its `workflow`, computed `workflowRevision`,
+`GET /v1/runs/{runId}` answers the run's `RunStatus`: its `workflow`, computed `workflowRevision`,
 `bindingDigest`, its current step and state, when it was admitted and when
 its deadline falls, whether an effect is `uncertain`, and whether it needs restore review.
 `stepLabel` is the label the workflow author gave the current step, as packaged in the workflow
@@ -160,7 +160,7 @@ includes `nextCursor`, pass it as `cursor` with the same filters to continue. Ev
 current caller and workflow permissions. An invalid cursor or one from a different caller or filter
 answers `400 request.invalid`. Keep the run ID a start returns for direct status lookup.
 
-`GET /v1/runs/{run}/inspect` answers the run, one entry per step with its state, attempt count,
+`GET /v1/runs/{runId}/inspect` answers the run, one entry per step with its state, attempt count,
 whether its command is prepared, whether its effect is uncertain, and whether its receipt expired,
 and a `recovery` block. `recovery.retryAllowed` and `recovery.reason` describe whether the run can
 be scheduled again. For a compatible current call, `recovery.operation` names the pinned operation's

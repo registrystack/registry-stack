@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The compare decision of a choose step: an ordered list of tests over typed
-//! values that routes to `matched` or `unmatched`. A compare holds no Function,
+//! values that routes to `matched` or `unmatched`. A compare holds no Transform,
 //! no nesting and no clock, so the same input and step outputs always take the
 //! same route.
 //!
@@ -358,7 +358,7 @@ mod tests {
     fn only_a_compare_that_cannot_test_its_value_is_a_failed_choice() {
         let choice = CoordinatorError::new("mapping.choice", "the value is missing");
         assert_eq!(failure_code(&choice), "choice-invalid");
-        for code in ["mapping.path", "mapping.branch", "function.failed"] {
+        for code in ["mapping.path", "mapping.branch", "transform.failed"] {
             let error = CoordinatorError::new(code, "refused");
             assert_eq!(failure_code(&error), "mapping-invalid", "{code}");
         }

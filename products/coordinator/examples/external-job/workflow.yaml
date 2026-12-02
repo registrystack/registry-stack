@@ -50,7 +50,7 @@ types:
           state: {type: string, const: refused}
           code: {type: string, enum: [external-job-failed]}
 
-functions:
+transforms:
   job-request:
     runtime: rhai
     source: functions.rhai
@@ -88,8 +88,8 @@ workflow:
       type: call
       operation: read-job
       input:
-        type: function
-        function: job-request
+        type: transform
+        transform: job-request
         inputs:
           request: {type: input}
       next: await-terminal

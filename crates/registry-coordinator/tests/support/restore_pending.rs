@@ -32,12 +32,12 @@ async fn pending_work(kind: &str, at: chrono::DateTime<Utc>) -> (Harness, Uuid, 
                 .remove("read");
             let operation = "submit-message";
             document["workflow"]["steps"]["message"]["operation"] = json!(operation);
-            document["workflow"]["steps"]["message"]["input"] = json!({"type":"function","function":"pending-command","inputs":{"input":{"type":"input"}}});
+            document["workflow"]["steps"]["message"]["input"] = json!({"type":"transform","transform":"pending-command","inputs":{"input":{"type":"input"}}});
             if kind == "appointment" {
                 document["operations"][operation] =
                     json!({"uses":"scheduling.create-appointment/v1","connection":"messages"});
             }
-            document["functions"]["pending-command"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"pending_command","inputs":{"input":{"type":"object"}},"output":{"operationInput":operation}});
+            document["transforms"]["pending-command"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"pending_command","inputs":{"input":{"type":"object"}},"output":{"operationInput":operation}});
             let functions = h.project.path().join("functions.rhai");
             let source = std::fs::read_to_string(&functions).unwrap();
             std::fs::write(

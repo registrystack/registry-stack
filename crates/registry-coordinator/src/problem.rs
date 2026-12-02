@@ -372,7 +372,7 @@ impl ProblemCode {
             }
             Self::CheckNotWaiting => "That step is not waiting.",
             Self::DefinitionRefused => {
-                "The workflow's workflow definition, one of its mappings or one of its functions refused the request."
+                "The workflow's workflow definition, one of its mappings or one of its Transforms refused the request."
             }
             Self::DeploymentActivationChanged => {
                 "An apply changed the active packages after this service started. Restart it with the runtime file that apply used."
@@ -529,7 +529,7 @@ pub(crate) fn for_error(code: &str) -> Option<ProblemCode> {
         }
         code if code.starts_with("definition.")
             || code.starts_with("mapping.")
-            || code.starts_with("function.") =>
+            || code.starts_with("transform.") =>
         {
             ProblemCode::DefinitionRefused
         }
@@ -715,7 +715,7 @@ mod tests {
             ("deployment.refused", ProblemCode::DeploymentRefused),
             ("state-key-custody", ProblemCode::DeploymentRefused),
             ("mapping.branch", ProblemCode::DefinitionRefused),
-            ("function.arity", ProblemCode::DefinitionRefused),
+            ("transform.arity", ProblemCode::DefinitionRefused),
             ("mutation-uncertain", ProblemCode::MutationUncertain),
         ] {
             assert_eq!(for_error(internal), Some(public), "{internal}");

@@ -23,7 +23,7 @@ types:
           expiresAt: {type: integer, minimum: 1}
 contracts:
   reservations: {type: breg, source: generated/reservations.contract.json}
-functions:
+transforms:
   review-request:
     runtime: rhai
     source: functions.rhai
@@ -133,7 +133,7 @@ workflow:
     submit-review:
       type: call
       operation: review-submit
-      input: {type: function, function: review-request, inputs: {input: {type: input}, reservation: {type: step, step: read-source}}}
+      input: {type: transform, transform: review-request, inputs: {input: {type: input}, reservation: {type: step, step: read-source}}}
       next: await-review
     await-review:
       type: wait-for
@@ -149,12 +149,12 @@ workflow:
     record-rejected:
       type: call
       operation: source-review-rejected
-      input: {type: function, function: source-rejection-request, inputs: {input: {type: input}, result: {type: step, step: await-review}}}
+      input: {type: transform, transform: source-rejection-request, inputs: {input: {type: input}, result: {type: step, step: await-review}}}
       next: rejected
     record-approved:
       type: call
       operation: source-review-approved
-      input: {type: function, function: source-decision-request, inputs: {input: {type: input}, result: {type: step, step: await-review}}}
+      input: {type: transform, transform: source-decision-request, inputs: {input: {type: input}, result: {type: step, step: await-review}}}
       next: await-agreement-fixture
     await-agreement-fixture:
       type: wait-until
@@ -167,12 +167,12 @@ workflow:
     record-agreement-failed:
       type: call
       operation: source-agreement-failed
-      input: {type: function, function: agreement-failed-request, inputs: {input: {type: input}}}
+      input: {type: transform, transform: agreement-failed-request, inputs: {input: {type: input}}}
       next: agreement-failed
     record-agreement-completed:
       type: call
       operation: source-agreement-completed
-      input: {type: function, function: agreement-completed-request, inputs: {input: {type: input}}}
+      input: {type: transform, transform: agreement-completed-request, inputs: {input: {type: input}}}
       next: read-after-agreement
     read-after-agreement:
       type: call
@@ -187,17 +187,17 @@ workflow:
     book:
       type: call
       operation: scheduling-book
-      input: {type: function, function: booking-request, inputs: {input: {type: input}, reservation: {type: step, step: read-after-agreement}, metadata: {type: step, step: metadata}}}
+      input: {type: transform, transform: booking-request, inputs: {input: {type: input}, reservation: {type: step, step: read-after-agreement}, metadata: {type: step, step: metadata}}}
       next: record-confirmed
     record-confirmed:
       type: call
       operation: source-record-confirmed
-      input: {type: function, function: record-confirmation-request, inputs: {input: {type: input}, appointment: {type: step, step: book}}}
+      input: {type: transform, transform: record-confirmation-request, inputs: {input: {type: input}, appointment: {type: step, step: book}}}
       next: notify
     notify:
       type: call
       operation: notices-submit
-      input: {type: function, function: notice-request, inputs: {input: {type: input}, reservation: {type: step, step: read-after-agreement}, appointment: {type: step, step: book}}}
+      input: {type: transform, transform: notice-request, inputs: {input: {type: input}, reservation: {type: step, step: read-after-agreement}, appointment: {type: step, step: book}}}
       next: confirmed
     cancel-review-timeout:
       type: call
@@ -212,12 +212,12 @@ workflow:
     record-withdrawal-after-timeout:
       type: call
       operation: source-withdraw
-      input: {type: function, function: withdrawal-request, inputs: {input: {type: input}}}
+      input: {type: transform, transform: withdrawal-request, inputs: {input: {type: input}}}
       next: review-withdrawn
     record-withdrawal-after-cancel:
       type: call
       operation: source-withdraw
-      input: {type: function, function: withdrawal-request, inputs: {input: {type: input}}}
+      input: {type: transform, transform: withdrawal-request, inputs: {input: {type: input}}}
       next: review-withdrawn
     confirmed:
       type: finish

@@ -40,7 +40,7 @@ types:
           expiresAt:
             type: integer
             minimum: 1
-functions:
+transforms:
   appointment-route:
     runtime: rhai
     source: functions.rhai
@@ -129,8 +129,8 @@ workflow:
     eligibility:
       type: choose
       choose:
-        type: function
-        function: appointment-route
+        type: transform
+        transform: appointment-route
         inputs:
           record:
             type: step
@@ -173,8 +173,8 @@ workflow:
     capacity:
       type: choose
       choose:
-        type: function
-        function: capacity-route
+        type: transform
+        transform: capacity-route
         inputs:
           availability:
             type: step
@@ -186,8 +186,8 @@ workflow:
       type: call
       operation: bookings-create-appointment
       input:
-        type: function
-        function: booking-request
+        type: transform
+        transform: booking-request
         inputs:
           input:
             type: input
@@ -202,8 +202,8 @@ workflow:
       type: call
       operation: notices-submit-message
       input:
-        type: function
-        function: notice-request
+        type: transform
+        transform: notice-request
         inputs:
           input:
             type: input

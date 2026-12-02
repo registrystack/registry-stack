@@ -19,8 +19,8 @@ types:
   <|type|>request: {type: object}
 contracts:
   <|contract|>registry: {type: breg, source: <|contract-file|>generated/registry.json}
-functions:
-  <|function|>make-request:
+transforms:
+  <|transform|>make-request:
     runtime: rhai
     source: <|function-file|>functions.rhai
     entrypoint: make_request
@@ -41,8 +41,8 @@ workflow:
       dataSchema: urn:example:remote-event:v1
       event: {typeRef: <|event-type-use|>request}
       input:
-        type: function
-        function: <|event-function-use|>make-request
+        type: transform
+        transform: <|event-function-use|>make-request
         inputs: {request: {type: input}}
   review:
     outcomes:
@@ -53,8 +53,8 @@ workflow:
       type: call
       operation: <|operation-use|>read-record
       input:
-        type: function
-        function: <|function-use|>make-request
+        type: transform
+        transform: <|function-use|>make-request
         inputs: {request: {type: input}}
       next: <|next-use|>complete
     <|finish|>complete:
@@ -66,7 +66,7 @@ workflow:
           record: {type: step, step: <|step-use|>read}
           literal:
             type: literal
-            value: {type: function, function: not-a-local-function, step: not-a-local-step, typeRef: not-a-local-type}
+            value: {type: transform, transform: not-a-local-function, step: not-a-local-step, typeRef: not-a-local-type}
   outcomes:
     <|outcome|>handled: {operationOutput: <|output-operation-use|>read-record}
 "#;
@@ -100,8 +100,8 @@ fn coordinator_native_review_and_event_edges_resolve_without_claiming_external_n
         ("operation-use", "operation", "read-record"),
         ("output-operation-use", "operation", "read-record"),
         ("contract-use", "contract", "registry"),
-        ("function-use", "function", "make-request"),
-        ("event-function-use", "function", "make-request"),
+        ("function-use", "transform", "make-request"),
+        ("event-function-use", "transform", "make-request"),
         ("start-use", "step", "read"),
         ("next-use", "finish", "complete"),
         ("step-use", "step", "read"),
@@ -262,7 +262,7 @@ async fn coordinator_discovery_unsaved_diagnostics_and_watched_assets_use_the_re
     );
 
     let changed = source
-        .replace("function: make-request", "function: unknown-function")
+        .replace("transform: make-request", "transform: unknown-function")
         .replace("operation: read-record", "operation: unknown-operation")
         .replace("start: read", "start: unknown-step")
         .replace("typeRef: request", "typeRef: unknown-type")

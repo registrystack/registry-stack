@@ -10,10 +10,10 @@ fn project() -> Value {
         "project": {"id":"typed-workflow","version":"1"},
         "types": {"request": {"type":"object","additionalProperties":false,"required":["text"],
             "properties":{"text":{"type":"string"}}}},
-        "functions": {"render": {"runtime":"rhai","source":"functions.rhai","entrypoint":"render",
+        "transforms": {"render": {"runtime":"rhai","source":"functions.rhai","entrypoint":"render",
             "inputs":{"request":{"typeRef":"request"}},"output":{"type":"string"}}},
         "workflow": {"input":{"typeRef":"request"},"deadlineSeconds":3600,"start":"done",
-            "steps":{"done":{"type":"finish","outcome":"rendered","output":{"type":"function","function":"render","inputs":{"request":{"type":"input"}}}}},
+            "steps":{"done":{"type":"finish","outcome":"rendered","output":{"type":"transform","transform":"render","inputs":{"request":{"type":"input"}}}}},
             "outcomes":{"rendered":{"type":"string"}}}
     })
 }
@@ -57,7 +57,7 @@ fn named_function_inputs_are_typed_and_the_snapshot_restores_without_sources() {
     let error = definition
         .evaluate("done", &json!({"text":42}), &BTreeMap::new())
         .unwrap_err();
-    assert_eq!(error.code, "function.input");
+    assert_eq!(error.code, "transform.input");
     assert!(!error.message.contains("42"));
 }
 
@@ -69,10 +69,10 @@ fn presentation_version_and_unreferenced_definitions_do_not_change_workflow_revi
     edited["project"]["description"] = json!("Shows a text.");
     edited["project"]["version"] = json!("next");
     edited["workflow"]["steps"]["done"]["label"] = json!("Show the text");
-    edited["functions"]["render"]["label"] = json!("Render a notice");
+    edited["transforms"]["render"]["label"] = json!("Render a notice");
     edited["types"]["request"]["properties"]["text"]["description"] = json!("Public text");
     edited["types"]["unrelated"] = json!({"type":"integer"});
-    edited["functions"]["unrelated"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"render",
+    edited["transforms"]["unrelated"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"render",
         "inputs":{"ignored":{"type":"integer"}},"output":{"type":"string"}});
     let edited = load(&edited, SOURCE).unwrap();
     assert_eq!(initial.digest, edited.digest);
@@ -150,14 +150,14 @@ fn an_event_trigger_label_and_description_do_not_change_workflow_revision() {
 fn a_title_is_refused_with_label_as_its_replacement() {
     for (pointer, set) in [
         ("/title", "project"),
-        ("/functions/render/title", "function"),
+        ("/transforms/render/title", "transform"),
         ("/workflow/steps/done/title", "step"),
         ("/operations/read-job/title", "operation"),
     ] {
         let mut edited = project();
         match set {
             "project" => edited["title"] = json!("Readable workflow"),
-            "function" => edited["functions"]["render"]["title"] = json!("Render a notice"),
+            "transform" => edited["transforms"]["render"]["title"] = json!("Render a notice"),
             "operation" => {
                 edited["operations"] = json!({"read-job":{"title":"Read the job","uses":"external.get/v1","connection":"jobs"}});
             }
@@ -185,11 +185,11 @@ fn changed_function_code_or_limits_changes_workflow_revision() {
         .digest
     );
     let mut edited = project();
-    edited["functions"]["render"]["limits"] = json!({"operations":500});
+    edited["transforms"]["render"]["limits"] = json!({"operations":500});
     let edited = load(&edited, SOURCE).unwrap();
     assert_ne!(initial.digest, edited.digest);
     assert_eq!(
-        edited.explain().unwrap()["functions"]["render"]["limits"]["operations"],
+        edited.explain().unwrap()["transforms"]["render"]["limits"]["operations"],
         500
     );
 }
@@ -207,7 +207,7 @@ fn signature_names_and_closed_output_are_enforced_without_rendering_values() {
     let error = definition
         .evaluate("done", &json!({"text":"private-canary"}), &BTreeMap::new())
         .unwrap_err();
-    assert_eq!(error.code, "function.output");
+    assert_eq!(error.code, "transform.output");
     assert!(!error.message.contains("private-canary"));
 }
 
@@ -225,8 +225,8 @@ fn schema_references_resolve_nested_properties_and_preserve_reference_sites() {
     );
     assert!(references["/workflow/input/typeRef"]["source"]["line"].is_number());
     assert_eq!(
-        references["/workflow/steps/done/output/function"]["target"],
-        "/functions/render"
+        references["/workflow/steps/done/output/transform"]["target"],
+        "/transforms/render"
     );
 }
 
@@ -255,13 +255,13 @@ fn schema_cycles_mixtures_and_undeclared_references_point_to_authored_fields() {
 #[test]
 fn the_default_profile_has_no_clock_and_narrowing_cannot_widen_it() {
     let error = refused(&project(), "fn render(inputs) { timestamp().to_string() }");
-    assert_eq!(error.code, "coordinator.function.unknown-call");
+    assert_eq!(error.code, "coordinator.transform.unknown-call");
     let mut edited = project();
-    edited["functions"]["render"]["limits"] = json!({"operations":100001});
+    edited["transforms"]["render"]["limits"] = json!({"operations":100001});
     let error = refused(&edited, SOURCE);
     assert_eq!(
         error.diagnostics[0].path,
-        "/functions/render/limits/operations"
+        "/transforms/render/limits/operations"
     );
     assert_eq!(error.diagnostics[0].code, "config.out-of-range");
 }
@@ -287,7 +287,7 @@ fn poll_completion_uses_base_schemas_then_resolves_typed_terminal_output() {
     let mut edited = project();
     edited["operations"] = json!({"read-job":{"uses":"external.get/v1","connection":"jobs","responseSchema":{"type":"object","required":["status","body"],"additionalProperties":false,"properties":{"status":{"type":"integer"},"body":{"type":"object"}}},
         "completions":{"terminal":{"type":"bounded-poll","interpret":"observe","intervalSeconds":30}}}});
-    edited["functions"] = json!({"observe":{"runtime":"rhai","source":"functions.rhai","entrypoint":"observe",
+    edited["transforms"] = json!({"observe":{"runtime":"rhai","source":"functions.rhai","entrypoint":"observe",
     "inputs":{"command":{"operationInput":"read-job"},"response":{"operationOutput":"read-job"}},"output":{"oneOf":[
         {"type":"object","additionalProperties":false,"required":["state"],"properties":{"state":{"type":"string","const":"pending"}}},
         {"type":"object","additionalProperties":false,"required":["state","result"],"properties":{"state":{"type":"string","const":"complete"},"result":{"type":"string"}}},
@@ -341,7 +341,7 @@ fn poll_completion_uses_base_schemas_then_resolves_typed_terminal_output() {
     assert!(definition
         .validate_outcome("terminal", &json!({"state":"pending"}))
         .is_err());
-    edited["functions"]["observe"]["output"]["oneOf"][1]["title"] =
+    edited["transforms"]["observe"]["output"]["oneOf"][1]["title"] =
         json!("A successful job observation");
     let retitled = load(&edited, "fn observe(inputs) { #{state: \"pending\"} }").unwrap();
     assert_eq!(definition.digest, retitled.digest);
@@ -350,7 +350,7 @@ fn poll_completion_uses_base_schemas_then_resolves_typed_terminal_output() {
         "type":"object","required":["id"],"additionalProperties":false,
         "properties":{"id":{"$ref":"#/$defs/identifier"}}
     });
-    edited["functions"]["observe"]["output"]["oneOf"][1]["properties"]["result"] =
+    edited["transforms"]["observe"]["output"]["oneOf"][1]["properties"]["result"] =
         json!({"typeRef":"job-result"});
     let referenced = load(&edited, "fn observe(inputs) { #{state: \"pending\"} }").unwrap();
     referenced
@@ -371,10 +371,10 @@ fn poll_completion_uses_base_schemas_then_resolves_typed_terminal_output() {
     restored
         .validate_outcome("terminal", &json!({"state":"refused","code":"job-failed"}))
         .unwrap();
-    edited["functions"]["observe"]["output"] =
+    edited["transforms"]["observe"]["output"] =
         json!({"completionOutput":{"operation":"read-job","name":"terminal"}});
     let error = refused(&edited, "fn observe(inputs) { #{state: \"pending\"} }");
-    assert_eq!(error.diagnostics[0].path, "/functions/observe/output");
+    assert_eq!(error.diagnostics[0].path, "/transforms/observe/output");
 }
 
 #[cfg(feature = "schema")]
@@ -397,7 +397,7 @@ fn whole_schema_references_rebase_local_definitions_when_embedded() {
         "$defs":{"text":{"type":"string","minLength":2}},
         "properties":{"value":{"$ref":"#/$defs/text"}}});
     edited["types"]["request"]["properties"]["text"] = json!({"typeRef":"message"});
-    edited["functions"]["render"]["output"] = json!({"typeRef":"message"});
+    edited["transforms"]["render"]["output"] = json!({"typeRef":"message"});
     edited["workflow"]["outcomes"]["rendered"] = json!({"typeRef":"message"});
     let definition = load(&edited, SOURCE).unwrap();
     assert!(definition
@@ -416,7 +416,7 @@ fn whole_schema_references_rebase_local_definitions_when_embedded() {
 #[test]
 fn function_source_assets_cannot_escape_the_project() {
     let mut edited = project();
-    edited["functions"]["render"]["source"] = json!("../outside.rhai");
+    edited["transforms"]["render"]["source"] = json!("../outside.rhai");
     let error = refused(&edited, SOURCE);
     assert!(error.message.contains("relative path"));
 }

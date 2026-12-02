@@ -177,20 +177,22 @@ test('Scheduling receipt lookup needs the original key and sends exactly it as a
 test('a signed Coordinator event sends the signed bytes unchanged and no bearer credential', async () => {
   const signed = new TextEncoder().encode('{ "id" : "evt-1",\n  "type": "fixture" }\n')
   let asked = 0
-  let seen: { body: unknown; authorization: string | null; credentials: unknown } | undefined
+  let seen: { path: string; body: unknown; authorization: string | null; credentials: unknown } | undefined
   const coordinator = make(Coordinator, { baseUrl: 'https://registry.example', token: () => { asked++; return 'bearer' },
-    fetch: async (_url, init) => {
-      seen = { body: init?.body, authorization: new Headers(init?.headers).get('authorization'), credentials: init?.credentials }
+    fetch: async (url, init) => {
+      seen = { path: new URL(String(url)).pathname, body: init?.body,
+        authorization: new Headers(init?.headers).get('authorization'), credentials: init?.credentials }
       return new Response(null, { status: 204 })
     } })
   const headers = { 'webhook-id': '00000000-0000-4000-8000-000000000001', 'webhook-timestamp': '1614265330', 'webhook-signature': 'v1,fixture' }
-  const answer = await coordinator.call('admitEvent', { path: { workflow: 'w', trigger: 't' }, headers, body: signed })
+  const answer = await coordinator.call('admitEvent', { path: { workflowId: 'w', triggerId: 't' }, headers, body: signed })
   assert.equal(answer.status, 204)
   assert.ok(seen?.body instanceof Uint8Array)
+  assert.equal(seen.path, '/v1/events/w/t')
   assert.deepEqual(seen.body, signed)
   assert.equal(seen.authorization, null)
   assert.equal(seen.credentials, 'omit')
   assert.equal(asked, 0)
-  await assert.rejects(coordinator.call('admitEvent', { path: { workflow: 'w', trigger: 't' }, headers,
+  await assert.rejects(coordinator.call('admitEvent', { path: { workflowId: 'w', triggerId: 't' }, headers,
     body: { id: 'evt-1' } as never }), { name: 'TypeError', message: 'Signed request body must be the signed bytes' })
 })

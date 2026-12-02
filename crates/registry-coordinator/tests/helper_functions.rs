@@ -10,12 +10,12 @@ fn write_project(root: &Path, source: &str) {
     let workflow = json!({
         "apiVersion": authoring::API_VERSION, "kind": authoring::KIND,
         "project": {"id": "helpers", "version": "1"},
-        "functions": {
+        "transforms": {
             "probe": {"runtime":"rhai","source":"functions.rhai","entrypoint":"probe","inputs":{"request":{"type":"object"}},"output":{}}
         },
         "workflow": {"input": {"type": "object"}, "deadlineSeconds": 86400, "start": "done",
             "steps": {
-                "done": {"type": "finish", "outcome": "measured", "output": {"type": "function", "function": "probe", "inputs": {"request":{"type": "input"}}}}
+                "done": {"type": "finish", "outcome": "measured", "output": {"type": "transform", "transform": "probe", "inputs": {"request":{"type": "input"}}}}
             }, "outcomes": {"measured": {}}
         }
     });
@@ -131,7 +131,7 @@ fn helpers_that_make_longer_strings_stay_inside_the_string_budget() {
     ] {
         let source = body.replace("aaaaaaaa", &"a".repeat(1024));
         let error = run(&source, json!({})).unwrap_err();
-        assert_eq!(error.code, "function.resource-limit", "{body}");
+        assert_eq!(error.code, "transform.resource-limit", "{body}");
     }
 }
 
@@ -147,7 +147,7 @@ fn an_oversized_replace_reaches_a_loaded_project_as_a_resource_limit_refusal() {
         json!({"big": big}),
     )
     .unwrap_err();
-    assert_eq!(error.code, "function.resource-limit");
+    assert_eq!(error.code, "transform.resource-limit");
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn a_call_to_a_name_the_profile_lacks_is_refused_at_load_with_its_position_and_a
     let error = load("parse_decimal(inputs.request.digits)")
         .err()
         .expect("unknown helper is refused");
-    assert_eq!(error.code, "coordinator.function.unknown-call");
+    assert_eq!(error.code, "coordinator.transform.unknown-call");
     assert!(
         error.message.contains("`parse_decimal`"),
         "{}",
@@ -166,7 +166,7 @@ fn a_call_to_a_name_the_profile_lacks_is_refused_at_load_with_its_position_and_a
             .suggested_action
             .as_deref()
             .unwrap()
-            .contains("coordinatorctl explain functions"),
+            .contains("coordinatorctl explain transforms"),
         "{error:?}"
     );
     let source = error.diagnostics[0]
@@ -197,7 +197,7 @@ fn every_unknown_call_is_reported_and_known_calls_and_local_functions_pass() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|d| d["code"] == "coordinator.function.unknown-call")
+        .filter(|d| d["code"] == "coordinator.transform.unknown-call")
         .map(|d| d["message"].as_str().unwrap().to_owned())
         .collect::<Vec<_>>();
     assert_eq!(findings.len(), 3, "{report}");
@@ -214,7 +214,7 @@ fn every_unknown_call_is_reported_and_known_calls_and_local_functions_pass() {
 
 #[test]
 fn explain_functions_lists_the_helpers_of_the_profile() {
-    let output = cli(&["--format", "json", "explain", "functions"]);
+    let output = cli(&["--format", "json", "explain", "transforms"]);
     assert!(
         output.status.success(),
         "{}",
@@ -267,10 +267,10 @@ fn explain_functions_lists_the_helpers_of_the_profile() {
     assert!(report["interpreterAbi"].as_str().unwrap().contains("/v3;"));
     assert_eq!(report["limits"]["stringBytes"], 16384);
 
-    let human = cli(&["explain", "functions"]);
+    let human = cli(&["explain", "transforms"]);
     assert!(human.status.success());
     let text = String::from_utf8(human.stdout).unwrap();
-    assert!(text.starts_with("Pure function helpers"), "{text}");
+    assert!(text.starts_with("Transform helpers"), "{text}");
     assert!(text.contains("parse_int"), "{text}");
     assert!(text.contains("Notes:"), "{text}");
     assert!(text.contains("global::NAME"), "{text}");
@@ -291,7 +291,7 @@ fn explain_without_a_project_names_the_argument_and_its_help_lists_the_topic() {
     let help = cli(&["explain", "--help"]);
     assert!(help.status.success());
     let text = String::from_utf8(help.stdout).unwrap();
-    assert!(text.contains("functions"), "{text}");
+    assert!(text.contains("transforms"), "{text}");
     assert!(text.contains("--project"), "{text}");
 }
 
@@ -307,7 +307,7 @@ fn pad_with_an_empty_padding_string_is_refused_instead_of_looping() {
         ),
     ] {
         let error = within(10, move || run(body, request)).unwrap_err();
-        assert_eq!(error.code, "function.execution", "{body}");
+        assert_eq!(error.code, "transform.execution", "{body}");
     }
 }
 
@@ -332,7 +332,7 @@ fn pad_with_a_string_fills_to_the_length_and_stops_at_the_budget() {
         r#"let s = ""; s.pad(9223372036854775807, "ab"); s"#,
     ] {
         let error = within(10, move || run(body, json!({}))).unwrap_err();
-        assert_eq!(error.code, "function.resource-limit", "{body}");
+        assert_eq!(error.code, "transform.resource-limit", "{body}");
     }
 }
 
@@ -413,9 +413,9 @@ fn package_string_helpers_end_on_empty_zero_and_extreme_arguments() {
         if let Err(error) = outcome {
             assert!(
                 [
-                    "function.execution",
-                    "function.resource-limit",
-                    "function.output"
+                    "transform.execution",
+                    "transform.resource-limit",
+                    "transform.output"
                 ]
                 .contains(&error.code.as_ref()),
                 "{call}: {error:?}"
@@ -451,7 +451,7 @@ fn only_math_whose_result_is_the_same_on_every_host_is_available() {
         let error = load(name)
             .err()
             .unwrap_or_else(|| panic!("{name} is available"));
-        assert_eq!(error.code, "coordinator.function.unknown-call", "{name}");
+        assert_eq!(error.code, "coordinator.transform.unknown-call", "{name}");
     }
     let value = run(
         r#"
@@ -492,7 +492,7 @@ fn a_result_holding_nan_or_infinity_is_refused_not_turned_into_null() {
         "parse_float(\"NaN\")",
     ] {
         let error = run(body, json!({})).unwrap_err();
-        assert_eq!(error.code, "function.execution", "{body}");
+        assert_eq!(error.code, "transform.execution", "{body}");
     }
     // Finite numbers, and a NaN that is only tested, still pass.
     assert_eq!(
@@ -511,7 +511,7 @@ fn a_function_that_curries_is_refused_at_check_with_a_way_forward() {
     let Err(error) = Definition::load(root.path()) else {
         panic!("a Function that curries was accepted");
     };
-    assert_eq!(error.code, "coordinator.function.definition");
+    assert_eq!(error.code, "coordinator.transform.definition");
     assert!(error.message.contains("curry"), "{}", error.message);
     let hint = error.suggested_action.as_deref().unwrap_or_default();
     assert!(hint.contains("curry"), "{hint}");
@@ -527,8 +527,8 @@ fn a_refusal_in_a_shared_source_is_reported_once() {
     );
     let path = root.path().join("workflow.yaml");
     let mut workflow: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    workflow["functions"]["other"] = workflow["functions"]["probe"].clone();
-    workflow["functions"]["other"]["entrypoint"] = json!("other");
+    workflow["transforms"]["other"] = workflow["transforms"]["probe"].clone();
+    workflow["transforms"]["other"]["entrypoint"] = json!("other");
     fs::write(&path, workflow.to_string()).unwrap();
     let output = cli(&[
         "--format",
@@ -542,7 +542,7 @@ fn a_refusal_in_a_shared_source_is_reported_once() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|d| d["code"] == "coordinator.function.definition")
+        .filter(|d| d["code"] == "coordinator.transform.definition")
         .count();
     assert_eq!(refusals, 1, "{report}");
 }
@@ -563,7 +563,7 @@ fn unknown_call_names(source: &str) -> Vec<String> {
         .map(Vec::as_slice)
         .unwrap_or_default()
         .iter()
-        .filter(|d| d["code"] == "coordinator.function.unknown-call")
+        .filter(|d| d["code"] == "coordinator.transform.unknown-call")
         .map(|d| {
             let message = d["message"].as_str().unwrap();
             message.split('`').nth(1).unwrap().to_owned()

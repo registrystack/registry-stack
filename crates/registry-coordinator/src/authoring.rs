@@ -45,16 +45,19 @@ const FORMAT: FormatSpec<'static> = FormatSpec {
         RemovedKey { pointer: "/title", replacement: "Write project.label." },
         RemovedKey { pointer: "/label", replacement: "Move label to project.label." },
         RemovedKey { pointer: "/description", replacement: "Move description to project.description." },
-        RemovedKey { pointer: "/functions/*/title", replacement: "Write label." },
+        RemovedKey { pointer: "/functions", replacement: "Rename functions to transforms, then replace each type: function and function member with type: transform and transform." },
+        RemovedKey { pointer: "/transforms/*/title", replacement: "Write label." },
+        RemovedKey { pointer: "/workflow/steps/*/*/function", replacement: "Write type: transform and name the Transform in the transform member." },
+        RemovedKey { pointer: "/workflow/eventTriggers/*/input/function", replacement: "Write type: transform and name the Transform in the transform member." },
         RemovedKey { pointer: "/operations/*/title", replacement: "Write label." },
         RemovedKey { pointer: "/workflow/steps/*/title", replacement: "Write label." },
         RemovedKey { pointer: "/connections", replacement: "Declare logical connections on Operation aliases under operations, then bind them in runtime.yaml." },
-        RemovedKey { pointer: "/functionsFile", replacement: "Declare named typed Functions under functions, each with its source asset." },
+        RemovedKey { pointer: "/functionsFile", replacement: "Declare named typed Transforms under transforms, each with its source asset." },
         RemovedKey { pointer: "/deadlineSeconds", replacement: "Move deadlineSeconds to workflow.deadlineSeconds." },
         RemovedKey { pointer: "/start", replacement: "Move start to workflow.start." },
         RemovedKey { pointer: "/steps", replacement: "Move steps to workflow.steps and use Operation aliases." },
         RemovedKey { pointer: "/outcomes", replacement: "Move outcomes to workflow.outcomes." },
-        RemovedKey { pointer: "/workflow/steps/*/*/arguments", replacement: "Use inputs with the Function signature's named references." },
+        RemovedKey { pointer: "/workflow/steps/*/*/arguments", replacement: "Use inputs with the Transform signature's named references." },
     ],
 };
 
@@ -74,7 +77,7 @@ pub struct CoordinatorProject {
     types: BTreeMap<LocalId, Schema>,
     /// Named typed bounded pure computations over one object of named inputs.
     #[serde(default)]
-    functions: BTreeMap<LocalId, AuthoredFunction>,
+    transforms: BTreeMap<LocalId, AuthoredTransform>,
     /// Local aliases for exact versioned host Operations and logical deployment connections.
     #[serde(default)]
     operations: BTreeMap<LocalId, AuthoredOperation>,
@@ -164,7 +167,7 @@ struct AuthoredOperation {
     /// or external command Operation.
     #[serde(default)]
     response_schema: Option<Schema>,
-    /// The typed pure Function that interprets an external command's provider
+    /// The typed pure Transform that interprets an external command's provider
     /// response into an accepted result, a declared refusal or an uncertain
     /// outcome. Required on, and accepted only on, `external.command/v1`.
     #[serde(default)]
@@ -194,7 +197,7 @@ struct AuthoredOperation {
 enum AuthoredCompletion {
     /// Repeats the accepted read under host-owned transport and credentials.
     BoundedPoll {
-        /// The typed pure Function that turns the saved command and response into an observation.
+        /// The typed pure Transform that turns the saved command and response into an observation.
         interpret: LocalId,
         /// Seconds between pending observations; the host may impose a stricter minimum.
         interval_seconds: BoundedU32<1, 86_400>,
@@ -205,16 +208,16 @@ registry_platform_yaml::tagged_union!(AuthoredCompletion);
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-struct AuthoredFunction {
+struct AuthoredTransform {
     /// The pinned pure runtime; rhai has no clock, network, database or credential capability.
-    runtime: FunctionRuntime,
+    runtime: TransformRuntime,
     /// A local reviewed source asset inside the project directory.
     source: String,
     /// One public source function taking exactly one named-input object.
     entrypoint: String,
     /// Named input schemas or references; every declared input is required exactly once.
     inputs: BTreeMap<LocalId, Schema>,
-    /// The declared result schema or mapping; Functions and the host enforce it.
+    /// The declared result schema or mapping; Transforms and the host enforce it.
     output: Schema,
     /// Optional narrowing of the bounded pure profile; omitted limits retain the default ceiling.
     #[serde(default)]
@@ -232,7 +235,7 @@ struct AuthoredFunction {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-enum FunctionRuntime {
+enum TransformRuntime {
     Rhai,
 }
 
@@ -424,7 +427,7 @@ enum Member {
         /// A literal JSON value; it remains subject to bounded value checks.
         value: ForeignValue,
     },
-    /// Builds a nested object member by member, never with a Function.
+    /// Builds a nested object member by member, never with a Transform.
     Fields {
         /// Object members built from typed references, literals or nested fields.
         fields: Fields,
@@ -442,10 +445,10 @@ registry_platform_yaml::tagged_union!(Member);
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(!remote, tag = "type"))]
 enum AuthoredMapping {
-    /// Computes a value with a declared typed pure Function.
-    Function {
-        /// A declared pure Function called with an object of named inputs.
-        function: LocalId,
+    /// Computes a value with a declared typed pure Transform.
+    Transform {
+        /// A declared pure Transform called with an object of named inputs.
+        transform: LocalId,
         /// Named input schemas or references; every declared input is required exactly once.
         inputs: BTreeMap<LocalId, Reference>,
     },
@@ -617,7 +620,7 @@ enum AuthoredStep {
     Finish {
         /// One declared terminal outcome name.
         outcome: LocalId,
-        /// The declared result schema or mapping; Functions and the host enforce it.
+        /// The declared result schema or mapping; Transforms and the host enforce it.
         #[serde(default)]
         output: Option<AuthoredMapping>,
         /// An optional human label; it changes neither stable identity nor behavior revision.
@@ -799,9 +802,9 @@ impl From<AuthoredCondition> for crate::compare::Condition {
 impl From<AuthoredMapping> for Mapping {
     fn from(mapping: AuthoredMapping) -> Self {
         let reference = match mapping {
-            AuthoredMapping::Function { function, inputs } => {
+            AuthoredMapping::Transform { transform, inputs } => {
                 return Self::Function {
-                    function: function.into_string(),
+                    function: transform.into_string(),
                     inputs: inputs
                         .into_iter()
                         .map(|(id, reference)| (id.into_string(), reference.into()))
@@ -855,7 +858,7 @@ pub(crate) fn asset_path(root: &Path, asset: &str) -> Result<std::path::PathBuf>
         CoordinatorError::new("definition.read", "the project asset is unavailable")
             .with_exit(3)
             .suggest(
-                "Restore the named generated contract or Function source asset inside the project.",
+                "Restore the named generated contract or Transform source asset inside the project.",
             )
     })?;
     if !candidate.starts_with(&root) || !candidate.is_file() {
@@ -960,8 +963,8 @@ fn project_integrity_diagnostics(
             map_ids("/types", &project.types),
         ),
         (
-            "coordinator.project.function-id-collision",
-            map_ids("/functions", &project.functions),
+            "coordinator.project.transform-id-collision",
+            map_ids("/transforms", &project.transforms),
         ),
         (
             "coordinator.project.operation-id-collision",
@@ -1002,13 +1005,13 @@ fn project_integrity_diagnostics(
             ),
         ));
     }
-    for (id, function) in &project.functions {
+    for (id, function) in &project.transforms {
         errors.extend(collisions(
             document,
-            "coordinator.project.function-input-id-collision",
+            "coordinator.project.transform-input-id-collision",
             &map_ids(
                 &format!(
-                    "/functions/{}/inputs",
+                    "/transforms/{}/inputs",
                     registry_platform_yaml::escape_pointer_segment(id.as_str())
                 ),
                 &function.inputs,
@@ -1054,15 +1057,15 @@ fn project_integrity_diagnostics(
 
     let groups = [
         (
-            "coordinator.project.duplicate-function-label",
-            "functions",
+            "coordinator.project.duplicate-transform-label",
+            "transforms",
             project
-                .functions
+                .transforms
                 .iter()
                 .filter_map(|(id, item)| {
                     item.label.as_ref().map(|label| {
                         let pointer = format!(
-                            "/functions/{}/label",
+                            "/transforms/{}/label",
                             registry_platform_yaml::escape_pointer_segment(id.as_str())
                         );
                         (id.as_str().to_owned(), label.clone(), pointer)
@@ -1292,13 +1295,13 @@ fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
             (Operation::ExternalCommand, None) => {
                 return Err(schema_error(
                     format!("/operations/{id}/interpret"),
-                    "external.command/v1 requires interpret: the Function that turns the provider response into an accepted result, a declared refusal or an uncertain outcome",
+                    "external.command/v1 requires interpret: the Transform that turns the provider response into an accepted result, a declared refusal or an uncertain outcome",
                 ));
             }
             (_, Some(_)) => {
                 return Err(schema_error(
                     format!("/operations/{id}/interpret"),
-                    "only external.command/v1 accepts an interpretation Function",
+                    "only external.command/v1 accepts an interpretation Transform",
                 ));
             }
             (_, None) => {}
@@ -1366,7 +1369,7 @@ fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
             },
         );
     }
-    // Base operation schemas resolve before Function signatures. No completion
+    // Base operation schemas resolve before Transform signatures. No completion
     // output may take part in that graph, so a completion cannot define itself.
     let raw_operations = operations.clone();
     let resolver = Schemas {
@@ -1385,8 +1388,8 @@ fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
             .transpose()?;
     }
     let base = operations.clone();
-    // Interpretation Functions can see only resolved base Operation schemas
-    // and host-owned completions. Downstream Functions resolve after bounded
+    // Interpretation Transforms can see only resolved base Operation schemas
+    // and host-owned completions. Downstream Transforms resolve after bounded
     // completion bindings, so ordinary mappings can consume their typed output.
     let resolver = Schemas {
         types: &raw_types,
@@ -1407,7 +1410,7 @@ fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
         .collect::<BTreeSet<_>>();
     let mut functions = BTreeMap::new();
     let mut downstream = Vec::new();
-    for (id, function) in project.functions {
+    for (id, function) in project.transforms {
         if interpreters.contains(id.as_str()) {
             functions.insert(
                 id.as_str().to_owned(),
@@ -1425,16 +1428,19 @@ fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
             .expect("the base alias exists");
         let field = format!("/operations/{operation_id}/interpret");
         let function = functions.get(interpret.as_str()).ok_or_else(|| {
-            schema_error(field.clone(), "the interpretation Function is not declared")
+            schema_error(
+                field.clone(),
+                "the interpretation Transform is not declared",
+            )
         })?;
         if function.inputs.len() != 2
             || function.inputs.get("command") != Some(&operation.input)
             || function.inputs.get("response") != Some(&operation.output)
         {
-            return Err(schema_error(field, "the interpretation Function must take command and response with the command's exact input and response schemas"));
+            return Err(schema_error(field, "the interpretation Transform must take command and response with the command's exact input and response schemas"));
         }
         let (output, refusal) =
-            command_interpretation(&function.output, &format!("/functions/{interpret}/output"))?;
+            command_interpretation(&function.output, &format!("/transforms/{interpret}/output"))?;
         operation.response = Some(std::mem::replace(&mut operation.output, output));
         operation.refusal = refusal;
         operation.interpret = Some(interpret.into_string());
@@ -1464,17 +1470,17 @@ fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
             let function = functions.get(interpret.as_str()).ok_or_else(|| {
                 schema_error(
                     format!("/operations/{operation_id}/completions/{name}/interpret"),
-                    "the interpretation Function is not declared",
+                    "the interpretation Transform is not declared",
                 )
             })?;
             if function.inputs.len() != 2
                 || function.inputs.get("command") != Some(&operation.input)
                 || function.inputs.get("response") != Some(&operation.output)
             {
-                return Err(schema_error(format!("/operations/{operation_id}/completions/{name}/interpret"), "the interpretation Function must take command and response with the owning Operation's exact schemas"));
+                return Err(schema_error(format!("/operations/{operation_id}/completions/{name}/interpret"), "the interpretation Transform must take command and response with the owning Operation's exact schemas"));
             }
             let output =
-                terminal_schema(&function.output, &format!("/functions/{interpret}/output"))?;
+                terminal_schema(&function.output, &format!("/transforms/{interpret}/output"))?;
             operation.completions.insert(
                 name,
                 CompletionDefinition {
@@ -1755,7 +1761,7 @@ fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
 
 fn resolve_function(
     id: &str,
-    function: AuthoredFunction,
+    function: AuthoredTransform,
     resolver: &Schemas<'_>,
 ) -> Result<FunctionDefinition> {
     let _runtime = function.runtime;
@@ -1767,14 +1773,14 @@ fn resolve_function(
             resolver
                 .resolve(
                     &schema.0.into_value(),
-                    &format!("/functions/{id}/inputs/{name}"),
+                    &format!("/transforms/{id}/inputs/{name}"),
                 )
                 .map(|schema| (name, schema))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
     let output = resolver.resolve(
         &function.output.0.into_value(),
-        &format!("/functions/{id}/output"),
+        &format!("/transforms/{id}/output"),
     )?;
     Ok(FunctionDefinition {
         runtime: "rhai".into(),
@@ -1816,8 +1822,8 @@ fn reference_sites(document: &Document) -> BTreeMap<String, definition::SourceRe
                         {
                             Some(format!("/operations/{id}"))
                         }
-                        ("function" | "interpret", Some(id)) if !schema => {
-                            Some(format!("/functions/{id}"))
+                        ("transform" | "interpret", Some(id)) if !schema => {
+                            Some(format!("/transforms/{id}"))
                         }
                         (
                             "next" | "onTimeout" | "onCancel" | "onDeclaredRefusal" | "step",
@@ -1851,7 +1857,7 @@ fn reference_sites(document: &Document) -> BTreeMap<String, definition::SourceRe
                         }
                         ("source", Some(asset))
                             if !schema
-                                && (path.starts_with("/functions/")
+                                && (path.starts_with("/transforms/")
                                     || path.starts_with("/contracts/")) =>
                         {
                             Some(format!("asset:{asset}"))
@@ -1936,8 +1942,8 @@ fn reference_sites(document: &Document) -> BTreeMap<String, definition::SourceRe
         matches!(
             parts.as_slice(),
             ["", "types", _]
-                | ["", "functions", _, "output"]
-                | ["", "functions", _, "inputs", _]
+                | ["", "transforms", _, "output"]
+                | ["", "transforms", _, "inputs", _]
                 | ["", "operations", _, "responseSchema"]
                 | ["", "workflow", "input"]
                 | ["", "workflow", "outcomes", _]
@@ -2232,7 +2238,7 @@ fn rebase_schema(schema: &mut Value, prefix: &str, field: &str) -> Result<()> {
 }
 
 /// The step output and declared refusal an external command's interpretation
-/// establishes. The Function returns one closed object per state: `accepted`
+/// establishes. The Transform returns one closed object per state: `accepted`
 /// with a required `result`, and optionally `refused` with a required closed
 /// enum `code` and `uncertain`. The step output is the accepted result, still
 /// bound to the interpretation's own local definitions; the refusal admits only
@@ -2385,10 +2391,10 @@ pub(crate) fn positioned(document: &Document, error: CoordinatorError) -> Coordi
     }
     // A function's own definition is placed in functions.rhai; a function
     // that fails while a step evaluates it is placed at that step.
-    if error.code.starts_with("function.")
+    if error.code.starts_with("transform.")
         && !matches!(
             error.code.as_str(),
-            "function.value-limit" | "function.json"
+            "transform.value-limit" | "transform.json"
         )
         && error.file.as_deref().map(std::path::PathBuf::as_path)
             != Some(Path::new("workflow.yaml"))
@@ -2490,7 +2496,7 @@ pub fn project_schema() -> std::result::Result<String, serde_json::Error> {
     maps(&mut schema);
     for (pointer, minimum, maximum) in [
         ("/properties/operations", 0, 64),
-        ("/properties/functions", 0, 128),
+        ("/properties/transforms", 0, 128),
         ("/properties/types", 0, 128),
         ("/$defs/AuthoredWorkflow/properties/eventTriggers", 0, 16),
         ("/$defs/AuthoredWorkflow/properties/calendarTriggers", 0, 1),
@@ -2510,13 +2516,13 @@ pub fn project_schema() -> std::result::Result<String, serde_json::Error> {
             if variant
                 .pointer("/properties/type/const")
                 .and_then(Value::as_str)
-                == Some("function")
+                == Some("transform")
             {
                 variant["properties"]["inputs"]["maxProperties"] = json!(16);
             }
         }
     }
-    if let Some(inputs) = schema.pointer_mut("/$defs/AuthoredFunction/properties/inputs") {
+    if let Some(inputs) = schema.pointer_mut("/$defs/AuthoredTransform/properties/inputs") {
         inputs["maxProperties"] = json!(16);
     }
     let mut text = serde_json::to_string_pretty(&schema)?;

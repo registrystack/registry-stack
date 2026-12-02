@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use crate::{
     functions::{
-        check_value, Functions, INTERPRETER_ABI, MAXIMUM_FUNCTION_ARRAY_ITEMS,
+        check_value, Transforms, INTERPRETER_ABI, MAXIMUM_FUNCTION_ARRAY_ITEMS,
         MAXIMUM_FUNCTION_CALL_LEVELS, MAXIMUM_FUNCTION_EXPRESSION_DEPTH,
         MAXIMUM_FUNCTION_MAP_ENTRIES, MAXIMUM_FUNCTION_OPERATIONS, MAXIMUM_FUNCTION_SOURCE_BYTES,
         MAXIMUM_FUNCTION_STRING_BYTES,
@@ -53,7 +53,7 @@ pub struct Definition {
     pub workflow: Workflow,
     pub digest: String,
     frozen: Snapshot,
-    functions: Functions,
+    functions: Transforms,
     input_schema: Arc<JSONSchema>,
     outcome_schemas: BTreeMap<String, Arc<JSONSchema>>,
     operation_contracts: BTreeMap<String, Arc<crate::contracts::OperationContract>>,
@@ -94,12 +94,14 @@ pub struct ServiceDeadline {
     pub next: String,
 }
 
-/// How a step computes its value: a pure function over references, an
+/// How a step computes its value: a pure Transform over references, an
 /// object built member by member from references and nested objects, or one
 /// reference.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Mapping {
+    // Frozen v1alpha1 snapshots and semantic revisions keep this member.
+    // Authoring and operator explanations use the Transform vocabulary.
     Function {
         function: String,
         inputs: BTreeMap<String, Reference>,
@@ -114,7 +116,7 @@ pub enum Mapping {
 }
 
 /// One member of a fields mapping: a reference, or a nested object built
-/// the same way. A member never calls a Function.
+/// the same way. A member never calls a Transform.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum Member {
@@ -188,6 +190,15 @@ pub(crate) fn valid_field_name(name: &str) -> bool {
 }
 
 impl Mapping {
+    fn explain(&self) -> Value {
+        match self {
+            Self::Function { function, inputs } => {
+                serde_json::json!({"transform":function,"inputs":inputs})
+            }
+            mapping => serde_json::json!(mapping),
+        }
+    }
+
     /// Each reference with its member path below the mapping.
     pub(crate) fn references(&self) -> Vec<(String, &Reference)> {
         match self {
@@ -370,13 +381,13 @@ pub struct ResolvedOperation {
     pub refusal: Option<Value>,
     pub completions: BTreeMap<String, CompletionDefinition>,
     pub revision: String,
-    /// The pinned pure Function that turns an external command's saved
+    /// The pinned pure Transform that turns an external command's saved
     /// command and bounded provider response into an accepted result, a
     /// declared refusal or an uncertain outcome. Present only on
     /// `external.command/v1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interpret: Option<String>,
-    /// The bounded provider response the interpretation Function reads.
+    /// The bounded provider response the interpretation Transform reads.
     /// Present only on `external.command/v1`, whose `output` is the
     /// interpreted accepted result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -680,14 +691,14 @@ impl Definition {
                     .map_err(|error| {
                         crate::authoring::positioned(
                             &document,
-                            error.at(&path, format!("/functions/{name}/source")),
+                            error.at(&path, format!("/transforms/{name}/source")),
                         )
                     })?;
                 let source = read_text(&source_path, MAXIMUM_FUNCTION_SOURCE_BYTES as usize)
                     .map_err(|error| {
                         crate::authoring::positioned(
                             &document,
-                            error.at(&path, format!("/functions/{name}/source")),
+                            error.at(&path, format!("/transforms/{name}/source")),
                         )
                     })?;
                 sources.insert(function.source.clone(), source);
@@ -813,7 +824,7 @@ impl Definition {
             Err(error) => findings.push(error),
             _ => {}
         }
-        let functions = Functions::compile(&frozen.sources, &frozen.workflow.functions)
+        let functions = Transforms::compile(&frozen.sources, &frozen.workflow.functions)
             .map_err(|refused| findings.extend(refused))
             .ok();
         let input_schema = compile_schema(&frozen.workflow.input)
@@ -967,10 +978,7 @@ impl Definition {
                 };
                 let mut item = serde_json::json!({"id":id,"kind":kind,"next":step.targets()});
                 if let Some(mapping) = step.mapping() {
-                    item["mapping"] = serde_json::json!(mapping);
-                    if let Mapping::Function { inputs, .. } = mapping {
-                        item["mapping"]["inputs"] = serde_json::json!(inputs);
-                    }
+                    item["mapping"] = mapping.explain();
                 }
                 match step {
                     Step::Call {
@@ -1026,9 +1034,13 @@ impl Definition {
                 item
             })
             .collect::<Vec<_>>();
+        let mut event_triggers = serde_json::json!(self.workflow.event_triggers);
+        for (id, trigger) in &self.workflow.event_triggers {
+            event_triggers[id]["input"] = trigger.input.explain();
+        }
         let mut report = serde_json::json!({"workflow":self.workflow.id,"version":self.workflow.version,"workflowRevision":self.digest,
             "start":self.workflow.start,"deadlineSeconds":parse_duration(&self.workflow.deadline)?.num_seconds(),
-            "contracts":contracts,"operations":self.workflow.operations,"operationContracts":operation_contracts,"calendarTriggers":self.workflow.calendar_triggers,"eventTriggers":self.workflow.event_triggers,"functions":self.workflow.functions,"types":self.workflow.types,"references":self.workflow.references,"presentation":self.workflow.presentation,"connections":self.workflow.connections,"outcomes":self.workflow.outcomes.keys().collect::<Vec<_>>(),"steps":steps,
+            "contracts":contracts,"operations":self.workflow.operations,"operationContracts":operation_contracts,"calendarTriggers":self.workflow.calendar_triggers,"eventTriggers":event_triggers,"transforms":self.workflow.functions,"types":self.workflow.types,"references":self.workflow.references,"presentation":self.workflow.presentation,"connections":self.workflow.connections,"outcomes":self.workflow.outcomes.keys().collect::<Vec<_>>(),"steps":steps,
             "limits":crate::functions::limits(),"valueLimits":crate::functions::value_limits(),"interpreterAbi":self.frozen.interpreter_abi,"schemaAbi":self.frozen.schema_abi,"adapterAbi":self.frozen.adapter_abi,
 
             "recovery":"A run restores this exact snapshot. retry-same preserves a frozen command and cannot adopt edited mappings or repeat an uncertain hold-after-dispatch evaluation."});
@@ -1355,7 +1367,7 @@ fn seal_revisions(workflow: &mut Workflow, sources: &BTreeMap<String, String>) -
     for function in workflow.functions.values_mut() {
         let source = sources
             .get(&function.source)
-            .ok_or_else(|| fail("function.definition"))?;
+            .ok_or_else(|| fail("transform.definition"))?;
         function.revision = crate::functions::revision(function, source)?;
     }
     for operation in workflow.operations.values_mut() {
@@ -1395,9 +1407,9 @@ fn seal_revisions(workflow: &mut Workflow, sources: &BTreeMap<String, String>) -
     Ok(())
 }
 
-/// An external command pins one interpretation Function over its exact
+/// An external command pins one interpretation Transform over its exact
 /// command and response schemas, and its output and refusal are exactly what
-/// that Function declares. No other operation carries an interpretation.
+/// that Transform declares. No other operation carries an interpretation.
 fn command_interpretation_valid(flow: &Workflow, operation: &ResolvedOperation) -> bool {
     if operation.uses != Operation::ExternalCommand {
         return operation.interpret.is_none() && operation.response.is_none();
@@ -1579,7 +1591,7 @@ fn build_fields(
 /// What computed a mapping's value, as a refusal names it.
 fn producer(mapping: &Mapping) -> String {
     match mapping {
-        Mapping::Function { function, .. } => format!("function {function}"),
+        Mapping::Function { function, .. } => format!("Transform {function}"),
         Mapping::Fields { .. } => "the fields mapping".into(),
         Mapping::Compare { .. } => "the compare".into(),
         Mapping::Reference(_) => "the reference".into(),
@@ -1679,7 +1691,7 @@ fn workflow_findings(flow: &Workflow) -> Vec<CoordinatorError> {
         ("connections", flow.connections.len(), 0, 16),
         ("outcomes", flow.outcomes.len(), 1, 64),
         ("operations", flow.operations.len(), 0, 64),
-        ("functions", flow.functions.len(), 0, 128),
+        ("transforms", flow.functions.len(), 0, 128),
         ("types", flow.types.len(), 0, 128),
         ("contracts", flow.contracts.len(), 0, 16),
     ] {
@@ -1878,11 +1890,11 @@ fn workflow_findings(flow: &Workflow) -> Vec<CoordinatorError> {
         }
         if let Some(Mapping::Function { function, inputs }) = step.mapping() {
             match flow.functions.get(function) {
-                None => findings.push(authored("mapping.function", &format!("steps.{name}.{}.function", step.role()),
-                    &format!("Function {function} is not declared; available Functions are {}", listed(flow.functions.keys().map(String::as_str))),
-                    "Name one of the declared Functions, or add its typed signature and reviewed source asset.")),
-                Some(signature) if inputs.keys().ne(signature.inputs.keys()) => findings.push(authored("mapping.function", &format!("steps.{name}.{}.inputs",step.role()),
-                    "the named Function inputs must match its declared signature exactly", "Supply every declared input name once and remove undeclared names.")),
+                None => findings.push(authored("mapping.transform", &format!("steps.{name}.{}.transform", step.role()),
+                    &format!("Transform {function} is not declared; available Transforms are {}", listed(flow.functions.keys().map(String::as_str))),
+                    "Name one of the declared Transforms, or add its typed signature and reviewed source asset.")),
+                Some(signature) if inputs.keys().ne(signature.inputs.keys()) => findings.push(authored("mapping.transform", &format!("steps.{name}.{}.inputs",step.role()),
+                    "the named Transform inputs must match its declared signature exactly", "Supply every declared input name once and remove undeclared names.")),
                 _ => {},
             }
         }
@@ -2332,12 +2344,12 @@ pub(crate) fn validate_mapping(
             return Err(authored(
                 "mapping.reference",
                 &base,
-                "waitUntil and choose take a function or a single reference, not fields",
-                "Select the instant or label with one reference, or compute it in a function.",
+                "waitUntil and choose take a Transform or a single reference, not fields",
+                "Select the instant or label with one reference, or compute it in a Transform.",
             ))
         }
         (_, Mapping::Function { function, .. }) if !valid_name(function) => {
-            return Err(fail("mapping.function").at("workflow.yaml", format!("steps.{name}")))
+            return Err(fail("mapping.transform").at("workflow.yaml", format!("steps.{name}")))
         }
         (_, Mapping::Fields { fields }) => fields_bounds(fields, &base, 1, &mut 0)?,
         (_, Mapping::Compare { compare }) => compare.check(step, name)?,
@@ -2354,7 +2366,7 @@ pub(crate) fn validate_mapping(
                         "mapping.literal",
                         &format!("{field}.value"),
                         "the literal exceeds the structured value bounds",
-                        "Shorten the literal or build the value in a function; literals hold at most 32 levels, 4096 nodes, 16384-byte strings, 131072 canonical bytes, and integers within 2^53 - 1.",
+                        "Shorten the literal or build the value in a Transform; literals hold at most 32 levels, 4096 nodes, 16384-byte strings, 131072 canonical bytes, and integers within 2^53 - 1.",
                     )
                 })?;
                 continue;
@@ -2539,16 +2551,16 @@ fn fail(code: &'static str) -> CoordinatorError {
         "definition.cycle" => "the graph contains a cycle",
         "definition.unreachable" => "a step is not reachable from start",
         "definition.deadline" => "deadline must be a positive s, m, h or d duration no longer than 365 days",
-        "mapping.branch" => "the function did not return a declared branch label",
+        "mapping.branch" => "the Transform did not return a declared branch label",
         "mapping.timestamp" => "waitUntil did not return an RFC 3339 instant",
         "mapping.missing-output" => "a declared prior call output is absent",
         "mapping.path" => "the reference path names no member of the value it reads",
-        "mapping.call-shape" => "the call input function did not return an object",
+        "mapping.call-shape" => "the call input Transform did not return an object",
         "definition.input" => "the start input does not satisfy its authored schema",
         "definition.outcome" => "the final output does not satisfy the declared outcome schema",
         "definition.schema" => "the schema is invalid or uses an unsupported format or external reference",
         _ => "the workflow definition or mapping was refused",
-    }).suggest("Inspect the authored field and function, correct the definition, then rerun check. Admitted runs keep their original snapshot.")
+    }).suggest("Inspect the authored field and Transform, correct the definition, then rerun check. Admitted runs keep their original snapshot.")
 }
 
 /// A run cancels only work it opened, so a cancel's input is a fields
@@ -2559,7 +2571,7 @@ fn fail(code: &'static str) -> CoordinatorError {
 /// - a review cancel's `request` is the whole accepted request, with no path,
 ///   a `casework.submit-review-request/v1` step returned.
 ///
-/// Any other source, such as the run input, a literal, a Function, a nested
+/// Any other source, such as the run input, a literal, a Transform, a nested
 /// object or another step, is refused with the code, message and suggestion
 /// returned here. Ordinary step reference checks then hold that the step ran
 /// on every route here.

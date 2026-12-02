@@ -18,7 +18,7 @@ types:
       sendAfter:
         type: string
         format: date-time
-functions:
+transforms:
   notice-route:
     runtime: rhai
     source: functions.rhai
@@ -77,8 +77,8 @@ workflow:
     permission:
       type: choose
       choose:
-        type: function
-        function: notice-route
+        type: transform
+        transform: notice-route
         inputs:
           record:
             type: step
@@ -90,8 +90,8 @@ workflow:
       type: call
       operation: notices-submit-message
       input:
-        type: function
-        function: notice-request
+        type: transform
+        transform: notice-request
         inputs:
           input:
             type: input
