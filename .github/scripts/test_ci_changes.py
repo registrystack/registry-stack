@@ -733,7 +733,6 @@ class CiChangesTest(unittest.TestCase):
             "typescript-clients",
             "release-linux-node-clients",
             "deployment",
-            "reference-host-smoke",
             "ci-binaries",
         }
         direct = {
@@ -748,13 +747,12 @@ class CiChangesTest(unittest.TestCase):
         # contracts-journeys lane: they replace the longest serial integration
         # jobs, so the pool trades extra directly-eligible slots for the
         # shorter critical path.
-        # The deployment and Evidence doctor jobs each use one runner.
-        # The two reference-host profiles each need a runner because their
-        # Compose stacks bind the same fixed loopback ports. The shared binary
-        # builder starts in the first wave too, because the jobs that run its
-        # binaries wait for it.
-        self.assertLessEqual(slots, 24)
-        self.assertEqual(24, slots)
+        # The deployment and Evidence doctor jobs each use one runner. The
+        # shared binary builder starts in the first wave too, because the
+        # jobs that run its binaries, such as the two reference-host
+        # profiles, wait for it.
+        self.assertLessEqual(slots, 22)
+        self.assertEqual(22, slots)
 
     def test_deferred_ci_work_keeps_its_selector_and_explicit_status_guard(
         self,
@@ -4293,6 +4291,23 @@ on:
         self.assertIn("needs.changes.outputs.reference_host_smoke", job["if"])
         self.assertEqual(job["strategy"]["matrix"]["profile"], ["breg", "casework"])
         self.assertIn("reference-host-smoke", self.workflow_jobs["ci-result"]["needs"])
+        # Both profiles run the shared CI-profile binaries; neither compiles.
+        self.assertIn("reference_host_smoke", CI_BINARY_CONSUMERS)
+        self.assertEqual(["changes", "ci-binaries"], job["needs"])
+        for step in job["steps"]:
+            self.assertNotIn("cargo", step.get("run", ""))
+        unpack = next(
+            step["run"] for step in job["steps"]
+            if step.get("name") == "Unpack the shared CI-profile binaries"
+        )
+        self.assertIn(
+            'tar -C "${RUNNER_TEMP}/ci-binaries" -xf "${RUNNER_TEMP}/ci-binaries.tar"', unpack
+        )
+        script = Path("deploy/examples/business-registration/tests/run-reference.sh").read_text()
+        self.assertIn(
+            "Pass the absolute directory containing the CI-profile or release-profile binaries",
+            script,
+        )
         run = next(
             step["run"] for step in job["steps"]
             if step.get("name") == "Run the reference host and verify its browser receipt"
@@ -4307,7 +4322,7 @@ on:
             ["node", "--test", "$recipe/tests/receipt.test.mjs"],
             [
                 "bash", "$recipe/tests/run-reference.sh", "$REFERENCE_PROFILE",
-                "$GITHUB_WORKSPACE/target/release",
+                "$RUNNER_TEMP/ci-binaries",
                 "$client/node_modules/playwright-core/index.mjs", "$client/node_modules/yaml/dist/index.js",
                 "$RUNNER_TEMP/reference-host-receipt.json",
             ],
