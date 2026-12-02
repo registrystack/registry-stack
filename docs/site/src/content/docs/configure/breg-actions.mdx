@@ -585,9 +585,9 @@ A safely disclosed field guard that fails at commit answers `412 action.guard-fa
 The code confirms that blocker; effect application, proposed-value authorisation, and database constraints run only after guards pass.
 An earlier refusal retains its normal response.
 Stale conditions and guard failures that cannot be disclosed remain `412 precondition.failed`.
-A Create whose new row falls outside the caller's target row boundary answers
-`403 write.outside-boundary` before any of these checks, because BReg can decide it from the request alone.
-The answer does not depend on the guards or on the Records the Action names.
+BReg checks the caller's target row boundaries early when the Plan produces a valid Create from the request alone.
+BReg can build that Create before any other effect runs, using the request, Plan values, and the reserved Record ID.
+If a target row predicate that BReg can evaluate at that point fails, Invoke returns `403 write.outside-boundary` before reading target Records, evaluating guards, or acquiring Evidence.
 Invoke rechecks the guard during commit.
 If it fails, BReg rolls back and re-observes disclosure before returning `guardReason`; advisory `guardReason` is neither authority nor a reservation.
 

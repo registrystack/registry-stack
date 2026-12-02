@@ -7,14 +7,15 @@
   `database.transport` to `verified-tls` to use TLS, or remove `sslmode` from
   the URL to keep the configured plaintext transport.
 
-- BREAKING: An immediate Action Create whose new row falls outside the caller's target row
-  boundary answers `403 write.outside-boundary`, as a direct Create does, instead of the generic
-  `412 precondition.failed`. BReg decides it from the request alone, before it reads any target,
-  evaluates any guard or calls Evidence, so the answer is the same whatever the guards and the
-  named Records hold. A Create that takes a value from another effect's Record, a boundary on a
-  generated field, a timer firing and a plan computed on Evidence keep the `412`. The invoke route's
-  OpenAPI now documents the `403` when a Create's target grant is row-bounded. Migration: a client
-  that treated `412` as this refusal handles `403 write.outside-boundary`.
+- BREAKING: Invoke returns `403 write.outside-boundary` if an immediate Action Plan produces a
+  valid Create from the request alone and a target row predicate fails during the early boundary
+  check. BReg makes this check before reading target Records, evaluating
+  guards, or acquiring Evidence. A Create that takes a value from another effect's Record, a
+  boundary on a generated field, a timer firing, and a Plan computed on Evidence keep the generic
+  `412 precondition.failed` for target row-boundary refusals. Invoke OpenAPI documents the
+  row-boundary `403` when the compiled Plan admits a valid request-only Create and a target row
+  predicate can fail on that Create before any effect runs. Update clients that handled the early
+  refusal as `412` to handle `403 write.outside-boundary`.
 - Record and read-path permissions can select stored fields with
   `readableFields.upToClassification`. Consent-gated permissions require
   explicit fields.
