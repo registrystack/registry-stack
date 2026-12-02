@@ -40,6 +40,7 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                 Path("release/docker/Dockerfile.scheduling"),
                 Path("release/docker/Dockerfile.messaging"),
                 Path("release/docker/Dockerfile.coordinator"),
+                Path("release/docker/Dockerfile.registry-session"),
                 Path("release/docker/Dockerfile.adapter"),
             },
             set(POLICY.DOCKERFILES),
@@ -57,9 +58,20 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                 Path("release/docker/Dockerfile.scheduling"),
                 Path("release/docker/Dockerfile.messaging"),
                 Path("release/docker/Dockerfile.coordinator"),
+                Path("release/docker/Dockerfile.registry-session"),
                 Path("release/docker/Dockerfile.adapter"),
             },
             set(POLICY.HTTP_PROBE_DOCKERFILES),
+        )
+
+    def test_session_image_runs_only_its_runtime_under_the_shared_contract(self) -> None:
+        self.assertEqual(
+            {
+                "binary": "registry-session",
+                "entrypoint": 'ENTRYPOINT ["/usr/local/bin/registry-session"]',
+                "command": 'CMD ["--runtime-config", "/etc/registry-session/runtime.yaml"]',
+            },
+            POLICY.HTTP_PROBE_DOCKERFILES[Path("release/docker/Dockerfile.registry-session")],
         )
 
     def test_unrostered_release_dockerfile_is_rejected(self) -> None:

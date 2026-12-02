@@ -142,6 +142,7 @@ DOCKERFILES = (
     Path("release/docker/Dockerfile.scheduling"),
     Path("release/docker/Dockerfile.messaging"),
     Path("release/docker/Dockerfile.coordinator"),
+    Path("release/docker/Dockerfile.registry-session"),
     Path("release/docker/Dockerfile.adapter"),
 )
 
@@ -236,6 +237,11 @@ HTTP_PROBE_DOCKERFILES = {
         "tool": "coordinatorctl",
         "entrypoint": 'ENTRYPOINT ["/usr/local/bin/coordinator"]',
         "command": 'CMD ["--runtime-config", "/etc/registry-coordinator/runtime.yaml"]',
+    },
+    Path("release/docker/Dockerfile.registry-session"): {
+        "binary": "registry-session",
+        "entrypoint": 'ENTRYPOINT ["/usr/local/bin/registry-session"]',
+        "command": 'CMD ["--runtime-config", "/etc/registry-session/runtime.yaml"]',
     },
     Path("release/docker/Dockerfile.adapter"): {
         "binary": "adapter",
