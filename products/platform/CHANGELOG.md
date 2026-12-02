@@ -26,6 +26,9 @@
   owner-only. Migration: if `caBundleRef` named a combined certificate and
   key file, split the key into its own secret file and point
   `caBundleRef` at the certificates alone.
+- Every `*ctl provision` tool now refuses a binary CA bundle at
+  `/database/caBundleRef` when it reads the runtime file, instead of failing
+  later at the TLS connection: the bundle must be PEM text.
 - The shared runtime blocks document publishes `StrictSecretProvidersConfig`
   and `StrictFileSecretProviderConfig`, the secret providers without
   `mountPolicy`. The Evidence OID4VCI and OID4VP runtime schemas embed them,

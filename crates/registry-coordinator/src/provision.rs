@@ -94,8 +94,8 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
     }
     let ca_pem = match &database.ca_bundle_ref {
         Some(reference) => Some(
-            resolver
-                .resolve_public_document(reference)
+            registry_platform_config::DatabaseMember::CaBundle
+                .read(&resolver, reference)
                 .map_err(|_| {
                     vec![*refusal(
                         "/database/caBundleRef",

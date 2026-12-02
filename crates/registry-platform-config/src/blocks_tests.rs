@@ -118,6 +118,33 @@ fn a_database_ca_bundle_reads_as_a_public_document_and_a_url_as_a_secret() {
 
 #[cfg(unix)]
 #[test]
+fn a_database_ca_bundle_that_is_not_text_is_an_invalid_value() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let canonical = std::fs::canonicalize(root.path()).expect("canonical root");
+    std::fs::write(canonical.join("binary"), [0xff, 0xfe, 0xfd]).expect("write file");
+    let resolver = SecretProvidersConfig {
+        file: Some(FileSecretProviderConfig::new(canonical)),
+        environment: None,
+    }
+    .resolver(None)
+    .expect("production resolver");
+    let reference = SecretReference::parse("secret:file/binary").unwrap();
+    assert_eq!(
+        DatabaseMember::CaBundle
+            .read(&resolver, "secret:file/binary")
+            .unwrap_err(),
+        SecretError::InvalidValue
+    );
+    assert_eq!(
+        DatabaseMember::CaBundle
+            .read_reference(&resolver, &reference)
+            .unwrap_err(),
+        SecretError::InvalidValue
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn secret_providers_resolver_relaxes_secret_file_permissions_only_with_a_development_witness() {
     use std::os::unix::fs::PermissionsExt as _;
 

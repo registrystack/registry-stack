@@ -456,14 +456,17 @@ impl DatabaseMember {
         }
     }
 
-    /// Read the member's reference with the rule the member takes.
+    /// Read the member's reference with the rule the member takes. A CA
+    /// bundle is a public document holding PEM text, so bytes that are not
+    /// UTF-8 are [`SecretError::InvalidValue`] here rather than a failure at
+    /// the TLS connection.
     pub fn read(
         self,
         resolver: &SecretResolver,
         reference: &str,
     ) -> Result<ProtectedSecret, SecretError> {
         match self {
-            Self::CaBundle => resolver.resolve_public_document(reference),
+            Self::CaBundle => pem_text(resolver.resolve_public_document(reference)?),
             Self::RuntimeUrl | Self::MigrationUrl => resolver.resolve(reference),
         }
     }
@@ -475,10 +478,17 @@ impl DatabaseMember {
         reference: &SecretReference,
     ) -> Result<ProtectedSecret, SecretError> {
         match self {
-            Self::CaBundle => resolver.resolve_public_document_reference(reference),
+            Self::CaBundle => pem_text(resolver.resolve_public_document_reference(reference)?),
             Self::RuntimeUrl | Self::MigrationUrl => resolver.resolve_reference(reference),
         }
     }
+}
+
+fn pem_text(document: ProtectedSecret) -> Result<ProtectedSecret, SecretError> {
+    if std::str::from_utf8(document.expose_secret()).is_err() {
+        return Err(SecretError::InvalidValue);
+    }
+    Ok(document)
 }
 
 impl fmt::Display for DatabaseMember {

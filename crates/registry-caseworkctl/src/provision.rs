@@ -78,8 +78,8 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
         .ca_bundle_ref
         .as_deref()
         .map(|reference| {
-            secrets
-                .resolve_public_document(reference)
+            registry_platform_config::DatabaseMember::CaBundle
+                .read(&secrets, reference)
                 .map(|secret| secret.expose_secret().to_vec())
                 .map_err(|error| {
                     vec![*secret_diagnostic(
