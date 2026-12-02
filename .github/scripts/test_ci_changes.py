@@ -4885,6 +4885,93 @@ on:
             )["acceptance_journeys"]
         )
 
+    def test_scheduling_managed_journey_routing(self) -> None:
+        # Scheduling, the shared task-grant code it links, the rstack dev
+        # runner, Casework and the ThunderID fixture select the managed journey
+        # in the merge queue, and selecting it selects the job it runs in.
+        for package in (
+            "registry-scheduling",
+            "registry-schedulingctl",
+            "registry-platform-oidc",
+            "registry-platform-authcommon",
+            "registry-rstack",
+            "registry-rstack-dev",
+            "registry-casework",
+            "registry-thunderid-tooling",
+        ):
+            path = f"{self.workspace.roots[package]}/Cargo.toml"
+            with self.subTest(path=path):
+                outputs = classify(self.workspace, (path,))
+                self.assertTrue(outputs["scheduling_managed_journey"])
+                self.assertTrue(outputs["scheduling_postgres"])
+
+        edgeless = Workspace(without_dependency_edges(self.metadata))
+        for path in (
+            "products/platform/journeys/own-provider.sh",
+            "products/platform/journeys/projects/composed_fixtures.py",
+            "products/platform/journeys/expected-failures-thunderid.yaml",
+            "products/scheduling/scripts/run_managed_task_authority_journey.py",
+            "crates/registry-thunderid-tooling/thunderid-version.json",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(classify(edgeless, (path,))["scheduling_managed_journey"])
+
+        # Unrelated products and the Keycloak-only inputs do not select it.
+        for path in (
+            "crates/registry-messaging/Cargo.toml",
+            "products/platform/journeys/keycloak/realm.json",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(classify(edgeless, (path,))["scheduling_managed_journey"])
+        # Review defers it with the rest of the integration tier.
+        self.assertFalse(
+            classify(
+                self.workspace,
+                ("crates/registry-scheduling/Cargo.toml",),
+                pull_request=True,
+            )["scheduling_managed_journey"]
+        )
+        self.assertTrue(
+            classify(
+                self.workspace,
+                ("crates/registry-scheduling/Cargo.toml",),
+                pull_request=True,
+                ci_full=True,
+            )["scheduling_managed_journey"]
+        )
+
+    def test_scheduling_postgres_runs_the_managed_journey_when_selected(self) -> None:
+        job = self.workflow_jobs["scheduling-postgres"]
+        steps = {step.get("name"): step for step in job["steps"]}
+        selected = "needs.changes.outputs.scheduling_managed_journey == 'true'"
+        names = [
+            "Pull the ThunderID issuer image",
+            "Build the managed Scheduling journey binaries",
+            "Build the ThunderID journey fixture",
+            "Run the managed Scheduling task-authority journey",
+        ]
+        ordered = [step.get("name") for step in job["steps"] if step.get("name") in names]
+        self.assertEqual(names, ordered)
+        for name in names:
+            with self.subTest(step=name):
+                self.assertEqual(selected, steps[name]["if"])
+                self.assertNotIn("continue-on-error", steps[name])
+        build = shlex.split(folded_command(steps["Build the managed Scheduling journey binaries"]))
+        for package in (
+            "registry-breg", "registry-bregctl", "registry-casework", "registry-caseworkctl",
+            "registry-scheduling", "registry-schedulingctl", "registry-rstack",
+        ):
+            self.assertIn(package, build)
+        self.assertIn("registry-breg/runtime", build)
+        run = shlex.split(folded_command(steps["Run the managed Scheduling task-authority journey"]))
+        self.assertIn("products/scheduling/scripts/run_managed_task_authority_journey.py", run)
+        self.assertEqual("${GITHUB_WORKSPACE}/target/debug", run[run.index("--bin-dir") + 1])
+        # The required-jobs check treats a skipped selected job as a failure.
+        self.assertIn('"scheduling-postgres": "scheduling_postgres"', folded_command(
+            next(step for step in self.workflow_jobs["ci-result"]["steps"]
+                 if step.get("name") == "Require every selected CI job")
+        ))
+
     def test_acceptance_journeys_job_runs_each_leg_in_ratchet_mode(self) -> None:
         job = self.workflow_jobs["acceptance-journeys"]
         self.assertEqual("Acceptance journeys (${{ matrix.title }})", job["name"])
