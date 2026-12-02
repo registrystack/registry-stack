@@ -284,20 +284,23 @@ mod tests {
         assert_eq!(
             AnswerBody {
                 text: None,
-                additions: vec![]
+                additions: vec![],
+                form_entries: vec![],
             }
             .validate(&[]),
             Err("text")
         );
         assert!(AnswerBody {
             text: Some("explanation".into()),
-            additions: vec![]
+            additions: vec![],
+            form_entries: vec![],
         }
         .validate(&[])
         .is_ok());
         assert!(AnswerBody {
             text: None,
-            additions: vec![Uuid::new_v4()]
+            additions: vec![Uuid::new_v4()],
+            form_entries: vec![],
         }
         .validate(&[])
         .is_ok());
@@ -316,7 +319,8 @@ mod tests {
             assert_eq!(
                 AnswerBody {
                     text: None,
-                    additions
+                    additions,
+                    form_entries: vec![],
                 }
                 .validate(&wants),
                 Err("additions")
@@ -325,7 +329,8 @@ mod tests {
         assert_eq!(
             AnswerBody {
                 text: None,
-                additions: vec![id]
+                additions: vec![id],
+                form_entries: vec![],
             }
             .validate(&wants),
             Ok(())
@@ -333,7 +338,8 @@ mod tests {
         assert_eq!(
             AnswerBody {
                 text: None,
-                additions: vec![]
+                additions: vec![],
+                form_entries: vec![],
             }
             .validate(&[]),
             Err("text")
