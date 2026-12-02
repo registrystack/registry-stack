@@ -1,7 +1,10 @@
 import test from 'node:test'
 import { make } from './helpers.ts'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { generate } from '../generate.ts'
 import { Client } from './fixtures/breg-list.ts'
 import { Client as FacilityClient } from '../generated/breg-facility.ts'
@@ -112,6 +115,39 @@ test('a continuation sends only the access profile and the cursor', async () => 
   const options = { accessProfile: 'licence-officer', after: 'next-1' } as const
   assert.deepEqual(await client.list('licence', options), { items: [], nextCursor: null })
   assert.deepEqual(query(urls[0]!), { accessProfile: 'licence-officer', $skiptoken: 'next-1' })
+})
+
+test('a generated BReg client uses declared limit and cursor keys', async t => {
+  const doc = fixture()
+  doc.components.parameters.top.name = 'limit'
+  doc.components.parameters.skiptoken.name = 'cursor'
+  const directory = mkdtempSync(join(tmpdir(), 'registry-list-pagination-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const file = join(directory, 'client.ts')
+  writeFileSync(file, generate(JSON.stringify(doc), {
+    breg: true,
+    coreImport: fileURLToPath(new URL('../core.ts', import.meta.url)),
+    schemaImport: fileURLToPath(new URL('../schema.ts', import.meta.url)),
+  }))
+  const { Client } = await import(file) as typeof import('./fixtures/breg-list.ts')
+  const urls: URL[] = []
+  const fetch: typeof globalThis.fetch = async url => {
+    urls.push(new URL(String(url)))
+    return Response.json({ items: [], pageInfo: { nextCursor: null } })
+  }
+  const client = make(Client, { baseUrl, token: () => 'fixture', fetch })
+  await client.list('licence', { accessProfile: 'licence-officer', where: { status: 'active' }, top: 3 })
+  await client.list('licence', { accessProfile: 'licence-officer', after: 'opaque+/=' })
+  // The generated call signature follows the synthetic OpenAPI's query names.
+  const options = { query: { accessProfile: 'licence-officer', limit: 3, $filter: "status eq 'active'" } } as const
+  await client.records_licence_listPage(options)
+  await client.records_licence_listPage(options, 'opaque+/=')
+  assert.deepEqual(urls.map(query), [
+    { accessProfile: 'licence-officer', $filter: "status eq 'active'", limit: '3' },
+    { accessProfile: 'licence-officer', cursor: 'opaque+/=' },
+    { accessProfile: 'licence-officer', limit: '3', $filter: "status eq 'active'" },
+    { accessProfile: 'licence-officer', cursor: 'opaque+/=' },
+  ])
 })
 
 test('a single-profile route sends no access profile', async () => {

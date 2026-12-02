@@ -90,5 +90,22 @@
         "recovery": "receipt-only"
       }
     }
+  },
+  "effectDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "applicationStatus": {
+    "mode": "manual",
+    "state": "applied"
+  },
+  "application": {
+    "applicationId": "c84775c2-2939-40ad-a11d-20e4b59b029f",
+    "submissionVersion": 1,
+    "effectDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "resultLinks": [
+      {
+        "recordType": "facility",
+        "recordId": "eddce713-9dfd-4769-b72f-067acb8ccf8b",
+        "revision": 2
+      }
+    ]
   }
 }

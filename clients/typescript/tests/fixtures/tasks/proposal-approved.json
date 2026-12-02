@@ -4,7 +4,7 @@
   "actionRevision": "rev-a",
   "state": "submitted",
   "status": "approved",
-  "turn": "nobody",
+  "turn": "official",
   "submissionVersion": 1,
   "revision": 7,
   "title": "Correct address",
@@ -59,7 +59,9 @@
       "ifMatch": "\"etag-7\"",
       "availability": {
         "observedRevision": 7,
-        "available": true
+        "available": false,
+        "reason": "application-pending",
+        "recovery": "refresh"
       }
     },
     "cancel": {
@@ -81,12 +83,19 @@
       "ifMatch": "\"etag-7\"",
       "availability": {
         "observedRevision": 7,
-        "available": true
+        "available": false,
+        "reason": "application-pending",
+        "recovery": "refresh"
       }
     }
   },
   "decision": {
     "status": "approved",
     "decidedAt": "2026-11-27T12:00:00Z"
+  },
+  "effectDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "applicationStatus": {
+    "mode": "manual",
+    "state": "pending"
   }
 }
