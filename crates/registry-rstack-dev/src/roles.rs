@@ -163,6 +163,7 @@ pub(super) fn resolve(
     root: &Path,
     document: &Document,
     authored: Plan<AuthoredPerson>,
+    offline_check: bool,
 ) -> Result<(Plan, Option<String>)> {
     let Plan {
         issuer,
@@ -229,6 +230,7 @@ pub(super) fn resolve(
                 .values()
                 .map(|person| person.client.clone())
                 .collect(),
+            offline_check,
         )?
     };
     if let Some(service) = &service_roles {
