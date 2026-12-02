@@ -101,8 +101,10 @@ fn with_actions(mut project: Value) -> Value {
         "appoint-member": {
             "execution":{"mode":"immediate"},
             "inputs":[
-                {"id":"organization","type":"reference","target":"organization","required":true},
-                {"id":"principal","type":"string","maximumLength":80,"required":true}
+                {"id":"organization","type":"reference","target":"organization","required":true,
+                 "classification":"internal"},
+                {"id":"principal","type":"string","maximumLength":80,"required":true,
+                 "classification":"restricted"}
             ],
             "plan":{"type":"fixed","effects":[{
                 "id":"membership","target":{"recordType":"membership"},"operation":"create",
@@ -112,7 +114,8 @@ fn with_actions(mut project: Value) -> Value {
         },
         "remove-member": {
             "execution":{"mode":"immediate"},
-            "inputs":[{"id":"membership","type":"reference","target":"membership","required":true}],
+            "inputs":[{"id":"membership","type":"reference","target":"membership","required":true,
+                       "classification":"internal"}],
             "commitGuards":{"targets":[{"input":"membership","revision":"unchanged"}]},
             "plan":{"type":"fixed","effects":[{
                 "id":"membership","target":{"fromInput":"membership"},"operation":"tombstone"
