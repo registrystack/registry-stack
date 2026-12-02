@@ -2071,7 +2071,7 @@ check_wrong_kind() {
 # must refuse closed on missing bearer and on a real ThunderID token minted for
 # a different audience.
 check_thunderid_negative_auth() {
-	local trace
+	local trace before=0
 	local -a options=()
 	case "$CELL" in
 	messaging)
@@ -2088,18 +2088,32 @@ check_thunderid_negative_auth() {
 	esac
 	journey_http call --typed '' --expect-status 401 "${options[@]+"${options[@]}"}" "$CALL_METHOD" "http://127.0.0.1:$PORT$CALL_PATH" ||
 		journey_harness_failure "$CELL did not refuse a missing bearer with HTTP 401 (got HTTP $JOURNEY_HTTP_STATUS)"
+	# These two products do not expose a correlatable trace in both places.
+	# Each isolated fixture server receives only this control between snapshots.
+	case "$CELL" in
+	adapter | documents) before=$(thunderid_audience_count '') ;;
+	esac
 	journey_http call --typed '' --bearer WRONG_AUDIENCE_TOKEN --expect-status 401 "${options[@]+"${options[@]}"}" "$CALL_METHOD" "http://127.0.0.1:$PORT$CALL_PATH" ||
 		journey_harness_failure "$CELL did not refuse a wrong-audience ThunderID token with HTTP 401 (got HTTP $JOURNEY_HTTP_STATUS)"
 	journey_count errors-that-say-what-to-change 0
-	trace=$(jq -er '.traceId | strings | select(test("^[0-9a-f]{32}$"))' "$JOURNEY_STEP_STDOUT") || return 0
-	if journey_poll 5 -- thunderid_audience_logged "$trace"; then
+	case "$CELL" in
+	adapter | documents) trace='' ;;
+	*) trace=$(jq -er '.traceId | strings | select(test("^[0-9a-f]{32}$"))' "$JOURNEY_STEP_STDOUT") || return 0 ;;
+	esac
+	if journey_poll 5 -- thunderid_audience_logged "$trace" "$before"; then
 		journey_count errors-that-say-what-to-change
 	fi
 }
 
-thunderid_audience_logged() {
+thunderid_audience_count() {
 	refresh_server_log
-	journey_audience_remedy_at_trace "$1" "$SERVER_LOG_OUT" "$SERVER_LOG_ERR"
+	journey_audience_remedies "$1" "$SERVER_LOG_OUT" "$SERVER_LOG_ERR"
+}
+
+thunderid_audience_logged() {
+	local after
+	after=$(thunderid_audience_count "$1") || return 1
+	[[ "$after" -eq $(($2 + 1)) ]]
 }
 
 # Match the claims check to the trace from the control's HTTP response.

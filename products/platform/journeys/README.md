@@ -181,7 +181,9 @@ control whose output is still recorded but whose command and characters are
 excluded from reader effort. Generated fixture contents carry no typing charge.
 
 The ThunderID journey counts its wrong-audience control only when the refusal
-log names the `aud` claim and audience configuration on that request's trace.
+log names the `aud` claim and audience configuration. It matches the request's
+trace where both sides expose one. Adapter and Documents lack that pairing,
+so the isolated control must add exactly one matching line between snapshots.
 The managed Casework scope control remains opt-in. The unexercised controls
 do not contribute to the required count of three.
 
