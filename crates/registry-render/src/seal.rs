@@ -1179,7 +1179,7 @@ impl TimestampFailure {
 struct TimestampAuthority {
     seal_id: String,
     url: reqwest::Url,
-    client: reqwest::Client,
+    client: registry_platform_httputil::DestinationClient,
     peer_policy: registry_platform_httputil::PeerPolicy,
 }
 
@@ -1238,26 +1238,51 @@ impl TimestampAuthority {
             )
         };
         let url = reqwest::Url::parse(authority.url.to_url().as_str()).map_err(|_| unusable())?;
+        // The request carries no credential, but the authority answers for
+        // the institution's seal, so it takes the same protected selection
+        // the runtime check applies: https, or plain http to loopback.
+        let selected =
+            registry_platform_httputil::select::select_credential_destination(&url, None, &[])
+                .map_err(|_| unusable())?;
+        selected.validate_literal_host().map_err(|_| unusable())?;
         let attempt_timeout = authority.attempt_timeout();
-        let client = registry_platform_httputil::client::build_client(
-            registry_platform_httputil::client::OutboundOptions {
-                request_timeout: attempt_timeout,
-                connect_timeout: attempt_timeout,
-                user_agent: Some("registry-render"),
-                trusted_root_certificates,
-            },
-        )
-        .map_err(|reason| match trusted_root_certificates {
-            None => unusable(),
-            Some(_) => refusal(
-                seal_id,
-                "timestampAuthority/caBundleRef",
-                "render.runtime.seal-timestamp-ca-bundle-invalid",
-                format!("signing.seals.{seal_id}.timestampAuthority.caBundleRef: {reason}"),
-                "Store the PEM certificates of the authorities that issue the timestamp \
+        let mut builder = registry_platform_httputil::OutboundClientBuilder::new()
+            .timeout(attempt_timeout)
+            .connect_timeout(attempt_timeout)
+            .user_agent("registry-render")
+            .destination(&selected);
+        if let Some(pem) = trusted_root_certificates {
+            builder = builder.trusted_root_certificates(pem);
+        }
+        let client = builder
+            .try_build()
+            .map_err(|error| match (error, trusted_root_certificates) {
+                (
+                    registry_platform_httputil::OutboundClientBuildError::ConfiguredRootsRequireHttps,
+                    _,
+                ) => refusal(
+                    seal_id,
+                    "timestampAuthority/url",
+                    "render.runtime.seal-timestamp-ca-bundle-requires-https",
+                    format!(
+                        "signing.seals.{seal_id}.timestampAuthority.caBundleRef applies only to \
+                         an https timestampAuthority.url"
+                    ),
+                    "Use the https URL of the timestamp authority, or remove caBundleRef.",
+                ),
+                (_, None) => unusable(),
+                (error, Some(_)) => refusal(
+                    seal_id,
+                    "timestampAuthority/caBundleRef",
+                    "render.runtime.seal-timestamp-ca-bundle-invalid",
+                    format!(
+                        "signing.seals.{seal_id}.timestampAuthority.caBundleRef: {}",
+                        error.reason()
+                    ),
+                    "Store the PEM certificates of the authorities that issue the timestamp \
                  authority's TLS certificate under the reference.",
-            ),
-        })?;
+                ),
+            })?;
         Ok(Self {
             seal_id: seal_id.to_owned(),
             url,
@@ -1297,16 +1322,33 @@ impl TimestampAuthority {
         };
         let nonce = random_timestamp_nonce().map_err(|_| internal())?;
         let query = timestamp_request(signature_value, nonce).map_err(|_| internal())?;
+        let mut request = reqwest::Request::new(reqwest::Method::POST, self.url.clone());
+        let headers = request.headers_mut();
+        headers.insert(
+            reqwest::header::CONTENT_TYPE,
+            reqwest::header::HeaderValue::from_static(TIMESTAMP_QUERY),
+        );
+        headers.insert(
+            reqwest::header::ACCEPT,
+            reqwest::header::HeaderValue::from_static(TIMESTAMP_REPLY),
+        );
+        *request.body_mut() = Some(query.into());
         let response = self
             .client
-            .post(self.url.clone())
-            .header(reqwest::header::CONTENT_TYPE, TIMESTAMP_QUERY)
-            .header(reqwest::header::ACCEPT, TIMESTAMP_REPLY)
-            .body(query)
-            .send()
+            .execute(request)
             .await
-            .map_err(|error| {
-                self.failure(TimestampFailure::Unreachable, transport_reason(&error))
+            .map_err(|error| match error {
+                registry_platform_httputil::DestinationClientError::Request(error)
+                    if destination_refused(&error) =>
+                {
+                    self.failure(TimestampFailure::Refused, "destination-refused")
+                }
+                registry_platform_httputil::DestinationClientError::Request(error) => {
+                    self.failure(TimestampFailure::Unreachable, transport_reason(&error))
+                }
+                // The request URL is the selected one, so the client never
+                // refuses its origin or host.
+                _ => internal(),
             })?;
         registry_platform_httputil::validate_response_headers(response.headers(), self.peer_policy)
             .map_err(|_| self.failure(TimestampFailure::Refused, "response-headers"))?;
@@ -1340,6 +1382,23 @@ impl TimestampAuthority {
 
 /// The reason for a transport failure: the attempt timeout, or any other
 /// connection failure.
+/// Whether the selected client refused the address the authority's host
+/// resolved to, rather than failing to reach it: retrying cannot help, so
+/// it is reported as a refusal, not as unreachable.
+fn destination_refused(error: &reqwest::Error) -> bool {
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        if cause
+            .downcast_ref::<registry_platform_httputil::destination::DestinationSendError>()
+            .is_some()
+        {
+            return true;
+        }
+        source = cause.source();
+    }
+    false
+}
+
 fn transport_reason(error: &reqwest::Error) -> &'static str {
     if error.is_timeout() {
         "timed-out"
@@ -1390,6 +1449,64 @@ mod tests {
         Arc::new(tokio::sync::Semaphore::new(1))
             .try_acquire_owned()
             .expect("a free place")
+    }
+
+    /// The timestamp authority client is confined to the destination the
+    /// shared selector chooses: https, or plain http to an explicit
+    /// loopback host. A cloud metadata address is never dialled, and plain
+    /// http elsewhere never builds a client, whatever the runtime check
+    /// said first.
+    #[test]
+    fn the_timestamp_authority_client_follows_the_selector() {
+        let authority = |url: &str| -> TimestampAuthorityRuntime {
+            serde_json::from_value(serde_json::json!({ "url": url })).expect("authority")
+        };
+        let built = |url: &str| {
+            TimestampAuthority::new(
+                "ministry",
+                &authority(url),
+                None,
+                registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+            )
+        };
+        for admitted in [
+            "https://tsa.example.test/tsr",
+            "https://10.0.0.7/tsr",
+            "http://127.0.0.1:8080/tsr",
+        ] {
+            assert!(built(admitted).is_ok(), "{admitted}");
+        }
+        for refused in ["https://169.254.169.254/tsr", "http://10.0.0.7/tsr"] {
+            let Err(problem) = built(refused) else {
+                panic!("{refused} builds a timestamp client");
+            };
+            assert!(
+                format!("{problem:?}").contains("render.runtime.seal-timestamp-client"),
+                "{refused}: {problem:?}"
+            );
+        }
+    }
+
+    /// A host name whose answer the selected client refuses, here an https
+    /// name resolving to loopback, fails the seal as a refusal the operator
+    /// must fix, never as an unreachable authority to retry later.
+    #[tokio::test]
+    async fn a_refused_answer_is_a_destination_refusal_not_unreachable() {
+        let authority: TimestampAuthorityRuntime =
+            serde_json::from_value(serde_json::json!({ "url": "https://localhost.:9/tsr" }))
+                .expect("authority");
+        let authority = TimestampAuthority::new(
+            "ministry",
+            &authority,
+            None,
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+        )
+        .expect("a name builds a client; its answer is checked at send");
+        let problem = authority
+            .stamp(b"signature value")
+            .await
+            .expect_err("a loopback answer is refused");
+        assert_eq!(problem.reason(), Some("destination-refused"), "{problem:?}");
     }
 
     #[test]

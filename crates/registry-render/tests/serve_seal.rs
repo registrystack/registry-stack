@@ -99,6 +99,8 @@ struct Tsa {
     tls: bool,
     requests: Arc<AtomicUsize>,
     content_types: Arc<Mutex<Vec<String>>>,
+    /// For each request: its request line, `Accept` and `User-Agent`.
+    wire: Arc<Mutex<Vec<String>>>,
     /// The root certificate the authority's timestamp chain leads to.
     root_pem: String,
 }
@@ -199,7 +201,9 @@ fn start_tsa_over(mode: TsaMode, tls: Option<Arc<tokio_rustls::rustls::ServerCon
     let port = listener.local_addr().unwrap().port();
     let requests = Arc::new(AtomicUsize::new(0));
     let content_types = Arc::new(Mutex::new(Vec::new()));
+    let wire = Arc::new(Mutex::new(Vec::new()));
     let (counter, seen) = (Arc::clone(&requests), Arc::clone(&content_types));
+    let seen_wire = Arc::clone(&wire);
     let pki = TestPki::generate().expect("tsa pki");
     let root_pem = pki.root_certificate_pem();
     let over_tls = tls.is_some();
@@ -208,7 +212,7 @@ fn start_tsa_over(mode: TsaMode, tls: Option<Arc<tokio_rustls::rustls::ServerCon
             let Ok(stream) = stream else { continue };
             counter.fetch_add(1, Ordering::SeqCst);
             match &tls {
-                None => answer_timestamp_request(stream, mode, &pki, &seen),
+                None => answer_timestamp_request(stream, mode, &pki, &seen, &seen_wire),
                 Some(config) => {
                     let Ok(connection) =
                         tokio_rustls::rustls::ServerConnection::new(Arc::clone(config))
@@ -221,7 +225,7 @@ fn start_tsa_over(mode: TsaMode, tls: Option<Arc<tokio_rustls::rustls::ServerCon
                     if stream.conn.complete_io(&mut stream.sock).is_err() {
                         continue;
                     }
-                    answer_timestamp_request(stream, mode, &pki, &seen);
+                    answer_timestamp_request(stream, mode, &pki, &seen, &seen_wire);
                 }
             }
         }
@@ -231,6 +235,7 @@ fn start_tsa_over(mode: TsaMode, tls: Option<Arc<tokio_rustls::rustls::ServerCon
         tls: over_tls,
         requests,
         content_types,
+        wire,
         root_pem,
     }
 }
@@ -240,15 +245,23 @@ fn answer_timestamp_request(
     mode: TsaMode,
     pki: &TestPki,
     seen: &Mutex<Vec<String>>,
+    wire: &Mutex<Vec<String>>,
 ) {
     let (head, query) = read_http_request(&mut stream);
-    let content_type = head
-        .lines()
-        .filter_map(|line| line.split_once(':'))
-        .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-type"))
-        .map(|(_, value)| value.trim().to_owned())
-        .unwrap_or_default();
-    seen.lock().unwrap().push(content_type);
+    let header = |wanted: &str| {
+        head.lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.trim().eq_ignore_ascii_case(wanted))
+            .map(|(_, value)| value.trim().to_owned())
+            .unwrap_or_default()
+    };
+    seen.lock().unwrap().push(header("content-type"));
+    wire.lock().unwrap().push(format!(
+        "{} accept={} user-agent={}",
+        head.lines().next().unwrap_or_default(),
+        header("accept"),
+        header("user-agent")
+    ));
     if matches!(mode, TsaMode::Silent) {
         std::thread::sleep(Duration::from_secs(10));
         return;
@@ -1033,6 +1046,11 @@ fn a_b_t_seal_verifies_over_its_byte_ranges_and_carries_its_timestamp() {
     assert_eq!(
         tsa.content_types.lock().unwrap().as_slice(),
         ["application/timestamp-query"]
+    );
+    assert_eq!(
+        tsa.wire.lock().unwrap().as_slice(),
+        ["POST /tsr HTTP/1.1 accept=application/timestamp-reply user-agent=registry-render"],
+        "the exact RFC 3161 request"
     );
 
     // The first revision is byte-stable on the seal route.
