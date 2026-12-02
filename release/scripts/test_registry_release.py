@@ -2589,6 +2589,38 @@ class RegistryReleaseTest(TestCase):
         self.assertNotIn("rstack-installer", historical)
         self.assertEqual([], module.artifact_inventory_errors("0.43.0", historical))
 
+    def test_v0_52_standalone_session_executable_is_required_in_manifest(self) -> None:
+        module = load_registry_release()
+        with tempfile.TemporaryDirectory() as temporary:
+            manifest_path = write_manifest(
+                Path(temporary), version="0.52.0", source_ref="HEAD"
+            )
+            artifacts = yaml.safe_load(manifest_path.read_text())["artifacts"]
+        self.assertIn("registry-session", artifacts)
+        self.assertEqual([], module.artifact_inventory_errors("0.52.0", artifacts))
+        incomplete = {
+            key: value for key, value in artifacts.items() if key != "registry-session"
+        }
+        self.assertIn(
+            "missing registry-session",
+            "\n".join(module.artifact_inventory_errors("0.52.0", incomplete)),
+        )
+
+        with tempfile.TemporaryDirectory() as temporary:
+            historical_path = write_manifest(
+                Path(temporary), version="0.51.0", source_ref="HEAD"
+            )
+            historical = yaml.safe_load(historical_path.read_text())["artifacts"]
+        self.assertNotIn("registry-session", historical)
+        self.assertIn(
+            "unexpected registry-session",
+            "\n".join(
+                module.artifact_inventory_errors(
+                    "0.51.0", {**historical, "registry-session": "0.51.0"}
+                )
+            ),
+        )
+
     @mock.patch.object(load_release_roster(), "COORDINATOR_FIRST_RELEASE", (0, 42, 0))
     def test_required_rust_context_aggregates_path_gated_shards(self) -> None:
         workflow = yaml.safe_load(
@@ -3967,6 +3999,8 @@ class RegistryReleaseTest(TestCase):
                 inventory.update({"rstack": version, "rstack-installer": version})
             if module.release_roster.language_server_in_release(version_tuple):
                 inventory["registry-language-server"] = version
+            if module.release_roster.session_image_in_release(version_tuple):
+                inventory["registry-session"] = version
             if module.release_roster.scheduling_installer_in_release(version_tuple):
                 inventory["scheduling-installer"] = version
             if version_tuple >= (0, 39, 0):
@@ -4091,6 +4125,8 @@ class RegistryReleaseTest(TestCase):
                 inventory.update({"rstack": version, "rstack-installer": version})
             if roster.language_server_in_release(version_tuple):
                 inventory["registry-language-server"] = version
+            if roster.session_image_in_release(version_tuple):
+                inventory["registry-session"] = version
             if roster.scheduling_installer_in_release(version_tuple):
                 inventory["scheduling-installer"] = version
             inventory.update({f"{name}-installer": version for name in module.release_roster.additional_installers(version_tuple)})
@@ -4249,6 +4285,8 @@ class RegistryReleaseTest(TestCase):
                         current.update({"rstack": version, "rstack-installer": version})
                     if module.release_roster.language_server_in_release(version_tuple):
                         current["registry-language-server"] = version
+                    if module.release_roster.session_image_in_release(version_tuple):
+                        current["registry-session"] = version
                     if module.release_roster.scheduling_installer_in_release(version_tuple):
                         current["scheduling-installer"] = version
                     current.update({f"{name}-installer": version for name in module.release_roster.additional_installers(version_tuple)})
@@ -6206,6 +6244,8 @@ def write_manifest(
         artifacts["rstack-installer"] = version
     if load_release_roster().language_server_in_release(version_tuple):
         artifacts["registry-language-server"] = version
+    if load_release_roster().session_image_in_release(version_tuple):
+        artifacts["registry-session"] = version
     if load_release_roster().scheduling_installer_in_release(version_tuple):
         artifacts["scheduling-installer"] = version
     if version_tuple >= (0, 39, 0):
