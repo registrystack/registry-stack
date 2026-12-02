@@ -4324,6 +4324,10 @@ on:
                 "node", "--test", "$recipe/tests/receipt.test.mjs", "$recipe/tests/routes.test.mjs",
             ],
             [
+                "REFERENCE_ESBUILD_PACKAGE=$client/node_modules/esbuild",
+                "node", "--test", "$recipe/tests/build-host-client.test.mjs",
+            ],
+            [
                 "bash", "$recipe/tests/run-reference.sh", "$REFERENCE_PROFILE",
                 "$RUNNER_TEMP/ci-binaries",
                 "$client/node_modules/playwright-core/index.mjs", "$client/node_modules/yaml/dist/index.js",
