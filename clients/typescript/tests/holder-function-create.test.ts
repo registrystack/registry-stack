@@ -75,12 +75,16 @@ function request(options: { path?: string; method?: string; authorization?: stri
 }
 
 function setup(prepare: (input: RegistrationInput) => unknown = prepareRegistration,
-  { loseFirstReceipt = false, receiptRevision = 1, omitReceipt = false, replayProblem, preparationTimeoutMs = 1000 }: {
+  { loseFirstReceipt = false, receiptRevision = 1, omitReceipt = false, replayProblem, preparationTimeoutMs = 1000,
+    receiptRecordId, parse = parseSubmission }: {
     loseFirstReceipt?: boolean; receiptRevision?: number; omitReceipt?: boolean; preparationTimeoutMs?: number
-    replayProblem?: 'idempotency.key-reused' | 'idempotency.expired'
+    replayProblem?: 'idempotency.key-reused' | 'idempotency.expired'; receiptRecordId?: string
+    parse?: (value: unknown) => { preparation: RegistrationInput } | undefined
   } = {},
 ) {
   const preparations: unknown[][] = []
+  const preparationSignals: AbortSignal[] = []
+  const invokeSignals: AbortSignal[] = []
   const calls: { url: string; headers: Record<string, string>; body: unknown }[] = []
   // Each new Record and the owner BReg derived for it from the verified caller.
   const records = new Map<string, { owner: string; input: RegistrationInput }>()
@@ -101,7 +105,7 @@ function setup(prepare: (input: RegistrationInput) => unknown = prepareRegistrat
       type: 'https://id.registrystack.org/problems/registry-breg/' + code.replaceAll('.', '/'),
     }, { status, headers: { 'Content-Type': 'application/problem+json', 'Cache-Control': 'no-store', traceparent } })
     const receipt = (recordId: string) => Response.json({ action: 'register-business', applicationId: idempotencyKey,
-      results: omitReceipt ? {} : { business: { recordId, recordType: 'business', revision: receiptRevision } },
+      results: omitReceipt ? {} : { business: { recordId: receiptRecordId ?? recordId, recordType: 'business', revision: receiptRevision } },
     }, { headers: { 'Cache-Control': 'no-store', traceparent } })
     const identity = identities.get(headers.get('authorization') ?? '')
     if (!identity || identity.audience !== 'businesses') return refuse(401, 'authentication.refused')
@@ -136,9 +140,10 @@ function setup(prepare: (input: RegistrationInput) => unknown = prepareRegistrat
     kind: 'create',
     path: route,
     preparationTimeoutMs,
-    parseSubmission,
+    parseSubmission: parse,
     parsePreparation,
     async invoke(credential, { input, idempotencyKey, signal }) {
+      invokeSignals.push(signal)
       const transport = new Transport({ baseUrl: 'https://businesses.test', token: () => credential, fetch: fetchProduct })
       const { data } = await transport.call<RegistrationReceipt>(registration, {
         idempotencyKey, signal, query: { accessProfile: 'business-registrar' }, body: { input },
@@ -147,11 +152,12 @@ function setup(prepare: (input: RegistrationInput) => unknown = prepareRegistrat
       if (!business) throw new Error('BReg returned no business receipt.')
       return { recordId: business.recordId, revision: business.revision }
     },
-  }, (...args) => {
-    preparations.push(args)
-    return prepare(...args)
+  }, (value, options) => {
+    preparations.push([value])
+    preparationSignals.push(options.signal)
+    return prepare(value)
   })
-  return { handle, preparations, calls, records }
+  return { handle, preparations, preparationSignals, invokeSignals, calls, records }
 }
 
 test('a create binding prepares the projected value and invokes the Action with no target or condition', async () => {
@@ -296,4 +302,100 @@ test('a target binding refuses a submission without its target and condition', a
   const answer = await handle(request())
   assert.equal(answer.status, 400)
   assert.equal(invoked, 0)
+})
+
+test('keeping the attempt key through a refused retry leaves one Record', async () => {
+  // A lost receipt leaves the attempt unresolved. A retry with an expired credential is an
+  // ordinary refusal, which the handler cannot tell apart statelessly. A page that keeps the
+  // original key and body, as the binding documents, still ends with one Record.
+  const { handle, records } = setup(prepareRegistration, { loseFirstReceipt: true })
+  assert.equal((await handle(request())).status, 502)
+  assert.equal((await handle(request({ authorization: 'Bearer synthetic-expired' }))).status, 401)
+  const retried = await handle(request({ authorization: 'Bearer synthetic-registrar-renewed' }))
+  assert.equal(retried.status, 200)
+  assert.deepEqual([...records.keys()], [(await retried.json() as { recordId: string }).recordId])
+})
+
+test('a create receipt naming a record that is not a UUID leaves the attempt unresolved', async () => {
+  const { handle } = setup(prepareRegistration, { receiptRecordId: 'not-a-record' })
+  const answer = await handle(request())
+  assert.equal(answer.status, 502)
+  assert.equal((await answer.json() as { code: string }).code, 'holder-action.outcome-unresolved')
+})
+
+test('a synchronous preparation that overruns its deadline makes no Action call', async () => {
+  const { handle, calls } = setup(input => {
+    const until = performance.now() + 40
+    while (performance.now() < until) { /* busy */ }
+    return prepareRegistration(input)
+  }, { preparationTimeoutMs: 10 })
+  assert.equal((await handle(request())).status, 502)
+  assert.equal(calls.length, 0)
+})
+
+test('the preparation deadline removes its timer and abort listener', async () => {
+  const controller = new AbortController()
+  const signal = controller.signal
+  let added = 0
+  let removed = 0
+  const addEventListener = signal.addEventListener.bind(signal)
+  const removeEventListener = signal.removeEventListener.bind(signal)
+  signal.addEventListener = ((...args: Parameters<typeof addEventListener>) => {
+    if (args[0] === 'abort') added += 1
+    return addEventListener(...args)
+  }) as typeof signal.addEventListener
+  signal.removeEventListener = ((...args: Parameters<typeof removeEventListener>) => {
+    if (args[0] === 'abort') removed += 1
+    return removeEventListener(...args)
+  }) as typeof signal.removeEventListener
+  // A long deadline: a timer left behind would keep the test process alive.
+  const { handle } = setup(prepareRegistration, { preparationTimeoutMs: 600_000 })
+  // The handler reads the caller's signal from the Request; hand it the spied one.
+  class SpiedRequest extends Request {
+    override get signal() { return signal }
+  }
+  const answer = await handle(new SpiedRequest(request()))
+  assert.equal(answer.status, 200)
+  assert.ok(added >= 1)
+  assert.equal(removed, added)
+})
+
+test('a create preparation receives the host projection, not the raw body', async () => {
+  // A host parser that admits a note the function does not need, and drops it.
+  const parse = (value: unknown) => {
+    if (!exactObject(value, ['legalName', 'registrationNumber', 'note']) ||
+      typeof value.legalName !== 'string' || typeof value.registrationNumber !== 'string') return undefined
+    return { preparation: { legalName: value.legalName, registrationNumber: value.registrationNumber } }
+  }
+  const { handle, preparations } = setup(prepareRegistration, { parse })
+  assert.equal((await handle(request({ body: { ...submission, note: 'not for the function' } }))).status, 200)
+  assert.deepEqual(preparations, [[submission]])
+})
+
+test('the caller signal reaches the Action call and the preparation', async () => {
+  const controller = new AbortController()
+  const { handle, invokeSignals, preparationSignals } = setup()
+  assert.equal((await handle(request({ signal: controller.signal }))).status, 200)
+  assert.equal(invokeSignals.length, 1)
+  assert.equal(preparationSignals.length, 1)
+  controller.abort()
+  assert.equal(invokeSignals[0]!.aborted, true)
+  assert.equal(preparationSignals[0]!.aborted, true)
+})
+
+test('the attempt key is forwarded in lower case', async () => {
+  const { handle, calls } = setup()
+  assert.equal((await handle(request({ key: idempotencyKey.toUpperCase() }))).status, 200)
+  assert.equal(calls[0]!.headers['idempotency-key'], idempotencyKey)
+})
+
+test('a binding kind changed after construction has no effect', async () => {
+  const binding = {
+    kind: 'create' as 'create' | 'target', path: route, preparationTimeoutMs: 1000, parseSubmission, parsePreparation,
+    async invoke() { return { recordId: '00000000-0000-4000-8000-000000000001', revision: 1 } },
+  }
+  const handle = createHolderActionHandler(binding as never, prepareRegistration)
+  binding.kind = 'target'
+  const answer = await handle(request())
+  assert.equal(answer.status, 200)
 })

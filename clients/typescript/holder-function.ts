@@ -113,7 +113,7 @@ async function readSubmission(request: Request): Promise<unknown> {
   }
 }
 
-async function prepareInTime(run: () => unknown, signal: AbortSignal, timeoutMs: number): Promise<unknown> {
+async function prepareInTime(run: (signal: AbortSignal) => unknown, signal: AbortSignal, timeoutMs: number): Promise<unknown> {
   signal.throwIfAborted()
   const deadlineAt = performance.now() + timeoutMs
   const expired = new Error('The preparation deadline expired.')
@@ -123,9 +123,12 @@ async function prepareInTime(run: () => unknown, signal: AbortSignal, timeoutMs:
   signal.addEventListener('abort', abort, { once: true })
   const timer = setTimeout(() => stop(expired), timeoutMs)
   try {
+    // The preparation's own signal follows the caller and the deadline, so cooperative code
+    // can stop early; the race below does not depend on it.
+    const preparationSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
     const result = await Promise.race([stopped, Promise.resolve().then(() => {
       signal.throwIfAborted()
-      return run()
+      return run(preparationSignal)
     })])
     signal.throwIfAborted()
     if (performance.now() >= deadlineAt) throw expired
@@ -147,13 +150,29 @@ function productRefusal(error: unknown): Response | undefined {
   return undefined
 }
 
-/** Use on the trusted invoker's gateway-only listener. Preparation must reproduce the same input on retry. */
+/**
+ * Use on the trusted invoker's gateway-only listener. Preparation must reproduce the same input on retry.
+ *
+ * The binding minimises the arguments `prepare` receives: one projected value and a signal, never the
+ * Request, a header, the caller's credential or a product client. It does not isolate `prepare`. The
+ * callback runs in the invoker's process, so code there can reach whatever that process can, including
+ * the next caller's request. Use it only for trusted, reviewed function code, and run unreviewed
+ * functions outside the invoker's process.
+ *
+ * An unresolved answer (`holder-action.outcome-unresolved`) means the product may have acted. The page
+ * must keep the original attempt key and body until a matching receipt arrives, even through an
+ * ordinary refusal of a retry such as an expired sign-in: the handler is stateless and cannot tell
+ * such a refusal apart from one on a fresh attempt, and a new key can create a second Record.
+ */
 export function createHolderActionHandler<Preparation extends object, Input extends object>(
   binding: HolderActionBinding<Preparation, Input>,
-  prepare: (input: Preparation) => unknown | Promise<unknown>,
+  prepare: (input: Preparation, options: { signal: AbortSignal }) => unknown | Promise<unknown>,
 ): (request: Request) => Promise<Response> {
+  // Read the binding once: later changes to the object it came from have no effect.
   const { kind, path, preparationTimeoutMs, parsePreparation } = binding
   if (kind !== 'target' && kind !== 'create') throw new TypeError('Expected a target or create holder binding.')
+  const target = kind === 'target' ? { parseSubmission: binding.parseSubmission, invoke: binding.invoke } : undefined
+  const create = binding.kind === 'create' ? { parseSubmission: binding.parseSubmission, invoke: binding.invoke } : undefined
   if (!/^\/api\/functions\/[a-z][a-z0-9_-]{0,63}$/u.test(path)) throw new TypeError('Expected a declared function path.')
   if (!Number.isSafeInteger(preparationTimeoutMs) || preparationTimeoutMs < 1 || preparationTimeoutMs > 2_147_483_647) {
     throw new TypeError('Expected a bounded preparation deadline.')
@@ -167,9 +186,9 @@ export function createHolderActionHandler<Preparation extends object, Input exte
     const credential = /^Bearer ([A-Za-z0-9._-]+)$/u.exec(request.headers.get('authorization') ?? '')?.[1]
     if (!credential) return reply({ message: 'Sign in to continue.' }, 401)
 
-    const idempotencyKey = request.headers.get('idempotency-key')
+    const idempotencyKey = request.headers.get('idempotency-key')?.toLowerCase()
     const mediaType = request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
-    if (!idempotencyKey || !uuid.test(idempotencyKey.toLowerCase()) || mediaType !== 'application/json') {
+    if (!idempotencyKey || !uuid.test(idempotencyKey) || mediaType !== 'application/json') {
       return reply({ message: 'Send a JSON request with its attempt key.' }, 400)
     }
     let body: unknown
@@ -180,23 +199,24 @@ export function createHolderActionHandler<Preparation extends object, Input exte
     }
     if (body === bodyTooLarge) return reply({ message: 'The request is too large.' }, 413)
 
-    if (binding.kind === 'create') {
+    if (create) {
       let created: HolderCreateSubmission<Preparation> | undefined
       try {
-        if (body !== undefined) created = binding.parseSubmission(body)
+        if (body !== undefined) created = create.parseSubmission(body)
       } catch {
         return reply({ message: 'Send a valid JSON request.' }, 400)
       }
       if (!created) return reply({ message: 'Send the declared request.' }, 400)
       let input: Input | undefined
       try {
-        input = parsePreparation(await prepareInTime(() => prepare(created.preparation), request.signal, preparationTimeoutMs))
+        input = parsePreparation(await prepareInTime(
+          signal => prepare(created.preparation, { signal }), request.signal, preparationTimeoutMs))
       } catch {
         return reply({ message: 'The function could not prepare the request.' }, 502)
       }
       if (!input || request.signal.aborted) return reply({ message: 'The function could not prepare the request.' }, 502)
       try {
-        const result = await binding.invoke(credential, { idempotencyKey, input, signal: request.signal })
+        const result = await create.invoke(credential, { idempotencyKey, input, signal: request.signal })
         // A Record at its first revision answers. Revision 1 shows the Record has not changed
         // since it was created, not that this attempt created it: BReg's idempotency per subject
         // and key gives the single effect, and a same-key replay returns the same receipt.
@@ -212,7 +232,7 @@ export function createHolderActionHandler<Preparation extends object, Input exte
 
     let submission: HolderSubmission<Preparation> | undefined
     try {
-      if (body !== undefined) submission = binding.parseSubmission(body)
+      if (body !== undefined) submission = target!.parseSubmission(body)
     } catch {
       return reply({ message: 'Send a valid JSON request.' }, 400)
     }
@@ -224,14 +244,15 @@ export function createHolderActionHandler<Preparation extends object, Input exte
 
     let input: Input | undefined
     try {
-      input = parsePreparation(await prepareInTime(() => prepare(preparation), request.signal, preparationTimeoutMs))
+      input = parsePreparation(await prepareInTime(
+        signal => prepare(preparation, { signal }), request.signal, preparationTimeoutMs))
     } catch {
       return reply({ message: 'The function could not prepare the request.' }, 502)
     }
     if (!input || request.signal.aborted) return reply({ message: 'The function could not prepare the request.' }, 502)
 
     try {
-      const result = await binding.invoke(credential, { recordId, ifMatch, idempotencyKey, input, signal: request.signal })
+      const result = await target!.invoke(credential, { recordId, ifMatch, idempotencyKey, input, signal: request.signal })
       if (result.recordId === recordId) return reply({ recordId }, 200)
     } catch (error) {
       const refusal = productRefusal(error)

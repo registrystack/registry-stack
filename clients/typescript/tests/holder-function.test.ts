@@ -111,6 +111,7 @@ function setup(prepare: (input: { reviewedExpiresOn: string }) => unknown = prep
       replayProblem?: 'idempotency.key-reused' | 'idempotency.expired' | 'mutation.conflict' } = {},
 ) {
   const preparations: unknown[][] = []
+  const preparationSignals: AbortSignal[] = []
   const calls: { url: string; method: string | undefined; headers: Record<string, string>; body: unknown }[] = []
   const writes: string[] = []
   const verifiedApplicantIds: string[] = []
@@ -174,11 +175,12 @@ function setup(prepare: (input: { reviewedExpiresOn: string }) => unknown = prep
       if (!receivedRecordId) throw new Error('BReg returned no licence receipt.')
       return { recordId: receivedRecordId }
     },
-  }, (...args) => {
-    preparations.push(args)
-    return prepare(...args)
+  }, (value, options) => {
+    preparations.push([value])
+    preparationSignals.push(options.signal)
+    return prepare(value)
   })
-  return { handle, preparations, calls, writes, verifiedApplicantIds }
+  return { handle, preparations, preparationSignals, calls, writes, verifiedApplicantIds }
 }
 
 test('preparation receives one projected value and the checked Action receives the holder command', async () => {
@@ -225,23 +227,15 @@ test('a preparation result outside its projection cannot substitute the target o
   assert.deepEqual(calls, [])
 })
 
-test('verified caller context replaces an applicant ID hard-coded by the preview function', {
-  todo: process.env.REGISTRY_HOLDER_REQUIRE_CALLER_CONTEXT !== '1'
-    && 'Awaiting the trusted Session caller-context binding. The local strict projection currently refuses this result.',
-}, async () => {
-  const hardCodedApplicantId = 'holder-b'
-  const { handle, preparations, calls, writes, verifiedApplicantIds } =
-    setup(() => ({ newExpiresOn, applicantId: hardCodedApplicantId }))
-
+test('a preparation result naming an applicant is refused before BReg', async () => {
+  // The function cannot choose the person: an applicant ID it hard-codes fails the
+  // strict projection, so no Action is dispatched and BReg keeps the holder's authority.
+  const { handle, preparations, calls, writes } = setup(() => ({ newExpiresOn, applicantId: 'holder-b' }))
   const result = await handle(request())
-  assert.equal(result.status, 200)
-  assert.deepEqual(await result.json(), { recordId: licenceId })
+  assert.equal(result.status, 502)
   assert.deepEqual(preparations, [[{ reviewedExpiresOn }]])
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0]!.headers.authorization, holderAuthorization)
-  assert.deepEqual(calls[0]!.body, { input: { licenceId, newExpiresOn }, preconditions: { licenceId: { ifMatch } } })
-  assert.deepEqual(verifiedApplicantIds, [holder.holderRef])
-  assert.deepEqual(writes, [licenceId])
+  assert.deepEqual(calls, [])
+  assert.deepEqual(writes, [])
 })
 
 test('cancellation before preparation admits no preparation or Action dispatch', async () => {
