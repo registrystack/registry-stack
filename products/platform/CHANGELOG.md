@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Publish the `ghcr.io/registrystack/registry-session` container image and its candidate-bound security evidence from v0.52.0.
+
 ## 0.50.0 - 2026-12-01
 
 - BREAKING: Projects with authored development people must replace their grants with roles defined in `service.yaml` and assigned under `people.<id>.roles` in `dev.yaml`. See the [Stack migration notes](../../release/notes/v0.50.0.md#service-roles).

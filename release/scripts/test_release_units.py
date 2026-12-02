@@ -41,6 +41,7 @@ class ReleaseUnitsTest(TestCase):
                 "messaging",
                 "render",
                 "scheduling",
+                "session",
             },
             set(registry.names),
         )
@@ -68,6 +69,18 @@ class ReleaseUnitsTest(TestCase):
                 "registry-language-server-v0.46.1-macos-arm64.tar.gz"
             ),
         )
+
+    def test_session_owns_only_its_native_platform_artifacts(self) -> None:
+        registry = self.module.load_registry()
+        unit = registry.get("session")
+        self.assertEqual(("registry-session",), unit.members)
+        for name in (
+            "registry-session-v0.51.0-linux-amd64",
+            "registry-session-v0.51.0-linux-arm64",
+            "registry-session-v0.51.0-macos-arm64.tar.gz",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual("session", registry.artifact_owner(name))
 
     def test_discovery_identity_and_candidate_roster_are_unit_scoped(self) -> None:
         self.assertEqual("v1.2.3", self.module.asset_tag("1.2.3"))

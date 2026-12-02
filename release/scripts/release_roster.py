@@ -68,10 +68,10 @@ first ships the Registry Document Store binaries, ``documents`` and
 script builds, stages, or publishes them yet, so the product stays held until
 it is releasable.
 
-``SESSION_FIRST_RELEASE`` is the single place that decides which release
-first ships the ``registry-session`` binary and any image or security evidence
-of its own. No release script builds, stages, or publishes it yet, so the
-service stays held until it is releasable.
+``SESSION_FIRST_RELEASE`` decides which release first ships the standalone
+Session binary in the additional native builds. ``SESSION_IMAGE_FIRST_RELEASE``
+adds the Session image and its canonical Linux amd64 executable from v0.52.0.
+The Session image is independent of the frozen nightly roster.
 
 ``PYTHON_311_ABI_FIRST_RELEASE`` is the single place that decides which
 release first builds the Python client wheels against the Python 3.11 stable
@@ -110,11 +110,12 @@ COORDINATOR_CLIENT_FIRST_RELEASE: tuple[int, int, int] | None = (0, 44, 0)
 # Held until native facade and packaging checks pass; no image or binary inference.
 RENDER_CLIENT_FIRST_RELEASE: tuple[int, int, int] | None = None
 
-COORDINATOR_FIRST_RELEASE: tuple[int, int, int] | None = None
+COORDINATOR_FIRST_RELEASE: tuple[int, int, int] | None = (0, 52, 0)
 
 DOCUMENTS_FIRST_RELEASE: tuple[int, int, int] | None = None
 
 SESSION_FIRST_RELEASE: tuple[int, int, int] | None = None
+SESSION_IMAGE_FIRST_RELEASE: tuple[int, int, int] = (0, 52, 0)
 
 COORDINATOR_BINARY_FIRST_RELEASE: tuple[int, int, int] = (0, 44, 0)
 
@@ -297,6 +298,11 @@ def session_in_release(version: tuple[int, int, int]) -> bool:
     return first_release is not None and tuple(version) >= first_release
 
 
+def session_image_in_release(version: tuple[int, int, int]) -> bool:
+    """Return whether the release ships the Session image and its evidence."""
+    return tuple(version) >= SESSION_IMAGE_FIRST_RELEASE
+
+
 def coordinator_binaries_in_release(version: tuple[int, int, int]) -> bool:
     """Binary distribution does not waive the independent image evidence gate."""
     return tuple(version) >= COORDINATOR_BINARY_FIRST_RELEASE or coordinator_in_release(version)
@@ -457,6 +463,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     documents.add_argument("version", type=version_argument, help="release version as X.Y.Z")
     documents.set_defaults(in_release=documents_in_release)
+    session_image = commands.add_parser("session-image-in-release")
+    session_image.add_argument("version", type=version_argument)
+    session_image.set_defaults(in_release=session_image_in_release)
     render = commands.add_parser(
         "render-in-release",
         help="print true when the release version ships Registry Render, else false",

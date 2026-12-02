@@ -161,6 +161,11 @@ coordinator_in_release="$(python3 "${script_dir}/release_roster.py" \
 if [[ "${coordinator_in_release}" == true ]]; then
   include_coordinator=1
 fi
+include_session_image=0
+if [[ -z "${nightly_tag}" &&
+  "$(python3 "${script_dir}/release_roster.py" session-image-in-release "${version}")" == true ]]; then
+  include_session_image=1
+fi
 include_coordinator_image=0
 if [[ "$(python3 "${script_dir}/release_roster.py" coordinator-in-release "${version}")" == true ]]; then
   include_coordinator_image=1
@@ -343,6 +348,13 @@ build_payload() {
       cp target/release/registry-render \
         "dist/bin/registry-render-${RELEASE_TAG}-linux-amd64"
       cp target/release/registry-render dist/image-bin/registry-render
+    fi
+
+    if [[ "${include_session_image}" -eq 1 ]]; then
+      cargo build --release --locked -p registry-session --bin registry-session
+      cp target/release/registry-session "dist/bin/registry-session-${RELEASE_TAG}-linux-amd64"
+      cp target/release/registry-session dist/image-bin/registry-session
+      check_version "dist/image-bin/registry-session" "registry-session ${version}"
     fi
 
     if [[ "${include_coordinator}" -eq 1 ]]; then
@@ -719,6 +731,10 @@ if [[ "${group}" == all || "${group}" == core ]]; then
   if [[ "${include_render}" -eq 1 ]]; then
     bin_assets+=("registry-render-${tag}-linux-amd64")
     image_bin_binaries+=(registry-render)
+  fi
+  if [[ "${include_session_image}" -eq 1 ]]; then
+    bin_assets+=("registry-session-${tag}-linux-amd64")
+    image_bin_binaries+=(registry-session)
   fi
   if [[ "${include_coordinator}" -eq 1 ]]; then
     bin_assets+=(

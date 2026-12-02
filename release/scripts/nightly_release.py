@@ -335,8 +335,11 @@ def read_manifest(path: Path) -> dict:
 
 
 def image_names(version: str) -> list[str]:
-    # The release roster remains the owner of image membership.
-    return sorted(release_candidate._candidate_image_names(version))
+    # Session is a numbered release image. Nightlies keep their frozen roster.
+    return sorted(
+        release_candidate._candidate_image_names(version)
+        - release_candidate.SESSION_RUNTIME_IMAGE_NAMES
+    )
 
 
 def historical_image_names(version: str) -> list[str]:

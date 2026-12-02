@@ -148,6 +148,10 @@ def rosters(
                 f"adapterctl-{tag}-linux-amd64",
             ]
         )
+    if nightly_tag is None and release_roster.session_image_in_release(parsed):
+        session = f"registry-session-{tag}-linux-amd64"
+        common.append(session)
+        image_bins.append(("registry-session", session))
     core.extend(common)
     historical_images = ["evidence", "mint"]
     if release_roster.relay_in_release(parsed):

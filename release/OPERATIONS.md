@@ -150,9 +150,9 @@ Complete new-image onboarding outside the release clock, in this order:
    token on the command line:
 
 ```sh
-package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, evidence-oid4vci, or coordinator}"
+package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, evidence-oid4vci, coordinator, or registry-session}"
 case "${package}" in
-  evidence|discovery|breg|breg-mcp|breg-review|casework|scheduling|messaging|registry-render|evidence-oid4vci|coordinator) ;;
+  evidence|discovery|breg|breg-mcp|breg-review|casework|scheduling|messaging|registry-render|evidence-oid4vci|coordinator|registry-session) ;;
   *) echo "unsupported release image package: ${package}" >&2; exit 1 ;;
 esac
 
@@ -216,8 +216,8 @@ exclude its image, binaries, installers, and client namespace.
 `RENDER_FIRST_RELEASE`, and `EVIDENCE_OID4VCI_IMAGE_FIRST_RELEASE` in
 `release/scripts/release_roster.py` own those boundaries. The Document Store
 is held out of every release while `DOCUMENTS_FIRST_RELEASE` is `None`.
-The session service is held out while `SESSION_FIRST_RELEASE` is `None`.
-No release script builds, stages or publishes `registry-session` yet.
+The Registry Session and Registry Coordinator images join the numbered roster
+from `v0.52.0`.
 The existing OID4VCI binary stays in earlier inventories. v0.38.0 also adds the Linux amd64
 `discoveryctl` asset beside the existing Discovery runtime asset, completing
 the released authoring and runtime pair. Earlier releases require operators to
@@ -349,39 +349,29 @@ version stays in the package and every applied run reports it again. GitHub
 documents one route for this limit, a GitHub Support request, so removing
 the version is a decision to file one, not a tooling change.
 
-### Coordinator onboarding
+### Session and Coordinator image onboarding
 
-Coordinator's unified client roster is independent of its runtime image hold.
-`COORDINATOR_CLIENT_FIRST_RELEASE` selects client packaging; it does not prove
-that the binary pair or image has been published. Keep the runtime image hold
-until its own onboarding and advisory checks pass, and use the release manifest
-to identify assets actually shipped.
+The image roster starts with v0.52.0. Use the release manifest to find the
+images and exact digests published for a release.
 
-For a first Coordinator image, complete steps 3 and 4 above for `coordinator`
-and `coordinator-candidate`. The final package must be public, its candidate
-package private, and repository Actions must have the required package access.
-Only after the private identity exists may `coordinator-candidate` join
-`CANDIDATE_PACKAGES` and its test. Keep `coordinator` in `PUBLIC_PACKAGES`.
-A missing-baseline rehearsal does not relax these ownership prerequisites.
-
-Then use one clean, committed baseline-bootstrap branch with the intended
-Coordinator runtime image roster and the existing `release-rehearsal.yml`
-workflow. Supply `unit=stack`, the intended `version`, an explicit
-`coordinator-baseline-bootstrap-...` request ID, and `advisory_evidence=true`;
-omit `release_id`. This dispatch has no publication permission. The canonical
-Linux evidence job and evidence-only workflow must succeed. The ordinary strict
-rehearsal remains unavailable while
-`release/security/coordinator-advisory-baseline.json` is missing. Do not
-substitute a macOS binary, another service's fingerprint, or an unreviewed
-placeholder baseline.
-
-Review that job's exact source, OCI config and digest, native Syft and Grype
-reports, exported rootfs, and exposure reports for both
-`/usr/local/bin/coordinator` and `/usr/local/bin/coordinatorctl`. Author the
-first baseline and update its existing live-pin tests through the reviewed
-procedure below. Keep advisory acceptance and package visibility decisions
-with the release owner. Once the baseline is reviewed, rerun strict onboarding
-and the read-only rehearsal on that prepared branch before removing the image hold.
+1. Complete the package bootstrap above for `registry-session` and
+   `coordinator`. Make the final packages public, keep the candidate packages
+   private, and grant this repository Actions access to both pairs.
+2. Add the two private identities to `CANDIDATE_PACKAGES` and its tests after
+   bootstrap. Both final names are in `PUBLIC_PACKAGES`. Missing-baseline
+   rehearsal still checks these identities.
+3. Dispatch the hosted evidence-only rehearsal from a clean, committed branch
+   with the intended v0.52.0 roster. Use `unit=stack`, `version=0.52.0`, a
+   unique `host-images-baseline-bootstrap-...` request ID, and
+   `advisory_evidence=true`. Omit `release_id`. This run has no publication
+   permission.
+4. Review the exact source, OCI config and digest, Syft and Grype reports,
+   exported rootfs and exposure evidence for both images. Review the
+   `registry-session`, `coordinator` and `coordinatorctl` executables. Author
+   the two v4 baselines from that evidence and review any exception separately.
+5. Run strict onboarding and the read-only rehearsal. The normal candidate
+   builds each image once and binds its digest and security evidence. Promote
+   those exact digests and run `verify-public`.
 
 ### Mirror the pinned BuildKit image
 

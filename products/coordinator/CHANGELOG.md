@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Publish the `ghcr.io/registrystack/coordinator` container image and its candidate-bound security evidence from v0.52.0.
+
 ## 0.49.0 - 2026-12-01
 
 - BREAKING: BReg record operation outputs use `revisionId` and the updated Registry Record metadata names. Migration: update workflow mappings and fixture replies, then recompile against the regenerated operation contracts.

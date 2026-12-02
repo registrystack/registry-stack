@@ -475,6 +475,21 @@ class MergeReleaseBinaryShardsTest(unittest.TestCase):
         )
         self.assertNotIn("coordinator", dict(images_held))
 
+    def test_session_and_coordinator_image_inputs_join_numbered_v0_52(self) -> None:
+        host_binaries = {"registry-session", "coordinator", "coordinatorctl"}
+        prior_shards, prior_bins = MODULE.rosters("0.51.0")
+        self.assertTrue(host_binaries.isdisjoint(dict(prior_bins)))
+        self.assertNotIn("registry-session-v0.51.0-linux-amd64", prior_shards["core"])
+        shards, image_bins = MODULE.rosters("0.52.0")
+        for binary in host_binaries:
+            asset = f"{binary}-v0.52.0-linux-amd64"
+            self.assertIn(asset, shards["core"])
+            self.assertEqual(asset, dict(image_bins)[binary])
+        nightly = f"v0.52.0-nightly.20261202.{'a' * 40}"
+        nightly_shards, nightly_bins = MODULE.rosters("0.52.0", nightly)
+        self.assertNotIn("registry-session", dict(nightly_bins))
+        self.assertNotIn(f"registry-session-{nightly}-linux-amd64", nightly_shards["core"])
+
     def test_adapter_joins_the_core_shard_from_v0_46_0_without_an_image(self) -> None:
         rosters_045, _ = MODULE.rosters("0.45.0")
         self.assertFalse(

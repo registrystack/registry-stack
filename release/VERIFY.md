@@ -277,15 +277,16 @@ Registry Relay's final numbered release is `v0.38.0`; releases from `v0.39.0`
 omit it from the image and payload rosters. Registry Coordinator binaries join
 in `v0.44.0`, as set by `COORDINATOR_BINARY_FIRST_RELEASE`. Its unified Node.js
 and Python client namespace also joins in `v0.44.0`, under
-`COORDINATOR_CLIENT_FIRST_RELEASE`. Its image remains held while
-`COORDINATOR_FIRST_RELEASE` is unset.
+`COORDINATOR_CLIENT_FIRST_RELEASE`. Its image, `ghcr.io/registrystack/coordinator`, joins the numbered roster in
+`v0.52.0` under `COORDINATOR_FIRST_RELEASE`.
 Registry Adapter binaries join in `v0.46.0`, as set by
 `ADAPTER_FIRST_RELEASE`. Its image is authored and remains held while
 `ADAPTER_IMAGE_FIRST_RELEASE` is unset.
 The Registry Document Store is held out of every release while
 `DOCUMENTS_FIRST_RELEASE` is `None`, and no release roster names it.
-The session service is held out while `SESSION_FIRST_RELEASE` is `None`.
-No release script builds, stages or publishes `registry-session` yet.
+The Session image, `ghcr.io/registrystack/registry-session`, joins in `v0.52.0`
+under `SESSION_IMAGE_FIRST_RELEASE`. Its canonical Linux amd64 executable is
+also a standalone release asset.
 `BREG_SERVICES_FIRST_RELEASE`, `MESSAGING_FIRST_RELEASE`,
 `RENDER_FIRST_RELEASE`, `EVIDENCE_OID4VCI_IMAGE_FIRST_RELEASE`, and
 the three Coordinator release constants in `release/scripts/release_roster.py`
@@ -300,7 +301,7 @@ as their candidate bindings:
 ```sh
 while IFS=$'\t' read -r name digest final_ref; do
   case "${name}" in
-    breg|breg-mcp|breg-review|casework|coordinator|discovery|evidence|evidence-oid4vci|messaging|mint|registry-render|relay|scheduling) ;;
+    breg|breg-mcp|breg-review|casework|coordinator|discovery|evidence|evidence-oid4vci|messaging|mint|registry-render|registry-session|relay|scheduling) ;;
     *) echo "unexpected release image: ${name}" >&2; exit 1 ;;
   esac
   resolved_digest="$(crane digest "${final_ref}")"
