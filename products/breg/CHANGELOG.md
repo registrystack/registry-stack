@@ -23,7 +23,9 @@
   the returned cursor and access profile. The server still reads earlier query
   spellings during upgrades. Rust and Node list clients use `limit`, Python
   takes `limit=`, and clients write `cursor` in persisted continuations. They
-  still read prior `skiptoken` continuations.
+  still read prior `skiptoken` continuations. A generated project SDK's
+  `related()` takes `limit` in place of `top`. Regenerate the SDK and rename
+  the argument where a caller passes it by name.
 
 - BREAKING: v0.51 `bregctl check --package` refuses sealed v0.49 packages whose
   generated OpenAPI uses `$top`, with `breg.package.generated-artifacts-refused`.

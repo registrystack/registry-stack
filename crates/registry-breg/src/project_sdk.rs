@@ -231,11 +231,11 @@ pub(super) fn generate(
                 crate::model::RelationshipCardinality::OptionalOne => format!("{value} | None"),
                 crate::model::RelationshipCardinality::Many => format!("Page[{value}]"),
             };
-            related_signatures.push(format!("def related(self, record_type: Literal[{}], identifier: str, relationship: Literal[{}], top: int = 50) -> {shape}:", quote(&entity.id), quote(&relationship.name)));
+            related_signatures.push(format!("def related(self, record_type: Literal[{}], identifier: str, relationship: Literal[{}], limit: int = 50) -> {shape}:", quote(&entity.id), quote(&relationship.name)));
         }
         for path in entity.read_paths.values() {
             let target = &entities[&path.to];
-            related_signatures.push(format!("def related(self, record_type: Literal[{}], identifier: str, relationship: Literal[{}], top: int = 50) -> Page[RecordView[{}Projection]]:", quote(&entity.id), quote(&path.id), target.api_name));
+            related_signatures.push(format!("def related(self, record_type: Literal[{}], identifier: str, relationship: Literal[{}], limit: int = 50) -> Page[RecordView[{}Projection]]:", quote(&entity.id), quote(&path.id), target.api_name));
         }
     }
     let mut client = PYTHON_CLIENT.to_owned();
@@ -254,7 +254,7 @@ pub(super) fn generate(
     let mut related_overloads = String::new();
     if let [signature] = related_signatures.as_slice() {
         client = client.replace(
-            "def related(self, record_type: str, identifier: str, relationship: str, top: int = 50) -> Any:",
+            "def related(self, record_type: str, identifier: str, relationship: str, limit: int = 50) -> Any:",
             signature,
         );
     } else {
@@ -530,7 +530,7 @@ export class ProjectClient {
     const result = await this.native.getRecord(definitions.records[recordType].route, id, {accessProfile: this.profile});
     return this.view(recordType, result.value.data);
   }
-  async related<K extends keyof ProjectRelationships, R extends keyof ProjectRelationships[K]>(recordType: K, id: string, relationship: R, top = 50): Promise<ProjectRelationships[K][R]> {
+  async related<K extends keyof ProjectRelationships, R extends keyof ProjectRelationships[K]>(recordType: K, id: string, relationship: R, limit = 50): Promise<ProjectRelationships[K][R]> {
     const relation = definitions.relationships[recordType]?.[String(relationship)];
     if (!relation) throw new TypeError('Relationship is not in the compiled project contract');
     const source = await this.read(recordType as keyof ProjectRecords, id);
@@ -550,8 +550,8 @@ export class ProjectClient {
       next: result.continuation ? async () => page(await resume(result.continuation!), resume) : undefined,
     });
     const result = relation.kind === 'join'
-      ? page(await this.native.listRelationshipRecords(definitions.records[recordType].route, id, relation.path!, {accessProfile: this.profile, top}), continuation => this.native.continueRelationshipList(continuation))
-      : page(await this.native.listRecords(definitions.records[relation.target].route, {accessProfile: this.profile, top, filter: `${relation.field} eq '${id}'`}), continuation => this.native.continueList(continuation));
+      ? page(await this.native.listRelationshipRecords(definitions.records[recordType].route, id, relation.path!, {accessProfile: this.profile, limit}), continuation => this.native.continueRelationshipList(continuation))
+      : page(await this.native.listRecords(definitions.records[relation.target].route, {accessProfile: this.profile, limit, filter: `${relation.field} eq '${id}'`}), continuation => this.native.continueList(continuation));
     if (relation.cardinality === 'one') {
       if (result.items.length !== 1 || result.next) throw new TypeError('Required relationship did not resolve exactly one readable record');
       return result.items[0] as ProjectRelationships[K][R];
@@ -665,7 +665,7 @@ class ProjectClient:
         result = self._native.get_record(_definitions['records'][record_type]['route'], identifier, access_profile=self._profile)
         return self._view(record_type, result['value']['data'])
     # RELATED_OVERLOADS
-    def related(self, record_type: str, identifier: str, relationship: str, top: int = 50) -> Any:
+    def related(self, record_type: str, identifier: str, relationship: str, limit: int = 50) -> Any:
         relation = _definitions['relationships'][record_type][relationship]
         source = self._read(record_type, identifier)
         if relation['kind'] == 'forward':
@@ -677,9 +677,9 @@ class ProjectClient:
         if str(UUID(identifier)) != identifier:
             raise ValueError('Record identifier is invalid')
         if relation['kind'] == 'join':
-            result = self._native.list_relationship_records(_definitions['records'][record_type]['route'], identifier, relation['path'], access_profile=self._profile, top=top)
+            result = self._native.list_relationship_records(_definitions['records'][record_type]['route'], identifier, relation['path'], access_profile=self._profile, limit=limit)
         else:
-            result = self._native.list_records(_definitions['records'][relation['target']]['route'], access_profile=self._profile, top=top, filter=f"{relation['field']} eq '{identifier}'")
+            result = self._native.list_records(_definitions['records'][relation['target']]['route'], access_profile=self._profile, limit=limit, filter=f"{relation['field']} eq '{identifier}'")
         def page(result: Any) -> Page[RecordView[Any]]:
             value: Page[RecordView[Any]] = {'items': [cast(RecordView[Any], self._view(relation['target'], item)) for item in result['value']['items']]}
             continuation = result.get('continuation')
@@ -814,11 +814,11 @@ mod tests {
     #[test]
     fn python_related_overloads_are_only_emitted_for_multiple_relationship_variants() {
         let python = python_sdk(&minimal_entities(false));
-        assert!(python.contains("def related(self, record_type: str, identifier: str, relationship: str, top: int = 50) -> Any:\n"));
+        assert!(python.contains("def related(self, record_type: str, identifier: str, relationship: str, limit: int = 50) -> Any:\n"));
         assert!(!python.contains("    @overload\n    def related("));
 
         let mut entities = minimal_entities(true);
-        let parent = "def related(self, record_type: Literal[\"contact\"], identifier: str, relationship: Literal[\"parent\"], top: int = 50) -> RecordView[ContactProjection] | None:";
+        let parent = "def related(self, record_type: Literal[\"contact\"], identifier: str, relationship: Literal[\"parent\"], limit: int = 50) -> RecordView[ContactProjection] | None:";
         let python = python_sdk(&entities);
         assert!(python.contains(&format!("{parent}\n        relation = _definitions")));
         assert!(!python.contains("overload"));
@@ -838,7 +838,7 @@ mod tests {
         assert!(python.contains(", overload, cast\n"));
         assert_eq!(python.matches("    @overload\n    def related(").count(), 2);
         assert!(python.contains(&format!("    @overload\n    {parent} pass\n")));
-        let contacts = "def related(self, record_type: Literal[\"contact\"], identifier: str, relationship: Literal[\"contacts\"], top: int = 50) -> Page[RecordView[ContactProjection]]:";
+        let contacts = "def related(self, record_type: Literal[\"contact\"], identifier: str, relationship: Literal[\"contacts\"], limit: int = 50) -> Page[RecordView[ContactProjection]]:";
         assert!(python.contains(&format!("    @overload\n    {contacts} pass\n")));
 
         entities.get_mut("contact").unwrap().relationships.clear();
@@ -863,6 +863,25 @@ mod tests {
         ] {
             assert!(!TYPESCRIPT_CLIENT.contains(retired), "retained {retired}");
         }
+    }
+
+    #[test]
+    fn related_list_calls_send_limit_to_the_native_client() {
+        let python = python_sdk(&minimal_entities(false));
+        for call in [
+            "access_profile=self._profile, limit=limit)",
+            "access_profile=self._profile, limit=limit, filter=",
+        ] {
+            assert!(python.contains(call), "missing {call}");
+        }
+        assert!(!python.contains("top="), "Python still sends top");
+        for call in [
+            "{accessProfile: this.profile, limit})",
+            "{accessProfile: this.profile, limit, filter: ",
+        ] {
+            assert!(TYPESCRIPT_CLIENT.contains(call), "missing {call}");
+        }
+        assert!(!TYPESCRIPT_CLIENT.contains("top"), "TypeScript still sends top");
     }
 
     #[test]
