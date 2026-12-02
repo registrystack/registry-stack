@@ -431,18 +431,28 @@ class JourneyFiles(unittest.TestCase):
 
     def test_audience_remedy_requires_the_rejected_requests_trace(self):
         script = (TABLES / "lib.sh").read_text(encoding="utf-8")
-        function = "journey_audience_remedy_at_trace"
+        function = "journey_audience_remedies"
         definition = function + "() {" + script.split(function + "() {", 1)[1].split("\n}", 1)[0] + "\n}"
         remedy = "The token's aud claim does not name the audience this issuer entry declares."
         trace = "a" * 32
         good = {"trace_id": trace, "decision": "refused", "failed_check": "token-audience", "remedy": remedy}
-        for change in ({}, {"trace_id": "b" * 32}, {"remedy": ""}, {"failed_check": "token-time"}):
-            log = json.dumps({"fields": good | change}) + "\n"
-            result = subprocess.run(
-                ["bash", "-c", definition + '\n' + function + ' "$1" /dev/stdin', "test", trace],
-                input=log, text=True, capture_output=True, check=False,
-            )
-            self.assertEqual(result.returncode, int(bool(change)), change)
+        for format_name in ("json", "text"):
+            for change in ({}, {"trace_id": "b" * 32}, {"remedy": ""}, {"failed_check": "token-time"}):
+                fields = good | change
+                if format_name == "json":
+                    log = json.dumps({"fields": fields}) + "\n"
+                else:
+                    log = (
+                        '\x1b[32mINFO\x1b[0m scheduling: request refused decision="refused" '
+                        f'failed_check="{fields["failed_check"]}" suppressed=0 '
+                        f'remedy="{fields["remedy"]}" trace_id={fields["trace_id"]}\n'
+                    )
+                result = subprocess.run(
+                    ["bash", "-c", definition + '\n' + function + ' "$1" /dev/stdin', "test", trace],
+                    input=log, text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(result.returncode, 0, (format_name, change, result.stderr))
+                self.assertEqual(int(result.stdout), int(not change), (format_name, change))
 
     def test_realm_import_has_no_protocol_mappers(self):
         realm = TABLES / "keycloak" / "realm.json"

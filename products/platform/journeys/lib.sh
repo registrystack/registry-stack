@@ -2526,14 +2526,20 @@ journey_read_recipe() {
 	done
 }
 
-# The JSON log must describe this particular refusal, including the operator
-# remedy for a wrong audience. A 401 or a remedy for another request is insufficient.
-journey_audience_remedy_at_trace() {
+# Count actionable audience refusals, scoped to TRACE when supplied. Products
+# use either structured JSON or tracing's text formatter for operator logs.
+journey_audience_remedies() {
 	local trace=$1
 	shift
-	jq -Rne --arg trace "$trace" 'any(inputs | fromjson? | .fields;
-		.trace_id == $trace and .decision == "refused" and .failed_check == "token-audience"
-		and ((.remedy // "") | contains("aud claim") and contains("audience")))' "$@" >/dev/null
+	jq -Rn --arg trace "$trace" '
+		def text_fields:
+			gsub("\u001b\\[[0-9;]*m"; "")
+			| capture("request refused decision=\"(?<decision>refused)\" failed_check=\"(?<failed_check>token-audience)\" suppressed=[0-9]+ remedy=\"(?<remedy>[^\"]*)\" trace_id=(?<trace_id>[0-9a-f]{32})( |$)");
+		reduce (inputs as $line | ($line | try fromjson catch null)
+			| if . == null then $line | text_fields else .fields end
+			| select(($trace == "" or .trace_id == $trace)
+				and .decision == "refused" and .failed_check == "token-audience"
+				and ((.remedy // "") | contains("aud claim") and contains("audience")))) as $entry (0; . + 1)' "$@"
 }
 
 # journey_reached t1|t2: the open cell reached an end point of the pass rule
