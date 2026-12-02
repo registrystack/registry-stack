@@ -558,9 +558,11 @@ record_casework_scope_probe() {
 		journey_harness_failure "cannot issue the Casework missing-scope control"
 	journey_http call --typed '' --expect-status 403 --bearer control GET "$url$path" ||
 		journey_harness_failure "Casework did not refuse the missing-scope control with HTTP 403"
-	journey_count errors-that-say-what-to-change 0
 	trace=$(jq -er 'select(.code == "profile.not-authorized" and .failedCheck == "scope")
-		| .traceId | strings | select(test("^[0-9a-f]{32}$"))' "$JOURNEY_STEP_STDOUT") || return 0
+		| .traceId | strings | select(test("^[0-9a-f]{32}$"))' "$JOURNEY_STEP_STDOUT") || {
+		journey_diagnostic missing-scope unverified
+		return 0
+	}
 	# shellcheck disable=SC2016 # jq binds $trace.
 	if journey_poll 5 -- jq -Rse --arg trace "$trace" '
 		first(split("\n")[] | fromjson? | .fields |
@@ -568,7 +570,9 @@ record_casework_scope_probe() {
 				and .scope_claim == "scope" and .required_scope == "casework:staff") |
 			{trace_id, failed_check, scope_claim, required_scope})' \
 		"$STATE_DIR/$run/logs/casework-runtime.log" >"$work/casework-scope-diagnostic.json"; then
-		journey_count errors-that-say-what-to-change
+		journey_diagnostic missing-scope verified
+	else
+		journey_diagnostic missing-scope unverified
 	fi
 }
 

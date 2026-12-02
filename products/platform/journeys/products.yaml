@@ -12,6 +12,10 @@
 #
 # usesPostgres, verifiesTokens and rstackDevPlan describe `main`. A change
 # that changes one edits the row in the same commit.
+# t2 describes the maintained write, restart and readback recipe by path.
+# verifiedIsolatedDiagnostics links each documented control to a scoped check
+# with a recorded passing result. Maintain the credits with the checks and the
+# diagnostics they assert.
 
 schema: registry.journey-products/v1
 
@@ -33,6 +37,12 @@ products:
     usesPostgres: true
     verifiesTokens: true
     rstackDevPlan: true
+    t2:
+      rstackDev: recipe
+      ownProvider: recipe-gap
+    verifiedIsolatedDiagnostics:
+      crates/registry-breg/tests/authentication_refusals.rs#every_authentication_refusal_is_counted_logged_and_unchanged_on_the_wire: [wrong-audience, expired-token]
+      crates/registry-breg/tests/concealment_refusals.rs#every_concealed_read_refusal_is_counted_logged_and_unchanged_on_the_wire: [missing-scope]
   - id: casework
     tier: primary
     binary: casework
@@ -43,6 +53,11 @@ products:
     usesPostgres: true
     verifiesTokens: true
     rstackDevPlan: true
+    t2:
+      rstackDev: recipe-gap
+      ownProvider: recipe-gap
+    verifiedIsolatedDiagnostics:
+      crates/registry-casework/tests/refusal_golden.rs#authentication_and_profile_refusals_match_the_checked_in_answers: [wrong-audience, missing-scope, expired-token]
   - id: messaging
     tier: primary
     binary: messaging
@@ -53,6 +68,11 @@ products:
     usesPostgres: true
     verifiesTokens: true
     rstackDevPlan: true
+    t2:
+      rstackDev: recipe
+      ownProvider: recipe-gap
+    verifiedIsolatedDiagnostics:
+      crates/registry-messaging/src/http.rs#each_refusal_is_counted_and_logged_under_the_check_that_failed: [wrong-audience, missing-scope, expired-token]
   - id: evidence
     tier: primary
     binary: evidence
@@ -63,6 +83,12 @@ products:
     usesPostgres: false
     verifiesTokens: true
     rstackDevPlan: true
+    t2:
+      rstackDev: recipe-gap
+      ownProvider: recipe-gap
+    verifiedIsolatedDiagnostics:
+      crates/registry-evidence/src/refusal_recording_tests.rs#every_refusal_is_counted_logged_once_by_its_check_and_answered_as_before: [wrong-audience, expired-token]
+      crates/registry-evidence/src/refusal_recording_tests.rs#a_scope_refusal_logs_the_declared_values_and_none_of_the_tokens: [missing-scope]
   - id: scheduling
     tier: primary
     binary: scheduling
@@ -73,6 +99,11 @@ products:
     usesPostgres: true
     verifiesTokens: true
     rstackDevPlan: true
+    t2:
+      rstackDev: recipe-gap
+      ownProvider: recipe-gap
+    verifiedIsolatedDiagnostics:
+      crates/registry-scheduling/tests/postgres_commitments.rs#catalogue_fault_controls_name_the_claim_or_setting_to_change: [wrong-audience, missing-scope, expired-token]
   - id: documents
     tier: primary
     binary: documents
@@ -83,6 +114,12 @@ products:
     usesPostgres: true
     verifiesTokens: true
     rstackDevPlan: true
+    t2:
+      rstackDev: recipe
+      ownProvider: recipe-gap
+    verifiedIsolatedDiagnostics:
+      crates/registry-documents/tests/refusal_golden.rs#every_refusal_is_counted_and_logged_under_the_check_it_failed: [wrong-audience, expired-token]
+      crates/registry-documents/tests/refusal_golden.rs#a_scope_refusal_line_names_the_declared_values_and_none_of_the_tokens: [missing-scope]
   - id: coordinator
     tier: primary
     binary: coordinator
@@ -93,6 +130,11 @@ products:
     usesPostgres: true
     verifiesTokens: true
     rstackDevPlan: true
+    t2:
+      rstackDev: recipe
+      ownProvider: recipe-gap
+    verifiedIsolatedDiagnostics:
+      crates/registry-coordinator/tests/refusal_golden.rs#production_caller_refusals_match_the_golden: [wrong-audience, missing-scope, expired-token]
   - id: adapter
     tier: primary
     binary: adapter
@@ -103,6 +145,12 @@ products:
     usesPostgres: true
     verifiesTokens: true
     rstackDevPlan: true
+    t2:
+      rstackDev: recipe-gap
+      ownProvider: recipe-gap
+    verifiedIsolatedDiagnostics:
+      crates/registry-adapter/tests/facade_refusals.rs#every_refusal_keeps_its_answer_and_is_counted_and_logged_under_its_check: [wrong-audience, expired-token]
+      crates/registry-adapter/tests/facade_refusals.rs#a_served_scope_refusal_logs_the_verifying_issuers_scope_claim: [missing-scope]
   - id: render
     tier: primary
     binary: registry-render
@@ -113,6 +161,11 @@ products:
     usesPostgres: false
     verifiesTokens: true
     rstackDevPlan: true
+    t2:
+      rstackDev: inapplicable-stateless
+      ownProvider: inapplicable-stateless
+    verifiedIsolatedDiagnostics:
+      crates/registry-render/src/server.rs#each_refusal_is_counted_and_logged_under_its_check: [wrong-audience, missing-scope, expired-token]
   - id: discovery
     tier: primary
     binary: discovery
@@ -123,6 +176,9 @@ products:
     usesPostgres: false
     verifiesTokens: false
     rstackDevPlan: true
+    t2:
+      rstackDev: inapplicable-public-index
+      ownProvider: inapplicable-public-index
   - id: breg-mcp
     tier: supporting
     parent: breg

@@ -2095,13 +2095,17 @@ check_thunderid_negative_auth() {
 	esac
 	journey_http call --typed '' --bearer WRONG_AUDIENCE_TOKEN --expect-status 401 "${options[@]+"${options[@]}"}" "$CALL_METHOD" "http://127.0.0.1:$PORT$CALL_PATH" ||
 		journey_harness_failure "$CELL did not refuse a wrong-audience ThunderID token with HTTP 401 (got HTTP $JOURNEY_HTTP_STATUS)"
-	journey_count errors-that-say-what-to-change 0
 	case "$CELL" in
 	adapter | documents) trace='' ;;
-	*) trace=$(jq -er '.traceId | strings | select(test("^[0-9a-f]{32}$"))' "$JOURNEY_STEP_STDOUT") || return 0 ;;
+	*) trace=$(jq -er '.traceId | strings | select(test("^[0-9a-f]{32}$"))' "$JOURNEY_STEP_STDOUT") || {
+		journey_diagnostic wrong-audience unverified
+		return 0
+	} ;;
 	esac
 	if journey_poll 5 -- thunderid_audience_logged "$trace" "$before"; then
-		journey_count errors-that-say-what-to-change
+		journey_diagnostic wrong-audience verified
+	else
+		journey_diagnostic wrong-audience unverified
 	fi
 }
 
