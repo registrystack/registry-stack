@@ -34,6 +34,7 @@ const rules: Record<string, unknown> = Object.fromEntries([
 ])
 const routes: Record<string, Operation> = Object.create(null)
 const knownProblems: Record<string, { status: number; code: string }> = Object.fromEntries([["https://id.registrystack.org/problems/registry-discovery/invalid-request",{"status":400,"code":"request.invalid"}],["https://id.registrystack.org/problems/registry-discovery/not-found",{"status":404,"code":"request.not-found"}],["https://id.registrystack.org/problems/registry-discovery/result-bound-exceeded",{"status":422,"code":"request.result-bound-exceeded"}],["https://id.registrystack.org/problems/registry-discovery/unavailable",{"status":503,"code":"service.unavailable"}]])
+const knownCodes = new Set(Object.values(knownProblems).map(problem => problem.code))
 function discoveryProblem(value: unknown, headers: Headers): boolean {
   if (!value || typeof value !== "object") return false
   // A problem is classified by type, status and code; title and detail are prose a server may reword.
@@ -41,7 +42,10 @@ function discoveryProblem(value: unknown, headers: Headers): boolean {
   if (typeof type !== "string" || typeof status !== "number" || status < 400 || status >= 600) return false
   const known = Object.hasOwn(knownProblems, type) ? knownProblems[type] : undefined
   if ((known || traceId !== undefined || headers.has("traceparent")) && !matchesTrace(headers, traceId)) return false
-  if (known) return known.status === status && (code === undefined || known.code === code)
+  // A later release may add a code under a known type; another known type's code stays a contradiction.
+  const newCode = typeof code === "string" && !knownCodes.has(code) && code.length <= 128
+    && /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\.[a-z0-9]+(?:-[a-z0-9]+)*)*$/u.test(code)
+  if (known) return known.status === status && (code === undefined || known.code === code || newCode)
   const prefix = "https://id.registrystack.org/problems/registry-discovery/"
   const suffix = type.slice(prefix.length)
   return type.startsWith(prefix) && suffix.length <= 128 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(suffix)

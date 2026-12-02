@@ -404,29 +404,26 @@ fn problem_from_response(
     }
     // Classification reads the type, status and code only; `title` and
     // `detail` are prose a compatible server may reword.
-    let (problem, expected_code) = match body.type_uri.as_str() {
+    let problem = match body.type_uri.as_str() {
         "https://id.registrystack.org/problems/registry-discovery/invalid-request"
             if status == StatusCode::BAD_REQUEST =>
         {
-            (DiscoveryProblem::InvalidRequest, "request.invalid")
+            DiscoveryProblem::InvalidRequest
         }
         "https://id.registrystack.org/problems/registry-discovery/not-found"
             if status == StatusCode::NOT_FOUND =>
         {
-            (DiscoveryProblem::NotFound, "request.not-found")
+            DiscoveryProblem::NotFound
         }
         "https://id.registrystack.org/problems/registry-discovery/result-bound-exceeded"
             if status == StatusCode::UNPROCESSABLE_ENTITY =>
         {
-            (
-                DiscoveryProblem::ResultBoundExceeded,
-                "request.result-bound-exceeded",
-            )
+            DiscoveryProblem::ResultBoundExceeded
         }
         "https://id.registrystack.org/problems/registry-discovery/unavailable"
             if status == StatusCode::SERVICE_UNAVAILABLE =>
         {
-            (DiscoveryProblem::Unavailable, "service.unavailable")
+            DiscoveryProblem::Unavailable
         }
         _ if known_problem_type(&body.type_uri) => return Err(DiscoveryClientError::Protocol),
         _ if valid_unrecognized_problem(&body, status) => {
@@ -445,26 +442,37 @@ fn problem_from_response(
         }
         _ => return Err(DiscoveryClientError::Protocol),
     };
-    validate_supplied_code(&body, expected_code)?;
+    match body.additional.get("code") {
+        // Legacy documents carry no `code`.
+        None => {}
+        Some(serde_json::Value::String(code)) if code == problem.code() => {}
+        // A later release may add a more specific code under a known type: keep
+        // the type and code rather than claim a protocol failure. A code that
+        // names another known problem contradicts the type.
+        Some(serde_json::Value::String(code))
+            if valid_supplied_code(code)
+                && !KNOWN_PROBLEMS.iter().any(|known| known.code() == code) =>
+        {
+            return Ok(DiscoveryClientError::UnrecognizedProblem {
+                status: status.as_u16(),
+                problem_type: body.type_uri,
+                code: Some(code.clone()),
+            });
+        }
+        Some(_) => return Err(DiscoveryClientError::Protocol),
+    }
     Ok(DiscoveryClientError::Problem {
         status: status.as_u16(),
         problem,
     })
 }
 
-/// Legacy documents carry no `code`. When a known problem supplies one it must
-/// be that problem's code; every other supplied member stays opaque and bounded
-/// by the whole problem-body limit.
-fn validate_supplied_code(
-    body: &ProblemBody,
-    expected_code: &str,
-) -> Result<(), DiscoveryClientError> {
-    match body.additional.get("code") {
-        None => Ok(()),
-        Some(value) if value.as_str() == Some(expected_code) => Ok(()),
-        Some(_) => Err(DiscoveryClientError::Protocol),
-    }
-}
+const KNOWN_PROBLEMS: [DiscoveryProblem; 4] = [
+    DiscoveryProblem::InvalidRequest,
+    DiscoveryProblem::NotFound,
+    DiscoveryProblem::ResultBoundExceeded,
+    DiscoveryProblem::Unavailable,
+];
 
 fn known_problem_type(type_uri: &str) -> bool {
     matches!(
@@ -990,14 +998,64 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_supplied_code_must_match_the_known_problem() {
-        for value in [json!("service.unavailable"), json!(null)] {
+    async fn a_known_problem_cannot_carry_another_known_problems_code_or_a_malformed_one() {
+        for value in [
+            json!("service.unavailable"),
+            json!(null),
+            json!("Not A Code"),
+        ] {
             let mut body = legacy_problem();
             body["code"] = value;
             assert!(matches!(
                 exchange_problem(body, &[]).await,
                 DiscoveryClientError::Protocol
             ));
+        }
+    }
+
+    /// A 1.x server may add a more specific code under an existing type. The
+    /// client keeps that type and code instead of reporting a protocol failure.
+    #[tokio::test]
+    async fn a_known_problem_type_with_a_new_code_keeps_its_type_and_code() {
+        let mut body = legacy_problem();
+        body["code"] = json!("request.query-too-long");
+        assert_eq!(
+            exchange_problem(body, &[]).await,
+            DiscoveryClientError::UnrecognizedProblem {
+                status: 400,
+                problem_type:
+                    "https://id.registrystack.org/problems/registry-discovery/invalid-request"
+                        .into(),
+                code: Some("request.query-too-long".into()),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_known_problem_type_at_another_status_is_a_protocol_failure() {
+        let body = json!({
+            "type": "https://id.registrystack.org/problems/registry-discovery/not-found",
+            "status": 400,
+            "code": "request.not-found",
+        });
+        assert_eq!(
+            exchange_problem(body, &[]).await,
+            DiscoveryClientError::Protocol
+        );
+    }
+
+    #[test]
+    fn each_known_problem_names_its_code() {
+        for (problem, code) in [
+            (DiscoveryProblem::InvalidRequest, "request.invalid"),
+            (DiscoveryProblem::NotFound, "request.not-found"),
+            (
+                DiscoveryProblem::ResultBoundExceeded,
+                "request.result-bound-exceeded",
+            ),
+            (DiscoveryProblem::Unavailable, "service.unavailable"),
+        ] {
+            assert_eq!(problem.code(), code);
         }
     }
 
