@@ -296,7 +296,9 @@ enum DevCommand {
         /// Root of an already-built local application when dev.yaml declares one.
         #[arg(long, value_name = "DIRECTORY")]
         application_root: Option<PathBuf>,
-        /// PostgreSQL administrator URL (verified TLS, or loopback with sslmode=disable).
+        /// PostgreSQL administrator URL. Defaults to verified TLS. For development, select
+        /// loopback plaintext with sslmode=disable or private network plaintext with
+        /// transport=private-network-plaintext.
         /// Defaults to RSTACK_DEV_DATABASE_URL; without either, the run starts its own
         /// PostgreSQL server in Docker.
         #[arg(long, value_name = "URL")]
@@ -353,9 +355,9 @@ enum DevCommand {
         /// Remove the project's managed PostgreSQL volume and state after stopping.
         #[arg(long, conflicts_with = "recover")]
         clean: bool,
-        /// PostgreSQL administrator URL for --recover (verified TLS, or loopback with
-        /// sslmode=disable). Defaults to RSTACK_DEV_DATABASE_URL; a run that started its own
-        /// server needs none.
+        /// The same PostgreSQL administrator URL used at start, including its transport
+        /// choice. Defaults to RSTACK_DEV_DATABASE_URL; a run that started its own server
+        /// needs none.
         #[arg(long, value_name = "URL", requires = "recover")]
         database_url: Option<String>,
     },

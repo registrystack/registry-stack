@@ -802,6 +802,7 @@ export default defineConfig({
           items: [
             { label: 'Overview', slug: 'start/breg-quickstart' },
             { label: 'Your first registry', slug: 'tutorials/first-breg' },
+            { label: 'Preview a browser service', slug: 'tutorials/preview-a-breg-service' },
             { label: 'How a registry works', slug: 'explanation/configuration-defined-registry' },
             {
               label: 'Tutorials',

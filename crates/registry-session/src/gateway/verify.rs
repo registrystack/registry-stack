@@ -14,14 +14,17 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::Path,
 };
 
+use registry_platform_config::{ListenerNetworkExposure, TlsTermination};
 use registry_platform_yaml::{Reader, Refusal, ScalarHook, ScalarSite, ScalarStyle};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use super::*;
+use crate::config::ModuleProduct;
 use crate::wire::SOURCE_PROFILE_HEADER;
 
 /// The most bytes of an assembled configuration `--verify-assembled` reads.
@@ -212,9 +215,15 @@ pub fn write_standalone<'a>(
     output: &Path,
     listen: SocketAddr,
     upstreams: impl IntoIterator<Item = &'a str>,
+    tls: Option<StandaloneTls<'_>>,
     posture: DeclaredPosture,
 ) -> Result<PostureReport, GatewayError> {
-    let loaded = load_for_gateway(runtime_config, posture)?;
+    refuse_input_output_alias(output, runtime_config)?;
+    if let Some(tls) = &tls {
+        refuse_input_output_alias(output, tls.certificate)?;
+        refuse_input_output_alias(output, tls.key)?;
+    }
+    let loaded = load_gateway_config(runtime_config, posture, tls.is_some())?;
     let mut expected = Expected::new(&loaded.config)?;
     let gateway = loaded
         .config
@@ -242,13 +251,46 @@ pub fn write_standalone<'a>(
             "Set gateway.service.host to a numeric loopback address.",
         ));
     }
-    let required = expected
+    let addresses = standalone_upstreams(&standalone_clusters(&expected), upstreams)?;
+    if tls.is_some() {
+        let ingress = validate_checked_transport(&loaded.config, addresses.values().copied())?;
+        if ingress != listen {
+            return Err(standalone_refusal(
+                "Make --listen match the numeric HTTPS publicOrigin.",
+            ));
+        }
+    }
+    let document = standalone_document(&mut expected, listen, addresses, tls.as_ref())?;
+    let bytes = serde_json::to_vec_pretty(&document)
+        .map_err(|_| standalone_refusal("Could not serialize the configuration."))?;
+    let document = scan_assembly(output, &bytes)?;
+    verify_document(&expected, &document)?;
+
+    write_output(output, &bytes)?;
+    Ok(loaded.posture)
+}
+
+/// File paths as Envoy will see them. The generator reads neither file.
+pub struct StandaloneTls<'a> {
+    pub certificate: &'a Path,
+    pub key: &'a Path,
+}
+
+fn standalone_clusters(expected: &Expected) -> BTreeSet<&str> {
+    expected
         .protected
         .iter()
         .map(String::as_str)
         .filter(|name| !matches!(*name, PUBLIC_CLUSTER | CHECK_CLUSTER))
-        .collect::<BTreeSet<_>>();
-    let addresses = standalone_upstreams(&required, upstreams)?;
+        .collect()
+}
+
+fn standalone_document(
+    expected: &mut Expected,
+    listen: SocketAddr,
+    addresses: BTreeMap<&str, SocketAddr>,
+    tls: Option<&StandaloneTls<'_>>,
+) -> Result<Value, GatewayError> {
     let mut definitions = String::new();
     for (name, address) in addresses {
         cluster(
@@ -259,15 +301,19 @@ pub fn write_standalone<'a>(
         );
     }
     if !definitions.is_empty() {
-        expected.clusters.extend(
-            parse_fragment(&GeneratedFile {
-                name: "standalone-clusters",
-                content: definitions,
-            })?
-            .as_array()
-            .cloned()
-            .ok_or_else(|| standalone_refusal("Could not assemble the upstream clusters."))?,
-        );
+        let mut custom = parse_fragment(&GeneratedFile {
+            name: "standalone-clusters",
+            content: definitions,
+        })?
+        .as_array()
+        .cloned()
+        .ok_or_else(|| standalone_refusal("Could not assemble the upstream clusters."))?;
+        if tls.is_some() {
+            for cluster in &mut custom {
+                cluster["type"] = json!("STATIC");
+            }
+        }
+        expected.clusters.extend(custom);
     }
 
     let strip_port = !expected
@@ -279,7 +325,7 @@ pub fn write_standalone<'a>(
         "name": "envoy.filters.http.router",
         "typed_config": {"@type": ROUTER_TYPE},
     }));
-    let document = json!({
+    let mut document = json!({
         "static_resources": {
             "listeners": [{
                 "name": "registry-session",
@@ -309,11 +355,178 @@ pub fn write_standalone<'a>(
             "clusters": &expected.clusters,
         },
     });
-    let bytes = serde_json::to_vec_pretty(&document)
-        .map_err(|_| standalone_refusal("Could not serialize the configuration."))?;
-    let document = scan_assembly(output, &bytes)?;
-    verify_document(&expected, &document)?;
+    if let Some(tls) = tls {
+        let certificate = checked_tls_path(tls.certificate)?;
+        let key = checked_tls_path(tls.key)?;
+        document["static_resources"]["listeners"][0]["filter_chains"][0]["transport_socket"] = json!({
+            "name": "envoy.transport_sockets.tls",
+            "typed_config": {
+                "@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext",
+                "common_tls_context": {
+                    "alpn_protocols": ["h2", "http/1.1"],
+                    "tls_certificates": [{
+                        "certificate_chain": {"filename": certificate},
+                        "private_key": {"filename": key},
+                    }],
+                },
+            },
+        });
+    }
+    Ok(document)
+}
 
+fn checked_tls_path(path: &Path) -> Result<&str, GatewayError> {
+    path.to_str()
+        .filter(|value| path.is_absolute() && !value.chars().any(char::is_control))
+        .ok_or_else(|| standalone_refusal("Use absolute UTF-8 filenames for gateway TLS material."))
+}
+
+fn refuse_input_output_alias(output: &Path, input: &Path) -> Result<(), GatewayError> {
+    let canonical = |path: &Path| {
+        path.canonicalize().ok().or_else(|| {
+            let parent = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty());
+            let directory = parent
+                .unwrap_or_else(|| Path::new("."))
+                .canonicalize()
+                .ok()?;
+            Some(directory.join(path.file_name()?))
+        })
+    };
+    if output == input || canonical(output).is_some_and(|output| canonical(input) == Some(output)) {
+        return Err(standalone_refusal(
+            "Write the gateway output to a file distinct from its input files.",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_checked_transport(
+    config: &RuntimeConfig,
+    upstreams: impl IntoIterator<Item = SocketAddr>,
+) -> Result<SocketAddr, GatewayError> {
+    let gateway = config
+        .gateway
+        .as_ref()
+        .ok_or(GatewayError::NoGatewayBlock)?;
+    let origin = config.public_origin.to_url();
+    let ingress = origin
+        .host_str()
+        .and_then(|host| host.parse::<Ipv4Addr>().ok())
+        .zip(origin.port_or_known_default())
+        .map(|(host, port)| SocketAddr::from((host, port)))
+        .filter(|socket| origin.scheme() == "https" && loopback_socket(*socket))
+        .ok_or_else(|| {
+            standalone_refusal("Checked routes require a numeric IPv4 loopback HTTPS publicOrigin.")
+        })?;
+    let origin_authority = origin
+        .port()
+        .map_or_else(|| ingress.ip().to_string(), |_| ingress.to_string());
+    if config.gateway_authority().as_deref() != Some(origin_authority.as_str())
+        || config.listener.network_exposure != ListenerNetworkExposure::PrivateAddress
+        || !matches!(
+            config.listener.tls_termination,
+            TlsTermination::LoopbackPlaintext | TlsTermination::OperatorControlledUpstream
+        )
+        || config
+            .issuer
+            .endpoints()
+            .iter()
+            .any(|(_, endpoint)| endpoint.to_url().scheme() != "https")
+    {
+        return Err(standalone_refusal("Checked routes require the public authority, private Session listeners and HTTPS issuer endpoints."));
+    }
+    let host = gateway
+        .service
+        .host
+        .as_str()
+        .parse::<Ipv4Addr>()
+        .ok()
+        .filter(Ipv4Addr::is_loopback)
+        .ok_or_else(|| {
+            standalone_refusal("Checked routes require numeric IPv4 loopback Session listeners.")
+        })?;
+    let public = SocketAddr::from((host, gateway.service.public_port.get() as u16));
+    let check = SocketAddr::from((host, gateway.service.check_port.get() as u16));
+    if public != config.listener.bind.0 || check != config.check_listener.0 {
+        return Err(standalone_refusal(
+            "Match the gateway's Session sockets to the runtime listeners.",
+        ));
+    }
+    let mut sockets = BTreeSet::new();
+    for socket in [ingress, public, check].into_iter().chain(upstreams) {
+        if !socket.is_ipv4() || !loopback_socket(socket) || !sockets.insert(socket) {
+            return Err(standalone_refusal("Use a distinct numeric IPv4 loopback socket for each gateway listener and upstream."));
+        }
+    }
+    let routes = config
+        .modules
+        .iter()
+        .map(|module| module.upstream.as_ref())
+        .chain(config.pages.iter().map(|page| page.upstream.as_ref()));
+    let mut clusters = BTreeSet::from([PUBLIC_CLUSTER, CHECK_CLUSTER]);
+    if !gateway.host_filters.is_empty()
+        || routes.into_iter().any(|upstream| {
+            upstream.is_none_or(|upstream| {
+                !upstream.keep_host_filters.is_empty()
+                    || !clusters.insert(upstream.cluster.as_str())
+            })
+        })
+    {
+        return Err(standalone_refusal(
+            "Checked routes require one exclusive cluster per route and no host filters.",
+        ));
+    }
+    Ok(ingress)
+}
+
+fn verify_checked_transport<'a>(
+    config: &RuntimeConfig,
+    document: &'a Value,
+) -> Result<StandaloneTls<'a>, GatewayError> {
+    let refusal = || {
+        standalone_refusal(
+            "Use the complete dedicated loopback HTTPS Envoy assembly for checked route export.",
+        )
+    };
+    let mut expected = Expected::new(config)?;
+    let resources = &document["static_resources"];
+    let chain = &resources["listeners"][0]["filter_chains"][0];
+    let certificates =
+        &chain["transport_socket"]["typed_config"]["common_tls_context"]["tls_certificates"][0];
+    let certificate = certificates["certificate_chain"]["filename"]
+        .as_str()
+        .ok_or_else(refusal)?;
+    let key = certificates["private_key"]["filename"]
+        .as_str()
+        .ok_or_else(refusal)?;
+    let tls = StandaloneTls {
+        certificate: Path::new(certificate),
+        key: Path::new(key),
+    };
+    let clusters = resources["clusters"].as_array().ok_or_else(refusal)?;
+    let addresses: BTreeMap<_, _> = standalone_clusters(&expected).into_iter().map(|name| {
+        let endpoint = clusters.iter().find(|cluster| cluster["name"] == name)
+            .and_then(|cluster| cluster.pointer("/load_assignment/endpoints/0/lb_endpoints/0/endpoint/address/socket_address"))
+            .ok_or_else(refusal)?;
+        let ip = endpoint["address"].as_str().and_then(|value| value.parse::<Ipv4Addr>().ok()).ok_or_else(refusal)?;
+        let port = endpoint["port_value"].as_u64().and_then(|port| u16::try_from(port).ok()).ok_or_else(refusal)?;
+        Ok((name.to_owned(), SocketAddr::from((ip, port))))
+    }).collect::<Result<_, GatewayError>>()?;
+    let ingress = validate_checked_transport(config, addresses.values().copied())?;
+    let by_name = addresses
+        .iter()
+        .map(|(name, socket)| (name.as_str(), *socket))
+        .collect();
+    let wanted = standalone_document(&mut expected, ingress, by_name, Some(&tls))?;
+    if document != &wanted {
+        return Err(refusal());
+    }
+    Ok(tls)
+}
+
+fn write_output(output: &Path, bytes: &[u8]) -> Result<(), GatewayError> {
     let parent = output
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -321,13 +534,13 @@ pub fn write_standalone<'a>(
     let mut staged =
         tempfile::NamedTempFile::new_in(parent).map_err(|error| io_error(output, &error))?;
     staged
-        .write_all(&bytes)
+        .write_all(bytes)
         .and_then(|()| staged.write_all(b"\n"))
         .map_err(|error| io_error(output, &error))?;
     staged
         .persist(output)
         .map_err(|error| io_error(output, &error.error))?;
-    Ok(loaded.posture)
+    Ok(())
 }
 
 fn loopback_socket(address: SocketAddr) -> bool {
@@ -399,6 +612,114 @@ pub fn verify_assembled(
     Ok(loaded.posture)
 }
 
+/// Project the browser-facing routes only after verifying the same runtime and
+/// assembly as the gateway checks. Upstream addresses and credentials are
+/// absent. The operation catalogue and products still decide what a route can
+/// call and who can call it.
+pub fn write_verified_route_inventory(
+    runtime_config: &Path,
+    assembled: &Path,
+    output: &Path,
+    selection: &str,
+    posture: DeclaredPosture,
+) -> Result<PostureReport, GatewayError> {
+    let loaded = load_gateway_config(runtime_config, posture, true).map_err(|_| {
+        standalone_refusal("Supply a valid and literal Session runtime for checked route export.")
+    })?;
+    let config = &loaded.config;
+    let assembly_bytes = read_assembly_bytes(assembled).map_err(|_| {
+        standalone_refusal("Supply a readable, valid Envoy assembly for checked route export.")
+    })?;
+    let json_refusal =
+        || standalone_refusal("Supply the generated standalone Envoy configuration as JSON.");
+    let document = scan_assembly(assembled, &assembly_bytes).map_err(|_| json_refusal())?;
+    if serde_json::from_slice::<Value>(&assembly_bytes).map_err(|_| json_refusal())? != document {
+        return Err(json_refusal());
+    }
+    let tls = verify_checked_transport(config, &document)?;
+    refuse_input_output_alias(output, runtime_config)?;
+    refuse_input_output_alias(output, assembled)?;
+    refuse_input_output_alias(output, tls.certificate)?;
+    refuse_input_output_alias(output, tls.key)?;
+
+    let module = config
+        .modules
+        .iter()
+        .find(|module| module.id.as_str() == selection)
+        .filter(|module| module.product == Some(ModuleProduct::Breg))
+        .ok_or_else(|| standalone_refusal("Select one declared BReg product module."))?;
+    let rewrite = module
+        .upstream
+        .as_ref()
+        .and_then(|upstream| upstream.prefix_rewrite.as_ref())
+        .map(|prefix| prefix.as_str());
+    let overlap =
+        |other: &str| lies_under(&module.prefix, other) || lies_under(other, &module.prefix);
+    if rewrite != Some("/")
+        || module.prefix.len() > 256
+        || !module.prefix.ends_with('/')
+        || !module
+            .prefix
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/._:-".contains(&byte))
+        || config
+            .modules
+            .iter()
+            .any(|other| other.id != module.id && overlap(&other.prefix))
+        || config.pages.iter().any(|page| overlap(&page.prefix))
+    {
+        return Err(standalone_refusal(
+            "Select a disjoint BReg module prefix that rewrites to the product root.",
+        ));
+    }
+    if config.pages.iter().any(|page| {
+        config.modules.iter().any(|module| {
+            lies_under(&page.prefix, &module.prefix) || lies_under(&module.prefix, &page.prefix)
+        })
+    }) {
+        return Err(standalone_refusal(
+            "Use page prefixes disjoint from all module prefixes in a checked inventory.",
+        ));
+    }
+    let sign_ins = config
+        .sign_ins
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .filter(|id| module.admits(id))
+        .collect::<BTreeSet<_>>();
+    if sign_ins.is_empty() || sign_ins.len() > 64 || config.pages.len() > 64 {
+        return Err(standalone_refusal(
+            "Checked routes require one to 64 admitted sign-in kinds and at most 64 pages.",
+        ));
+    }
+    let modules = [
+        json!({"id": module.id.as_str(), "product": "breg", "prefix": module.prefix, "prefixRewrite": rewrite, "signIns": sign_ins}),
+    ];
+    let pages: Vec<_> = config
+        .pages
+        .iter()
+        .map(|page| json!({"prefix": page.prefix, "signIn": page.sign_in.as_str()}))
+        .collect();
+    let assembly_bytes = serde_json::to_vec(&document)
+        .map_err(|_| standalone_refusal("Could not serialize the verified assembly."))?;
+    let gateway_sha256: String = Sha256::digest(assembly_bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let inventory = json!({
+        "apiVersion": "id.registrystack.org/formats/platform/session-route-inventory/v1alpha1",
+        "kind": "PlatformSessionRouteInventory",
+        "publicOrigin": config.public_origin.as_str().trim_end_matches('/'),
+        "gatewaySha256": gateway_sha256,
+        "modules": modules,
+        "pages": pages,
+    });
+    let bytes = serde_json::to_vec_pretty(&inventory)
+        .map_err(|_| standalone_refusal("Could not serialize the verified route inventory."))?;
+    write_output(output, &bytes)?;
+    Ok(loaded.posture)
+}
+
 fn verify_loaded(config: &RuntimeConfig, assembled: &Path) -> Result<(), GatewayError> {
     let expected = Expected::new(config)?;
     let document = read_assembly(assembled)?;
@@ -406,6 +727,10 @@ fn verify_loaded(config: &RuntimeConfig, assembled: &Path) -> Result<(), Gateway
 }
 
 fn read_assembly(assembled: &Path) -> Result<Value, GatewayError> {
+    scan_assembly(assembled, &read_assembly_bytes(assembled)?)
+}
+
+fn read_assembly_bytes(assembled: &Path) -> Result<Vec<u8>, GatewayError> {
     let file = fs::File::open(assembled).map_err(|error| io_error(assembled, &error))?;
     let metadata = file
         .metadata()
@@ -419,7 +744,7 @@ fn read_assembly(assembled: &Path) -> Result<Value, GatewayError> {
     file.take(MAXIMUM_ASSEMBLED_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| io_error(assembled, &error))?;
-    scan_assembly(assembled, &bytes)
+    Ok(bytes)
 }
 
 fn scan_assembly(assembled: &Path, bytes: &[u8]) -> Result<Value, GatewayError> {

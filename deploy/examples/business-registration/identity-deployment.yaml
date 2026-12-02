@@ -1,0 +1,28 @@
+apiVersion: id.registrystack.org/formats/platform/identity-deployment/v1
+kind: PlatformIdentityDeployment
+organizationUnit:
+  handle: business-registration
+  name: Business registration
+personAudience: urn:example:business-register
+sessionApps:
+  - id: business-registrar
+    clientSecretRef: secret:env/REGISTRAR_CLIENT_SECRET
+    origin: https://127.0.0.1:8443
+    redirectUris: [https://127.0.0.1:8443/session/callback]
+    postLogoutRedirectUris: [https://127.0.0.1:8443/session/signed-out]
+    products: [breg]
+    tokenAttributes: [registry_actor_kind, registry_office]
+    grants:
+      - product: breg
+        accessProfiles: [business-registrar]
+users:
+  - id: reference-registrar
+    username: reference-registrar
+    email: reference-registrar@example.invalid
+    passwordRef: secret:env/REGISTRAR_PASSWORD
+    claims:
+      registry_actor_kind: human
+      registry_office: central
+    grants:
+      - product: breg
+        accessProfiles: [business-registrar]
