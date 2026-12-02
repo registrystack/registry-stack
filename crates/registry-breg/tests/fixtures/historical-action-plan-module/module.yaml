@@ -1,0 +1,27 @@
+apiVersion: id.registrystack.org/formats/breg/module/v1alpha1
+kind: BRegModule
+id: extension
+version: 0.1.0
+actionPlans:
+  request-information-plan:
+    runtime: rhai
+    source: scripts/request-information.rhai
+    entrypoint: plan
+    abi: registry.action-plan/v1
+actions:
+  request-information:
+    execution: {mode: immediate}
+    inputs:
+      - {id: application, apiName: applicationId, type: reference, target: application, required: true, classification: internal}
+      - {id: reason, type: string, required: true, minimumLength: 1, maximumLength: 256, classification: internal}
+    plan:
+      type: scripted
+      actionPlan: request-information-plan
+      inputs: [application, reason]
+      refusals:
+        - {code: invalid-reason, label: The information request requires a nonblank reason.}
+      writes:
+        - id: application
+          target: {fromInput: application}
+          operation: patch
+          fields: [information-requested, reason]

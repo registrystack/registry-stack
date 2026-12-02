@@ -1,5 +1,6 @@
 {
   "sources": [
+    "crates/registry-adapter-core/src/runtime.rs",
     "crates/registry-adapter/src/payments/config.rs",
     "crates/registry-breg-mcp/src/config.rs",
     "crates/registry-breg-review/src/config.rs",
@@ -15,6 +16,8 @@
     "crates/registry-evidencectl/src/check.rs",
     "crates/registry-mcp-edge/src/config.rs",
     "crates/registry-platform-config/src/blocks.rs",
+    "crates/registry-platform-config/src/caller_issuers.rs",
+    "crates/registry-platform-config/src/destination.rs",
     "crates/registry-render/src/runtime.rs",
     "crates/registry-session/src/config.rs"
   ],
@@ -23,139 +26,283 @@
       "code": "adapter.posture.payment-simulator",
       "key": "provider",
       "condition": "Collections are sent to a synthetic simulator",
-      "remedy": "Remove the simulator collection connection from the production configuration."
+      "remedy": "Remove the simulator collection connection from the production configuration.",
+      "crates": [
+        "registry-adapter"
+      ]
     },
     {
       "code": "breg.posture.http-public-origin",
       "key": "publicOrigin",
       "condition": "The registry publishes links with a plain HTTP origin",
-      "remedy": "Set listener.publicOrigin to an HTTPS origin."
+      "remedy": "Set listener.publicOrigin to an HTTPS origin.",
+      "crates": [
+        "registry-breg"
+      ]
     },
     {
       "code": "breg.posture.local-key-custody",
       "key": "provider",
       "condition": "The field-encryption data key is stored in a local file",
-      "remedy": "Configure the transit provider for field encryption."
+      "remedy": "Configure the transit provider for field encryption.",
+      "crates": [
+        "registry-breg"
+      ]
     },
     {
       "code": "breg.posture.placeholder-identity",
       "key": "canonicalBaseIri",
       "condition": "The package uses a reserved placeholder registry identity",
-      "remedy": "Replace canonicalBaseIri and rebuild the package."
+      "remedy": "Replace canonicalBaseIri and rebuild the package.",
+      "crates": [
+        "registry-breg"
+      ]
     },
     {
       "code": "breg.posture.review-http-authorization-endpoint",
       "key": "issuer",
       "condition": "The authorization endpoint discovered from signIn.issuer is plain http",
-      "remedy": "Publish an https authorization_endpoint in the issuer's discovery document."
+      "remedy": "Publish an https authorization_endpoint in the issuer's discovery document.",
+      "crates": [
+        "registry-breg-review"
+      ]
     },
     {
       "code": "breg.posture.review-http-public-origin",
       "key": "publicOrigin",
       "condition": "The review page's public origin is plain http",
-      "remedy": "Use an https public origin."
+      "remedy": "Use an https public origin.",
+      "crates": [
+        "registry-breg-review"
+      ]
     },
     {
       "code": "breg.posture.review-http-public-origin",
       "key": "reviewBaseUrl",
       "condition": "The review base URL is plain http",
-      "remedy": "Use an https review base URL."
+      "remedy": "Use an https review base URL.",
+      "crates": [
+        "registry-breg-mcp"
+      ]
     },
     {
       "code": "casework.posture.unrestricted-clients",
       "key": "allowedClients",
-      "condition": "admits a token from every client this issuer signs for",
-      "remedy": "List the OAuth clients whose access tokens this issuer entry admits."
+      "condition": "this issuer entry admits a token from every client the issuer signs for",
+      "remedy": "List the OAuth clients whose access tokens this issuer entry admits.",
+      "crates": [
+        "registry-casework"
+      ]
     },
     {
       "code": "discovery.posture.loopback-catalog-url",
       "key": "catalogUrl",
       "condition": "the index advertises an address on the reader's own machine",
-      "remedy": "Publish HTTPS URLs on non-loopback hosts."
+      "remedy": "Publish HTTPS URLs on non-loopback hosts.",
+      "crates": [
+        "registry-discovery"
+      ]
     },
     {
       "code": "documents.posture.content-verification-disabled",
       "key": "contentVerification",
-      "condition": "Finalized document versions are approved without content verification.",
-      "remedy": "Configure an HTTP content verifier."
+      "condition": "Finalized document versions are approved without content verification",
+      "remedy": "Configure an HTTP content verifier.",
+      "crates": [
+        "registry-documents"
+      ]
     },
     {
       "code": "evidence.posture.credential-free-source",
       "key": "authentication",
       "condition": "a credential-free source connection provides no client authentication",
-      "remedy": "Bind an mtlsIdentity or configure an authenticated endpoint."
+      "remedy": "Bind an mtlsIdentity or configure an authenticated endpoint.",
+      "crates": [
+        "registry-evidence"
+      ]
     },
     {
       "code": "evidence.posture.local-assurance",
       "key": "assuranceProfile",
       "condition": "local assurance permits locally held signing keys",
-      "remedy": "Build a production or evidence-grade package with a Transit signer."
+      "remedy": "Build a production or evidence-grade package with a Transit signer.",
+      "crates": [
+        "registry-evidence",
+        "registry-evidencectl"
+      ]
     },
     {
       "code": "evidence.posture.supervised-validation",
       "key": "validationMode",
       "condition": "supervised validation permits a published loopback HTTP credential issuer",
-      "remedy": "Use validationMode: strict and publish an HTTPS credential issuer."
+      "remedy": "Use validationMode: strict and publish an HTTPS credential issuer.",
+      "crates": [
+        "registry-evidence-oid4vci"
+      ]
     },
     {
       "code": "evidence.posture.unrestricted-offer-gate",
       "key": "allowedClients",
       "condition": "an unrestricted offer gate admits all values vouched for by the issuer",
-      "remedy": "List the required clients and scopes explicitly."
+      "remedy": "List the required clients and scopes explicitly.",
+      "crates": [
+        "registry-evidence-oid4vci"
+      ]
     },
     {
       "code": "platform.posture.database-private-plaintext",
       "key": "transport",
       "condition": "The database connection is not encrypted and reaches a private network",
-      "remedy": "Write database.transport: verified-tls, and give the database a certificate the runtime trusts."
+      "remedy": "Write database.transport: verified-tls, and give the database a certificate the runtime trusts.",
+      "crates": [
+        "registry-platform-config"
+      ]
     },
     {
       "code": "platform.posture.generated-audit-key",
       "key": "hashKeyCustody",
       "condition": "The audit hash key was generated by a development tool",
-      "remedy": "Provision an audit hash key, reference it in audit.hashKeyRef, and write audit.hashKeyCustody: operator-provisioned."
+      "remedy": "Provision an audit hash key, reference it in audit.hashKeyRef, and write audit.hashKeyCustody: operator-provisioned.",
+      "crates": [
+        "registry-platform-config"
+      ]
     },
     {
       "code": "platform.posture.insecure-issuer-http",
       "key": "allowInsecureHttp",
       "condition": "Plain http is permitted to an issuer beyond loopback",
-      "remedy": "Delete allowInsecureHttp and use an https issuer."
+      "remedy": "Delete allowInsecureHttp and use an https issuer.",
+      "crates": [
+        "registry-platform-config"
+      ]
     },
     {
       "code": "platform.posture.mcp-http-published-issuer",
       "key": "issuer",
       "condition": "The published resource server issuer is plain http",
-      "remedy": "Use an https issuer."
+      "remedy": "Use an https issuer.",
+      "crates": [
+        "registry-platform-config"
+      ]
     },
     {
       "code": "platform.posture.mcp-http-resource",
       "key": "resource",
       "condition": "The protected resource identifier is plain http",
-      "remedy": "Use an https resource identifier."
+      "remedy": "Use an https resource identifier.",
+      "crates": [
+        "registry-mcp-edge"
+      ]
     },
     {
       "code": "platform.posture.session-development-loopback",
       "key": "tlsTermination",
       "condition": "The session listener admits loopback HTTP in the browser and issuer endpoints",
-      "remedy": "Use operator-controlled-upstream TLS termination and HTTPS endpoints."
+      "remedy": "Use operator-controlled-upstream TLS termination and HTTPS endpoints.",
+      "crates": [
+        "registry-session"
+      ]
     },
     {
       "code": "platform.posture.test-issuer",
       "key": "type",
       "condition": "The issuer's signing keys come from a test issuer",
-      "remedy": "Write jwksSource: {type: discovery}, or a static or uri source for the real issuer."
+      "remedy": "Write jwksSource: {type: discovery}, or a static or uri source for the real issuer.",
+      "crates": [
+        "registry-platform-config"
+      ]
     },
     {
       "code": "render.posture.local-assurance",
       "key": "assuranceProfile",
       "condition": "seals use a local key file and are marked as test seals",
-      "remedy": "Configure assuranceProfile: production and sign through Transit."
+      "remedy": "Configure assuranceProfile: production and sign through Transit.",
+      "crates": [
+        "registry-render"
+      ]
     },
     {
       "code": "render.posture.seals-not-served",
       "key": "signing",
       "condition": "the bundle declares seals, but this runtime has no signing block and renders those document types unsealed",
-      "remedy": "Configure signing.seals for the bundle's seals, or deploy a bundle whose documents do not declare seals."
+      "remedy": "Configure signing.seals for the bundle's seals, or deploy a bundle whose documents do not declare seals.",
+      "crates": [
+        "registry-render"
+      ]
+    }
+  ],
+  "explicit": [
+    {
+      "code": "adapter.posture.anonymous-https",
+      "key": "anonymousHttps",
+      "condition": "a fixed HTTPS source is reached without an application credential",
+      "crates": [
+        "registry-adapter-core"
+      ]
+    },
+    {
+      "code": "breg.posture.scopeless-without-subject-rule",
+      "key": "accessProfiles",
+      "condition": "a profile admits declared-kind tokens with no scope and no row rule keyed on the subject",
+      "crates": [
+        "registry-breg"
+      ]
+    },
+    {
+      "code": "platform.posture.client-actor-kinds",
+      "key": "clientActorKinds",
+      "condition": "tokens from the named clients are treated as the declared kinds",
+      "crates": [
+        "registry-platform-config"
+      ]
+    },
+    {
+      "code": "platform.posture.destination-private-plaintext",
+      "key": "transport",
+      "condition": "An outbound destination is reached without TLS, inside declared private ranges",
+      "crates": [
+        "registry-platform-config"
+      ]
+    },
+    {
+      "code": "platform.posture.issuer-actor-kind",
+      "key": "actorKind",
+      "condition": "every token from this issuer is treated as the declared kind",
+      "crates": [
+        "registry-platform-config"
+      ]
+    },
+    {
+      "code": "platform.posture.issuer-loopback-plaintext",
+      "key": "issuer",
+      "condition": "An issuer endpoint uses plain HTTP on loopback",
+      "crates": [
+        "registry-platform-config"
+      ]
+    },
+    {
+      "code": "platform.posture.jwt-access-token",
+      "key": "accessTokenType",
+      "condition": "admits access tokens typed JWT. ID tokens stay refused",
+      "crates": [
+        "registry-platform-config"
+      ]
+    },
+    {
+      "code": "platform.posture.scope-claim",
+      "key": "scopeClaim",
+      "condition": "reads scopes from a claim other than scope",
+      "crates": [
+        "registry-platform-config"
+      ]
+    },
+    {
+      "code": "platform.posture.unrestricted-clients",
+      "key": "allowedClients",
+      "condition": "admits a token from every client this issuer signs for",
+      "crates": [
+        "registry-platform-config"
+      ]
     }
   ]
 }
