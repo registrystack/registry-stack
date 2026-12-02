@@ -670,6 +670,13 @@ fn runtime_for_facts(
                 .remove("destination");
             config["taskGrantStatus"] = json!("unchecked-final-fifteen-minutes");
             config["retention"] = json!({});
+            // The run binds each URL observer to its signed hook sink, so the
+            // facts runtime declares the same destinations as the run will.
+            for id in super::products::signed_hook_destinations(product, project)? {
+                let reference = format!("secret:file/{}-hook-{id}", product.name());
+                config["destinations"]["hooks"][id.as_str()] =
+                    super::products::signed_hook_destination("http://127.0.0.1:1", &id, &reference);
+            }
         }
         Product::Adapter => {
             let template = read_project_document(&project.join("runtime.example.yaml"))?;
@@ -1246,6 +1253,65 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn scheduling_facts_declare_each_hook_destination_start_binds() {
+        let root = tempfile::tempdir().unwrap();
+        let plan: ProductPlan = serde_json::from_value(json!({
+            "product": "scheduling", "project": ".", "audience": "urn:scheduling",
+        }))
+        .unwrap();
+        let facts = |scheduling: Value| {
+            std::fs::write(
+                root.path().join("scheduling.yaml"),
+                serde_json::to_vec(&scheduling).unwrap(),
+            )
+            .unwrap();
+            runtime_for_facts(
+                &plan,
+                root.path(),
+                root.path(),
+                &root.path().join("package"),
+                "https://issuer.example.test",
+                &BTreeSet::new(),
+                None,
+            )
+            .unwrap()
+        };
+
+        let config = facts(json!({"hooks": {
+            "appointment-observer": {"handler": {"type": "url", "destinationId": "appointment-events"}},
+            "cancellation-observer": {"handler": {"type": "url", "destinationId": "appointment-events"}},
+            "reminder-observer": {"handler": {"type": "url", "destinationId": "reminder-events"}},
+        }}));
+        let hooks = config["destinations"]["hooks"].as_object().unwrap();
+        let bound =
+            super::super::products::signed_hook_destinations(Product::Scheduling, root.path())
+                .unwrap();
+        assert_eq!(
+            hooks.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+            bound.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+        );
+        assert_eq!(
+            ["appointment-events", "reminder-events"]
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+            hooks.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+        );
+        for (id, destination) in hooks {
+            assert!(destination["url"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("/events/{id}")));
+            assert!(destination["hmacSha256KeyRef"]
+                .as_str()
+                .unwrap()
+                .starts_with("secret:file/"));
+        }
+
+        let unhooked = facts(json!({"services": {}}));
+        assert!(unhooked.get("destinations").is_none(), "{unhooked}");
     }
 
     #[test]
