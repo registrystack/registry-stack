@@ -67,7 +67,9 @@ held back. Where an operator can fix the cause in configuration or the token, th
 fixed remedy that names the setting or claim, for example `accessProfiles` for `access-profile`,
 the issuer entry's `scopeClaim` for `scope`, the token's `aud` claim and the entry's `audience` for
 `token-audience`, or the token's `exp` claim for an expired token.
-Neither the counter nor the line holds a token, claim, client, subject, scope or identifier.
+Neither the counter nor the line holds the presented token or the caller's claim values,
+client identifier, subject identifier, or supplied scope. For a scope refusal, the operator
+line can name the configured claim key, required scope and access profile.
 In production you can distinguish the checks that caused
 refusals through the private metrics and logs. In development a JSON refusal body also carries
 `failedCheck`.
