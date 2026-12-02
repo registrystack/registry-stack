@@ -3510,7 +3510,8 @@ pub(crate) mod tests {
         assert!(documents_responses.get("403").is_some());
         assert!(documents_responses.get("503").is_some());
         assert!(
-            openapi["paths"]["/v1/render/{documentType}"]["post"]["responses"]["403"]["description"]
+            openapi["paths"]["/v1/render/{documentType}"]["post"]["responses"]["403"]
+                ["description"]
                 .as_str()
                 .unwrap()
                 .contains("admitted")
