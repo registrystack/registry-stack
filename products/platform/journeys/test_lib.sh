@@ -1819,6 +1819,8 @@ case_http() {
 	drive 0 SCENARIO=http EXPECT_REFUSAL=1 -- --product alpha
 	check "the observed 401 remains in the HTTP transcript" has "HTTP/1.1 401" "$out/alpha/call.http"
 	check "the checked refusal passes the journey step" has $'alpha\tcall\tpass\t-' "$out/cells.tsv"
+	check_equal "a passing expected HTTP refusal adds no reader friction" 0 \
+		"$(json '.cells[] | select(.product == "alpha") | .total.refusalsMet' "$out/summary.json")"
 
 	begin_case http-source-bearer
 	printf '{"access_token":"%s"}\n' "$token" >"$state/http-body.1"

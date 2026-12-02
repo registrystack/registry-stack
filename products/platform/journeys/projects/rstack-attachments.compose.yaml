@@ -1,0 +1,29 @@
+services:
+  db:
+    image: postgres:18.7@sha256:e754b839f447639b7004895f4d8a4bfcb4e9dbe3a1bc035f27f646562a16fd61
+    pull_policy: never
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/db-password
+    secrets: [db-password]
+    healthcheck:
+      test: [CMD, pg_isready, --host, 127.0.0.1, --username, postgres]
+      interval: 1s
+      timeout: 1s
+      retries: 20
+    tmpfs: [/var/lib/postgresql]
+  receiver:
+    image: mcr.microsoft.com/playwright:v1.60.0-noble@sha256:9bd26ad900bb5e0f4dee75839e957a89ae89c2b7ab1e76050e559790e946b948
+    pull_policy: never
+    user: "${RSTACK_JOURNEY_RECEIVER_USER:?}"
+    entrypoint: [python3, /receiver.py]
+    command: ["8109", /events, contact-created, /run/secrets/hook-key, /receipts/event.json, "0.0.0.0"]
+    ports: ["127.0.0.1::8109"]
+    volumes:
+      - "${RSTACK_JOURNEY_RECEIVER_SCRIPT:?}:/receiver.py:ro"
+      - "${RSTACK_JOURNEY_RECEIVER_RECEIPTS:?}:/receipts"
+    secrets: [hook-key]
+secrets:
+  db-password:
+    file: "${RSTACK_JOURNEY_DB_PASSWORD_FILE:?}"
+  hook-key:
+    file: "${RSTACK_JOURNEY_HOOK_KEY_FILE:?}"

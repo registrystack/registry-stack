@@ -1381,6 +1381,15 @@ impl<Person> Plan<Person> {
                 self,
                 &scheduling.expect("validated Scheduling product").audience,
             )?;
+            if let Some(breg_grant) = self
+                .external_breg
+                .as_ref()
+                .and_then(|breg| breg.task_grant.as_ref())
+            {
+                binding
+                    .task_grant
+                    .require_distinct_status(breg_grant, root)?;
+            }
         }
         require(
             (self.issuer != "run"
@@ -2444,6 +2453,78 @@ mod tests {
             plan.validate(root.path()).unwrap_err().field,
             "/externalJwksUri"
         );
+    }
+
+    #[test]
+    fn plan_refuses_cross_product_task_status_credential_reuse() {
+        let (root, mut plan) = plan(json!({
+            "id": "read", "product": "breg", "as": "operator", "method": "GET",
+            "path": "/v1/records", "expect": {"status": 200}
+        }));
+        fs::create_dir(root.path().join("schedule")).unwrap();
+        fs::write(root.path().join("schedule/scheduling.yaml"), "{}").unwrap();
+        fs::create_dir(root.path().join("fixture")).unwrap();
+        for file in ["breg-status", "scheduling-status"] {
+            let key = registry_platform_crypto::generate_private_jwk(
+                registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
+            )
+            .unwrap();
+            let bytes = crate::bindings::encode_private_jwk(&key).unwrap();
+            crate::write_private(&root.path().join("fixture").join(file), &bytes).unwrap();
+        }
+        plan.products.push(
+            serde_json::from_value(json!({
+                "product": "scheduling", "project": "schedule",
+                "audience": "urn:example:journey:scheduling"
+            }))
+            .unwrap(),
+        );
+        plan.people.insert(
+            "booker".to_owned(),
+            serde_json::from_value(json!({
+                "subject": "booker", "client": "task-agent",
+                "grants": {"scheduling": {"profile": "booker", "scopes": ["scheduling:write"]}}
+            }))
+            .unwrap(),
+        );
+        plan.issuer = "http://127.0.0.1:41000".to_owned();
+        plan.external_jwks_uri = Some("http://127.0.0.1:41000/oauth2/jwks".to_owned());
+        let task_grant = |issuer, client, key| {
+            json!({"taskGrant": {
+                "sourceIssuer": issuer, "assertionClient": "task-agent",
+                "statusUrl": "http://127.0.0.1:41001",
+                "tokenEndpoint": "http://127.0.0.1:41000/oauth2/token",
+                "statusClient": client, "statusKeyRef": format!("secret:file/{key}"),
+                "statusResource": "urn:example:journey:casework"
+            }})
+        };
+        plan.external_breg = Some(
+            serde_json::from_value(task_grant(
+                "http://127.0.0.1:41001",
+                "breg-status",
+                "breg-status",
+            ))
+            .unwrap(),
+        );
+        for (client, key, refused_field) in [
+            ("scheduling-status", "scheduling-status", None),
+            ("breg-status", "scheduling-status", Some("statusClient")),
+            ("scheduling-status", "breg-status", Some("statusKeyRef")),
+        ] {
+            plan.external_scheduling = Some(
+                serde_json::from_value(task_grant("https://casework.journey.example", client, key))
+                    .unwrap(),
+            );
+            let validation = plan.validate(root.path());
+            if let Some(field) = refused_field {
+                assert_eq!(
+                    validation.unwrap_err().field,
+                    format!("/externalScheduling/taskGrant/{field}")
+                );
+            } else {
+                validation.expect("separate task-status identities");
+            }
+        }
     }
 
     #[test]

@@ -82,3 +82,11 @@ class ComposeReference(unittest.TestCase):
             self.services["breg"]["depends_on"]["issuer-ready"]["condition"], "service_completed_successfully"
         )
         self.assertTrue(all(mount["read_only"] for mount in readiness["volumes"]))
+
+    def test_browser_registrars_have_separate_passwords_for_the_supported_office(self):
+        users = (EXAMPLE / "identity-deployment.yaml").read_text().split("\nusers:\n", 1)[1]
+        first, second = users.split("  - id: reference-registrar-two\n")
+        self.assertIn("secret:env/REGISTRAR_PASSWORD", first)
+        self.assertIn("registry_office: central", first)
+        self.assertIn("secret:env/SECOND_REGISTRAR_PASSWORD", second)
+        self.assertIn("registry_office: central", second)
