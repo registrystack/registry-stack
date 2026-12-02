@@ -1,0 +1,18 @@
+{
+  "schema": "registry.browser-callback-expectations/v1",
+  "rows": [
+    {"fixture": "thunderid-id-token", "callback": "bound", "breg-review": {"production": "signed-in", "development": "signed-in"}},
+    {"fixture": "keycloak-id-token", "callback": "bound", "breg-review": {"production": "signed-in", "development": "signed-in"}},
+    {"fixture": "supabase-id-token", "callback": "bound", "breg-review": {"production": "signed-in", "development": "signed-in"}},
+    {"fixture": "entra-id-token", "callback": "bound", "breg-review": {"production": "signed-in", "development": "signed-in"}},
+    {"fixture": "esignet-id-token", "callback": "foreign-issuer", "breg-review": {"production": "refused", "development": "refused"}},
+    {"fixture": "esignet-standin-id-token", "callback": "foreign-issuer", "breg-review": {"production": "refused", "development": "refused"}},
+    {"fixture": "thunderid-id-token", "callback": "missing-nonce", "breg-review": {"production": "refused", "development": "refused"}},
+    {"fixture": "thunderid-id-token", "callback": "wrong-nonce", "breg-review": {"production": "refused", "development": "refused"}},
+    {"fixture": "thunderid-id-token", "callback": "wrong-audience", "breg-review": {"production": "refused", "development": "refused"}},
+    {"fixture": "thunderid-id-token", "callback": "development-marked", "breg-review": {"production": "refused", "development": "signed-in"}},
+    {"fixture": "thunderid-user-access", "callback": "bound", "breg-review": {"production": "refused", "development": "refused"}},
+    {"fixture": "thunderid-refresh-token", "callback": "bound", "breg-review": {"production": "refused", "development": "refused"}},
+    {"fixture": "supabase-api-key-opaque", "callback": "bound", "breg-review": {"production": "refused", "development": "refused"}}
+  ]
+}

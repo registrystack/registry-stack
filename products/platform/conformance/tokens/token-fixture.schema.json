@@ -11,7 +11,7 @@
     "id": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" },
     "class": {
       "enum": ["positive", "negative"],
-      "description": "A positive fixture is one a correctly configured product can admit for a plain read. A negative fixture is one every product must refuse."
+      "description": "A positive fixture is one a correctly configured product can admit for a plain read. Every resource server must refuse a negative fixture for bearer admission."
     },
     "provider": { "enum": ["keycloak", "thunderid", "entra", "supabase-auth", "esignet", "rstack-dev", "synthetic"] },
     "kind": { "enum": ["user-access", "client-access", "user-id", "user-refresh", "api-key"] },
