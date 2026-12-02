@@ -1712,7 +1712,7 @@ fn try_start_server(runtime_path: &Path) -> Option<Server> {
             }
             panic!("server exited early with {status}:\n{output}");
         }
-        if answers_render_health(port) && logged_health_request(&stderr) {
+        if answers_render_health(("127.0.0.1", port)) && logged_health_request(&stderr) {
             return Some(Server { child, port });
         }
         if Instant::now() > deadline {
