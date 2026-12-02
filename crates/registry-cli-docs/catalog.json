@@ -19560,14 +19560,6 @@
               "kind": "mutually-exclusive",
               "when": null,
               "arguments": [
-                "--production",
-                "--store-provision-config <FILE>"
-              ]
-            },
-            {
-              "kind": "mutually-exclusive",
-              "when": null,
-              "arguments": [
                 "--store-provision-config <FILE>",
                 "--target <TARGET>"
               ]

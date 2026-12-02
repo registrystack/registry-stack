@@ -5706,7 +5706,7 @@
       "description": "Base Registry Engine portable Action contract export schema, reproduced from the canonical compiled project.",
       "source": {
         "path": "crates/registry-breg/src/artifacts.rs",
-        "sha256": "c520ecb0fa494f0d49d63d34b8cc45f6ec4744f77285401b884cece3320690c6"
+        "sha256": "586b4e3da54bad07e5b750e67ef9e5a872a454f779de5ea6ca56692c798749ea"
       },
       "artifact": {
         "path": "products/breg/generated/facility/generated/action-contracts.schema.json",
@@ -5724,11 +5724,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/ActionsExplanation.schema.json",
-        "sha256": "37bb80468191278addfb3e107ec55b4db49c7ea8c6e991947612597c7e1c2b11"
+        "sha256": "32f926563b4c55846fada9168951e2227507ab01d725637d293dae1f881815ca"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/ActionsExplanation.schema.json",
-        "sha256": "37bb80468191278addfb3e107ec55b4db49c7ea8c6e991947612597c7e1c2b11",
+        "sha256": "32f926563b4c55846fada9168951e2227507ab01d725637d293dae1f881815ca",
         "mediaType": "application/schema+json"
       }
     },
@@ -5944,7 +5944,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-module.schema.json",
-        "sha256": "135e6f4fb68281ce84ad8a15ad87ad464d96722e37a89ad2bd697fc382bcbca9",
+        "sha256": "a6c426f05687fce0775f6a4690189de9d2826675f86fe094dbd06671fd31b513",
         "mediaType": "application/schema+json"
       }
     },
@@ -5962,7 +5962,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-project.schema.json",
-        "sha256": "cc701340565561324fb44b9db9f65b0f08f137e4a0754ba86c19ef9502fb9c76",
+        "sha256": "712e989a790b9c4fc59b1a1f14a32437f158b9fd7d405909274a641556173f76",
         "mediaType": "application/schema+json"
       }
     },
@@ -5976,11 +5976,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/ProposalsExplanation.schema.json",
-        "sha256": "66a3237b675edbc300df9526a9abe2420c4d34d594736960539234473cd051b5"
+        "sha256": "536e5f5250a05f43f9a7662ae0aea9ecc8b74ef652a81cab81ca23ff526d4d27"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/ProposalsExplanation.schema.json",
-        "sha256": "66a3237b675edbc300df9526a9abe2420c4d34d594736960539234473cd051b5",
+        "sha256": "536e5f5250a05f43f9a7662ae0aea9ecc8b74ef652a81cab81ca23ff526d4d27",
         "mediaType": "application/schema+json"
       }
     },
@@ -5994,11 +5994,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/QueriesExplanation.schema.json",
-        "sha256": "c30a70ce60b1946e6eb3cd0ebf1267841c97be81115f61e0bbf713262bfd59a3"
+        "sha256": "6352d107687d7dabdb85faad440c2fda3d272e1816174bb951a3188057483d89"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/QueriesExplanation.schema.json",
-        "sha256": "c30a70ce60b1946e6eb3cd0ebf1267841c97be81115f61e0bbf713262bfd59a3",
+        "sha256": "6352d107687d7dabdb85faad440c2fda3d272e1816174bb951a3188057483d89",
         "mediaType": "application/schema+json"
       }
     },
@@ -6300,7 +6300,7 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "639160259116646ee57f1193bab60be8e0c35843eecd62b4c767e55edf44dca4"
+        "sha256": "a6a9376ed04286fa8798dc5b48f7a86351080e069d6efa9ea9858984aac88b2c"
       },
       "artifact": {
         "path": "products/documents/generated/events/document-grant-changed.schema.json",
@@ -6318,7 +6318,7 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "639160259116646ee57f1193bab60be8e0c35843eecd62b4c767e55edf44dca4"
+        "sha256": "a6a9376ed04286fa8798dc5b48f7a86351080e069d6efa9ea9858984aac88b2c"
       },
       "artifact": {
         "path": "products/documents/generated/events/document-version-ready.schema.json",
@@ -6336,7 +6336,7 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "639160259116646ee57f1193bab60be8e0c35843eecd62b4c767e55edf44dca4"
+        "sha256": "a6a9376ed04286fa8798dc5b48f7a86351080e069d6efa9ea9858984aac88b2c"
       },
       "artifact": {
         "path": "products/documents/generated/events/document-version-rejected.schema.json",
@@ -6354,7 +6354,7 @@
       "description": "Registry Document Store project JSON Schema.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "639160259116646ee57f1193bab60be8e0c35843eecd62b4c767e55edf44dca4"
+        "sha256": "a6a9376ed04286fa8798dc5b48f7a86351080e069d6efa9ea9858984aac88b2c"
       },
       "artifact": {
         "path": "products/documents/generated/project/project.schema.json",
@@ -6372,7 +6372,7 @@
       "description": "Registry Document Store runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "639160259116646ee57f1193bab60be8e0c35843eecd62b4c767e55edf44dca4"
+        "sha256": "a6a9376ed04286fa8798dc5b48f7a86351080e069d6efa9ea9858984aac88b2c"
       },
       "artifact": {
         "path": "products/documents/generated/runtime/runtime.schema.json",
@@ -6574,7 +6574,7 @@
       },
       "artifact": {
         "path": "crates/registry-evidencectl/schemas/authoring/project.schema.json",
-        "sha256": "e5ad46aace0be445b0a89f19eb3a36a4e178db8bce8b25bdd89e1f3c697cd558",
+        "sha256": "da730f25e370c6d9cbf4dd5755f6a32c5c65c60d07d9af4a04bf10f8ff155266",
         "mediaType": "application/schema+json"
       }
     },
@@ -6750,7 +6750,7 @@
       "description": "Registry Messaging project, template, and HTTP provider authoring JSON Schema.",
       "source": {
         "path": "crates/registry-messaging/src/schema.rs",
-        "sha256": "3655690b7a2ed2f28fb3314568193a6b5328f7030a418618770d219f78e0d494"
+        "sha256": "5e58191869e1be749bd5d07aa9236975835ff0430cafa999d1306da92b4b8900"
       },
       "artifact": {
         "path": "products/messaging/generated/authoring/project.schema.json",
@@ -6768,7 +6768,7 @@
       "description": "Registry Messaging project, template, and HTTP provider authoring JSON Schema.",
       "source": {
         "path": "crates/registry-messaging/src/schema.rs",
-        "sha256": "3655690b7a2ed2f28fb3314568193a6b5328f7030a418618770d219f78e0d494"
+        "sha256": "5e58191869e1be749bd5d07aa9236975835ff0430cafa999d1306da92b4b8900"
       },
       "artifact": {
         "path": "products/messaging/generated/authoring/provider.schema.json",
@@ -6786,7 +6786,7 @@
       "description": "Registry Messaging runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-messaging/src/schema.rs",
-        "sha256": "3655690b7a2ed2f28fb3314568193a6b5328f7030a418618770d219f78e0d494"
+        "sha256": "5e58191869e1be749bd5d07aa9236975835ff0430cafa999d1306da92b4b8900"
       },
       "artifact": {
         "path": "products/messaging/generated/runtime/runtime.schema.json",
@@ -6804,7 +6804,7 @@
       "description": "Registry Messaging project, template, and HTTP provider authoring JSON Schema.",
       "source": {
         "path": "crates/registry-messaging/src/schema.rs",
-        "sha256": "3655690b7a2ed2f28fb3314568193a6b5328f7030a418618770d219f78e0d494"
+        "sha256": "5e58191869e1be749bd5d07aa9236975835ff0430cafa999d1306da92b4b8900"
       },
       "artifact": {
         "path": "products/messaging/generated/authoring/template.schema.json",
@@ -7078,7 +7078,7 @@
       },
       "artifact": {
         "path": "products/render/schemas/runtime.schema.json",
-        "sha256": "f2d3e0cb18bae70a57b1d6e85b03bdbb0ed8712d06e68744747666b10fff806a",
+        "sha256": "bee49b33f6ce372948d096d55424f59cfb65823d4e44a2fc5cd4561335aae77b",
         "mediaType": "application/schema+json"
       }
     },
