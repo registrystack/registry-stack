@@ -312,7 +312,8 @@ pub enum Command {
     /// Serve the HTTP rendering API (see the runtime YAML).
     ///
     /// Configure OIDC authentication with authentication.oidc, or shared API
-    /// key authentication with authentication.apiKeyRef for unsigned rendering.
+    /// key authentication with authentication.apiKeyRef for unsigned rendering
+    /// in explicit development posture on a loopback listener.
     /// Sealing requires OIDC.
     Serve {
         /// Runtime configuration file.

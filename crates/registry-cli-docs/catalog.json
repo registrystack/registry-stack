@@ -27449,7 +27449,7 @@
           "name": "serve",
           "invocation": "registry-render serve",
           "about": "Serve the HTTP rendering API (see the runtime YAML)",
-          "long_about": "Serve the HTTP rendering API (see the runtime YAML). Configure OIDC authentication with authentication.oidc, or shared API key authentication with authentication.apiKeyRef for unsigned rendering. Sealing requires OIDC.",
+          "long_about": "Serve the HTTP rendering API (see the runtime YAML). Configure OIDC authentication with authentication.oidc, or shared API key authentication with authentication.apiKeyRef for unsigned rendering in explicit development posture on a loopback listener. Sealing requires OIDC.",
           "usage": "registry-render serve [OPTIONS] --runtime-config <ABSOLUTE_FILE>",
           "arguments": [],
           "options": [

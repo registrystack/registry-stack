@@ -57,7 +57,7 @@ receives](../../reference/render-payload/#what-fixes-the-bytes) gives the rules.
 
 `registry-render compile` renders one document at a terminal, for authoring and for printing at a
 counter without a service. `registry-render serve` is a small HTTP service that admits callers by
-OIDC access token, or by a shared API key, and serves one package. `registry-render package` copies
+OIDC access token, or by a shared API key in loopback development, and serves one package. `registry-render package` copies
 validated source into a new directory and writes a sorted `SHA256SUMS` file covering every file,
 plus an optional `REVISION`. The package digest is the sha256 of that checksum file. The package
 writer refuses an existing directory, so a digest never gains different bytes.

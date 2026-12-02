@@ -9,12 +9,14 @@ step.
 
 Deployment shape:
 
-1. Run the binary with a runtime file (verified package, loopback bind, API
-   key in an owner-only file, audit file or `stdout` destination):
+1. Run the binary with a verified package, a loopback bind, an audit destination,
+   and `authentication.oidc` configured for the Render resource and the OpenFn client:
    `registry-render serve --runtime-config /etc/registry-render/runtime.yaml`
-2. Put the API key *value* in the job's private configuration (kit
-   precedent: `notification.json`), beside the breg reader token and the
-   delivery adaptor's key.
+2. Before each job invocation, have the caller obtain a short-lived access token
+   for the Render audience with `render:render`. Pass it as `renderAccessToken` in
+   the private job configuration, beside the BReg reader token and the delivery
+   adaptor's key. Replace any previous `renderApiKey` entry. The job forwards the
+   token and relies on its caller to refresh expired tokens.
 3. Use `receipt-job.js` as the starting point: configuration validation,
    bridge-envelope destructuring, `parseAs: "json"`, status checks,
    minimized return.

@@ -10,12 +10,11 @@
 //
 // Configuration (private job config, e.g. notification.json):
 //   renderUrl:     "http://127.0.0.1:3200"   (loopback to registry-render serve)
-//   renderApiKey:  "<32+ byte API key>"      (the value; render's own
-//                                             runtime keeps its secret-file ref)
+//   renderAccessToken: "<short-lived OIDC access token for the Render resource>"
 //   breg: { baseUrl, apiKey, accessProfile } (least-privilege reader)
 //   delivery: { endpoint, apiKey }           (email/SMS adaptor destination)
 fn(async state => {
-  const { renderUrl, renderApiKey, breg, delivery, expectedSource, eventTypes } = state.configuration;
+  const { renderUrl, renderAccessToken, breg, delivery, expectedSource, eventTypes } = state.configuration;
   const { event, data } = state.data;
   // breg's record API exposes field ids under camelCase HTTP property names;
   // the template's JSON Schema uses the kebab-case spellings. This table is
@@ -28,7 +27,7 @@ fn(async state => {
     bidiNote: 'bidi-note',
   };
   if (typeof renderUrl !== 'string' || !/^https?:\/\/[\w.-]+(:\d+)?$/.test(renderUrl) ||
-      typeof renderApiKey !== 'string' || !/^[\x21-\x7e]{32,256}$/.test(renderApiKey) ||
+      typeof renderAccessToken !== 'string' || !/^[A-Za-z0-9._~+/-]+=*$/.test(renderAccessToken) ||
       typeof breg?.baseUrl !== 'string' || !/^https?:\/\/[\w.-]+(:\d+)?$/.test(breg.baseUrl) ||
       typeof breg?.apiKey !== 'string' || !/^[\x21-\x7e]{16,2048}$/.test(breg.apiKey) ||
       typeof breg?.accessProfile !== 'string' || !/^[a-z][a-z0-9-]*$/.test(breg.accessProfile) ||
@@ -68,7 +67,7 @@ fn(async state => {
 
   const rendered = await util.request('POST', `${renderUrl}/v1/render/receipt`, {
     headers: {
-      authorization: `Bearer ${renderApiKey}`,
+      authorization: `Bearer ${renderAccessToken}`,
       'content-type': 'application/json',
       accept: 'application/json',               // pdfBase64 for transport
       'idempotency-key': state.eventEffectId,   // correlation only; rendering

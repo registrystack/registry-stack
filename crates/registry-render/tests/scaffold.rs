@@ -1192,6 +1192,8 @@ fn openapi_document_has_no_drift() {
 fn check_audit_under(runtime: &Path, bundle: &Path, root: &Path) -> Output {
     run(&[
         "check",
+        "--posture",
+        "development",
         "--bundle",
         bundle.to_str().unwrap(),
         "--runtime-config",
@@ -1273,6 +1275,8 @@ fn check_defers_the_audit_proof_of_an_expression_to_the_environment() {
     let out = render_bin()
         .args([
             "check",
+            "--posture",
+            "development",
             "--runtime-config",
             runtime.to_str().unwrap(),
             "--environment",
@@ -1341,7 +1345,13 @@ fn check_reads_a_runtime_file_alone_and_names_it_as_given() {
     // bundle.
     let alone = render_bin()
         .current_dir(&home)
-        .args(["check", "--runtime-config", "runtime.yaml"])
+        .args([
+            "check",
+            "--posture",
+            "development",
+            "--runtime-config",
+            "runtime.yaml",
+        ])
         .output()
         .unwrap();
     assert_eq!(
@@ -1688,7 +1698,13 @@ fn try_start_server(runtime_path: &Path) -> Option<Server> {
     // the server.
     let stderr = tempfile::tempfile().expect("server stderr file");
     let mut child = render_bin()
-        .args(["serve", "--runtime-config", runtime_path.to_str().unwrap()])
+        .args([
+            "serve",
+            "--posture",
+            "development",
+            "--runtime-config",
+            runtime_path.to_str().unwrap(),
+        ])
         .stdout(Stdio::null())
         .stderr(stderr.try_clone().expect("server stderr handle"))
         .spawn()
