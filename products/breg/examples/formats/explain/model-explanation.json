@@ -424,7 +424,7 @@
         }
       ],
       "plan": {
-        "function": {
+        "actionPlan": {
           "abi": "registry.action-plan/v1",
           "boundInputs": [
             "address-line",
@@ -491,7 +491,7 @@
             }
           ]
         },
-        "type": "function"
+        "type": "scripted"
       },
       "revision": "sha256:efb20d40704ae6c133b660f2fe3d556b4a00ee5478a5871cf1fd026e7d7b6b7a"
     },
@@ -1275,16 +1275,16 @@
           "/valueTypes/postal-code/type",
           "/valueTypes/postal-code/minimumLength",
           "/valueTypes/postal-code/maximumLength",
-          "/functions",
-          "/functions/correct-address-plan",
-          "/functions/correct-address-plan/runtime",
-          "/functions/correct-address-plan/source",
-          "/functions/correct-address-plan/entrypoint",
-          "/functions/correct-address-plan/abi",
-          "/functions/correct-address-plan/capabilities",
-          "/functions/correct-address-plan/limits",
-          "/functions/correct-address-plan/limits/maximumOperations",
-          "/functions/correct-address-plan/limits/maximumOutputBytes",
+          "/actionPlans",
+          "/actionPlans/correct-address-plan",
+          "/actionPlans/correct-address-plan/runtime",
+          "/actionPlans/correct-address-plan/source",
+          "/actionPlans/correct-address-plan/entrypoint",
+          "/actionPlans/correct-address-plan/abi",
+          "/actionPlans/correct-address-plan/capabilities",
+          "/actionPlans/correct-address-plan/limits",
+          "/actionPlans/correct-address-plan/limits/maximumOperations",
+          "/actionPlans/correct-address-plan/limits/maximumOutputBytes",
           "/actions",
           "/actions/register-facility",
           "/actions/register-facility/display",
@@ -1463,7 +1463,7 @@
           "/actions/correct-address/inputs/3/classification",
           "/actions/correct-address/plan",
           "/actions/correct-address/plan/type",
-          "/actions/correct-address/plan/function",
+          "/actions/correct-address/plan/actionPlan",
           "/actions/correct-address/plan/inputs",
           "/actions/correct-address/plan/inputs/0",
           "/actions/correct-address/plan/inputs/1",
@@ -2602,7 +2602,7 @@
       "protocol": "id.registrystack.org/protocols/review/v1"
     }
   ],
-  "revision": "sha256:1299e3136c3c836bd427f50c437dc505ef83a5bcc7fba275bd92c68cf2a0daf0",
+  "revision": "sha256:06542eaf3a1889e945ffcf40177281b530dddd9636bebd93d396d920d5468fef",
   "statisticalDatasets": [],
   "version": "0.1.0"
 }

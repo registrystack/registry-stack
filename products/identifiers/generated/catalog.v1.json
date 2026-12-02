@@ -5850,11 +5850,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/LifecycleExplanation.schema.json",
-        "sha256": "56f3cb89b5feaa96796bcd575dc25776cd4251d58f4f6621e11676907838f952"
+        "sha256": "6b1e7b817a6d38a99de07315432a0ad883f6a0675fc15d4602a4d596a58cf555"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/LifecycleExplanation.schema.json",
-        "sha256": "56f3cb89b5feaa96796bcd575dc25776cd4251d58f4f6621e11676907838f952",
+        "sha256": "6b1e7b817a6d38a99de07315432a0ad883f6a0675fc15d4602a4d596a58cf555",
         "mediaType": "application/schema+json"
       }
     },

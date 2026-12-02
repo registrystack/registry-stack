@@ -17,7 +17,7 @@ fn project_value() -> Value {
     json!({
         "project": {"id": "certificate-check", "version": "1"},
         "lookups": {"certificate-number": {"maximumAggregateBytes": 32, "fields": {"number": {"type": "string", "minimumBytes": 4, "maximumBytes": 32}}}},
-        "functions": {"derive-certificate-check": {"interface": "assertion-derive/v1", "source": "functions/derive.rhai"}},
+        "derivations": {"derive-certificate-check": {"interface": "assertion-derive/v1", "source": "functions/derive.rhai"}},
         "sources": {"certificate-record": {"pack": {"id": "synthetic-register", "version": "1"}, "route": "certificate", "connection": "synthetic-register", "inputs": {"recordId": {"selector": {"role": "certificate", "profile": "certificate-number", "field": "number"}}}, "acquisitionPosture": "record-transformed"}},
         "assertionDefinitions": {DEFINITION: {
             "question": "What is the current status of this certificate?",
@@ -26,7 +26,7 @@ fn project_value() -> Value {
             "grantCeiling": {"authorities": ["organizational"], "actorKinds": ["service"], "valueOrigins": ["request"], "audiences": ["urn:example:audience:portal"]},
             "subjects": [{"role": "certificate", "selectors": ["certificate-number"]}],
             "acquisition": {"source": "certificate-record"},
-            "derive": {"function": "derive-certificate-check"},
+            "derive": {"derivation": "derive-certificate-check"},
             "outputs": {
                 "status": {"concept": "urn:example:concept:certificate-status:v1", "type": "controlled-category", "values": ["valid", "suspended", "revoked", "expired"]},
                 "printed": {"concept": "urn:example:concept:certificate-printed:v1", "type": "reviewed-structured-value", "schema": "schemas/printed.json", "maximumSerializedBytes": 1024}

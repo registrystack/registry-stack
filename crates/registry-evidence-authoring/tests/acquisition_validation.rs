@@ -10,7 +10,7 @@ fn project_value() -> Value {
                 "fields": {"person-id": {"type": "string", "minimumBytes": 1, "maximumBytes": 64}}
             }
         },
-        "functions": {
+        "derivations": {
             "extract": {"interface": "source-extract/v1", "source": "functions/extract.rhai"},
             "derive": {"interface": "assertion-derive/v1", "source": "functions/derive.rhai"}
         },
@@ -42,7 +42,7 @@ fn project_value() -> Value {
                 "grantCeiling": {"authorities": ["organizational"], "actorKinds": ["service"], "valueOrigins": ["request"], "audiences": ["urn:example:audience"]},
                 "subjects": [{"role": "person", "selectors": ["person-by-id"]}],
                 "acquisition": {"type": "single", "source": "search"},
-                "derive": {"function": "derive"},
+                "derive": {"derivation": "derive"},
                 "outputs": {"active": {"concept": "urn:example:active", "type": "boolean"}},
                 "validitySeconds": 300,
                 "subjectBinding": "audience-scoped",

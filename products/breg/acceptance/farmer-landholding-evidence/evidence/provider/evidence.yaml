@@ -11,7 +11,7 @@ lookups:
         type: string
         minimumBytes: 3
         maximumBytes: 77
-functions:
+derivations:
   derive-status:
     interface: assertion-derive/v1
     source: functions/status.rhai
@@ -62,7 +62,7 @@ assertionDefinitions:
     acquisition:
       source: source-status
     derive:
-      function: derive-status
+      derivation: derive-status
     outputs:
       active:
         concept: urn:example:farmer:active
@@ -95,7 +95,7 @@ assertionDefinitions:
     acquisition:
       source: source-category
     derive:
-      function: derive-category
+      derivation: derive-category
     outputs:
       category:
         concept: urn:example:farmer:category

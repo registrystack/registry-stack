@@ -28,8 +28,8 @@ fn facility() -> Project {
             "source: <|source|>plans/correct-address.rhai",
         ),
         (
-            "function: correct-address-plan",
-            "function: <|function|>correct-address-plan",
+            "actionPlan: correct-address-plan",
+            "actionPlan: <|function|>correct-address-plan",
         ),
         (
             "typeRef: address-line",
@@ -376,7 +376,10 @@ async fn canonical_function_reference_changes_are_visible_through_lsp() {
             .iter()
             .any(|item| item["label"] == "correct-address-plan")
     );
-    let edited = source.replace("function: correct-address-plan", "function: missing-plan");
+    let edited = source.replace(
+        "actionPlan: correct-address-plan",
+        "actionPlan: missing-plan",
+    );
     session.notify("textDocument/didChange", json!({"textDocument":{"uri":uri(&path),"version":2},"contentChanges":[{"text":edited}]})).await;
     assert!(session
         .published_diagnostics(&path)
@@ -410,8 +413,8 @@ fn retired_entities_handlers_and_change_request_paths_have_no_editor_fallback() 
 fn module_value_types_extensions_functions_and_empty_input_plans_resolve() {
     let project = Project::new(&[
         file("registry.yaml", "kind: BRegProject\nmodules: {core: {}, extra: {}}\naccessProfiles: {staff: {permissions: {actions: [{action: create, results: [<|result|>created]}]}}}\n"),
-        file("modules/core/module.yaml", "kind: BRegModule\nid: core\nvalueTypes: {bounded-name: {type: string, maximumLength: 64}}\nrecordTypes: {person: {fields: [{id: name, typeRef: bounded-name}]}}\nfunctions: {make-person: {source: <|asset|>plans/create.rhai}}\nactions: {create: {execution: {mode: immediate}, plan: {type: function, function: make-person, inputs: [], writes: [{id: <|effect|>created, target: {recordType: person}, fields: [name]}]}}}\n"),
-        file("modules/extra/module.yaml", "kind: BRegModule\nid: extra\ndependencies: [core]\nextendRecordTypes: {<|record|>person: {fields: [{id: alias, typeRef: <|type|>bounded-name}]}}\nactions: {update: {execution: {mode: immediate}, inputs: [{id: person, type: reference, target: person}], plan: {type: function, function: <|function|>make-person, inputs: [person], writes: [{id: changed, target: {fromInput: person}, fields: [<|field|>alias]}]}}}\n"),
+        file("modules/core/module.yaml", "kind: BRegModule\nid: core\nvalueTypes: {bounded-name: {type: string, maximumLength: 64}}\nrecordTypes: {person: {fields: [{id: name, typeRef: bounded-name}]}}\nactionPlans: {make-person: {source: <|asset|>plans/create.rhai}}\nactions: {create: {execution: {mode: immediate}, plan: {type: scripted, actionPlan: make-person, inputs: [], writes: [{id: <|effect|>created, target: {recordType: person}, fields: [name]}]}}}\n"),
+        file("modules/extra/module.yaml", "kind: BRegModule\nid: extra\ndependencies: [core]\nextendRecordTypes: {<|record|>person: {fields: [{id: alias, typeRef: <|type|>bounded-name}]}}\nactions: {update: {execution: {mode: immediate}, inputs: [{id: person, type: reference, target: person}], plan: {type: scripted, actionPlan: <|function|>make-person, inputs: [person], writes: [{id: changed, target: {fromInput: person}, fields: [<|field|>alias]}]}}}\n"),
         file("modules/core/plans/create.rhai", "fn plan(ctx) { #{} }\n"),
     ]);
     let index = ProjectIndex::load_product(project.root(), ProductKind::Breg).unwrap();

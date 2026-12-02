@@ -686,7 +686,7 @@ enum ProjectCommand {
     },
     /// Compute and write module source digests in registry.yaml.
     Lock(ProjectLockArgs),
-    /// Test a named Action plan function with bounded synthetic JSON.
+    /// Test a named Action Plan with bounded synthetic JSON.
     ActionTest(ProjectActionTestArgs),
 }
 
@@ -707,7 +707,7 @@ struct ProjectActionTestArgs {
     #[arg(value_name = "PROJECT")]
     project: PathBuf,
 
-    /// Compiled Action whose named plan function will run; pair with --input.
+    /// Compiled Action whose named Action Plan will run; pair with --input.
     #[arg(long, value_name = "ACTION", requires = "input", required = true)]
     action: Option<String>,
 
@@ -7958,14 +7958,18 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
             DiagnosticArtifact::VerifiedPackage,
             SuggestedAction::CorrectPackageBuild,
         ),
-        ApplyLifecycleError::TargetPackage(PackageError::Derivation) => (
+        ApplyLifecycleError::TargetPackage(
+            PackageError::Derivation | PackageError::GeneratedArtifactsMismatch,
+        ) => (
             "apply.package.build-mismatch",
             "package",
             PACKAGE_BUILD_MISMATCH,
             DiagnosticArtifact::VerifiedPackage,
             SuggestedAction::CorrectPackageBuild,
         ),
-        ApplyLifecycleError::CurrentPackage(PackageError::Derivation) => (
+        ApplyLifecycleError::CurrentPackage(
+            PackageError::Derivation | PackageError::GeneratedArtifactsMismatch,
+        ) => (
             "apply.package.build-mismatch",
             "package.root",
             PACKAGE_BUILD_MISMATCH,
@@ -8919,7 +8923,9 @@ fn package_refusal_message(
     fallback: &'static str,
 ) -> std::borrow::Cow<'static, str> {
     match error {
-        PackageError::Derivation => PACKAGE_BUILD_MISMATCH.into(),
+        PackageError::Derivation | PackageError::GeneratedArtifactsMismatch => {
+            PACKAGE_BUILD_MISMATCH.into()
+        }
         PackageError::EngineFeatureUpgradeRequired
         | PackageError::EntityIdMember
         | PackageError::PreviousReleaseSources(_) => error.to_string().into(),
@@ -8977,7 +8983,9 @@ fn package_refusal(error: &PackageError) -> (&'static str, SuggestedAction) {
         PackageError::Bounds | PackageError::Read => {
             ("package-refused", SuggestedAction::VerifyPackageIntegrity)
         }
-        PackageError::Derivation => ("build-mismatch", SuggestedAction::CorrectPackageBuild),
+        PackageError::Derivation | PackageError::GeneratedArtifactsMismatch => {
+            ("build-mismatch", SuggestedAction::CorrectPackageBuild)
+        }
         PackageError::EntityIdMember => ("entity-id-refused", SuggestedAction::CorrectPackageBuild),
         PackageError::PreviousReleaseSources(_) => (
             "predecessor-sources-refused",
@@ -11012,7 +11020,7 @@ fn load_project_planner_asset_files(
         );
     }
     for function in &project.functions {
-        let location = format!("functions[{}].source", function.id);
+        let location = format!("actionPlans[{}].source", function.id);
         match function.runtime {
             registry_breg::contract::ActionHandlerKindSource::Rhai => {
                 paths.insert(function.source.clone(), location);
@@ -11166,7 +11174,7 @@ fn load_module_asset_files(
         );
     }
     for function in &module.functions {
-        let location = format!("modules[{module_id}].functions[{}].source", function.id);
+        let location = format!("modules[{module_id}].actionPlans[{}].source", function.id);
         match function.runtime {
             registry_breg::contract::ActionHandlerKindSource::Rhai => {
                 planner_paths.insert(function.source.clone(), location);
@@ -17906,7 +17914,10 @@ mod tests {
         assert!(!actions.is_empty());
         for action in actions {
             assert_eq!(action["dependencies"]["evidence"], json!([]));
-            assert_eq!(action["plan"]["function"]["abi"], "registry.action-plan/v1");
+            assert_eq!(
+                action["plan"]["actionPlan"]["abi"],
+                "registry.action-plan/v1"
+            );
             assert!(action["revision"].as_str().unwrap().starts_with("sha256:"));
         }
     }
@@ -17928,7 +17939,10 @@ mod tests {
         let actions = explanation["actions"].as_array().unwrap();
         assert!(!actions.is_empty());
         for action in actions {
-            assert_eq!(action["plan"]["function"]["abi"], "registry.action-plan/v1");
+            assert_eq!(
+                action["plan"]["actionPlan"]["abi"],
+                "registry.action-plan/v1"
+            );
             let evidence = action["dependencies"]["evidence"].as_array().unwrap();
             assert_eq!(evidence.len(), 2);
             assert!(evidence.iter().all(|binding| {
@@ -17938,7 +17952,7 @@ mod tests {
                     .starts_with("sha256:")
                     && binding["provider"] == "farmer-registry"
             }));
-            assert!(action["plan"]["function"]["scriptSource"].is_null());
+            assert!(action["plan"]["actionPlan"]["scriptSource"].is_null());
             assert!(action["revision"].as_str().unwrap().starts_with("sha256:"));
         }
     }
@@ -19376,7 +19390,7 @@ extendRecordTypes:
       - id: person-summary
         sql: sql/summary.sql
         key: id
-functions:
+actionPlans:
   person-plan:
     runtime: rhai
     source: planners/person.rhai

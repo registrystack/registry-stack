@@ -1,7 +1,7 @@
 # Shared Evidence project
 
 Place the ordinary editable EvidenceProject here: selectors, fixed
-Sources, named Functions, schemas, AssertionDefinitions, derivations, codelists, and synthetic
+Sources, named Derivations, schemas, AssertionDefinitions, codelists, and synthetic
 fixtures. Keep environment identities, endpoints, public service keys, Transit
 versions, runtime paths, and secret references in the complete environment
 targets beside this directory. The template target and authority use project

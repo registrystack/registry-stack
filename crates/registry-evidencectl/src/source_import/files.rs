@@ -238,7 +238,7 @@ pub(super) fn artifact_path(value: &str) -> Result<()> {
         "functions" => ".rhai",
         "source-fragments" | "selector-fragments" => ".json",
         _ => bail!(
-            "source imports may contain only bounded source fragments, Functions, or verified public export artifacts"
+            "source imports may contain only bounded source fragments, Derivation assets, or verified public export artifacts"
         ),
     };
     let stem = name

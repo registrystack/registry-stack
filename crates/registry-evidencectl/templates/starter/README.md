@@ -7,7 +7,7 @@
 | File | What it holds |
 | --- | --- |
 | `evidence.yaml` | The single normalized `EvidenceProject`. |
-| `functions/` | Named preparation, extraction, and derivation Functions. |
+| `functions/` | Rhai Derivation assets. |
 | `queries/` | Fixed statements used by Sources when needed. |
 | `fixtures/` | Synthetic offline cases. |
 | `codelists/` | Bounded static lookup data when supplied. |

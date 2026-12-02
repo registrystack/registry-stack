@@ -34,7 +34,7 @@ const BREG_DECLARATIONS: &[N] = &[
     N::global("recipients/groups/*/id", "BReg recipient group"),
     N::global("datasets/$key", "BReg dataset"),
     N::global("valueTypes/$key", "BReg value type"),
-    N::global("functions/$key", "BReg function"),
+    N::global("actionPlans/$key", "BReg Action Plan"),
     N::global("reviewAuthorities/$key", "BReg review authority"),
     N {
         scope: Scope::BregAction,
@@ -62,7 +62,7 @@ const BREG_REFERENCES: &[N] = &[
     N::global("recordTypes/*/fields/*/typeRef", "BReg value type"),
     N::global("extendRecordTypes/*/fields/*/typeRef", "BReg value type"),
     N::global("actions/*/inputs/*/typeRef", "BReg value type"),
-    N::global("actions/*/plan/function", "BReg function"),
+    N::global("actions/*/plan/actionPlan", "BReg Action Plan"),
     N::global(
         "actions/*/execution/proposal/review/authority",
         "BReg review authority",
@@ -412,7 +412,7 @@ const BREG_FILES: &[FileRule] = &[
         relative_to_document: false,
         index_target: true,
     },
-    FileRule::root("functions/*/source", false),
+    FileRule::root("actionPlans/*/source", false),
     FileRule::root("recordTypes/*/hooks/*/handler/script", false),
     FileRule::root("recordTypes/*/hooks/*/handler/module", false),
     FileRule::root("recordTypes/*/derived/*/sql", false),
@@ -422,7 +422,7 @@ const BREG_FILES: &[FileRule] = &[
 const BREG_MODULE_FILES: &[FileRule] = &[
     FileRule {
         relative_to_document: true,
-        ..FileRule::root("functions/*/source", false)
+        ..FileRule::root("actionPlans/*/source", false)
     },
     FileRule {
         relative_to_document: true,

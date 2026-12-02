@@ -204,13 +204,13 @@
                 "additionalProperties": false,
                 "required": [
                   "type",
-                  "function"
+                  "actionPlan"
                 ],
                 "properties": {
                   "type": {
-                    "const": "function"
+                    "const": "scripted"
                   },
-                  "function": {
+                  "actionPlan": {
                     "type": "object",
                     "additionalProperties": false,
                     "required": [
@@ -254,7 +254,7 @@
                       },
                       "limits": {
                         "type": "object",
-                        "x-registry-passthrough": "Compiled function resource ceilings, owned and bounded by the engine."
+                        "x-registry-passthrough": "Compiled Action Plan resource ceilings, owned and bounded by the engine."
                       },
                       "writes": {
                         "type": "array"
@@ -300,7 +300,7 @@
                 }
               }
             ],
-            "description": "Fixed plans expose exact authored mutations and execution order. Function plans expose reviewed source identity and write ceilings, never placeholder mutations."
+            "description": "Fixed plans expose exact authored mutations and execution order. Scripted plans expose reviewed source identity and write ceilings, never placeholder mutations."
           },
           "commitGuards": {
             "type": "array"

@@ -11,7 +11,7 @@ lookups:
         type: string
         minimumBytes: 1
         maximumBytes: 64
-functions:
+derivations:
   derive-operator:
     interface: assertion-derive/v1
     source: functions/derive-operator.rhai
@@ -50,7 +50,7 @@ assertionDefinitions:
     acquisition:
       source: operator-register
     derive:
-      function: derive-operator
+      derivation: derive-operator
     outputs:
       operator-active:
         concept: urn:example:concept:operator-active:v1

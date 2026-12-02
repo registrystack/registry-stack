@@ -356,7 +356,7 @@ impl Breg {
                     ]
                 }},
             "datasets": {"synthetic-items": {}},
-            "functions": {
+            "actionPlans": {
                 "update-item-plan": {
                     "runtime": "rhai",
                     "source": "scripts/update-item.rhai",
@@ -378,8 +378,8 @@ impl Breg {
                         {"id": "label", "type": "string", "required": true, "minimumLength": 1, "maximumLength": 80, "classification": "internal"}
                     ],
                     "plan": {
-                        "type": "function",
-                        "function": "update-item-plan",
+                        "type": "scripted",
+                        "actionPlan": "update-item-plan",
                         "inputs": ["target", "label"],
                         "writes": [{"id": "item", "target": {"fromInput": "target"}, "operation": "patch", "fields": ["label"]}]
                     }
@@ -410,8 +410,8 @@ impl Breg {
                         {"id": "household-size", "apiName": "householdSize", "type": "int64", "required": true, "classification": "internal"}
                     ],
                     "plan": {
-                        "type": "function",
-                        "function": "register-household-plan",
+                        "type": "scripted",
+                        "actionPlan": "register-household-plan",
                         "inputs": ["source-submission-id", "respondent-name", "household-size"],
                         "writes": [{"id": "household", "target": {"recordType": "household"}, "operation": "create", "fields": ["owner", "source-submission-id", "respondent-name", "household-size"]}]
                     }

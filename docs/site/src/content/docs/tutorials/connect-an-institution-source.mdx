@@ -123,14 +123,14 @@ Definition fhir-coverage-status: urn:example:requirement:coverage-record:v1
       Posture: record-transformed
       Inputs: coverageId <- selector coverage-record@coverage-by-id.coverage_id
       Facts: beneficiary-reference (string), status (string)
-  Derive: Function derive-coverage-status
+  Derivation: derive-coverage-status
   Outputs: coverage-record-reports-active
 ```
 
 The Source is the project's thin acquisition binding. It selects one route from the reviewed
 `fhir-read-through@1` pack, supplies `coverageId` from the fixed lookup, and names the
-target-owned connection. The route returns only the two private Facts shown before the derivation
-Function produces the Boolean Output.
+target-owned connection. The route returns the two private Facts shown. The Derivation uses
+those Facts to produce the Boolean Output.
 
 ## Read the operation from its OpenAPI description
 

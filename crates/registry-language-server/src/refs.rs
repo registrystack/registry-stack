@@ -136,10 +136,10 @@ impl EvidenceKind {
             Self::Output => "output",
             Self::Source => "source",
             Self::SelectorProfile => "lookup",
-            Self::FunctionFile => "function file",
+            Self::FunctionFile => "derivation file",
             Self::SchemaFile => "schema file",
             Self::FixtureFile => "fixture file",
-            Self::Function => "function",
+            Self::Function => "derivation",
             Self::Requirement => "requirement",
             Self::Fact => "fact",
         }
@@ -161,9 +161,7 @@ impl EvidenceKind {
         }
     }
 
-    /// The part of a diagnostic code that names this kind. It is [`Self::label`] without the
-    /// spaces, so `evidence.project.unknown-source` and `evidence.project.unknown-lookup` read as the
-    /// sentences they accompany.
+    /// The part of a diagnostic code that names this authoring kind.
     pub(crate) fn slug(self) -> &'static str {
         match self {
             Self::Project => "project",
@@ -173,10 +171,10 @@ impl EvidenceKind {
             Self::Output => "output",
             Self::Source => "source",
             Self::SelectorProfile => "lookup",
-            Self::FunctionFile => "function-file",
+            Self::FunctionFile => "derivation-file",
             Self::SchemaFile => "schema-file",
             Self::FixtureFile => "fixture-file",
-            Self::Function => "function",
+            Self::Function => "derivation",
             Self::Requirement => "requirement",
             Self::Fact => "fact",
         }

@@ -1,4 +1,4 @@
-functions:
+derivations:
   record-active:
     interface: assertion-derive/v1
     source: functions/record-active.rhai
@@ -32,7 +32,7 @@ assertionDefinitions:
     acquisition:
       source: registry-status
     derive:
-      function: record-active
+      derivation: record-active
     outputs:
       active:
         concept: urn:example:concept:record-active:active
@@ -71,7 +71,7 @@ assertionDefinitions:
     acquisition:
       source: registry-status
     derive:
-      function: record-status-pair
+      derivation: record-status-pair
     outputs:
       currently_active:
         concept: urn:example:concept:record-status-pair:currently_active

@@ -39,7 +39,7 @@ cannot restore that definition holds the run.
 A workflow is built from five step types:
 
 - `call` runs one product operation.
-- `choose` routes on one typed value, on a pure [Transform](../../reference/glossary/#function)
+- `choose` routes on one typed value, on a pure [Transform](../../reference/glossary/#transform)
   written in bounded [Rhai](../../reference/glossary/#rhai), or on a `compare` of typed values that
   needs no Transform. In a `compare`, a value that is missing or of the wrong type fails the run
   instead of routing to `unmatched`. The `present` test is the exception, because it reads absence.

@@ -116,10 +116,10 @@ fn normalized_function_rule_reports_its_exact_sentence() {
     );
     assert_case(
         "Function signature",
-        "Function must expose exactly one entry point with its declared interface signature",
+        "Derivation must expose exactly one entry point with its declared interface signature",
         &findings,
     );
-    assert_eq!(first(&findings).code, "function-signature");
+    assert_eq!(first(&findings).code, "derivation-signature");
 }
 
 #[test]
@@ -194,8 +194,8 @@ fn normalized_rule_codes_remain_machine_addressable() {
             "definition-count",
             "definition-question",
             "derive-selector-profile",
-            "function-interface",
-            "function-source",
+            "derivation-interface",
+            "derivation-source",
             "output-bounds",
             "output-concept",
             "output-type",
@@ -510,12 +510,12 @@ fn normalized_references_report_the_retained_derivation_interface() {
         project.functions.clear();
     });
     assert!(findings.iter().any(|finding| {
-        finding.code == "function-interface"
-            && finding.message == "derive must name an assertion-derive/v1 Function"
+        finding.code == "derivation-interface"
+            && finding.message == "derive must name an assertion-derive/v1 Derivation"
             && finding
                 .field
                 .to_json_pointer()
-                .ends_with("/derive/function")
+                .ends_with("/derive/derivation")
     }));
 }
 
@@ -534,9 +534,9 @@ fn normalized_project_and_semantic_diagnostics_keep_exact_sites() {
     });
     assert_normalized_finding(
         &findings,
-        "function-source",
-        "/functions/derive-adult-status/source",
-        "name one project-relative .rhai function asset without traversal",
+        "derivation-source",
+        "/derivations/derive-adult-status/source",
+        "name one project-relative .rhai Derivation asset without traversal",
     );
 
     let findings = normalized_findings(|project| {
@@ -785,10 +785,10 @@ fn named_function_abi_reports_compile_signature_and_interface_failures() {
     let compile = validate_function("fn derive(", project::FunctionInterface::AssertionDerive);
     assert_case(
         "Function compile",
-        "Function does not compile as Rhai",
+        "Derivation does not compile as Rhai",
         &compile,
     );
-    assert_eq!(first(&compile).code, "function-compile");
+    assert_eq!(first(&compile).code, "derivation-compile");
 
     let signature = validate_function(
         "fn derive(facts, selectors) { #{} }",
@@ -796,10 +796,10 @@ fn named_function_abi_reports_compile_signature_and_interface_failures() {
     );
     assert_case(
         "Function signature",
-        "Function must expose exactly one entry point with its declared interface signature",
+        "Derivation must expose exactly one entry point with its declared interface signature",
         &signature,
     );
-    assert_eq!(first(&signature).code, "function-signature");
+    assert_eq!(first(&signature).code, "derivation-signature");
 
     let interface = validate_function(
         "fn derive(facts, selectors, context) { #{} } fn extract(response, context) { #{} }",
@@ -807,10 +807,10 @@ fn named_function_abi_reports_compile_signature_and_interface_failures() {
     );
     assert_case(
         "Function interface",
-        "Function cannot expose another interface entry point",
+        "Derivation cannot expose another interface entry point",
         &interface,
     );
-    assert_eq!(first(&interface).code, "function-interface");
+    assert_eq!(first(&interface).code, "derivation-interface");
 
     assert!(validate_function(
         "fn derive(facts, selectors, context) { #{} }",

@@ -333,7 +333,7 @@ node change_email.mjs "$contact_id" ada@analytical.example.test
 
 The registry answered each call with an ActionReceipt. It names the Action, gives the change an
 `applicationId`, and lists under each effect of the Action's
-[Plan](../../reference/glossary/#planner), here the single effect `contact-email`, the Record it
+[Action Plan](../../reference/glossary/#action-plan), here the single effect `contact-email`, the Record it
 changed and that Record's new revision.
 
 When the registry refuses, the client raises `BaseRegistryClientError`, and its `kind` says what

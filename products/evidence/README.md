@@ -8,7 +8,7 @@ source effects.
 
 One `evidence` process serves one operator-controlled trust domain. The immutable
 bundle contains compiled definitions, digest-pinned Adapter packs, thin Source
-bindings, reviewed derivation Functions, schemas, signing identity and target
+bindings, reviewed Derivations, schemas, signing identity and target
 bindings. A separate runtime file binds
 process resources, secret mounts, signer transport, audit storage and TLS trust.
 Complete target authority is activated separately with durable history. Its
@@ -16,10 +16,10 @@ grants stay inside the package ceilings; a running process retains its activated
 snapshot until restart.
 
 Rust owns authentication, complete-grant authorization, selector minimization,
-bounded Adapter pack execution, bounded derivation Function execution, output
+bounded Adapter pack execution, bounded Derivation evaluation, output
 validation, signing and audit. One reviewed Adapter pack route owns each complete
 provider acquisition and returns a schema-validated private FactSet. The only
-authored Evidence Function interface is `assertion-derive/v1`; it derives only
+authored Evidence Derivation interface is `assertion-derive/v1`; it derives only
 declared outputs from those facts and its explicitly declared selector inputs.
 Authorization and selector checks precede secret resolution and source access.
 Durable access audit precedes acquisition, and the terminal disclosure audit
@@ -43,7 +43,7 @@ approval or downstream write authority.
 
 The maintained runtime contracts include the [operator contract](OPERATOR-CONTRACT.md),
 [wire and security contracts](contracts/README.md) and the
-[trusted derivation Function ABI](https://docs.registrystack.org/reference/evidence-request-adapter-api/). Generated
+[trusted Derivation ABI](https://docs.registrystack.org/reference/evidence-request-adapter-api/). Generated
 contracts and authoring schemas are reproduced by their documented generators.
 
 ## Start a development run
@@ -103,7 +103,7 @@ Checks resolve no secrets and make no dependency request.
 
 `explain` shows each definition's Source, pinned pack and route, named connection,
 acquisition posture, minimized selector-to-input bindings, typed private fact
-names, derivation Function and declared output names. The JSON report's
+names, Derivation and declared output names. The JSON report's
 `assertionDefinitions` entries also carry each definition's `validitySeconds`.
 
 `evidencectl check --file <file>` checks one tooling file offline, including a

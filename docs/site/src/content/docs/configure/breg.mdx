@@ -93,7 +93,7 @@ project:
 
 `project` gives the registry its identity. The rest of the file follows in this order:
 `package` (the source revision a production package records), `datasets`, `reviewAuthorities`,
-`recordTypes`, `valueTypes`, `functions`, `actions`, `accessProfiles`, and `vocabularies`. A
+`recordTypes`, `valueTypes`, `actionPlans`, `actions`, `accessProfiles`, and `vocabularies`. A
 project may also declare `modules`, `statisticalDatasets`, `recipients`, and
 `evidenceProviders`. The [configuration reference](../../reference/breg-configuration/) lists
 every key with its type and bounds.
@@ -147,8 +147,8 @@ row boundaries to four separate kinds of grant: `permissions.records`, `permissi
 ## Declare Actions and plan code
 
 An [Action](../../reference/glossary/#action) is a named change with typed inputs. A
-[Function](../../reference/glossary/#function) declares its runtime, source, entrypoint, ABI,
-capabilities, and limits, and the Action that calls it fixes what it may write. Record hooks
+[scripted Action Plan](../../reference/glossary/#action-plan) declares its runtime, source, entrypoint, ABI,
+capabilities, and limits. The Action that selects it fixes what it may write. Record hooks
 announce committed changes; [Bind webhook receivers](../../operate/breg-webhooks/) covers
 delivery.
 
@@ -256,7 +256,7 @@ History erasure removes Proposal links to erased revisions even when the current
 The UUID in each Record envelope remains the stable Record identity.
 Use a generated `string` field for an institution-facing number or code.
 It reads like an ordinary field, but callers and Actions cannot set or patch it.
-Do not grant it in `writableFields` or a Function write ceiling.
+Do not grant it in `writableFields` or a scripted Action Plan write ceiling.
 
 Add `generate` to a stored `string` field:
 

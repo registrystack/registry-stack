@@ -51,7 +51,7 @@
           "$ref": "#/$defs/Acquisition"
         },
         "derive": {
-          "$ref": "#/$defs/FunctionCall"
+          "$ref": "#/$defs/DerivationCall"
         },
         "description": {
           "anyOf": [
@@ -177,6 +177,73 @@
       "enum": [
         "audience-scoped",
         "holder-bound"
+      ],
+      "type": "string"
+    },
+    "Derivation": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DisplayText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Human explanation for authors and reviewers; excluded from behavior revisions."
+        },
+        "interface": {
+          "$ref": "#/$defs/DerivationInterface"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DisplayText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional presentation label. Stable references use the identifier."
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "interface",
+        "source"
+      ],
+      "type": "object"
+    },
+    "DerivationCall": {
+      "additionalProperties": false,
+      "properties": {
+        "derivation": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "parameters": {
+          "additionalProperties": true,
+          "type": "object",
+          "x-registry-passthrough": "Literal reviewed Derivation parameter bindings, checked at the named Derivation call site."
+        },
+        "selectorInputs": {
+          "items": {
+            "$ref": "#/$defs/DeriveSelectorInput"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "derivation"
+      ],
+      "type": "object"
+    },
+    "DerivationInterface": {
+      "enum": [
+        "assertion-derive/v1"
       ],
       "type": "string"
     },
@@ -459,73 +526,6 @@
           "type": "object"
         }
       ]
-    },
-    "Function": {
-      "additionalProperties": false,
-      "properties": {
-        "description": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DisplayText"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Human explanation for authors and reviewers; excluded from behavior revisions."
-        },
-        "interface": {
-          "$ref": "#/$defs/FunctionInterface"
-        },
-        "label": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DisplayText"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Optional presentation label. Stable references use the identifier."
-        },
-        "source": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "interface",
-        "source"
-      ],
-      "type": "object"
-    },
-    "FunctionCall": {
-      "additionalProperties": false,
-      "properties": {
-        "function": {
-          "$ref": "#/$defs/LocalId"
-        },
-        "parameters": {
-          "additionalProperties": true,
-          "type": "object",
-          "x-registry-passthrough": "Literal reviewed Function parameter bindings, checked at the named Function call site."
-        },
-        "selectorInputs": {
-          "items": {
-            "$ref": "#/$defs/DeriveSelectorInput"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "function"
-      ],
-      "type": "object"
-    },
-    "FunctionInterface": {
-      "enum": [
-        "assertion-derive/v1"
-      ],
-      "type": "string"
     },
     "GrantCeiling": {
       "additionalProperties": false,
@@ -1182,9 +1182,9 @@
       },
       "type": "object"
     },
-    "functions": {
+    "derivations": {
       "additionalProperties": {
-        "$ref": "#/$defs/Function"
+        "$ref": "#/$defs/Derivation"
       },
       "propertyNames": {
         "$ref": "#/$defs/LocalId"
@@ -1233,7 +1233,7 @@
     "kind",
     "project",
     "lookups",
-    "functions",
+    "derivations",
     "sources",
     "assertionDefinitions"
   ],

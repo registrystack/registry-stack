@@ -25,7 +25,7 @@ lookups:
         type: string
         minimumBytes: 1
         maximumBytes: 64
-functions:
+derivations:
   derive-coverage-status:
     interface: assertion-derive/v1
     source: functions/derive-coverage-status.rhai
@@ -78,7 +78,7 @@ assertionDefinitions:
     acquisition:
       source: coverage-record
     derive:
-      function: derive-coverage-status
+      derivation: derive-coverage-status
       selectorInputs:
       - role: patient
         alternatives:
@@ -120,7 +120,7 @@ assertionDefinitions:
     acquisition:
       source: organization-record
     derive:
-      function: derive-healthcare-establishment
+      derivation: derive-healthcare-establishment
     outputs:
       healthcare-provider-record-active:
         concept: urn:example:concept:healthcare-provider-record-active:v1

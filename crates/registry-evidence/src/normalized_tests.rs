@@ -1322,7 +1322,7 @@ fn normalized_project() -> EvidenceProject {
                 "fields": {"record-id": {"type": "string", "minimumBytes": 1, "maximumBytes": 64}}
             }
         },
-        "functions": {
+        "derivations": {
             "derive-active": {"interface": "assertion-derive/v1", "source": "functions/derive.rhai"},
             "derive-classic": {"interface": "assertion-derive/v1", "source": "functions/derive-classic.rhai"},
             "derive-members": {"interface": "assertion-derive/v1", "source": "functions/derive-members.rhai"}
@@ -1408,7 +1408,7 @@ fn normalized_project() -> EvidenceProject {
         ["signed-jws"],
     );
     classic["acquisition"] = json!({"source": "classic"});
-    classic["derive"] = json!({"function": "derive-classic"});
+    classic["derive"] = json!({"derivation": "derive-classic"});
     document["assertionDefinitions"]["classic"] = classic;
     let mut fetch_set = definition(
         REQUIREMENT_SET,
@@ -1419,7 +1419,7 @@ fn normalized_project() -> EvidenceProject {
         ["signed-jws"],
     );
     fetch_set["acquisition"] = json!({"source": "members"});
-    fetch_set["derive"] = json!({"function": "derive-members"});
+    fetch_set["derive"] = json!({"derivation": "derive-members"});
     document["assertionDefinitions"]["fetch-set"] = fetch_set;
     serde_json::from_value(document).expect("normalized project is structurally valid")
 }
@@ -1714,7 +1714,7 @@ fn definition<const O: usize, const A: usize, const R: usize>(
         },
         "subjects": [{"role": "subject", "selectors": ["record-by-id"]}],
         "acquisition": {"source": "records"},
-        "derive": {"function": "derive-active"},
+        "derive": {"derivation": "derive-active"},
         "outputs": {"active": {"concept": format!("urn:example:normalized:concept:active:{}", purpose.trim_end_matches("-check")), "type": "boolean"}},
         "validitySeconds": 300,
         "subjectBinding": binding,

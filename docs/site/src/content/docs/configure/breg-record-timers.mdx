@@ -78,7 +78,7 @@ timerGrants:
 
 The invoked Action is an ordinary immediate Action, and the timer must map every one of its inputs.
 The compiler refuses a timer that invokes a Proposal Action, a publicly invokable Action, or an
-Action with remote Function, Evidence, commit-Evidence, or consent-issuance capability.
+Action that depends on remote capabilities, Evidence checks, commit-Evidence checks, or consent issuance.
 A local bounded handler remains available when it needs none of those capabilities.
 
 {/* Evidence: crates/registry-breg/tests/timer_authoring.rs

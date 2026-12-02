@@ -89,7 +89,7 @@ valueTypes:
   city: {type: string, minimumLength: 1, maximumLength: 120}
   postal-code: {type: string, minimumLength: 1, maximumLength: 24}
 
-functions:
+actionPlans:
   correct-address-plan:
     runtime: rhai
     source: plans/correct-address.rhai
@@ -171,8 +171,8 @@ actions:
       - {id: city, typeRef: city, required: true, classification: internal}
       - {id: postal-code, apiName: postalCode, typeRef: postal-code, required: true, classification: internal}
     plan:
-      type: function
-      function: correct-address-plan
+      type: scripted
+      actionPlan: correct-address-plan
       inputs: [facility, address-line, city, postal-code]
       writes:
         - id: facility-address

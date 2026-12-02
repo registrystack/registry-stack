@@ -18,7 +18,7 @@ fn normalized_document() -> Value {
                 }
             }
         },
-        "functions": {
+        "derivations": {
             "derive-adult-status": {
                 "interface": "assertion-derive/v1",
                 "source": "functions/derive.rhai"
@@ -55,7 +55,7 @@ fn normalized_document() -> Value {
                 },
                 "subjects": [{"role": "person", "selectors": ["record-by-id"]}],
                 "acquisition": {"source": "person-record"},
-                "derive": {"function": "derive-adult-status"},
+                "derive": {"derivation": "derive-adult-status"},
                 "outputs": {
                     "adult": {"concept": "urn:example:concept:adult", "type": "boolean"}
                 },
@@ -100,15 +100,15 @@ fn function_id_and_presentation_label_are_separate() {
         "interface": "assertion-derive/v1",
         "source": "functions/unused-derive.rhai"
     });
-    let functions = document["functions"].as_object_mut().unwrap();
+    let functions = document["derivations"].as_object_mut().unwrap();
     functions.insert("a".repeat(64), function.clone());
     assert!(read_normalized(&document).is_ok());
 
-    let functions = document["functions"].as_object_mut().unwrap();
+    let functions = document["derivations"].as_object_mut().unwrap();
     functions.remove(&"a".repeat(64));
     functions.insert("a".repeat(65), function);
     let diagnostic = normalized_refusal(&document);
-    assert_eq!(diagnostic.path, format!("/functions/{}", "a".repeat(65)));
+    assert_eq!(diagnostic.path, format!("/derivations/{}", "a".repeat(65)));
 }
 
 #[test]

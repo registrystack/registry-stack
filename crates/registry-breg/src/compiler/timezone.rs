@@ -76,10 +76,7 @@ fn today_sites(
             .as_ref()
             .is_some_and(|handler| handler.uses_today)
         {
-            sites.push(format!(
-                "the Action `{}` plan function (`today()`)",
-                action.id
-            ));
+            sites.push(format!("the Action Plan for `{}` (`today()`)", action.id));
         }
         for requirement in action
             .requires

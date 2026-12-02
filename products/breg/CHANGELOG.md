@@ -7,12 +7,45 @@
   explicit fields.
 - The Evidence provider `trustedJwksRef` key set is read as a public document
   and refused when it holds a private or symmetric member.
+- BREAKING: BReg uses Action Plans for scripted Action logic. In `registry.yaml`
+  and `module.yaml`, rename `functions` to `actionPlans`. In an Action's
+  `plan`, change `type: function` to `type: scripted` and rename `function` to
+  `actionPlan`. Keep the existing IDs, script or Wasm sources, input and write
+  declarations, and `registry.action-plan/v1` ABI. Update `bregctl` explanation
+  consumers to read `plan.type: scripted` and the `plan.actionPlan` details.
+
+- BREAKING: BReg Action Plan diagnostics use `breg.action-plan.id-collision`
+  and `breg.action-plan.contract-invalid` in place of `breg.function.*`.
+  Replace `breg.action.function-unknown`, `breg.action.function-contract-invalid`,
+  and `breg.action.function-input-unknown` with `breg.action.plan-unknown`,
+  `breg.action.plan-contract-invalid`, and `breg.action.plan-input-unknown`.
+  Replace `breg.action.plan-function-unavailable` with `breg.action.plan-unavailable`.
+  Expect diagnostic paths under `/actionPlans/` and the human explain label
+  `Action Plan` in place of `plan function`.
+
 - BReg Record, history, relationship and External View list contracts use `limit`
   and `cursor`. Update first-page requests and continue on the same route with
   the returned cursor and access profile. The server still reads earlier query
   spellings during upgrades. Rust and Node list clients use `limit`, Python
   takes `limit=`, and clients write `cursor` in persisted continuations. They
   still read prior `skiptoken` continuations.
+
+- BREAKING: v0.51 `bregctl check --package` refuses sealed v0.49 packages whose
+  generated OpenAPI uses `$top`, with `breg.package.generated-artifacts-refused`.
+  Keep the old package intact and use its
+  matching v0.49 tools and runtime until cutover. Update the authored Action
+  Plan keys, then use v0.51 `bregctl test` on a disposable database and
+  `bregctl package` to build the successor. Pass the active old package as
+  `--baseline-package` to both commands. Check the new package, run
+  `bregctl plan` and the reviewed `bregctl apply`, then serve the successor
+  with the matching v0.51 runtime.
+
+- BREAKING: A generated artifact that was changed and then resealed with
+  matching digests now reports `breg.package.generated-artifacts-refused`
+  instead of `breg.package.integrity-refused`. Update alerts for that refusal.
+  Strict checks use the same code for historical Action Plan spelling, even
+  when the generated artifacts match. A predecessor may use one spelling
+  per source file.
 
 ## 0.49.0 - 2026-12-01
 
