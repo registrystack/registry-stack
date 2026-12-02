@@ -187,6 +187,29 @@ so the isolated control must add exactly one matching line between snapshots.
 The managed Casework scope control remains opt-in. The unexercised controls
 do not contribute to the required count of three.
 
+### Synthetic authorization controls
+
+The product test suites use synthetic signers with in-process or loopback
+verification. They complement both paths by testing the same product
+authorization routes and the operator log with known claims. They do not prove
+what a real provider issues, change a journey's issuer settings, or contribute
+to adopter effort or the live counter.
+
+| Product | Maintained synthetic proof |
+|---|---|
+| BReg | `authentication_refusals` for audience and expiry, `concealment_refusals` for denied scope |
+| Casework | `refusal_golden` |
+| Messaging | `each_refusal_is_counted_and_logged_under_the_check_that_failed` |
+| Evidence | `every_refusal_is_counted_logged_once_by_its_check_and_answered_as_before` and `a_scope_refusal_logs_the_declared_values_and_none_of_the_tokens` |
+| Scheduling | `catalogue_fault_controls_name_the_claim_or_setting_to_change` |
+| Document Store | `refusal_golden` |
+| Coordinator | `refusal_golden` |
+| Adapter | `facade_refusals` |
+| Render | `each_refusal_is_counted_and_logged_under_its_check` |
+
+Discovery's public read does not perform bearer authorization. The supporting
+runtimes have no standalone first-hour cell.
+
 T1 is captured at the first successful authenticated read. If the local
 journey's first operation is a write, its authenticated readback can provide
 T1. T2 is captured after the runner has verified the write across a restart
