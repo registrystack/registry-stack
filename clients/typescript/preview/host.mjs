@@ -27,8 +27,9 @@ export function functionHostAuthorizer(key) {
   }
 }
 
-export async function startFunctionHost(handlers, { authorize, coordinatorOnly = new Set(), port = 0 }) {
+export async function startFunctionHost(handlers, { authorize, coordinatorOnly, port = 0 }) {
   if (typeof authorize !== 'function') throw new TypeError('The private function host requires an authorization check.')
+  if (!(coordinatorOnly instanceof Set)) throw new TypeError('The private function host requires a Coordinator-only function set.')
   const server = serve({
     hostname: '127.0.0.1',
     port,

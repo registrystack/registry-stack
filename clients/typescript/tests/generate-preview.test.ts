@@ -154,6 +154,7 @@ const hostedHandler = defineFunction(async (request, licences) => {
 const functionKey = 'synthetic-function-key'
 const server = await startFunctionHost(new Map([['renew', hostedHandler]]), {
   authorize: request => request.headers.get('x-registry-preview-function') === functionKey && 'gateway',
+  coordinatorOnly: new Set(),
 })
 try {
   const post = (profile, credential) => networkFetch(server.origin + '/functions/renew?profile=' + profile, {
@@ -197,6 +198,7 @@ const sharedHandler = defineFunction(async (request, licences, caller) => {
 })({ products: { 'licence-registry': { baseUrl: 'http://127.0.0.1:54323' } } })
 const sharedHost = await startFunctionHost(new Map([['renew', sharedHandler]]), {
   authorize: functionHostAuthorizer(hostKey),
+  coordinatorOnly: new Set(),
 })
 const before = calls.length
 try {
