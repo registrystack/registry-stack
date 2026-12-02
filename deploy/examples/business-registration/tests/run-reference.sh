@@ -59,6 +59,10 @@ export RSTACK_CASEWORKCTL_BIN="$REFERENCE_ARTIFACTS/caseworkctl"
 export RSTACK_DEV_STATE_DIR="$scratch/dev-state"
 unset RSTACK_DEV_DATABASE_URL RSTACK_DEV_DATABASE_CA
 rstack="$REFERENCE_ARTIFACTS/rstack"
+# compose.local.yaml replaces the Session image with the staged executable, but
+# Compose still interpolates the base file. No image has this all-zero digest,
+# so dropping the overlay fails the pull instead of running another image.
+export REFERENCE_SESSION_DIGEST=sha256:0000000000000000000000000000000000000000000000000000000000000000
 compose_files=("$recipe/compose.yaml" "$recipe/compose.local.yaml")
 if [[ "$profile" == casework ]]; then
   compose_files+=("$recipe/casework/compose.yaml")

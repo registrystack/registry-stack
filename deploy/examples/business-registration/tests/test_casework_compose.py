@@ -16,7 +16,8 @@ class CaseworkOverlay(unittest.TestCase):
             ["docker", "compose", "-f", str(RECIPE / "compose.yaml"), "-f",
              str(RECIPE / "casework/compose.yaml"), "--profile", "setup", "config", "--format", "json"],
             env=dict(os.environ, REFERENCE_CONFIG="/reference/config", REFERENCE_ARTIFACTS="/reference/bin",
-                     BUSINESS_BUNDLE="/reference/bundle", BUSINESS_BUNDLE_SHA256="0" * 64),
+                     BUSINESS_BUNDLE="/reference/bundle", BUSINESS_BUNDLE_SHA256="0" * 64,
+                     REFERENCE_SESSION_DIGEST="sha256:" + "a" * 64),
             capture_output=True, check=True, text=True,
         )
         services = json.loads(rendered.stdout)["services"]

@@ -77,7 +77,9 @@ services:
 
   session:
     <<: *native
-    image: ${REFERENCE_SESSION_IMAGE:-ghcr.io/registrystack/registry-session:v0.52.0}
+    # The Session service holds people's tokens, so it runs only the image digest
+    # recorded in the verified release manifest, never a tag resolved at pull time.
+    image: ghcr.io/registrystack/registry-session@${REFERENCE_SESSION_DIGEST:?Set REFERENCE_SESSION_DIGEST to the registry-session image digest (sha256:...) in the verified release manifest}
     network_mode: service:edge
     working_dir: /
     command: [--runtime-config, /run/reference/session.yaml, --posture, production]

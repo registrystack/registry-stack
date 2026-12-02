@@ -106,10 +106,11 @@ standalone `registry-session` executable from the same release in
 `REFERENCE_ARTIFACTS`, and verify each against the release manifest. The
 standalone Session executable generates and checks the Envoy configuration.
 
-Compose defaults to `ghcr.io/registrystack/registry-session:v0.52.0` for the
-running service. Set `REFERENCE_SESSION_IMAGE` to
-`ghcr.io/registrystack/registry-session@sha256:<digest>` using the digest from
-the same verified release manifest. Registry Coordinator also ships as
+The running service uses the published Session image by digest only. Set
+`REFERENCE_SESSION_DIGEST` to the `registry-session` image digest from the same
+verified release manifest, for example
+`jq -r '.images[] | select(.name == "registry-session") | .digest'`. Compose
+refuses to start without it and never resolves a tag. Registry Coordinator also ships as
 `ghcr.io/registrystack/coordinator` for operators. This reference host does
 not run Coordinator yet.
 
@@ -126,7 +127,7 @@ per host: the host ports 8443 and 9443 are fixed.
 | --- | --- |
 | `REFERENCE_CONFIG` | Private directory with the layout below |
 | `REFERENCE_ARTIFACTS` | Directory with the verified executables |
-| `REFERENCE_SESSION_IMAGE` | Session image pinned to the digest from the verified release manifest |
+| `REFERENCE_SESSION_DIGEST` | `sha256:` digest of the `registry-session` image in the verified release manifest |
 | `BUSINESS_BUNDLE` | Build output of the business-registration preview |
 | `BUSINESS_BUNDLE_SHA256` | Runtime file digest of the reviewed preview build |
 
