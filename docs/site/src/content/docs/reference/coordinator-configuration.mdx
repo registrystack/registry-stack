@@ -105,7 +105,7 @@ at most {reference.operations[0].maximum_call_attempts} attempts of
 ## Connections
 
 `runtime.yaml` declares every logical connection in one `connections` map, at most sixteen names.
-Each entry selects its complete contract with `type`: `breg`, `casework-review-producer`, `messaging`, `payments`, `scheduling`, `external-http`, or `evaluation`.
+Each entry selects its complete contract with `type`: `breg`, `casework-review-producer`, `messaging`, `payments`, `scheduling`, `external-http`, `service-function`, or `evaluation`.
 The [deployment runbook](../../operate/coordinator/) covers the rest of the `deployment` block.
 
 {/* Evidence: crates/registry-coordinator/src/runtime.rs ConnectionConfig. */}
@@ -201,6 +201,59 @@ Coordinator trusts a 429 to mean the provider did not process the command, so th
 {/* Evidence: crates/registry-coordinator/src/external_http.rs command_path;
     crates/registry-coordinator/src/runtime.rs command_path;
     crates/registry-coordinator/tests/external_command.rs. */}
+
+### Service function connections
+
+A `service-function` connection serves `service.invoke-function/v1` and binds exactly one service function.
+`rstack dev` checks the name against the service's `service.yaml`, and an operator recipe binds a name it has checked.
+Set `baseUrl` to the function host, `function` to the function's identifier, exactly one credential, and the required `responseSchema` for `{status, body}`.
+The credential is either `authorization`, an OAuth client for the function host, or `hostKeyRef`, a secret reference to a key only the function host accepts, sent as the bearer token.
+`rstack dev` supplies `baseUrl` and a per-run `hostKeyRef` for the preview function host.
+Coordinator sends each call as one POST to `functions/<function>` under `baseUrl`.
+The attempt timeout, response size and request body bounds are those of an external command.
+Use HTTPS for institutional endpoints.
+HTTP requires numeric loopback.
+`authorization.taskAuthority` is refused.
+
+Add one connection for each function a workflow calls.
+The credential is for the function host alone.
+The runtime refuses a `resource` equal to a product or external connection's resource, a task authority `bootstrapResource` or `exchangeAudience`, or the Coordinator's own issuer audience, comparing URLs with the scheme and host in lower case, no default port and no trailing `/`, and URNs with the `urn:` scheme and namespace identifier in lower case.
+It also refuses a `clientId` or key reference that a product, external or evaluation connection, a review completion, an event source or the deployment's own keys use.
+At startup it refuses a key whose material one of those holds under another reference.
+Other `service-function` connections are not compared, so two function connections may share a function host credential.
+Each refusal names the colliding connection.
+Bind every function host as `service-function`: an `external-http` connection gets none of these checks.
+A record change stays a separate BReg step in the workflow.
+
+```yaml
+connections:
+  notice-drafts:
+    type: service-function
+    baseUrl: https://functions.example.org/
+    function: draft-notice
+    authorization:
+      tokenEndpoint: https://issuer.example.org/oauth/token
+      clientAssertionAudience: https://issuer.example.org
+      clientId: coordinator-notice-functions
+      signingKeyRef: secret:file/notice-functions-jwk
+      resource: https://functions.example.org
+      scopes:
+        - functions:draft-notice
+    responseSchema:
+      type: object
+      required:
+        - status
+        - body
+      properties:
+        status:
+          type: integer
+```
+
+The function host must pass the `Idempotency-Key` it receives to any effect the function makes, as an external provider must deduplicate on it.
+
+{/* Evidence: crates/registry-coordinator/src/external_http.rs ServiceFunctionConfig;
+    crates/registry-coordinator/src/runtime.rs function_credential_collisions, other_key_references;
+    crates/registry-coordinator/tests/service_function.rs. */}
 
 ### Payment connections
 

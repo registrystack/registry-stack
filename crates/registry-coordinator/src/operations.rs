@@ -150,12 +150,17 @@ impl OperationDescriptor {
             "connectTimeoutMilliseconds":HTTP_CONNECT_TIMEOUT_MILLISECONDS,
             "maximumMutationRetries":HTTP_MUTATION_RETRIES
         });
-        if matches!(self.product, "external-http" | "evaluation") {
+        if matches!(
+            self.product,
+            "external-http" | "service-function" | "evaluation"
+        ) {
             let fields = http.as_object_mut().expect("HTTP contract is an object");
             fields.remove("connectTimeoutMilliseconds");
             fields.insert("connectionMayLowerLimits".into(), json!(true));
             fields.insert("redirects".into(), json!("refused"));
-            if self.id == Operation::ExternalCommand.as_str() {
+            if self.id == Operation::ExternalCommand.as_str()
+                || self.id == Operation::InvokeServiceFunction.as_str()
+            {
                 fields.insert(
                     "maximumRequestBytes".into(),
                     json!(MAXIMUM_HTTP_RESPONSE_BYTES),
@@ -358,6 +363,7 @@ macro_rules! operation_catalog {
             RequestDisbursement => "payments.request-disbursement/v1", receipt_reconciled_mutation("payments"), request_disbursement;
             ReadDisbursement => "payments.read-disbursement/v1", read("payments"), read_disbursement;
             RecordProviderConfirmation => "payments.record-provider-confirmation/v1", mutation("payments", false, false), record_provider_confirmation;
+            InvokeServiceFunction => "service.invoke-function/v1", declared_mutation("service-function", false, false), invoke_service_function;
         }
     };
 }
@@ -493,6 +499,10 @@ mod tests {
             (
                 Operation::RecordProviderConfirmation,
                 "payments.record-provider-confirmation/v1",
+            ),
+            (
+                Operation::InvokeServiceFunction,
+                "service.invoke-function/v1",
             ),
         ];
         assert_eq!(
@@ -647,6 +657,7 @@ mod tests {
             Operation::RecordReceipt,
             Operation::RequestDisbursement,
             Operation::RecordProviderConfirmation,
+            Operation::InvokeServiceFunction,
         ];
         let allowed_mutations = [
             Operation::SubmitMessage,

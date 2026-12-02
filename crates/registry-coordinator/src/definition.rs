@@ -392,6 +392,10 @@ pub struct ResolvedOperation {
     /// interpreted accepted result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response: Option<Value>,
+    /// The one service function `service.invoke-function/v1` calls. Present only on that operation; the
+    /// runtime connection must bind the same function.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_function: Option<String>,
     /// Exact imported specialization, when the owning product exports one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<crate::breg_action::ActionContract>,
@@ -1402,16 +1406,20 @@ fn seal_revisions(workflow: &mut Workflow, sources: &BTreeMap<String, String>) -
         if let Some(response) = &operation.response {
             identity["response"] = semantic_schema(response);
         }
+        if let Some(function) = &operation.service_function {
+            identity["serviceFunction"] = serde_json::json!(function);
+        }
         operation.revision = semantic_hash(&identity)?;
     }
     Ok(())
 }
 
-/// An external command pins one interpretation Transform over its exact
-/// command and response schemas, and its output and refusal are exactly what
-/// that Transform declares. No other operation carries an interpretation.
+/// An external command or service function call pins one interpretation
+/// Transform over its exact command and response schemas, and its output and
+/// refusal are exactly what that Transform declares. No other operation
+/// carries an interpretation.
 fn command_interpretation_valid(flow: &Workflow, operation: &ResolvedOperation) -> bool {
-    if operation.uses != Operation::ExternalCommand {
+    if !operation.uses.interprets_response() {
         return operation.interpret.is_none() && operation.response.is_none();
     }
     let (Some(interpret), Some(response)) = (&operation.interpret, &operation.response) else {
@@ -1812,6 +1820,21 @@ fn workflow_findings(flow: &Workflow) -> Vec<CoordinatorError> {
         if !command_interpretation_valid(flow, operation) {
             findings.push(authored("definition.abi", &format!("/operations/{alias}/interpret"),
                 "the command interpretation does not match its host-enforced Operation contract", "Recompile the canonical project; local metadata cannot change how a provider response is interpreted."));
+        }
+        let names_function = operation
+            .service_function
+            .as_deref()
+            .is_some_and(|name| registry_platform_yaml::LocalId::new(name).is_ok());
+        if (operation.uses == Operation::InvokeServiceFunction) != names_function
+            || (operation.uses != Operation::InvokeServiceFunction
+                && operation.service_function.is_some())
+        {
+            findings.push(authored(
+                "definition.abi",
+                &format!("/operations/{alias}/serviceFunction"),
+                "the operation does not name exactly one valid service function",
+                "Recompile the canonical project with its checked service function name.",
+            ));
         }
     }
     for (name, step) in &flow.steps {

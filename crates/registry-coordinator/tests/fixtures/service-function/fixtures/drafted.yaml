@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: drafted
+admittedAt: '2026-12-01T00:00:00Z'
+input:
+  reference: application-001
+replies:
+  draft:
+  - type: response
+    value:
+      status: 200
+      body:
+        draftId: draft-001
+expect:
+  path:
+  - draft
+  - drafted
+  state: completed
+  outcome:
+    type: named
+    value: drafted
+  output:
+    draftId: draft-001

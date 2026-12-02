@@ -473,6 +473,62 @@
         },
         {
           "additionalProperties": false,
+          "description": "One service function, bound by the deployment to its function host and to a\ncredential for that host alone. `rstack dev` checks the name against the\nservice's `service.yaml`; an operator recipe binds a name it has checked.\nThe workflow names the function; it never supplies the destination or the\ncredential. The function host serves the function at `functions/<id>`\nunder the base URL.",
+          "properties": {
+            "attemptTimeoutMilliseconds": {
+              "default": 2000,
+              "format": "uint64",
+              "maximum": 2000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "authorization": {
+              "$ref": "#/$defs/AuthorizationConfig",
+              "description": "An OAuth client credential for the function host. Its client, key and\nresource must differ from every product, external and evaluation\ncredential this runtime file declares. Exactly one of `authorization`\nand `hostKeyRef` is required.",
+              "not": {
+                "required": [
+                  "taskAuthority"
+                ]
+              }
+            },
+            "baseUrl": {
+              "$ref": "#/$defs/Url",
+              "pattern": "^[^\\s\\\\]+$"
+            },
+            "function": {
+              "$ref": "#/$defs/LocalId",
+              "description": "The one function this connection binds."
+            },
+            "hostKeyRef": {
+              "$ref": "#/$defs/SecretReference",
+              "description": "A static key only the function host accepts, sent as the bearer token.\n`rstack dev` generates one for each run; an operator recipe supplies\nits own. Exactly one of `authorization` and `hostKeyRef` is required."
+            },
+            "maximumResponseBytes": {
+              "default": 65536,
+              "format": "uint64",
+              "maximum": 65536,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "responseSchema": {
+              "description": "Local JSON Schema for the complete {status, body} response.",
+              "x-registry-foreign": "json-schema-2020-12"
+            },
+            "type": {
+              "const": "service-function",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "baseUrl",
+            "function",
+            "responseSchema"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "properties": {
             "attemptTimeoutMilliseconds": {
               "default": 8000,
