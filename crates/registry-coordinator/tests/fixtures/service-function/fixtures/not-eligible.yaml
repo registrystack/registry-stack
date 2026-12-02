@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/coordinator/fixture/fixture.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/coordinator/fixture/v1alpha1
+kind: CoordinatorFixture
+id: not-eligible
+admittedAt: '2026-12-01T00:00:00Z'
+input:
+  reference: application-002
+replies:
+  draft:
+  - type: response
+    value:
+      status: 422
+      body:
+        reason: not-eligible
+expect:
+  path:
+  - draft
+  - not-drafted
+  state: completed
+  outcome:
+    type: named
+    value: not-drafted
+  output:
+    refusalCode: not-eligible

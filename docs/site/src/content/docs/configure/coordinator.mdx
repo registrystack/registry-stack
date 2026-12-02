@@ -743,7 +743,7 @@ A selector that needs a verified claim and no field values cannot be reached by 
 | 401, 403, or 404 other than `lookup.unresolved` | A failure of the lookup through the ordinary error path, never `unresolved`. |
 
 BReg answers one value-free `lookup.unresolved` whether no record matched, two matched, the row is hidden from the profile, or a claim was missing, so neither Coordinator nor the workflow can tell those apart.
-For that reason `check` refuses an `onDeclaredRefusal` that routes `unresolved` straight to a step that creates or changes a record, with `definition.unresolved-route`: `breg.invoke-action/v1`, `breg.start-proposal/v1`, `breg.submit-proposal/v1`, and `external.command/v1`, whose effect Coordinator cannot see.
+For that reason `check` refuses an `onDeclaredRefusal` that routes `unresolved` straight to a step that creates or changes a record, with `definition.unresolved-route`: `breg.invoke-action/v1`, `breg.start-proposal/v1`, `breg.submit-proposal/v1`, `external.command/v1`, and `service.invoke-function/v1`, whose effect Coordinator cannot see.
 "Not found, so create" makes a duplicate when two records match or one is hidden.
 Route to a finish, another read, or a Casework review request, and change data from a later step once a person or that read has decided.
 Only the direct route is refused: a step that cannot write a record (a Casework review request, a message, a scheduling call, a proposal cancellation) is allowed, and so is a mutation later on the path.
@@ -941,6 +941,32 @@ The operation has no original-result receipt, so `reconcile` cannot settle it.
     crates/registry-coordinator/tests/external_command.rs;
     crates/registry-coordinator/tests/external_command_project.rs scenario.reply;
     crates/registry-coordinator/tests/external_command_postgres.rs. */}
+
+## Call a service function
+
+`service.invoke-function/v1` calls one service function.
+The alias names it with `serviceFunction`.
+The runtime connection binds the function host, the same function, and a credential for that host alone.
+The call is an external command in every other respect: a pure Transform builds the JSON body, a required `interpret` Transform reads the `{status, body}` answer, and recovery, retries and fixtures follow [Call an external provider](#call-an-external-provider).
+
+```yaml
+operations:
+  draft-notice:
+    uses: service.invoke-function/v1
+    connection: notice-drafts
+    serviceFunction: draft-notice
+    responseSchema: {typeRef: draft-response}
+    interpret: draft-outcome
+```
+
+`check` refuses an alias without `serviceFunction`, a `serviceFunction` on any other operation, and an alias whose connection binds another function.
+It checks the name against the runtime connection only, and `rstack dev` also refuses a name the service's `service.yaml` does not declare.
+The function host credential is distinct from every product credential and audience the runtime file declares, so the call gives the function none of them.
+Write any record change as its own step, such as a `breg.invoke-action/v1` call, under the run's BReg connection.
+The reference page covers the [connection](../../reference/coordinator-configuration/#service-function-connections).
+
+{/* Evidence: crates/registry-coordinator/tests/service_function_project.rs;
+    crates/registry-coordinator/tests/service_function_postgres.rs. */}
 
 ## Import record and template contracts
 

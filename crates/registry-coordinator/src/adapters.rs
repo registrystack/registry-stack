@@ -64,6 +64,8 @@ enum Connection {
     Payments(Box<PaymentConnection>),
     Casework(Box<crate::review::CaseworkConnection>),
     External(Box<crate::external_http::ExternalHttpConnection>),
+    /// One bound service function, reached only by `service.invoke-function/v1`.
+    ServiceFunction(Box<crate::external_http::ExternalHttpConnection>),
     Decision(Box<crate::decision::DecisionConnection>),
 }
 
@@ -190,6 +192,7 @@ impl HttpAdapters {
                 .resolver(config.development.as_ref())
                 .map_err(|_| config_error())?,
         );
+        distinct_function_keys(config, &secrets)?;
         let mut connections = BTreeMap::new();
         for (name, configured) in &config.connections {
             if let Some(binding) = configured.external_http() {
@@ -211,6 +214,45 @@ impl HttpAdapters {
                 let connection =
                     crate::external_http::ExternalHttpConnection::new(binding, provider)?;
                 connections.insert(name.clone(), Connection::External(Box::new(connection)));
+                continue;
+            }
+            if let Some(binding) = configured.service_function() {
+                let provider: Arc<dyn TokenProvider> =
+                    match (&binding.authorization, &binding.host_key_ref) {
+                        (Some(auth), None) => {
+                            let key_bytes = secrets
+                                .resolve_reference(&auth.signing_key_ref)
+                                .map_err(|_| config_error())?;
+                            let key_text = std::str::from_utf8(key_bytes.expose_secret())
+                                .map_err(|_| config_error())?;
+                            let key = PrivateJwk::parse(key_text).map_err(|_| config_error())?;
+                            Arc::new(
+                                tokens(auth, key, &auth.resource, &auth.scopes)
+                                    .map_err(|_| config_error())?,
+                            )
+                        }
+                        (None, Some(reference)) => {
+                            let key = secrets
+                                .resolve_reference(reference)
+                                .map_err(|_| config_error())?;
+                            let text = std::str::from_utf8(key.expose_secret())
+                                .map_err(|_| config_error())?;
+                            Arc::new(
+                                registry_platform_httputil::client::StaticToken::new(
+                                    text.trim_end_matches('\n'),
+                                )
+                                .map_err(|_| config_error())?,
+                            )
+                        }
+                        _ => return Err(config_error()),
+                    };
+                let connection = crate::external_http::ExternalHttpConnection::service_function(
+                    binding, provider,
+                )?;
+                connections.insert(
+                    name.clone(),
+                    Connection::ServiceFunction(Box::new(connection)),
+                );
                 continue;
             }
             if let Some(binding) = configured.decision() {
@@ -421,6 +463,63 @@ impl HttpAdapters {
             config: config.clone(),
         })
     }
+}
+
+/// A service function host never holds a key this runtime file gives
+/// something else, even under another secret reference: a JWK is compared by
+/// its RFC 7638 thumbprint, any other key by a digest of its bytes. The
+/// refusal names the two locations and no key value.
+fn distinct_function_keys(
+    config: &RuntimeConfig,
+    secrets: &registry_platform_config::SecretResolver,
+) -> Result<()> {
+    use sha2::Digest as _;
+    let identity = |reference: &registry_platform_config::SecretReference| -> Result<String> {
+        let secret = secrets
+            .resolve_reference(reference)
+            .map_err(|_| config_error())?;
+        let bytes = secret.expose_secret();
+        let jwk = std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|text| PrivateJwk::parse(text).ok())
+            .and_then(|key| key.public().jkt().ok());
+        Ok(match jwk {
+            Some(thumbprint) => format!("jwk:{thumbprint}"),
+            None => format!("bytes:{}", hex::encode(sha2::Sha256::digest(bytes))),
+        })
+    };
+    let mut functions = Vec::new();
+    for (name, configured) in &config.connections {
+        if let Some(function) = configured.service_function() {
+            for reference in function
+                .authorization
+                .as_ref()
+                .map(|auth| &auth.signing_key_ref)
+                .into_iter()
+                .chain(function.host_key_ref.as_ref())
+            {
+                functions.push((name, identity(reference)?));
+            }
+        }
+    }
+    if functions.is_empty() {
+        return Ok(());
+    }
+    let mut others = Vec::new();
+    for (location, reference) in config.other_key_references() {
+        others.push((location, identity(reference)?));
+    }
+    for (function, key) in &functions {
+        if let Some((other, _)) = others.iter().find(|(_, value)| value == key) {
+            return Err(CoordinatorError::new(
+                "coordinator.runtime-config.refused",
+                format!("connections {function} and {other} resolve to the same key; a service function host must hold a key nothing else in this runtime uses"),
+            )
+            .at("runtime.yaml", format!("/connections/{function}"))
+            .suggest(format!("Give connections.{function} its own key, distinct from {other}.")));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn refused(code: &str) -> CallOutcome {
@@ -1088,6 +1187,16 @@ impl AdapterSet for HttpAdapters {
                 };
                 connection.command(&request.input, key, final_attempt).await
             }
+            (
+                Some(Connection::ServiceFunction(connection)),
+                Operation::InvokeServiceFunction,
+                None,
+            ) => {
+                let Some(key) = &request.idempotency_key else {
+                    return refused("invalid-command");
+                };
+                connection.command(&request.input, key, final_attempt).await
+            }
             _ => self.call_prepared(request, prepared).await,
         }
     }
@@ -1098,6 +1207,12 @@ impl AdapterSet for HttpAdapters {
                 connection.get(&request.input, false).await
             }
             (Some(Connection::External(connection)), Operation::ExternalCommand) => {
+                let Some(key) = &request.idempotency_key else {
+                    return refused("invalid-command");
+                };
+                connection.command(&request.input, key, false).await
+            }
+            (Some(Connection::ServiceFunction(connection)), Operation::InvokeServiceFunction) => {
                 let Some(key) = &request.idempotency_key else {
                     return refused("invalid-command");
                 };

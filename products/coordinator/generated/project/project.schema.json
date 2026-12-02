@@ -347,7 +347,7 @@
         },
         "interpret": {
           "$ref": "#/$defs/LocalId",
-          "description": "The typed pure Transform that interprets an external command's provider\nresponse into an accepted result, a declared refusal or an uncertain\noutcome. Required on, and accepted only on, `external.command/v1`."
+          "description": "The typed pure Transform that interprets an external command's provider\nresponse into an accepted result, a declared refusal or an uncertain\noutcome. Required on, and accepted only on, `external.command/v1` and\n`service.invoke-function/v1`."
         },
         "label": {
           "$ref": "#/$defs/DisplayText",
@@ -359,7 +359,11 @@
         },
         "responseSchema": {
           "$ref": "#/$defs/Schema",
-          "description": "An optional typed response specialization for the bounded external GET\nor external command Operation."
+          "description": "An optional typed response specialization for the bounded external GET\nor external command Operation, or the service function Operation."
+        },
+        "serviceFunction": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The one service function `service.invoke-function/v1` calls. Required\non, and accepted only on, that Operation. `check` matches it against\nthe function the runtime connection binds; `rstack dev` also checks it\nagainst `service.yaml`. The runtime connection binds the host and\ncredential, and the workflow supplies neither."
         },
         "template": {
           "$ref": "#/$defs/TemplateReference",
@@ -961,7 +965,8 @@
         "payments.record-receipt/v1",
         "payments.request-disbursement/v1",
         "payments.read-disbursement/v1",
-        "payments.record-provider-confirmation/v1"
+        "payments.record-provider-confirmation/v1",
+        "service.invoke-function/v1"
       ],
       "type": "string"
     },

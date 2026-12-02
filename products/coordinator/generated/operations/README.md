@@ -36,6 +36,7 @@ Each catalog operation has an input contract, the type its adapter decodes, and 
 | [`payments.request-disbursement/v1`](#payments.request-disbursement/v1) | 1 | `payments` | mutation | required | none | hold-after-dispatch | read | none |
 | [`payments.read-disbursement/v1`](#payments.read-disbursement/v1) | 1 | `payments` | read | none | none | read-again | none | none |
 | [`payments.record-provider-confirmation/v1`](#payments.record-provider-confirmation/v1) | 1 | `payments` | mutation | required | none | same-command | none | none |
+| [`service.invoke-function/v1`](#service.invoke-function/v1) | 1 | `service-function` | mutation | required | none | same-command | none | [`onDeclaredRefusal`](service.invoke-function.v1.declared-refusal.schema.json) |
 
 ## breg.read-record/v1
 
@@ -2349,6 +2350,73 @@ Output ([`payments.record-provider-confirmation.v1.output.schema.json`](payments
 | `providerReference` | string | yes |
 | `providerResultDigest` | string | yes |
 | `simulation` | boolean | yes |
+
+No other members are accepted.
+
+## service.invoke-function/v1
+
+Host execution and completion contract:
+
+```json
+{
+  "authority": "current-bound-connection-authority",
+  "completionObservation": null,
+  "connectionInterface": "service-function",
+  "identity": {
+    "effect": "mutation",
+    "id": "service.invoke-function/v1",
+    "keyRequirement": "required",
+    "product": "service-function",
+    "readReceipt": false,
+    "recovery": "same-command",
+    "requiresPreparation": false,
+    "version": 1
+  },
+  "limits": {
+    "attemptTimeoutSeconds": 10,
+    "http": {
+      "attemptTimeoutMilliseconds": 2000,
+      "connectionMayLowerLimits": true,
+      "maximumMutationRetries": 0,
+      "maximumRequestBytes": 65536,
+      "maximumResponseBytes": 65536,
+      "redirects": "refused"
+    },
+    "maximumCallAttempts": 10,
+    "maximumCallRetryDelaySeconds": 300,
+    "maximumConcurrentAttemptsPerRun": 1,
+    "maximumPreparationBytes": 65536,
+    "maximumRunDurationSeconds": 31536000,
+    "value": {
+      "maximumArrayItems": 256,
+      "maximumBytes": 131072,
+      "maximumDepth": 32,
+      "maximumNodes": 4096,
+      "maximumObjectMembers": 256,
+      "maximumStringBytes": 16384
+    }
+  }
+}
+```
+
+Input ([`service.invoke-function.v1.input.schema.json`](service.invoke-function.v1.input.schema.json)):
+
+Any JSON value.
+
+Output ([`service.invoke-function.v1.output.schema.json`](service.invoke-function.v1.output.schema.json)):
+
+| Member | Type | Required |
+|---|---|---|
+| `body` | any | yes |
+| `status` | integer | yes |
+
+Other members are tolerated.
+
+Declared-refusal output ([`service.invoke-function.v1.declared-refusal.schema.json`](service.invoke-function.v1.declared-refusal.schema.json)):
+
+| Member | Type | Required |
+|---|---|---|
+| `refusalCode` | string | yes |
 
 No other members are accepted.
 

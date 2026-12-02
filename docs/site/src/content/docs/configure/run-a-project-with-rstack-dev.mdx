@@ -68,12 +68,26 @@ origin policy and provide no authentication of local processes.
 The separate function listener requires a private handoff from the gateway and
 returns 401 to an anonymous function request.
 
+A Coordinator `service-function` connection calls a preview function directly. The run
+reserves the function listener's loopback port before products start and writes one
+owner-only host key for the run, which the Coordinator presents as its bearer. The function
+listener then hands the function a fixed placeholder bearer instead of the key, so the key
+never leaves the listener and no product accepts what the function receives.
+The same function stays callable from the page through the gateway, with the page actor's
+authority, so write a Coordinator-bound function for both callers.
+One run key admits the gateway and the Coordinator to every preview function, not only the
+one a connection binds. The reserved port is released a moment before the function listener
+binds it, as the other reserved ports are, so another local process could take it in that
+window and receive the key.
+
 {/* Evidence: crates/registry-rstack/src/cli.rs;
     crates/registry-rstack-dev/src/preview.rs;
     crates/registry-platform-config/src/service_roles.rs, roles_from_document();
     crates/registry-rstack-dev/src/products.rs;
     clients/typescript/preview/build.mjs;
     clients/typescript/preview/gateway.mjs;
+    clients/typescript/preview/host.mjs, functionHostAuthorizer, coordinatorBearer;
+    clients/typescript/tests/generate-preview.test.ts;
     products/platform/examples/service-previews/README.md;
     products/platform/scripts/test-service-previews.mjs. */}
 

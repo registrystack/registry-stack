@@ -491,7 +491,8 @@
               "payments.record-receipt/v1",
               "payments.request-disbursement/v1",
               "payments.read-disbursement/v1",
-              "payments.record-provider-confirmation/v1"
+              "payments.record-provider-confirmation/v1",
+              "service.invoke-function/v1"
             ],
             "type": "string"
           },
