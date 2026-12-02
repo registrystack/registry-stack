@@ -15,9 +15,9 @@ const { createHolderActionHandler } = await import(pathToFileURL(process.env.REF
 const route = '/functions/register-business'
 const attemptKey = '00000000-0000-4000-8000-000000000052'
 const recordId = '00000000-0000-4000-8000-000000000001'
-const submission = { legalName: ' Harbour Bicycle Cooperative ', registrationNumber: 'br-2026-001' }
+const submission = { legalName: ' Harbour Bicycle Cooperative ', registrationNumber: ' BR-2026-001' }
 
-// The bundle's function: prepare normalises, and records what it received. Its default export
+// The bundle's function: prepare trims, and records what it received. Its default export
 // is the rstack dev wiring, which the reference host must never call.
 const registrationModule = `
   export function prepare(value, options) {
@@ -30,7 +30,7 @@ const registrationModule = `
         registrationNumber: 'BR-1',
       }
     }
-    return { legalName: value.legalName.trim(), registrationNumber: value.registrationNumber.trim().toUpperCase() }
+    return { legalName: value.legalName.trim(), registrationNumber: value.registrationNumber.trim() }
   }
   export default () => { globalThis.referenceDefaultCalled = true; throw new Error('never call the preview wiring') }
 `
