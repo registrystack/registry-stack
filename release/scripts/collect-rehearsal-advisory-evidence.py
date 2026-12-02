@@ -38,6 +38,7 @@ IMAGE_NAMES = frozenset(
         "evidence-oid4vci",
         "messaging",
         "registry-render",
+        "registry-session",
         "scheduling",
     }
 )

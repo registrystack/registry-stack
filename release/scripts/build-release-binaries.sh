@@ -164,8 +164,12 @@ if [[ "${coordinator_in_release}" == true ]]; then
   include_coordinator=1
 fi
 include_coordinator_image=0
+coordinator_image_predicate=coordinator-in-release
+if [[ -n "${nightly_tag}" ]]; then
+  coordinator_image_predicate=coordinator-nightly-image-in-release
+fi
 coordinator_image_in_release="$(python3 "${script_dir}/release_roster.py" \
-  coordinator-in-release "${version}")"
+  "${coordinator_image_predicate}" "${version}")"
 if [[ "${coordinator_image_in_release}" == true ]]; then
   include_coordinator_image=1
 fi
@@ -174,6 +178,12 @@ session_in_release="$(python3 "${script_dir}/release_roster.py" \
   session-in-release "${version}")"
 if [[ -z "${nightly_tag}" && "${session_in_release}" == true ]]; then
   include_session=1
+fi
+# The Session image packages the same canonical Linux amd64 executable.
+include_session_image=0
+if [[ "${include_session}" -eq 1 &&
+  "$(python3 "${script_dir}/release_roster.py" session-image-in-release "${version}")" == true ]]; then
+  include_session_image=1
 fi
 # Adapter binaries have an independent boundary from image publication.
 include_adapter=0
@@ -375,6 +385,9 @@ build_payload() {
       cp target/release/registry-session "dist/bin/registry-session-${RELEASE_TAG}-linux-amd64"
       check_version "dist/bin/registry-session-${RELEASE_TAG}-linux-amd64" \
         "registry-session ${RELEASE_TAG#v}"
+      if [[ "${include_session_image}" -eq 1 ]]; then
+        cp target/release/registry-session dist/image-bin/registry-session
+      fi
     fi
 
     # One invocation per binary keeps each product's feature boundary.
@@ -750,6 +763,9 @@ if [[ "${group}" == all || "${group}" == core ]]; then
   fi
   if [[ "${include_session}" -eq 1 ]]; then
     bin_assets+=("registry-session-${tag}-linux-amd64")
+    if [[ "${include_session_image}" -eq 1 ]]; then
+      image_bin_binaries+=(registry-session)
+    fi
   fi
   if [[ "${include_adapter}" -eq 1 ]]; then
     bin_assets+=(

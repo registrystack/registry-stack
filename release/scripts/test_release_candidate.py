@@ -584,6 +584,36 @@ class ReleaseCandidateTest(TestCase):
         }
         return candidate, bundle_path, bundle_root, run
 
+    def test_public_verification_requires_both_host_images_and_preserves_digests(self):
+        import verify_public_release
+
+        document, _, _, _ = self.make_v2_candidate()
+        checksums = {row["name"]: row["sha256"] for row in document["payloads"]}
+        checksums["registry-stack-v1.2.3-release-manifest.json"] = "0" * 64
+        assets = {row["name"]: {"size": row["size"]} for row in document["payloads"]}
+        arguments = {
+            "repository": "registrystack/registry-stack",
+            "source_sha": SOURCE_SHA,
+            "tag": "v1.2.3",
+            "checksums": checksums,
+            "assets": assets,
+        }
+        refs = {
+            image["final_ref"]: image["digest"]
+            for image in verify_public_release.validate_release_manifest(document, **arguments)
+        }
+        for name in ("registry-session", "coordinator"):
+            with self.subTest(name=name):
+                self.assertEqual(IMAGE_DIGEST, refs[f"ghcr.io/registrystack/{name}:v1.2.3"])
+                missing = {
+                    **document,
+                    "images": [image for image in document["images"] if image["name"] != name],
+                }
+                with self.assertRaisesRegex(
+                    verify_public_release.PublicReleaseError, "image inventory must be exactly"
+                ):
+                    verify_public_release.validate_release_manifest(missing, **arguments)
+
     def test_v2_candidate_requires_source_to_equal_workflow_revision(self) -> None:
         candidate, bundle_path, bundle_root, run = self.make_v2_candidate()
         validated = self.module.validate_candidate_manifest(
@@ -1242,6 +1272,8 @@ class ReleaseCandidateTest(TestCase):
                         expected_images |= (
                             self.module.COORDINATOR_RUNTIME_IMAGE_NAMES
                         )
+                    if self.module.release_roster.session_image_in_release(parsed):
+                        expected_images |= {"registry-session"}
                     self.assertEqual(
                         expected_images,
                         self.module._candidate_image_names(version),
@@ -1374,8 +1406,9 @@ class ReleaseCandidateTest(TestCase):
         ):
             for version in ("0.48.0", "1.0.0"):
                 with self.subTest(version=version):
+                    expected_images = held_images | ({"registry-session"} if version == "1.0.0" else set())
                     self.assertEqual(
-                        held_images, self.module._candidate_image_names(version)
+                        expected_images, self.module._candidate_image_names(version)
                     )
                     self.assertEqual(
                         held_tools, self.module.image_operator_tools(version)
@@ -1386,7 +1419,7 @@ class ReleaseCandidateTest(TestCase):
                             ["image-names", "--version", version, "--unit", "stack"]
                         )
                     self.assertEqual(0, result)
-                    self.assertEqual(held_images, set(stdout.getvalue().split()))
+                    self.assertEqual(expected_images, set(stdout.getvalue().split()))
                     required = self.module._security_evidence_required_files(
                         self.module._candidate_image_names(version)
                     )
@@ -1607,6 +1640,8 @@ class ReleaseCandidateTest(TestCase):
                         expected_images |= (
                             self.module.COORDINATOR_RUNTIME_IMAGE_NAMES
                         )
+                    if self.module.release_roster.session_image_in_release(parsed):
+                        expected_images |= {"registry-session"}
                     self.assertEqual(
                         expected_images,
                         self.module._candidate_image_names(version),

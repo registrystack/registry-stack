@@ -27,12 +27,18 @@ The provider must return JWT access tokens with a readable audience, a lifetime 
 
 Numbered releases from v0.51.0 publish `registry-session` for Linux amd64, Linux arm64 and macOS arm64, beside the release's `SHA256SUMS`.
 `rstack` does not install it: download the asset for your platform, or build it from the workspace source with `cargo build --locked -p registry-session`.
+For v0.52.0 and later, you can also use
+`ghcr.io/registrystack/registry-session` pinned to the digest in your verified
+release manifest. Mount your runtime configuration at
+`/etc/registry-session/runtime.yaml`, provide the referenced credentials and
+mount the audit directory writable by UID 65532.
 Use `registry-session --help` for its command tree.
 
 {/* Evidence: crates/registry-session/src/signin.rs authorization_location, complete;
     crates/registry-session/src/issuer.rs access_token_accepted, redeem;
     crates/registry-session/Cargo.toml;
-    release/scripts/release_roster.py SESSION_FIRST_RELEASE. */}
+    release/scripts/release_roster.py SESSION_IMAGE_FIRST_RELEASE;
+    release/docker/Dockerfile.registry-session. */}
 
 Run one replica.
 Sessions live only in memory, so a restart requires people to sign in again.

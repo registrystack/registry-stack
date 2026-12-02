@@ -223,7 +223,9 @@ jq -e --arg tag "${tag}" '
    elif $version.minor >= 21 then ["evidence", "mint", "relay"]
    else ["relay"] end) as $roster |
   ([.distribution_components[]?.images[].name]) as $carried |
-  ($roster - $carried) as $image_names |
+  (if ($version.major > 0 or $version.minor >= 52)
+   then ["coordinator", "registry-session"] else [] end) as $host_images |
+  (($roster + $host_images - $carried) | sort) as $image_names |
   ((.schema_version == "registry-stack.release-candidate.v2" and
     (has("distribution_components") | not)) or
    (.schema_version == "registry-stack.release-candidate.v3" and
@@ -277,17 +279,19 @@ Registry Relay's final numbered release is `v0.38.0`; releases from `v0.39.0`
 omit it from the image and payload rosters. Registry Coordinator binaries join
 in `v0.44.0`, as set by `COORDINATOR_BINARY_FIRST_RELEASE`. Its unified Node.js
 and Python client namespace also joins in `v0.44.0`, under
-`COORDINATOR_CLIENT_FIRST_RELEASE`. Its image remains held while
-`COORDINATOR_FIRST_RELEASE` is unset.
+`COORDINATOR_CLIENT_FIRST_RELEASE`. Its image, `ghcr.io/registrystack/coordinator`, joins the numbered roster in
+`v0.52.0` under `COORDINATOR_FIRST_RELEASE`.
 Registry Adapter binaries join in `v0.46.0`, as set by
 `ADAPTER_FIRST_RELEASE`. Its image is authored and remains held while
 `ADAPTER_IMAGE_FIRST_RELEASE` is unset.
 The Registry Document Store is held out of every release while
 `DOCUMENTS_FIRST_RELEASE` is `None`, and no release roster names it.
 `SESSION_FIRST_RELEASE` controls the `registry-session` binary for numbered
-Linux amd64, Linux arm64 and macOS arm64 payloads from `v0.51.0`. Session has
-no image or installer in this roster, `rstack` does not install it, and the
-frozen nightly profiles keep their existing inventory.
+Linux amd64, Linux arm64 and macOS arm64 payloads from `v0.51.0`. It is a
+standalone asset outside the `rstack` component inventory. The Session image,
+`ghcr.io/registrystack/registry-session`, packages that same Linux amd64
+executable from `v0.52.0` under `SESSION_IMAGE_FIRST_RELEASE`. The frozen
+nightly profiles keep their existing inventory.
 `BREG_SERVICES_FIRST_RELEASE`, `MESSAGING_FIRST_RELEASE`,
 `RENDER_FIRST_RELEASE`, `EVIDENCE_OID4VCI_IMAGE_FIRST_RELEASE`, and
 the three Coordinator release constants in `release/scripts/release_roster.py`
@@ -302,7 +306,7 @@ as their candidate bindings:
 ```sh
 while IFS=$'\t' read -r name digest final_ref; do
   case "${name}" in
-    breg|breg-mcp|breg-review|casework|coordinator|discovery|evidence|evidence-oid4vci|messaging|mint|registry-render|relay|scheduling) ;;
+    breg|breg-mcp|breg-review|casework|coordinator|discovery|evidence|evidence-oid4vci|messaging|mint|registry-render|registry-session|relay|scheduling) ;;
     *) echo "unexpected release image: ${name}" >&2; exit 1 ;;
   esac
   resolved_digest="$(crane digest "${final_ref}")"
@@ -384,7 +388,8 @@ published platform inventory forward through the distribution lock and does
 not rebuild or relabel Discovery assets for other platforms. The Coordinator
 runtime `coordinator` and
 operator tool `coordinatorctl` join that verified binary payload under
-`COORDINATOR_BINARY_FIRST_RELEASE`; its separately governed image remains held.
+`COORDINATOR_BINARY_FIRST_RELEASE`. Its separately governed image joins from
+`v0.52.0` under `COORDINATOR_FIRST_RELEASE`.
 From `v0.44.0`, the unified Node.js and Python client packages carry the
 `coordinator` namespace under `COORDINATOR_CLIENT_FIRST_RELEASE`.
 From `v0.46.0`, the Adapter runtime `adapter` and author tool `adapterctl`

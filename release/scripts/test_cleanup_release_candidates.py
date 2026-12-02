@@ -345,14 +345,16 @@ class CleanupReleaseCandidatesTest(unittest.TestCase):
                 self.assertIn(f"{name}-candidate", self.module.CANDIDATE_PACKAGES)
                 self.module.assert_candidate_package(f"{name}-candidate")
 
-    def test_coordinator_remains_denylisted_until_package_bootstrap(self) -> None:
-        self.assertIn("coordinator", self.module.PUBLIC_PACKAGES)
-        self.assertNotIn("coordinator-candidate", self.module.CANDIDATE_PACKAGES)
-        with self.assertRaisesRegex(
-            self.module.CleanupError,
-            "package is not in the exact candidate allowlist",
-        ):
-            self.module.assert_candidate_package("coordinator-candidate")
+    def test_host_images_remain_denylisted_until_package_bootstrap(self) -> None:
+        for name in ("coordinator", "registry-session"):
+            with self.subTest(name=name):
+                self.assertIn(name, self.module.PUBLIC_PACKAGES)
+                self.assertNotIn(f"{name}-candidate", self.module.CANDIDATE_PACKAGES)
+                with self.assertRaisesRegex(
+                    self.module.CleanupError,
+                    "package is not in the exact candidate allowlist",
+                ):
+                    self.module.assert_candidate_package(f"{name}-candidate")
 
     def test_malformed_or_future_timestamp_fails_without_deleting(self) -> None:
         for timestamp in ("not-a-date", "2026-07-25T12:00:01Z"):
