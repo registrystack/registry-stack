@@ -25,7 +25,7 @@ mod signin;
 pub mod store;
 pub mod wire;
 
-use std::path::PathBuf;
+use std::{net::SocketAddr, path::PathBuf};
 
 use clap::{value_parser, Arg, ArgAction, ArgGroup, Command};
 use registry_platform_posture::POSTURE_FLAG;
@@ -106,10 +106,10 @@ pub fn command() -> Command {
                 .subcommand_required(true)
                 .subcommand(
                     Command::new("envoy")
-                        .about("Write or compare the Envoy configuration fragments")
+                        .about("Generate or verify the Envoy configuration")
                         .group(
                             ArgGroup::new("mode")
-                                .args(["out", "check", "verify-assembled"])
+                                .args(["out", "check", "verify-assembled", "standalone-out"])
                                 .required(true)
                                                 .multiple(false),
                         )
@@ -136,6 +136,32 @@ pub fn command() -> Command {
                                      runtime file generates",
                                 )
                                 .value_parser(value_parser!(PathBuf)),
+                        )
+                        .arg(
+                            Arg::new("standalone-out")
+                                .long("standalone-out")
+                                .value_name("FILE")
+                                .help("Write one complete Envoy JSON configuration using loopback listeners and upstreams")
+                                .requires("listen")
+                                .value_parser(value_parser!(PathBuf)),
+                        )
+                        .arg(
+                            Arg::new("listen")
+                                .long("listen")
+                                .value_name("ADDRESS")
+                                .help("Numeric loopback socket address for Envoy")
+                                .requires("standalone-out")
+                                .conflicts_with_all(["out", "check", "verify-assembled"])
+                                .value_parser(value_parser!(SocketAddr)),
+                        )
+                        .arg(
+                            Arg::new("upstream")
+                                .long("upstream")
+                                .value_name("CLUSTER=ADDRESS")
+                                .help("Numeric loopback socket for one configured module or page cluster. Repeat for each cluster")
+                                .requires("standalone-out")
+                                .conflicts_with_all(["out", "check", "verify-assembled"])
+                                .action(ArgAction::Append),
                         ),
                 ),
         )
@@ -157,12 +183,26 @@ mod tests {
     }
 
     #[test]
-    fn a_gateway_mode_is_exactly_one_of_out_check_and_verify_assembled() {
+    fn a_gateway_mode_is_exactly_one_of_the_four_outputs_or_checks() {
         let envoy = ["--runtime-config", "/r.yaml", "gateway", "envoy"];
         let with = |extra: &[&str]| parses(&[&envoy[..], extra].concat());
         assert!(with(&["--out", "/d"]));
         assert!(with(&["--check", "/d"]));
         assert!(with(&["--verify-assembled", "/e.yaml"]));
+        assert!(with(&[
+            "--standalone-out",
+            "/e.json",
+            "--listen",
+            "127.0.0.1:8080"
+        ]));
+        assert!(!with(&["--standalone-out", "/e.json"]));
+        assert!(!with(&["--out", "/d", "--listen", "127.0.0.1:8080"]));
+        assert!(!with(&[
+            "--check",
+            "/d",
+            "--upstream",
+            "api=127.0.0.1:8100"
+        ]));
         assert!(!with(&[]));
         assert!(!with(&["--out", "/d", "--check", "/d"]));
         assert!(!with(&["--out", "/d", "--verify-assembled", "/e.yaml"]));

@@ -27519,9 +27519,9 @@
             {
               "name": "envoy",
               "invocation": "registry-session gateway envoy",
-              "about": "Write or compare the Envoy configuration fragments",
+              "about": "Generate or verify the Envoy configuration",
               "long_about": null,
-              "usage": "registry-session gateway envoy [OPTIONS] <--out <DIR>|--check <DIR>|--verify-assembled <FILE>>",
+              "usage": "registry-session gateway envoy [OPTIONS] <--out <DIR>|--check <DIR>|--verify-assembled <FILE>|--standalone-out <FILE>>",
               "arguments": [],
               "options": [
                 {
@@ -27552,6 +27552,33 @@
                   "environment": null
                 },
                 {
+                  "display": "--standalone-out <FILE>",
+                  "description": "Write one complete Envoy JSON configuration using loopback listeners and upstreams",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--listen <ADDRESS>",
+                  "description": "Numeric loopback socket address for Envoy",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--upstream <CLUSTER=ADDRESS>",
+                  "description": "Numeric loopback socket for one configured module or page cluster. Repeat for each cluster",
+                  "always_required": false,
+                  "repeatable": true,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
                   "display": "--posture <POSTURE>",
                   "description": "Declared posture: development or production. Unset means production.",
                   "always_required": false,
@@ -27577,7 +27604,31 @@
                   "arguments": [
                     "--out <DIR>",
                     "--check <DIR>",
-                    "--verify-assembled <FILE>"
+                    "--verify-assembled <FILE>",
+                    "--standalone-out <FILE>"
+                  ]
+                },
+                {
+                  "kind": "requires-all",
+                  "when": "--standalone-out <FILE>",
+                  "arguments": [
+                    "--listen <ADDRESS>"
+                  ]
+                },
+                {
+                  "kind": "requires-all",
+                  "when": "--upstream <CLUSTER=ADDRESS>",
+                  "arguments": [
+                    "--listen <ADDRESS>",
+                    "--standalone-out <FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--check <DIR>",
+                    "--listen <ADDRESS>"
                   ]
                 },
                 {
@@ -27593,6 +27644,38 @@
                   "when": null,
                   "arguments": [
                     "--check <DIR>",
+                    "--standalone-out <FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--check <DIR>",
+                    "--upstream <CLUSTER=ADDRESS>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--check <DIR>",
+                    "--verify-assembled <FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--listen <ADDRESS>",
+                    "--out <DIR>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--listen <ADDRESS>",
                     "--verify-assembled <FILE>"
                   ]
                 },
@@ -27601,6 +27684,38 @@
                   "when": null,
                   "arguments": [
                     "--out <DIR>",
+                    "--standalone-out <FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--out <DIR>",
+                    "--upstream <CLUSTER=ADDRESS>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--out <DIR>",
+                    "--verify-assembled <FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--standalone-out <FILE>",
+                    "--verify-assembled <FILE>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--upstream <CLUSTER=ADDRESS>",
                     "--verify-assembled <FILE>"
                   ]
                 }

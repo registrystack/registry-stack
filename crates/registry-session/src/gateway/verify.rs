@@ -10,10 +10,16 @@
 //! refused with a finding that names the member and says why. It does not try
 //! to model the rest of Envoy.
 
-use std::{fs, io::Read, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{Read, Write},
+    net::{IpAddr, SocketAddr},
+    path::Path,
+};
 
 use registry_platform_yaml::{Reader, Refusal, ScalarHook, ScalarSite, ScalarStyle};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::*;
 use crate::wire::SOURCE_PROFILE_HEADER;
@@ -106,6 +112,8 @@ struct Expected {
     routes: Vec<Value>,
     /// The generated local reply mappers, which come first and in order.
     mappers: Vec<Value>,
+    /// The two Session clusters, in generation order.
+    clusters: Vec<Value>,
     /// The host's own filters the generated routes switch off.
     host_filters: Vec<String>,
     /// The host filters some generated route keeps on.
@@ -171,7 +179,7 @@ impl Expected {
                 );
             }
         }
-        fragment("clusters.yaml")?;
+        let clusters = items(fragment("clusters.yaml")?);
         Ok(Self {
             authority: config
                 .gateway_authority()
@@ -179,6 +187,7 @@ impl Expected {
             filters: items(fragment("http-filters.yaml")?),
             routes: items(fragment("routes.yaml")?),
             mappers,
+            clusters,
             host_filters: config
                 .gateway
                 .iter()
@@ -194,6 +203,178 @@ impl Expected {
     fn public_routes(&self) -> &[Value] {
         &self.routes[..PUBLIC_PATHS.len().min(self.routes.len())]
     }
+}
+
+/// Write a static Envoy configuration for a loopback deployment. The same
+/// checked routes, filters and reply mappers are used for fragment integration.
+pub fn write_standalone<'a>(
+    runtime_config: &Path,
+    output: &Path,
+    listen: SocketAddr,
+    upstreams: impl IntoIterator<Item = &'a str>,
+    posture: DeclaredPosture,
+) -> Result<PostureReport, GatewayError> {
+    let loaded = load_for_gateway(runtime_config, posture)?;
+    let mut expected = Expected::new(&loaded.config)?;
+    let gateway = loaded
+        .config
+        .gateway
+        .as_ref()
+        .ok_or(GatewayError::NoGatewayBlock)?;
+    if !expected.host_filters.is_empty() {
+        return Err(standalone_refusal(
+            "Remove gateway.hostFilters or integrate the generated fragments.",
+        ));
+    }
+    if !loopback_socket(listen) {
+        return Err(standalone_refusal(
+            "Set --listen to a numeric loopback address and nonzero port.",
+        ));
+    }
+    if !gateway
+        .service
+        .host
+        .as_str()
+        .parse::<IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+    {
+        return Err(standalone_refusal(
+            "Set gateway.service.host to a numeric loopback address.",
+        ));
+    }
+    let required = expected
+        .protected
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !matches!(*name, PUBLIC_CLUSTER | CHECK_CLUSTER))
+        .collect::<BTreeSet<_>>();
+    let addresses = standalone_upstreams(&required, upstreams)?;
+    let mut definitions = String::new();
+    for (name, address) in addresses {
+        cluster(
+            &mut definitions,
+            name,
+            &address.ip().to_string(),
+            u32::from(address.port()),
+        );
+    }
+    if !definitions.is_empty() {
+        expected.clusters.extend(
+            parse_fragment(&GeneratedFile {
+                name: "standalone-clusters",
+                content: definitions,
+            })?
+            .as_array()
+            .cloned()
+            .ok_or_else(|| standalone_refusal("Could not assemble the upstream clusters."))?,
+        );
+    }
+
+    let strip_port = !expected
+        .authority
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+    let mut filters = expected.filters.clone();
+    filters.push(json!({
+        "name": "envoy.filters.http.router",
+        "typed_config": {"@type": ROUTER_TYPE},
+    }));
+    let document = json!({
+        "static_resources": {
+            "listeners": [{
+                "name": "registry-session",
+                "address": {"socket_address": {
+                    "address": listen.ip().to_string(), "port_value": listen.port(),
+                }},
+                "filter_chains": [{"filters": [{
+                    "name": "envoy.filters.network.http_connection_manager",
+                    "typed_config": {
+                        "@type": MANAGER_TYPE,
+                        "stat_prefix": "registry_session",
+                        "strip_trailing_host_dot": true,
+                        "strip_matching_host_port": strip_port,
+                        "route_config": {
+                            "name": "registry-session",
+                            "virtual_hosts": [{
+                                "name": "registry-session",
+                                "domains": [&expected.authority],
+                                "routes": &expected.routes,
+                            }],
+                        },
+                        "local_reply_config": {"mappers": &expected.mappers},
+                        "http_filters": filters,
+                    },
+                }]}],
+            }],
+            "clusters": &expected.clusters,
+        },
+    });
+    let bytes = serde_json::to_vec_pretty(&document)
+        .map_err(|_| standalone_refusal("Could not serialize the configuration."))?;
+    let document = scan_assembly(output, &bytes)?;
+    verify_document(&expected, &document)?;
+
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut staged =
+        tempfile::NamedTempFile::new_in(parent).map_err(|error| io_error(output, &error))?;
+    staged
+        .write_all(&bytes)
+        .and_then(|()| staged.write_all(b"\n"))
+        .map_err(|error| io_error(output, &error))?;
+    staged
+        .persist(output)
+        .map_err(|error| io_error(output, &error.error))?;
+    Ok(loaded.posture)
+}
+
+fn loopback_socket(address: SocketAddr) -> bool {
+    address.ip().is_loopback() && address.port() != 0
+}
+
+fn standalone_refusal(finding: impl Into<String>) -> GatewayError {
+    GatewayError::Refused(vec![finding.into()])
+}
+
+fn standalone_upstreams<'a>(
+    required: &BTreeSet<&str>,
+    upstreams: impl IntoIterator<Item = &'a str>,
+) -> Result<BTreeMap<&'a str, SocketAddr>, GatewayError> {
+    let mut bindings = BTreeMap::new();
+    for binding in upstreams {
+        let (name, socket) = binding
+            .split_once('=')
+            .ok_or_else(|| standalone_refusal("Pass each --upstream as CLUSTER=ADDRESS."))?;
+        if !required.contains(name) {
+            return Err(standalone_refusal(
+                "Name a configured module or page cluster in --upstream.",
+            ));
+        }
+        let address = socket
+            .parse()
+            .ok()
+            .filter(|address| loopback_socket(*address))
+            .ok_or_else(|| {
+                standalone_refusal(format!(
+                    "Set --upstream for {name} to a numeric loopback address and nonzero port."
+                ))
+            })?;
+        if bindings.insert(name, address).is_some() {
+            return Err(standalone_refusal(format!(
+                "Cluster {name} is supplied more than once."
+            )));
+        }
+    }
+    for &name in required {
+        if !bindings.contains_key(name) {
+            return Err(standalone_refusal(format!(
+                "Pass --upstream for the required cluster {name}."
+            )));
+        }
+    }
+    Ok(bindings)
 }
 
 /// Check an assembled Envoy configuration offline against what the runtime
@@ -238,6 +419,10 @@ fn read_assembly(assembled: &Path) -> Result<Value, GatewayError> {
     file.take(MAXIMUM_ASSEMBLED_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| io_error(assembled, &error))?;
+    scan_assembly(assembled, &bytes)
+}
+
+fn scan_assembly(assembled: &Path, bytes: &[u8]) -> Result<Value, GatewayError> {
     if bytes.len() as u64 > MAXIMUM_ASSEMBLED_BYTES {
         return Err(GatewayError::Assembled(vec![
             "the assembled configuration is larger than 16 MiB".to_owned(),
@@ -246,7 +431,7 @@ fn read_assembly(assembled: &Path) -> Result<Value, GatewayError> {
     let mut reading = EnvoyReading;
     let document = Reader::new(assembled.display().to_string())
         .with_hook(&mut reading)
-        .scan(&bytes)
+        .scan(bytes)
         .map_err(GatewayError::AssembledSyntax)?
         .ok_or_else(|| {
             GatewayError::Assembled(vec!["the assembled configuration is empty".to_owned()])
