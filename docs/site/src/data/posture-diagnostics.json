@@ -229,6 +229,15 @@
       "crates": [
         "registry-render"
       ]
+    },
+    {
+      "code": "render.posture.shared-api-key",
+      "key": "apiKeyRef",
+      "condition": "Render accepts a shared bearer key for rendering",
+      "remedy": "Replace authentication.apiKeyRef with authentication.oidc and configure callers to obtain Render access tokens.",
+      "crates": [
+        "registry-render"
+      ]
     }
   ],
   "explicit": [

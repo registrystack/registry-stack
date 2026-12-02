@@ -2549,7 +2549,7 @@ formats:
       file: crates/registry-render/src/runtime.rs
       function: load
       type: RenderRuntime
-    check: registry-render check --posture development --runtime-config {file}
+    check: registry-render check --runtime-config {file}
     example: products/render/examples/runtime.yaml
     conformance:
       requiredText: /package/root
@@ -2563,7 +2563,7 @@ formats:
         whenOmitted: closed
       - pointer: /metricsListener/networkExposure
         whenOmitted: closed
-      - pointer: /authentication/apiKeyRef
+      - pointer: /authentication
         whenOmitted: refused
       - pointer: /authentication/oidc/issuers/*/allowedClients
         whenOmitted: refused

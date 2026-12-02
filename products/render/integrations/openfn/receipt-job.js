@@ -27,7 +27,7 @@ fn(async state => {
     bidiNote: 'bidi-note',
   };
   if (typeof renderUrl !== 'string' || !/^https?:\/\/[\w.-]+(:\d+)?$/.test(renderUrl) ||
-      typeof renderAccessToken !== 'string' || !/^[A-Za-z0-9._~+/-]+=*$/.test(renderAccessToken) ||
+      typeof renderAccessToken !== 'string' || renderAccessToken.length > 8192 || !/^[A-Za-z0-9._~+/-]+=*$/.test(renderAccessToken) ||
       typeof breg?.baseUrl !== 'string' || !/^https?:\/\/[\w.-]+(:\d+)?$/.test(breg.baseUrl) ||
       typeof breg?.apiKey !== 'string' || !/^[\x21-\x7e]{16,2048}$/.test(breg.apiKey) ||
       typeof breg?.accessProfile !== 'string' || !/^[a-z][a-z0-9-]*$/.test(breg.accessProfile) ||

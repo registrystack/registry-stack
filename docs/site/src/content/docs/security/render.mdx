@@ -26,6 +26,7 @@ in production before resolving the key. Explicit development permits the key on 
 loopback API listener. A shared key is replayable by any holder and gives all calls
 one audit fingerprint. OIDC lets operators admit and revoke clients individually.
 Only an authorized OIDC client can seal.
+A same-host proxy, host networking, or a sidecar can expose a loopback listener remotely. The explicit development posture gates shared-key use.
 
 {/* Evidence: crates/registry-render/src/runtime.rs, findings;
     crates/registry-render/tests/serve.rs, shared_key_requires_explicit_loopback_development;
