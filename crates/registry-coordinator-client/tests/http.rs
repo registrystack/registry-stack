@@ -1921,6 +1921,7 @@ fn dto_contract_tracks_the_runtime_generated_schema() {
     };
     let mut event_problem = problem_document(400, "event.invalid");
     event_problem["pointer"] = json!("/subject");
+    event_problem["failedCheck"] = json!("sensitive-canary check");
     for (schema, value) in [
         (&schemas["RunStatus"], status()),
         (&schemas["RunInspection"], inspection()),
