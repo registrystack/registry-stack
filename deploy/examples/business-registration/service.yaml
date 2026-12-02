@@ -1,0 +1,9 @@
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+# Identity generation reads these roles beside identity-deployment.yaml. They
+# match the business-registration preview's own service.yaml.
+roles:
+  registrar:
+    actorKind: human
+    claims: [registry_office]
+    accessProfiles: {breg: [business-registrar]}

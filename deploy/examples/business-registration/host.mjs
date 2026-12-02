@@ -71,7 +71,12 @@ function requestPage(request, assets) {
     return new Response(null, { status: 405, headers: { allow: 'GET, HEAD' } })
   }
   return new Response(request.method === 'GET' ? bytes : null, {
-    headers: { 'content-type': pages.get(path), 'x-content-type-options': 'nosniff' },
+    headers: {
+      'content-type': pages.get(path),
+      'x-content-type-options': 'nosniff',
+      // The same policy the rstack dev preview gateway sends with the page.
+      'content-security-policy': "default-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+    },
   })
 }
 
@@ -125,7 +130,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const message = error.message === 'The preview bundle digest differs from the deployment pin.'
         ? error.message
         : 'The reference host could not load its checked bundle or start its private listeners.'
-      console.error(message)
+      // The error code (for example ENOENT or EADDRINUSE) names the cause without file contents.
+      console.error(error?.code ? `${message} (${error.code})` : message)
       process.exitCode = 1
     }
   }
