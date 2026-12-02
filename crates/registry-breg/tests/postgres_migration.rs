@@ -5314,6 +5314,11 @@ enum Variant {
     EncryptedSharedLookup,
     /// `EncryptedSharedLookup` with `nfc` added to its list.
     EncryptedSharedNfcLookup,
+    /// A `link` Record type shaped like a membership source, without the
+    /// declaration.
+    MembershipFields,
+    /// `MembershipFields` declaring `link` as a membership source.
+    MembershipDeclared,
 }
 
 #[derive(Clone, Copy)]
@@ -5650,6 +5655,29 @@ fn project_bytes(digest: &str) -> Vec<u8> {
 }
 
 fn module_bytes(variant: Variant) -> Vec<u8> {
+    if matches!(
+        variant,
+        Variant::MembershipFields | Variant::MembershipDeclared
+    ) {
+        let mut source: serde_json::Value =
+            serde_json::from_slice(&module_bytes(Variant::Base)).unwrap();
+        let mut link = serde_json::json!({
+            "primaryDataset":"migration-registry","route":"links","mutationMode":"mutable",
+            "fields":[
+                {"id":"asset","type":"reference","target":"asset","classification":"internal"},
+                {"id":"principal","type":"string","maximumLength":32,"classification":"internal"},
+                {"id":"active","type":"boolean","classification":"internal"}
+            ],
+            "accessProfiles":{"reader":{"requiredScopes":["records:write"],"rowBoundaries":"unrestricted",
+                "principalClaim":"principal","operations":["get"],"readableFields":["asset"]}}
+        });
+        if matches!(variant, Variant::MembershipDeclared) {
+            link["membership"] =
+                serde_json::json!({"key":"asset","principal":"principal","active":"active"});
+        }
+        source["recordTypes"]["link"] = link;
+        return serde_json::to_vec(&source).unwrap();
+    }
     if matches!(
         variant,
         Variant::SubjectWithoutLog | Variant::SubjectWithLog
@@ -9461,4 +9489,104 @@ async fn assert_digests_follow_successor(scenario: &ReindexScenario, secrets: &[
         .filter_map(|(_, digest)| digest.as_ref())
         .collect::<BTreeSet<_>>();
     assert_eq!(distinct.len(), secrets.iter().flatten().count());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn duplicate_live_membership_rows_refuse_the_unique_index_by_name_until_repaired() {
+    let database = TestDatabase::create(1).await;
+    let fields = compile_variant(Variant::MembershipFields);
+    let declared = compile_variant(Variant::MembershipDeclared);
+    let fields_fp = initial_fingerprint(&database, &fields).await;
+    let declared_fp = initial_fingerprint(&database, &declared).await;
+    let initial = prepare_and_load_initial_variant(Variant::MembershipFields, &fields, &fields_fp);
+    let active = apply(&database, &initial, ApplyPrecondition::InitialActivation)
+        .await
+        .unwrap();
+    let assets = quote(&fields.entities()["asset"].physical_table);
+    let link = &fields.entities()["link"];
+    let table = quote(&link.physical_table);
+    let column = |field: &str| quote(&link.fields[field].physical_name);
+    let asset = Uuid::from_u128(71);
+    database
+        .admin
+        .execute(
+            &format!("INSERT INTO registry_data.{assets} (record_id, active_package_revision) VALUES ($1, $2)"),
+            &[&asset, &active.activation_id],
+        )
+        .await
+        .unwrap();
+    // Two live rows for one key and principal, written before the source was
+    // declared, and a third that is inactive.
+    for (id, live) in [(72_u128, true), (73, true), (74, false)] {
+        database
+            .admin
+            .execute(
+                &format!(
+                    "INSERT INTO registry_data.{table} (record_id, {}, {}, {}, active_package_revision) VALUES ($1, $2, $3, $4, $5)",
+                    column("asset"), column("principal"), column("active")
+                ),
+                &[&Uuid::from_u128(id), &asset, &"person-a", &live, &active.activation_id],
+            )
+            .await
+            .unwrap();
+    }
+    let prepared = prepare_package(build_request(
+        Variant::MembershipDeclared,
+        Some(&active.package_digest),
+        &declared_fp,
+        PackageMigrationPlanInput::Successor {
+            prior_registry: Box::new(fields.clone()),
+        },
+    ))
+    .unwrap();
+    let successor = publish_and_load(prepared, local_context());
+    assert_value_free(
+        apply(
+            &database,
+            &successor,
+            ApplyPrecondition::Successor { current: &active },
+        )
+        .await
+        .err(),
+        MigrationError::MembershipDuplicateLiveRows {
+            entity_id: "link".to_owned(),
+        },
+    );
+    assert_non_ready_target(&database, &active, &successor, "failed").await;
+    database
+        .admin
+        .execute(
+            &format!(
+                "UPDATE registry_data.{table} SET {} = false WHERE record_id = $1",
+                column("active")
+            ),
+            &[&Uuid::from_u128(73)],
+        )
+        .await
+        .unwrap();
+    let active = apply(
+        &database,
+        &successor,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await
+    .expect("repaired rows admit the exact pinned successor");
+    assert_ready_target(&database, &active).await;
+    // The index now refuses a second live row for the same key and principal.
+    let error = database
+        .admin
+        .execute(
+            &format!(
+                "UPDATE registry_data.{table} SET {} = true WHERE record_id = $1",
+                column("active")
+            ),
+            &[&Uuid::from_u128(74)],
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.code(),
+        Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION)
+    );
+    database.cleanup().await;
 }

@@ -4459,3 +4459,89 @@ async fn every_membership_helper_restores_the_probe_marker_beside_the_steward_po
     drop(client);
     fixture.database.cleanup().await;
 }
+
+#[tokio::test]
+async fn a_removed_member_cannot_replay_a_stored_record_write_or_batch() {
+    let fixture = Fixture::create(Duration::from_secs(2)).await;
+    let member = fixture.member();
+    let create = json!({"data":{"organization":fixture.keys.allowed,"label":"replayed-create"}});
+    let batch = json!({"items":[
+        {"operation":"create","data":{"organization":fixture.keys.allowed,"label":"replayed-batch"}}
+    ]});
+    let send = |path: String, body: Value, key: &'static str| {
+        let app = fixture.app.clone();
+        let member = member.clone();
+        async move {
+            request_with_key(&app, &member, Method::POST, &path, MEMBER, body, None, key).await
+        }
+    };
+    let created = send(RECORDS.to_owned(), create.clone(), "replay-create")
+        .await
+        .success(StatusCode::CREATED);
+    send(format!("{RECORDS}:batch"), batch.clone(), "replay-batch")
+        .await
+        .success(StatusCode::OK);
+    // While the membership holds, a replay returns the stored answer.
+    let replay = send(RECORDS.to_owned(), create.clone(), "replay-create")
+        .await
+        .success(StatusCode::CREATED);
+    assert_eq!(
+        replay.body["data"]["recordId"],
+        created.body["data"]["recordId"]
+    );
+
+    steward_removal(&fixture, &fixture.keys.membership)
+        .await
+        .await
+        .unwrap()
+        .success(StatusCode::OK);
+    let before = fixture.durable_state().await;
+    for (path, body, key) in [
+        (RECORDS.to_owned(), create, "replay-create"),
+        (format!("{RECORDS}:batch"), batch, "replay-batch"),
+    ] {
+        send(path, body, key)
+            .await
+            .problem(StatusCode::PRECONDITION_FAILED, "precondition.failed");
+    }
+    assert_eq!(fixture.durable_state().await, before);
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn appoint_member_availability_answers_for_the_stewards_own_organisation() {
+    // The organisation target is bounded by its own identifier. Availability
+    // reads it like any target: available for an organisation the steward
+    // stewards, concealed like a missing one otherwise.
+    let fixture = steward_fixture().await;
+    fixture
+        .stewardship(&fixture.keys.allowed, STEWARD_OF_ALLOWED)
+        .await;
+    let steward = fixture.organisation_steward(STEWARD_OF_ALLOWED);
+    let path = "/v1/actions/appoint-member/availability";
+    let ask = |organization: String| {
+        let app = fixture.app.clone();
+        let steward = steward.clone();
+        async move {
+            request(
+                &app,
+                &steward,
+                Method::POST,
+                path,
+                ORGANISATION_STEWARD,
+                json!({"targetInput":"organization",
+                       "input":{"organization":organization,"principal":"candidate"}}),
+                None,
+            )
+            .await
+        }
+    };
+    let own = ask(fixture.keys.allowed.clone())
+        .await
+        .success(StatusCode::OK);
+    assert_eq!(own.body["availability"]["available"], true, "{}", own.body);
+    let outside = ask(fixture.keys.foreign.clone()).await;
+    assert!(outside.status.is_client_error(), "{}", outside.body);
+    outside.assert_same_problem(&ask(Uuid::new_v4().to_string()).await);
+    fixture.database.cleanup().await;
+}
