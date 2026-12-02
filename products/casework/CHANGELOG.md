@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- BREAKING: Runtime and migration PostgreSQL URLs with `sslmode=require` or
+  `sslmode=verify-full` are refused under a plaintext transport. Set
+  `database.transport` to `verified-tls` to use TLS, or remove `sslmode` from
+  the URL to keep the configured plaintext transport.
+
 - BREAKING: Generated Casework clients use lower-camel-case `path` keys.
   Replace `policy_id`, `request_id`, `ask_id`, `task_id`, `grant_id`, `event_id`,
   `team_id`, and `absence_id` with `policyId`, `requestId`, `askId`, `taskId`,

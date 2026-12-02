@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- BREAKING: Runtime and migration PostgreSQL URLs with `sslmode=require` or
+  `sslmode=verify-full` are refused under a plaintext transport. Set
+  `database.transport` to `verified-tls` to use TLS, or remove `sslmode` from
+  the URL to keep the configured plaintext transport.
+
 - BREAKING: Generated Messaging clients use `messageId`, `providerId`, and
   `templateId` in `path` arguments. Replace `message_id`, `provider_id`, and
   `template_id`, and replace `version` with `templateVersion` on template

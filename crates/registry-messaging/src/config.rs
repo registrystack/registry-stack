@@ -1916,7 +1916,7 @@ impl RuntimeConfigError {
             Self::DatabaseTransport(DatabaseTransportError::TestOnlyPlaintext) => {
                 "/database/testOnlyPlaintext".to_owned()
             }
-            Self::DatabaseTransport(_) => "/database/transport".to_owned(),
+            Self::DatabaseTransport(error) => error.database_pointer().to_owned(),
             Self::RecordRetentionShorterThanPayload => "/retention/recordRetentionDays".to_owned(),
             Self::ReceiptRetentionLongerThanRecord => "/retention/receiptRetentionDays".to_owned(),
             Self::TooManyTlsTrustProfiles => "/tlsTrustProfiles".to_owned(),

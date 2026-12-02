@@ -200,6 +200,16 @@ Keep earlier package directories for recovery, and plan every activation, rollba
 {/* Evidence: crates/registry-casework/src/config.rs, verify_casework_package() and expected_digest;
     crates/registry-casework/src/config.rs, RuntimePackageConfig. */}
 
+The URLs in `database.runtimeUrlRef` and `database.migrationUrlRef` follow the
+transport in the runtime file.
+With `database.transport: verified-tls` (the default), these URLs can omit `sslmode` or
+set it to `verify-full` or `require`. The runtime verifies the server certificate chain and
+hostname and refuses `verify-ca`. A plaintext transport refuses `require` and `verify-full`.
+Set the transport to `verified-tls` to use TLS, or remove `sslmode` from the URL to keep
+the configured plaintext transport.
+
+{/* Evidence: crates/registry-platform-postgres/src/lib.rs parse_runtime_url. */}
+
 ## Provision PostgreSQL
 
 Use a new database. Your runtime file names the roles, their passwords, and the database: they are
@@ -218,7 +228,8 @@ The `admin-url` file holds one PostgreSQL URL for that administrator, for exampl
 `CREATEDB` and does not need to be a superuser. To pass the URL in an environment variable instead,
 use `--admin-url-env NAME`. By default the connection requires TLS and verifies the server
 certificate against `database.caBundleRef` or the platform roots.
-Use `sslmode=verify-full` or `sslmode=require` for verified TLS. Both check the server
+For the administrator URL with verified TLS, omit `sslmode` or set it to `verify-full` or
+`require`. Both check the server
 certificate chain and hostname. The URL parser refuses `sslmode=verify-ca`.
 When the runtime file sets
 `database.transport: loopback-plaintext`, `provision` connects in plaintext to a loopback host

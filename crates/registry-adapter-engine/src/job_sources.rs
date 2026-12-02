@@ -863,9 +863,7 @@ pub fn job_store_transport_diagnostic(
 ) -> (&'static str, &'static str) {
     use registry_platform_config::{DatabaseTransport, DatabaseTransportError};
     match error {
-        DatabaseTransportError::InvalidUrl
-        | DatabaseTransportError::UnsupportedSslMode { .. }
-        | DatabaseTransportError::DuplicateSslMode => (error.message(), error.suggested_action()),
+        DatabaseTransportError::Url(..) => (error.message(), error.suggested_action()),
         DatabaseTransportError::Conflict => (
             "store.transport and store.testOnlyPlaintext are both set",
             "Remove store.testOnlyPlaintext, and keep store.transport.",

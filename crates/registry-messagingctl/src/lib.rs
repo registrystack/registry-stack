@@ -1791,7 +1791,7 @@ fn apply_failure(error: RuntimeError) -> Outcome {
             let mut outcome = Outcome::refused(
                 DOMAIN_REFUSAL_EXIT,
                 error.code(),
-                "/database/transport",
+                error.database_pointer(),
                 error.to_string(),
             );
             outcome.report["diagnostics"][0]["suggestedAction"] = json!(error.suggested_action());

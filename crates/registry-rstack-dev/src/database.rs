@@ -1392,7 +1392,13 @@ fn admin_config_with_resolver(
         transport == DatabaseTransport::VerifiedTls,
     )
     .map_err(|error| {
-        if error == registry_platform_config::DatabaseTransportError::InvalidUrl {
+        if matches!(
+            error,
+            registry_platform_config::DatabaseTransportError::Url(
+                registry_platform_config::DatabaseUrlError::Invalid,
+                _
+            )
+        ) {
             anyhow!("the PostgreSQL admin URL has an invalid query parameter value")
         } else {
             anyhow!("{}: {error}", error.code())

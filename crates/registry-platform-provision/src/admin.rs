@@ -189,7 +189,10 @@ pub fn admin_config_with_resolver(
     .map_err(|error| {
         if matches!(
             error,
-            registry_platform_config::DatabaseTransportError::InvalidUrl
+            registry_platform_config::DatabaseTransportError::Url(
+                registry_platform_config::DatabaseUrlError::Invalid,
+                _
+            )
         ) {
             AdminConfigError::InvalidQueryValue
         } else {
