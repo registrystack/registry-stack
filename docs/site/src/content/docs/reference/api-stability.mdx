@@ -248,15 +248,15 @@ A client must ignore response members it does not recognise, and must not fail o
 it does not recognise; it handles that problem by its HTTP status. That rule is what lets a minor
 release add members and codes.
 
-Published response schemas are closed. The response schemas in each promised product's OpenAPI
-document, and the JSON Schema files published beside them, set `additionalProperties: false` and
-list exactly the members one release emits. They describe that release, not every compatible
-server: a later minor release may add members. A client that validates a response against one of
-these schemas still follows the rule above, and ignores members the schema does not list instead
-of rejecting the response.
+Where a published response schema is closed, it describes the members emitted by a given release.
+This applies to closed schemas in OpenAPI documents and in published JSON Schema files.
+Several response schemas are open by design.
+If you validate responses against a closed schema, have your client ignore unknown members so it
+can accept responses with members added in later minor releases.
 
 {/* Evidence: crates/registry-evidence/src/contracts.rs, RESPONSE_EMISSION_NOTE and
-    RESPONSE_SCHEMA_FILES; products/evidence/generated/jwks-v1.schema.json, $comment. */}
+    RESPONSE_SCHEMA_FILES; products/evidence/generated/jwks-v1.schema.json, $comment;
+    products/coordinator/generated/openapi/coordinator.openapi.json. */}
 
 Signed payloads and governed, digest-verified artifacts keep their own closed formats. Casework clients
 keep review policy closures and their dependencies intact for digest verification before use.

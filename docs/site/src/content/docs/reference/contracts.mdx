@@ -119,11 +119,11 @@ Current contracts follow the pre-1.0 compatibility policy. Historical Relay iden
 released artifacts keep their recorded identity, but they are not current runtime contracts and
 must not be reassigned to another product.
 
-Published response schemas, in the OpenAPI documents and the generated JSON Schema files, are
-closed: each describes exactly what one release emits. A client ignores response members it does
-not recognise, as [clients and servers](../api-stability/#clients-and-servers) states, because a
-later minor release may add them. Signed payloads and digest-verified artifacts keep their own
-closed formats.
+Where a published response schema is closed, it describes the members emitted by a given release.
+Several response schemas are open by design.
+A later minor release may add response members. Clients tolerate them by ignoring members they
+do not recognise, as described in [clients and servers](../api-stability/#clients-and-servers).
+Signed payloads and digest-verified artifacts keep their own closed formats.
 
 - [API stability and versioning](../api-stability/)
 - [Registry Relay retirement](../../decisions/registry-relay-retirement-2026-10-03/)
