@@ -103,9 +103,8 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
                 .map_err(|error| {
                     vec![*refusal(
                         "/database/caBundleRef",
-                        &registry_platform_config::describe_secret_failure(
+                        &registry_platform_config::describe_secret_reason(
                             "database.caBundleRef",
-                            reference,
                             &error,
                         ),
                         error.suggested_action(),
@@ -187,9 +186,8 @@ fn secret_text(
     let secret = resolver.resolve(reference).map_err(|error| {
         refusal(
             pointer,
-            &registry_platform_config::describe_secret_failure(
+            &registry_platform_config::describe_secret_reason(
                 &pointer.trim_start_matches('/').replace('/', "."),
-                reference,
                 &error,
             ),
             error.suggested_action(),

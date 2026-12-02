@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use registry_platform_config::{describe_secret_failure, DatabaseMember};
+use registry_platform_config::{describe_secret_reason, DatabaseMember};
 use registry_platform_provision::{
     provision_transport, ProductDatabase, ProvisionInput, SchemaLayout,
 };
@@ -80,7 +80,7 @@ pub(crate) fn load(
             refuse(
                 "config.refused",
                 &format!("/database/{member}"),
-                describe_secret_failure(&format!("database.{member}"), reference, &error),
+                describe_secret_reason(&format!("database.{member}"), &error),
                 error.suggested_action(),
             )
         })

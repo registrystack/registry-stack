@@ -99,9 +99,8 @@ pub(crate) fn load(
             refused(
                 "config.refused",
                 &format!("/database/{member}"),
-                registry_platform_config::describe_secret_failure(
+                registry_platform_config::describe_secret_reason(
                     &format!("database.{member}"),
-                    reference.as_str(),
                     &error,
                 ),
                 error.suggested_action(),

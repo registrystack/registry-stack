@@ -4,7 +4,7 @@
 use std::{path::Path, process::ExitCode};
 
 use registry_platform_config::{
-    describe_secret_failure, DatabaseConfig, DatabaseMember, DatabaseTransport, DeclaredPosture,
+    describe_secret_reason, DatabaseConfig, DatabaseMember, DatabaseTransport, DeclaredPosture,
     RuntimeConfigLoader, RuntimeEnvelope, StrictSecretProvidersConfig, DEFAULT_STAND_IN,
 };
 use registry_platform_provision::{
@@ -259,7 +259,7 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
             refuse(
                 "evidence.store-provision.secret-unavailable",
                 &format!("/database/{member}"),
-                describe_secret_failure(&format!("database.{member}"), reference, &error),
+                describe_secret_reason(&format!("database.{member}"), &error),
                 error.suggested_action(),
             )
         })
