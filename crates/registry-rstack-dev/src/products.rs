@@ -5830,12 +5830,11 @@ mod tests {
             fs::write(root.join(name), "fixture").unwrap();
         }
         let node = root.join("node");
-        write_private(
+        crate::write_executable_fixture(
             &node,
-            format!("#!/usr/bin/env bash\nset -euo pipefail\nif [[ $1 == --version ]]; then\n  printf '{node_version}\\n'\nelse\n  printf 'fixture-prepare 1.0\\n'\nfi\n").as_bytes(),
+            &format!("#!/usr/bin/env bash\nset -euo pipefail\nif [[ $1 == --version ]]; then\n  printf '{node_version}\\n'\nelse\n  printf 'fixture-prepare 1.0\\n'\nfi\n"),
         )
         .unwrap();
-        fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
         let plan: ApplicationPlan = serde_json::from_value(json!({
             "client": "browser-client", "callbackPath": "/callback",
             "healthPath": "/health", "entry": "entry.js", "prepare": "prepare.js",
@@ -6137,7 +6136,7 @@ mod tests {
         let error = preflight_application_with_node(root.path(), &plan, &node)
             .err()
             .unwrap();
-        assert!(error.to_string().contains("Node 24 or newer"), "{error}");
+        assert!(error.to_string().contains("Node 24 or newer"), "{error:#}");
     }
 
     const APPLICATION_FIXTURE_PORT: &str = "APPLICATION_FIXTURE_PORT";
@@ -6769,7 +6768,7 @@ mod tests {
     fn breg_config_binds_two_url_hook_destinations_from_the_inventory() {
         let root = tempfile::tempdir().unwrap();
         let tool = root.path().join("bregctl");
-        fs::write(&tool, r#"#!/bin/sh
+        crate::write_executable_fixture(&tool, r#"#!/bin/sh
 [ "$1 $2 $3 $4" = "--format json explain events" ] || exit 9
 cat <<'INVENTORY'
 {"ok":true,"explanation":{"deliveries":[
@@ -6779,8 +6778,6 @@ cat <<'INVENTORY'
 ]}}
 INVENTORY
 "#).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
         let mut input = breg_input(false);
         input.binaries.insert(
             Product::Breg,
@@ -6875,14 +6872,11 @@ INVENTORY
 
     #[test]
     fn external_hook_ids_must_match_the_inventory_exactly() {
-        use std::os::unix::fs::PermissionsExt;
-
         let root = tempfile::tempdir().unwrap();
         let tool = root.path().join("bregctl");
-        fs::write(&tool, r#"#!/bin/sh
+        crate::write_executable_fixture(&tool, r#"#!/bin/sh
 printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared","classificationCeiling":"public","attemptTimeoutMs":2000,"maximumAttempts":4}]}}'
 "#).unwrap();
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
         let mut input = breg_input(false);
         input.binaries.insert(
             Product::Breg,
