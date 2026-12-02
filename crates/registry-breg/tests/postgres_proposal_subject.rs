@@ -38,7 +38,9 @@ fn source() -> Value {
         json!({"review":{"type":"required","authority":"local-review","source":"licence-test","policy":policy},
             "application":{"mode":"manual"},"retention":{"mode":"retain"},"subject":subject,
             "attachments":[{"id":"id-scan","required":false,"maximumBytes":1024,
-                "contentTypes":["text/plain"],"classification":"internal"}]})
+                "contentTypes":["text/plain"],"classification":"internal"}],
+            "additions":{"id":"other","maximumBytes":1024,"maximumCount":4,
+                "contentTypes":["text/plain"],"classification":"internal"}})
     };
     let owner = |action: &str, readable: Value| {
         json!({"action":action,"party":"owner",
@@ -107,8 +109,9 @@ fn source() -> Value {
                             "readableInputs":["holder","statement"],"readableAttachments":["id-scan"],
                             "writableAttachments":["id-scan"],"targets":targets()},
                         {"action":"apply-for-licence","party":"subject",
-                            "operations":["get","list","cancel","get-review-status"],
-                            "readableInputs":["holder"],"targets":targets()},
+                            "operations":["get","list","cancel","get-review-status","answer","add"],
+                            "readableInputs":["holder"],"writableAttachments":["other"],
+                            "targets":targets()},
                         owner("renew-licence", json!(["licence","statement"])),
                         {"action":"renew-licence","party":"subject",
                             "operations":["get","list","cancel"],
@@ -1413,6 +1416,121 @@ async fn a_reference_read_only_for_its_subject_binds_at_submit() {
     assert!(
         bound.is_some(),
         "the subject was read from the referenced Record"
+    );
+    fixture.finish().await;
+}
+
+/// Accept the current review round and open one ask the party may answer.
+async fn open_ask(fixture: &client_http::ClientFixture, id: Uuid) -> Uuid {
+    let row = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT create_request,expected_submission_digest FROM registry_internal.registry_proposal_review_submissions
+             WHERE proposal_id=$1 ORDER BY submission_version DESC LIMIT 1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    let create: registry_review_client::ReviewCreateRequest =
+        serde_json::from_value(row.get(0)).unwrap();
+    let accepted = registry_review_client::ReviewRequestAccepted {
+        request_id: Uuid::new_v4(),
+        subject: create.subject,
+        policy: serde_json::from_value(json!({"id":"licence-review","version":"1","digest":format!("sha256:{}","b".repeat(64))})).unwrap(),
+        submission_digest: serde_json::from_value(json!(row.get::<_, String>(1))).unwrap(),
+    };
+    fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_review_submissions SET state='accepted',accepted_binding=$2
+             WHERE proposal_id=$1",
+            &[&id, &serde_json::to_value(&accepted).unwrap()],
+        )
+        .await
+        .unwrap();
+    let ask = Uuid::new_v4();
+    let asked_at = chrono::Utc::now();
+    fixture
+        .database
+        .admin
+        .execute(
+            "INSERT INTO registry_internal.registry_proposal_review_asks
+             (authority,review_request_id,ask_id,action_id,proposal_id,submission_version,text,wants,asked_at,asked_at_wire,state)
+             VALUES ('local-review',$1,$2,'apply-for-licence',$3,1,'Synthetic question',$4,$5,$6,'open')",
+            &[&accepted.request_id, &ask, &id, &json!([{"kind":"answer"}]), &asked_at, &asked_at.to_rfc3339()],
+        )
+        .await
+        .unwrap();
+    ask
+}
+
+#[tokio::test]
+async fn the_subject_answers_an_ask_and_adds_a_file() {
+    let fixture = fixture().await;
+    let id = filed(&fixture, clerk(), CITIZEN, "answering").await;
+    let ask = open_ask(&fixture, id).await;
+
+    // A neighbour reaches neither command.
+    let answer_path = format!("/v1/proposals/{id}/asks/{ask}/answer");
+    let (status, _, _) = request(
+        &fixture,
+        citizen(NEIGHBOUR),
+        "POST",
+        &answer_path,
+        Some("\"breg-proposal-guess\""),
+        Some("neighbour-answer"),
+        json!({"text":"Not mine to answer"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, etag, followed) = get(&fixture, citizen(CITIZEN), id).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(followed["asks"][0]["id"], ask.to_string(), "{followed}");
+    let (status, _, answered) = request(
+        &fixture,
+        citizen(CITIZEN),
+        "POST",
+        &answer_path,
+        etag.as_deref(),
+        Some("subject-answer"),
+        json!({"text":"Answered by the person it is about"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    assert_eq!(answered["partyRole"], "subject");
+
+    let (_, etag, _) = get(&fixture, citizen(CITIZEN), id).await;
+    let (status, body) = request_bytes(
+        &fixture,
+        citizen(CITIZEN),
+        "POST",
+        &format!("/v1/proposals/{id}/additions/other"),
+        etag.as_deref(),
+        Some("subject-add"),
+        "text/plain",
+        b"supporting letter".to_vec(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+    let (status, body) = request_bytes(
+        &fixture,
+        citizen(NEIGHBOUR),
+        "POST",
+        &format!("/v1/proposals/{id}/additions/other"),
+        Some("\"breg-proposal-guess\""),
+        Some("neighbour-add"),
+        "text/plain",
+        b"not mine".to_vec(),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "{}",
+        String::from_utf8_lossy(&body)
     );
     fixture.finish().await;
 }
