@@ -163,13 +163,21 @@ struct AuthoredOperation {
     /// Fix a Messaging template version, its locales and its data schema.
     #[serde(default)]
     template: Option<TemplateReference>,
+    /// The one service function `service.invoke-function/v1` calls. Required
+    /// on, and accepted only on, that Operation. `check` matches it against
+    /// the function the runtime connection binds; `rstack dev` also checks it
+    /// against `service.yaml`. The runtime connection binds the host and
+    /// credential, and the workflow supplies neither.
+    #[serde(default)]
+    service_function: Option<LocalId>,
     /// An optional typed response specialization for the bounded external GET
-    /// or external command Operation.
+    /// or external command Operation, or the service function Operation.
     #[serde(default)]
     response_schema: Option<Schema>,
     /// The typed pure Transform that interprets an external command's provider
     /// response into an accepted result, a declared refusal or an uncertain
-    /// outcome. Required on, and accepted only on, `external.command/v1`.
+    /// outcome. Required on, and accepted only on, `external.command/v1` and
+    /// `service.invoke-function/v1`.
     #[serde(default)]
     interpret: Option<LocalId>,
     /// Named bounded completion contracts; the host enforces their observation semantics.
@@ -1280,31 +1288,54 @@ fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
             &imported,
         )
         .map_err(|error| error.at("workflow.yaml", contract_field))?;
+        match (
+            uses == Operation::InvokeServiceFunction,
+            &operation.service_function,
+        ) {
+            (true, None) => {
+                return Err(schema_error(
+                    format!("/operations/{id}/serviceFunction"),
+                    "service.invoke-function/v1 requires serviceFunction: the one function this Operation calls, which its runtime connection must bind",
+                ));
+            }
+            (false, Some(_)) => {
+                return Err(schema_error(
+                    format!("/operations/{id}/serviceFunction"),
+                    "only service.invoke-function/v1 accepts a serviceFunction",
+                ));
+            }
+            _ => {}
+        }
         if operation.response_schema.is_some()
-            && !matches!(uses, Operation::ExternalGet | Operation::ExternalCommand)
+            && !matches!(
+                uses,
+                Operation::ExternalGet
+                    | Operation::ExternalCommand
+                    | Operation::InvokeServiceFunction
+            )
         {
             return Err(schema_error(
                 format!("/operations/{id}/responseSchema"),
-                "only the bounded external GET and external command profiles accept a response specialization",
+                "only the bounded external GET, external command and service function profiles accept a response specialization",
             ));
         }
-        match (uses, operation.interpret) {
-            (Operation::ExternalCommand, Some(interpret)) => {
+        match (uses.interprets_response(), operation.interpret) {
+            (true, Some(interpret)) => {
                 command_interpreters.insert(id.clone(), interpret);
             }
-            (Operation::ExternalCommand, None) => {
+            (true, None) => {
                 return Err(schema_error(
                     format!("/operations/{id}/interpret"),
-                    "external.command/v1 requires interpret: the Transform that turns the provider response into an accepted result, a declared refusal or an uncertain outcome",
+                    &format!("{} requires interpret: the Transform that turns the provider response into an accepted result, a declared refusal or an uncertain outcome", uses.as_str()),
                 ));
             }
-            (_, Some(_)) => {
+            (false, Some(_)) => {
                 return Err(schema_error(
                     format!("/operations/{id}/interpret"),
-                    "only external.command/v1 accepts an interpretation Transform",
+                    "only external.command/v1 and service.invoke-function/v1 accept an interpretation Transform",
                 ));
             }
-            (_, None) => {}
+            (false, None) => {}
         }
         let mut completions = BTreeMap::new();
         if uses == Operation::SubmitReviewRequest {
@@ -1363,6 +1394,7 @@ fn compile(project: CoordinatorProject, path: &Path) -> Result<Workflow> {
                 revision: String::new(),
                 interpret: None,
                 response: None,
+                service_function: operation.service_function.map(LocalId::into_string),
                 action: contract.action,
                 label: operation.label,
                 description: operation.description,

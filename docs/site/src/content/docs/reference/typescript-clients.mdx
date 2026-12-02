@@ -156,12 +156,15 @@ generates three entry points in the owned build directory. Import `createRegistr
 from `generated/service.ts` and `functionPaths` from `generated/routes.ts` in your
 page. Function paths are relative to the preview origin. A function entry imports
 `defineFunction` from `generated/server.ts`. Its callback receives the request and a typed
-client bound to that request's caller and the private BReg address. Keep the server entry in
-the function's import graph.
+client bound to that request's caller and the private BReg address. The callback receives a
+copy of the request without the `Authorization`, `Cookie` and `Proxy-Authorization` headers;
+the typed client carries the caller's credential. Keep the server entry in the function's
+import graph.
 
 {/* Evidence: crates/registry-rstack/src/cli.rs;
     clients/typescript/generate-project.ts;
     clients/typescript/generate-service.ts;
+    clients/typescript/preview/host.mjs;
     clients/typescript/tests/generate-preview.test.ts. */}
 
 ## Match the generator and runtime versions

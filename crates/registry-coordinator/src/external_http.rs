@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Configured, bounded external JSON reads and one configured external command.
-//! A read never sends a mutation. A command sends one JSON object by POST to
-//! the operator's configured command path and nowhere else.
+//! Configured, bounded external JSON reads, one configured external command,
+//! and one bound service function. A read never sends a mutation. A command
+//! sends one JSON object by POST to the operator's configured command path and
+//! nowhere else; a service function call sends one to the function host's
+//! route for the one function the connection binds.
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
@@ -11,12 +13,13 @@ use registry_platform_httputil::{
     client::{RetryAfter, TokenProvider},
     read_bounded, BoundedReadError, FetchUrlError, FetchUrlPolicy, ServiceBaseUrl,
 };
-use registry_platform_yaml::{BoundedU64, ExternalId, ForeignValue, UniqueList};
+use registry_platform_yaml::{BoundedU64, ExternalId, ForeignValue, LocalId, UniqueList};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use url::{Host, Url};
 
 use crate::{protocol::CallOutcome, runtime::AuthorizationConfig, CoordinatorError, Result};
+use registry_platform_config::SecretReference;
 
 /// The reviewed directory contract and environment-specific destination.
 #[derive(Clone, Serialize, Deserialize)]
@@ -49,6 +52,84 @@ pub struct ExternalHttpConfig {
         BoundedU64<1, { crate::operations::HTTP_REQUEST_TIMEOUT_MILLISECONDS }>,
     #[serde(default = "default_response_bytes")]
     pub maximum_response_bytes: BoundedU64<1, { crate::operations::MAXIMUM_HTTP_RESPONSE_BYTES }>,
+}
+
+/// One service function, bound by the deployment to its function host and to a
+/// credential for that host alone. `rstack dev` checks the name against the
+/// service's `service.yaml`; an operator recipe binds a name it has checked.
+/// The workflow names the function; it never supplies the destination or the
+/// credential. The function host serves the function at `functions/<id>`
+/// under the base URL.
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServiceFunctionConfig {
+    #[serde(deserialize_with = "endpoint")]
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::Url"))]
+    #[cfg_attr(feature = "schema", schemars(extend("pattern" = "^[^\\s\\\\]+$")))]
+    pub base_url: Url,
+    /// The one function this connection binds.
+    pub function: LocalId,
+    /// An OAuth client credential for the function host. Its client, key and
+    /// resource must differ from every product, external and evaluation
+    /// credential this runtime file declares. Exactly one of `authorization`
+    /// and `hostKeyRef` is required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("not" = serde_json::json!({"required":["taskAuthority"]}))))]
+    pub authorization: Option<AuthorizationConfig>,
+    /// A static key only the function host accepts, sent as the bearer token.
+    /// `rstack dev` generates one for each run; an operator recipe supplies
+    /// its own. Exactly one of `authorization` and `hostKeyRef` is required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_key_ref: Option<SecretReference>,
+    /// Local JSON Schema for the complete {status, body} response.
+    #[cfg_attr(feature = "schema", schemars(extend("x-registry-foreign" = "json-schema-2020-12")))]
+    pub response_schema: ForeignValue,
+    #[serde(default = "default_timeout")]
+    pub attempt_timeout_milliseconds:
+        BoundedU64<1, { crate::operations::HTTP_REQUEST_TIMEOUT_MILLISECONDS }>,
+    #[serde(default = "default_response_bytes")]
+    pub maximum_response_bytes: BoundedU64<1, { crate::operations::MAXIMUM_HTTP_RESPONSE_BYTES }>,
+}
+
+impl ServiceFunctionConfig {
+    /// The bounded HTTP transport for the one function route: its only path
+    /// is the command path, and the credential is always present.
+    pub(crate) fn transport(&self) -> ExternalHttpConfig {
+        let route = ExternalId::new(format!("functions/{}", self.function.as_str()))
+            .expect("a local identifier yields a bounded relative path");
+        ExternalHttpConfig {
+            base_url: self.base_url.clone(),
+            paths: UniqueList::new(vec![route.clone()]).expect("one path is unique"),
+            query_parameters: None,
+            authorization: self.authorization.clone(),
+            command_path: Some(route),
+            response_schema: self.response_schema.clone(),
+            attempt_timeout_milliseconds: self.attempt_timeout_milliseconds,
+            maximum_response_bytes: self.maximum_response_bytes,
+        }
+    }
+
+    pub fn findings(&self, prefix: &str) -> Vec<CoordinatorError> {
+        let mut transport = self.transport();
+        let task_authority = transport
+            .authorization
+            .as_mut()
+            .and_then(|authorization| authorization.task_authority.take())
+            .is_some();
+        let mut errors = transport.findings(prefix);
+        if task_authority {
+            errors.push(
+                CoordinatorError::new(
+                    "coordinator.external-http.configuration",
+                    "the service function credential was refused",
+                )
+                .at("runtime.yaml", format!("{prefix}.authorization.taskAuthority"))
+                .suggest("Remove taskAuthority; a service function call runs under the function host credential alone and never under task authority."),
+            );
+        }
+        errors
+    }
 }
 
 fn endpoint<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Url, D::Error> {
@@ -219,6 +300,23 @@ impl ExternalHttpConnection {
             response_schema: crate::definition::compile_schema(&config.response_schema.0)?,
             tokens,
         })
+    }
+
+    /// The connection to one bound service function. Calls reach it only
+    /// through [`Self::command`], under the function host credential: the
+    /// OAuth client's tokens or the static host key.
+    pub fn service_function(
+        config: &ServiceFunctionConfig,
+        tokens: Arc<dyn TokenProvider>,
+    ) -> Result<Self> {
+        let transport = config.transport();
+        let oauth = transport
+            .authorization
+            .is_some()
+            .then(|| Arc::clone(&tokens));
+        let mut connection = Self::new(&transport, oauth)?;
+        connection.tokens = Some(tokens);
+        Ok(connection)
     }
 
     /// One attempt at the configured read. Before the final attempt, a busy or

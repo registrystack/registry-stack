@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "The request body, sent as the exact JSON object to the one service function the connection binds.",
+  "title": "service.invoke-function/v1 input",
+  "type": "object"
+}

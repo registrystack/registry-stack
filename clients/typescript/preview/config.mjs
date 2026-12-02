@@ -59,9 +59,15 @@ export async function prepareRuntimeConfig({ artifact, deployment, run }) {
     || run.preview.productId !== artifact.product.id || run.preview.profile !== artifact.product.profile) {
     throw new Error('The preview product or audience differs from the checked plan.')
   }
-  const { authorizationFile } = run.preview
+  const { authorizationFile, functionHost } = run.preview
   if (typeof authorizationFile !== 'string' || !isAbsolute(authorizationFile)) {
     throw new Error('The preview needs an owner-only run authorization file.')
+  }
+  const functionPort = functionHost?.port
+  if (!Number.isInteger(functionPort) || functionPort < 1 || functionPort > 65535 || functionPort === port
+    || `http://127.0.0.1:${functionPort}` === run.breg.baseUrl
+    || typeof functionHost.keyFile !== 'string' || !isAbsolute(functionHost.keyFile)) {
+    throw new Error('The preview needs the reserved function host port and owner-only host key file.')
   }
   return { schema, runId: run.runId, origin, port, breg: run.breg, preview: run.preview }
 }
@@ -77,6 +83,7 @@ async function checkCredentialPath(path, runFile) {
 export async function configure({ artifact, deployment, runFile }) {
   const config = await prepareRuntimeConfig({ artifact, deployment, run: await readJson(runFile) })
   await checkCredentialPath(config.preview.authorizationFile, runFile)
+  await checkCredentialPath(config.preview.functionHost.keyFile, runFile)
   return config
 }
 
@@ -92,6 +99,12 @@ export async function checkRuntimeConfig(configFile, artifact) {
     throw new Error('The prepared preview configuration differs from the active run.')
   }
   return checked
+}
+
+export async function readHostKey(path) {
+  const key = /^([A-Za-z0-9_-]{32,256})\n?$/u.exec(await readFile(path, 'utf8'))?.[1]
+  if (!key) throw new Error('Expected the run function host key file.')
+  return key
 }
 
 export async function readAuthorization(path) {

@@ -1057,7 +1057,7 @@ Before the final attempt, these external replies must carry at most one `Retry-A
 A date, duplicate field, malformed value, or longer wait stops the call with `external-unusable-retry-after`.
 Zero still follows the normal backoff schedule.
 
-An `external.command/v1` call has no read-only receipt, so `reconcile` reports `reconciliation-unavailable`.
+An `external.command/v1` or `service.invoke-function/v1` call has no read-only receipt, so `reconcile` reports `reconciliation-unavailable`.
 `retry-same` resends the frozen body with its original `Idempotency-Key`; before retrying, confirm with the provider that it still deduplicates that key.
 
 - Status 429 before the tenth attempt is a definite busy answer retried on the retry schedule; on the tenth attempt it ends the call with `external-rate-limited`.

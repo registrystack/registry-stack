@@ -735,9 +735,7 @@ impl Worker {
                 // A command's provider response becomes its step result only
                 // through the project's pinned interpretation Transform.
                 let result = match result {
-                    CallOutcome::Success(response)
-                        if request.operation == crate::protocol::Operation::ExternalCommand =>
-                    {
+                    CallOutcome::Success(response) if request.operation.interprets_response() => {
                         crate::external_http::interpret_command(
                             &definition,
                             call,

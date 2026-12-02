@@ -237,6 +237,7 @@ pub enum ConnectionConfig {
     Payments(PaymentConnectionConfig),
     Scheduling(Box<SchedulingConnectionConfig>),
     ExternalHttp(crate::external_http::ExternalHttpConfig),
+    ServiceFunction(crate::external_http::ServiceFunctionConfig),
     Evaluation(crate::decision::DecisionConfig),
 }
 registry_platform_yaml::tagged_union!(ConnectionConfig);
@@ -423,7 +424,7 @@ impl ConnectionConfig {
                 None,
                 c.result_check_seconds,
             ),
-            Self::ExternalHttp(_) | Self::Evaluation(_) => return None,
+            Self::ExternalHttp(_) | Self::ServiceFunction(_) | Self::Evaluation(_) => return None,
         };
         Some(ProductBinding {
             product,
@@ -441,6 +442,13 @@ impl ConnectionConfig {
     pub fn external_http(&self) -> Option<&crate::external_http::ExternalHttpConfig> {
         match self {
             Self::ExternalHttp(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn service_function(&self) -> Option<&crate::external_http::ServiceFunctionConfig> {
+        match self {
+            Self::ServiceFunction(config) => Some(config),
             _ => None,
         }
     }
@@ -463,7 +471,7 @@ impl ConnectionConfig {
             Self::Payments(c) => Some(&mut c.authorization),
             Self::Scheduling(c) => Some(&mut c.authorization),
             Self::CaseworkReviewProducer(c) => Some(&mut c.authorization),
-            Self::ExternalHttp(_) | Self::Evaluation(_) => None,
+            Self::ExternalHttp(_) | Self::ServiceFunction(_) | Self::Evaluation(_) => None,
         }
     }
 
@@ -496,6 +504,7 @@ impl ConnectionConfig {
             Self::Payments(_) => "payments",
             Self::Scheduling(_) => "scheduling",
             Self::ExternalHttp(_) => "external-http",
+            Self::ServiceFunction(_) => "service-function",
             Self::Evaluation(_) => "evaluation",
         }
     }
@@ -515,6 +524,7 @@ impl Serialize for ConnectionConfig {
             Self::Payments(c) => ("payments", serde_json::to_value(c)),
             Self::Scheduling(c) => ("scheduling", serde_json::to_value(c)),
             Self::ExternalHttp(c) => ("external-http", serde_json::to_value(c)),
+            Self::ServiceFunction(c) => ("service-function", serde_json::to_value(c)),
             Self::Evaluation(c) => ("evaluation", serde_json::to_value(c)),
         };
         let mut value = value.map_err(serde::ser::Error::custom)?;
@@ -720,6 +730,29 @@ impl RuntimeConfig {
                     );
                 }
             }
+            // A credential collision also points at the member it matches.
+            for (name, binding) in &loaded.config.connections {
+                let Some(function) = binding.service_function() else {
+                    continue;
+                };
+                let field = format!("connections.{name}");
+                for (member, other, _) in loaded
+                    .config
+                    .function_credential_collisions(&field, function)
+                {
+                    let member = pointer(&member);
+                    if let Some(diagnostic) = diagnostics
+                        .iter_mut()
+                        .find(|diagnostic| diagnostic.path == member)
+                    {
+                        checked.add_related_key(
+                            diagnostic,
+                            &other,
+                            "the member this credential matches",
+                        );
+                    }
+                }
+            }
             if let Some(deployment) = &loaded.config.deployment {
                 diagnostics.extend(
                     deployment
@@ -837,6 +870,38 @@ impl RuntimeConfig {
                             &self.secret_providers,
                         ));
                     }
+                } else if let Some(function) = binding.service_function() {
+                    errors.extend(function.findings(&field));
+                    match (&function.authorization, &function.host_key_ref) {
+                        (Some(authorization), None) => {
+                            errors.extend(authorization.secret_reference_finding(
+                                &format!("{field}.authorization"),
+                                &self.secret_providers,
+                            ));
+                        }
+                        (None, Some(reference)) => {
+                            let member = format!("{field}.hostKeyRef");
+                            if self
+                                .secret_providers
+                                .check_reference(&member, reference.as_str())
+                                .is_err()
+                            {
+                                errors.push(config_error(
+                                    &member,
+                                    "enable the secret provider named by the function host key reference",
+                                ));
+                            }
+                        }
+                        _ => errors.push(config_error(
+                            &field,
+                            "give the service function connection exactly one credential: authorization for an OAuth client, or hostKeyRef for a key only the function host accepts",
+                        )),
+                    }
+                    errors.extend(
+                        self.function_credential_collisions(&field, function)
+                            .into_iter()
+                            .map(|(_, _, error)| error),
+                    );
                 } else if let Some(binding) = binding.decision() {
                     errors.extend(binding.findings(&field));
                     if let Some(reference) = binding.token_ref() {
@@ -1034,6 +1099,176 @@ impl RuntimeConfig {
         self.validate_workflow_effect_bindings(workflow)
     }
 
+    /// Every key reference this runtime file gives something other than a
+    /// service function host, with the JSON pointer of the member that holds
+    /// it: product, external and evaluation credentials, review completion
+    /// keys, event source keys, and the deployment's own keys.
+    pub(crate) fn other_key_references(&self) -> Vec<(String, &SecretReference)> {
+        let mut keys = Vec::new();
+        for (name, binding) in &self.connections {
+            let at = |member: &str| pointer(&format!("connections.{name}.{member}"));
+            if let Some(product) = binding.product_binding() {
+                keys.push((
+                    at("authorization.signingKeyRef"),
+                    &product.authorization.signing_key_ref,
+                ));
+                if let Some(observation) = product.observation_authorization {
+                    keys.push((
+                        at("observationAuthorization.signingKeyRef"),
+                        &observation.signing_key_ref,
+                    ));
+                }
+                if let Some(completion) = product.completion {
+                    keys.push((
+                        at("completion.hmacSha256KeyRef"),
+                        &completion.hmac_sha256_key_ref,
+                    ));
+                    if let Some(previous) = &completion.previous_hmac_sha256_key_ref {
+                        keys.push((at("completion.previousHmacSha256KeyRef"), previous));
+                    }
+                }
+            } else if let Some(external) = binding.external_http() {
+                if let Some(authorization) = &external.authorization {
+                    keys.push((
+                        at("authorization.signingKeyRef"),
+                        &authorization.signing_key_ref,
+                    ));
+                }
+            } else if let Some(reference) = binding.decision().and_then(|d| d.token_ref()) {
+                keys.push((at("authorization.bearer.tokenRef"), reference));
+            }
+        }
+        for (source, config) in &self.event_sources {
+            for (workflow, triggers) in &config.triggers {
+                for (trigger, key) in &triggers.0 {
+                    let at = |member: &str| {
+                        format!(
+                            "/eventSources/{}/triggers/{}/{}/{member}",
+                            registry_platform_yaml::escape_pointer_segment(source),
+                            registry_platform_yaml::escape_pointer_segment(workflow.as_str()),
+                            registry_platform_yaml::escape_pointer_segment(trigger.as_str()),
+                        )
+                    };
+                    keys.push((at("hmacSha256KeyRef"), &key.hmac_sha256_key_ref));
+                    if let Some(previous) = &key.previous_hmac_sha256_key_ref {
+                        keys.push((at("previousHmacSha256KeyRef"), previous));
+                    }
+                }
+            }
+        }
+        if let Some(deployment) = &self.deployment {
+            keys.push((
+                "/deployment/auditKeyRef".to_owned(),
+                &deployment.audit_key_ref,
+            ));
+            for (version, reference) in &deployment.state_keys {
+                keys.push((
+                    format!(
+                        "/deployment/stateKeys/{}/keyRef",
+                        registry_platform_yaml::escape_pointer_segment(version)
+                    ),
+                    reference,
+                ));
+            }
+            keys.push((
+                "/deployment/admissionKeyRef".to_owned(),
+                &deployment.admission_key_ref,
+            ));
+        }
+        keys
+    }
+
+    /// Each member of a service function credential that collides with a
+    /// credential, product audience or key this runtime file gives something
+    /// else, as the dotted field of the colliding member, the JSON pointer of
+    /// the member it matches, and the refusal. A resource is compared after
+    /// normalisation against product, external and task authority resources
+    /// and the Coordinator's own audience. Startup also compares the resolved
+    /// key material. Other service function connections are not compared.
+    fn function_credential_collisions(
+        &self,
+        field: &str,
+        function: &crate::external_http::ServiceFunctionConfig,
+    ) -> Vec<(String, String, CoordinatorError)> {
+        let mut resources: Vec<(String, String)> = Vec::new();
+        let mut clients: Vec<(&str, String)> = Vec::new();
+        for (name, binding) in &self.connections {
+            let mut credentials: Vec<(&str, &AuthorizationConfig)> = Vec::new();
+            if let Some(product) = binding.product_binding() {
+                credentials.push(("authorization", product.authorization));
+                credentials.extend(
+                    product
+                        .observation_authorization
+                        .map(|auth| ("observationAuthorization", auth)),
+                );
+            } else if let Some(external) = binding.external_http() {
+                credentials.extend(
+                    external
+                        .authorization
+                        .as_ref()
+                        .map(|auth| ("authorization", auth)),
+                );
+            }
+            for (member, credential) in credentials {
+                let at = |rest: &str| pointer(&format!("connections.{name}.{member}.{rest}"));
+                resources.push((normalised_resource(&credential.resource), at("resource")));
+                if let Some(task) = &credential.task_authority {
+                    resources.push((
+                        normalised_resource(&task.bootstrap_resource),
+                        at("taskAuthority.bootstrapResource"),
+                    ));
+                    resources.push((
+                        normalised_resource(&task.exchange_audience),
+                        at("taskAuthority.exchangeAudience"),
+                    ));
+                }
+                clients.push((&credential.client_id, at("clientId")));
+            }
+        }
+        if let Some(deployment) = &self.deployment {
+            for (id, issuer) in deployment.authentication.issuers.iter() {
+                resources.push((
+                    normalised_resource(&issuer.core.provider.audience),
+                    format!(
+                        "/deployment/authentication/issuers/{}/audience",
+                        registry_platform_yaml::escape_pointer_segment(id.as_str())
+                    ),
+                ));
+            }
+        }
+        let keys = self.other_key_references();
+        let refusal = |member: &str, other: &str| {
+            let member = format!("{field}.{member}");
+            let error = config_error(
+                &member,
+                &format!("give the service function host its own resource, client and key; the value matches {other}, which would let the function act with that authority"),
+            );
+            (member, other.to_owned(), error)
+        };
+        let mut collisions = Vec::new();
+        if let Some(own) = &function.authorization {
+            let resource = normalised_resource(&own.resource);
+            if let Some((_, other)) = resources.iter().find(|(value, _)| *value == resource) {
+                collisions.push(refusal("authorization.resource", other));
+            }
+            if let Some((_, other)) = clients.iter().find(|(value, _)| *value == own.client_id) {
+                collisions.push(refusal("authorization.clientId", other));
+            }
+            if let Some((other, _)) = keys
+                .iter()
+                .find(|(_, reference)| **reference == own.signing_key_ref)
+            {
+                collisions.push(refusal("authorization.signingKeyRef", other));
+            }
+        }
+        if let Some(reference) = &function.host_key_ref {
+            if let Some((other, _)) = keys.iter().find(|(_, value)| *value == reference) {
+                collisions.push(refusal("hostKeyRef", other));
+            }
+        }
+        collisions
+    }
+
     /// Retained Runs require their effect bindings, independently of whether
     /// the event source that admitted them is still enabled for new starts.
     fn validate_workflow_effect_bindings(
@@ -1090,6 +1325,34 @@ impl RuntimeConfig {
                         "Configure connections.{}.authorization.taskAuthority in runtime.yaml before checking or activating this workflow.",
                         call.connection,
                     )));
+                }
+                if call.operation == crate::protocol::Operation::InvokeServiceFunction {
+                    let named = workflow
+                        .operations
+                        .get(&call.alias)
+                        .and_then(|operation| operation.service_function.as_deref());
+                    let bound = self
+                        .connections
+                        .get(&call.connection)
+                        .and_then(ConnectionConfig::service_function)
+                        .map(|binding| binding.function.as_str());
+                    if bound.is_some() && named != bound {
+                        return Err(CoordinatorError::new(
+                            "workflow-binding",
+                            format!(
+                                "the connection does not bind the service function {}",
+                                named.unwrap_or("the operation names")
+                            ),
+                        )
+                        .at(
+                            "workflow.yaml",
+                            format!("/operations/{}/serviceFunction", call.alias),
+                        )
+                        .suggest(format!(
+                            "Name the function bound as connections.{}.function in runtime.yaml, or add one service-function connection for this function.",
+                            call.connection
+                        )));
+                    }
                 }
                 if call.operation == crate::protocol::Operation::ExternalCommand
                     && self
@@ -1178,6 +1441,38 @@ impl RuntimeConfig {
                 }
                 identity["product"] = json!("external-http");
                 identity["abi"] = json!("coordinator-external-http/v1");
+                identities.insert(name, identity);
+                continue;
+            }
+            if let Some(binding) = self
+                .connections
+                .get(name)
+                .and_then(ConnectionConfig::service_function)
+            {
+                let mut identity = serde_json::to_value(binding).map_err(|_| {
+                    config_error("connections", "correct the service function binding model")
+                })?;
+                if let Some(auth) = identity
+                    .get_mut("authorization")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    auth.remove("signingKeyRef");
+                    if let Some(scopes) = auth
+                        .get_mut("scopes")
+                        .and_then(serde_json::Value::as_array_mut)
+                    {
+                        scopes.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+                    }
+                }
+                // Rotating the host key changes no binding, as rotating a
+                // signing key does not.
+                if let Some(binding) = identity.as_object_mut() {
+                    if binding.remove("hostKeyRef").is_some() {
+                        binding.insert("credential".into(), json!("host-key"));
+                    }
+                }
+                identity["product"] = json!("service-function");
+                identity["abi"] = json!("coordinator-service-function/v1");
                 identities.insert(name, identity);
                 continue;
             }
@@ -1285,6 +1580,35 @@ fn runtime_id_collision_diagnostics(
         &config.event_sources,
     ));
     diagnostics
+}
+
+/// The form a resource indicator is compared in: a URL with its scheme and
+/// host in lower case, its default port dropped and one trailing `/` removed
+/// from its path, or a URN with its `urn:` scheme and namespace identifier in
+/// lower case. Any other identifier is compared exactly.
+fn normalised_resource(resource: &str) -> String {
+    match Url::parse(resource) {
+        Ok(url) if url.has_host() => {
+            let text = url.to_string();
+            match text.strip_suffix('/') {
+                Some(trimmed) if url.query().is_none() && url.fragment().is_none() => {
+                    trimmed.to_owned()
+                }
+                _ => text,
+            }
+        }
+        _ => {
+            let mut parts = resource.splitn(3, ':');
+            match (parts.next(), parts.next(), parts.next()) {
+                (Some(scheme), Some(namespace), Some(rest))
+                    if scheme.eq_ignore_ascii_case("urn") =>
+                {
+                    format!("urn:{}:{rest}", namespace.to_ascii_lowercase())
+                }
+                _ => resource.to_owned(),
+            }
+        }
+    }
 }
 
 fn config_error(field: &str, action: &str) -> CoordinatorError {
