@@ -455,6 +455,25 @@ A caller who holds no read grant on the guarded field gets the generic `412 prec
     a_current_revision_action_does_not_tell_a_hidden_record_from_a_missing_one;
     products/breg/contracts/security-invariant-matrix.yaml, BREG-SEC-224. */}
 
+### Action creates outside the boundary
+
+An immediate Action Create whose new row falls outside the caller's target row boundary answers
+`403 write.outside-boundary`, as a direct Create does (`BREG-SEC-246`).
+BReg decides it from the request alone: the caller's inputs, the Action's literal values and the
+identifiers BReg reserves for the new Records.
+It does so before it reads any target, evaluates any guard, or calls Evidence.
+A passing guard, a failing guard the caller reads, a failing guard on a field the caller cannot
+read, and a visible, hidden or missing target therefore all give the same answer.
+A later refusal could otherwise tell the caller that every guard passed.
+A Create that takes a value from another effect's Record, a boundary on a generated field, a timer
+firing, and a plan computed on Evidence keep the generic `412 precondition.failed` at the write.
+
+{/* Evidence: crates/registry-breg/src/mutation/action.rs, refuse_create_outside_boundary;
+    crates/registry-breg/src/postgres/context.rs, create_row_matches_request_boundaries;
+    crates/registry-breg/tests/postgres_immediate_actions.rs,
+    an_action_create_outside_the_boundary_is_refused_before_targets_and_guards;
+    products/breg/contracts/security-invariant-matrix.yaml, BREG-SEC-246. */}
+
 ### Record files
 
 A Record type's file slot is written once.

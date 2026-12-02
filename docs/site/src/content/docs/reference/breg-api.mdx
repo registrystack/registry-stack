@@ -60,14 +60,20 @@ A direct Create, direct Batch item, or Patch that
 moves a visible Record outside the selected profile's row boundary answers
 `403 write.outside-boundary`. The fixed problem has no field, value, claim, or location extension,
 and no item commits. A hidden or absent Patch target and a stale condition remain the same value-free
-`412 precondition.failed`. Ingestion items, immediate Action effects, and Proposal targets and
-effects also retain their generic `412` boundary refusal.
+`412 precondition.failed`. An immediate Action Create whose new row falls outside the selected
+profile's target row boundary also answers `403 write.outside-boundary`. BReg decides it from the
+request alone, before it reads any target or evaluates any guard, so the answer is the same
+whatever the guards and the named targets hold. A Create that takes a value from another effect's
+Record, a boundary on a generated field, an immediate Action Patch, and an Action whose plan runs
+on Evidence keep the generic `412`, as do ingestion items and Proposal targets and effects.
 
 {/* Evidence: crates/registry-breg/src/auth.rs;
     crates/registry-breg/src/api/mod.rs, probe_routes(), authenticated_router(), not_found(), refuse_head(), select_surface_by_fit();
     crates/registry-breg/src/query.rs, access_profile;
     crates/registry-breg/src/contract.rs, ProjectAccessProfileSource and PermissionsSource;
-    crates/registry-breg/tests/postgres_mutation.rs, real_postgres_row_boundary_write_refusals_are_safe_audited_and_atomic. */}
+    crates/registry-breg/tests/postgres_mutation.rs, real_postgres_row_boundary_write_refusals_are_safe_audited_and_atomic;
+    crates/registry-breg/src/mutation/action.rs, refuse_create_outside_boundary;
+    crates/registry-breg/tests/postgres_immediate_actions.rs, an_action_create_outside_the_boundary_is_refused_before_targets_and_guards. */}
 
 ## Routes
 
