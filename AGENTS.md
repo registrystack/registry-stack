@@ -360,9 +360,12 @@ journal records no values.
 **Platform** also owns `registry-session`, a supporting service beside an
 Envoy gateway. It holds a person's tokens in memory and answers the gateway's
 per-call check. It issues no token and adds no product authority. Among
-workspace crates it depends on `registry-platform-*` only, and no product
-crate depends on it. It runs as one replica, with a check listener private to
-the gateway. Numbered releases ship its binary from v0.51.0, as
+workspace crates and other `registry-*` packages it depends on
+`registry-platform-*` only, and no crate but `registry-cli-docs`, which reads
+its command tree, depends on it.
+`products/platform/scripts/check-session-dependencies.py` enforces both
+directions. It runs as one replica, with a check listener private to the
+gateway. Numbered releases ship its binary from v0.51.0, as
 `SESSION_FIRST_RELEASE` in `release/scripts/release_roster.py` sets. `rstack`
 does not install it.
 
