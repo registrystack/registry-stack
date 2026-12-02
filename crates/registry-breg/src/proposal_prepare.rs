@@ -249,8 +249,14 @@ pub(crate) async fn authorize_candidates_before_allocation(
         {
             return Err(MutationError::PreconditionFailed);
         }
-        probe_action_memberships(tx, profile, authority.target_membership(entity), snapshot)
-            .await?;
+        probe_action_memberships(
+            tx,
+            profile,
+            authority.target_membership(entity),
+            Some(*id),
+            snapshot,
+        )
+        .await?;
     }
     let mut patches = BTreeMap::new();
     for effect in resolved
@@ -281,8 +287,14 @@ pub(crate) async fn authorize_candidates_before_allocation(
         {
             return Err(MutationError::PreconditionFailed);
         }
-        probe_action_memberships(tx, profile, authority.target_membership(&entity), &snapshot)
-            .await?;
+        probe_action_memberships(
+            tx,
+            profile,
+            authority.target_membership(&entity),
+            Some(id),
+            &snapshot,
+        )
+        .await?;
     }
     Ok(())
 }

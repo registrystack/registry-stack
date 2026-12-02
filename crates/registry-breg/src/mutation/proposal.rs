@@ -109,6 +109,7 @@ async fn require_proposal_target_snapshot(
         tx,
         authority.common.access_profile(),
         authority.target_membership(&entity.id),
+        Some(id),
         snapshot,
     )
     .await
@@ -2778,7 +2779,7 @@ impl MutationTransaction {
                 .await
                 .map_err(target_install_error)?;
             let row = load_proposal_row(tx, entity, record_id, false).await?;
-            let keys = keys_for_row(boundaries, &row.data);
+            let keys = keys_for_row(boundaries, Some(record_id), &row.data);
             for (boundary, key) in boundaries.iter().zip(&keys) {
                 MembershipLocks::collect(&mut needed, profile, boundary, *key);
             }
@@ -2786,9 +2787,10 @@ impl MutationTransaction {
         }
         for target in &targets {
             let boundaries = authority.target_membership(&target.entity_id);
-            for (boundary, key) in boundaries
-                .iter()
-                .zip(keys_for_row(boundaries, &target.after))
+            for (boundary, key) in
+                boundaries
+                    .iter()
+                    .zip(keys_for_row(boundaries, None, &target.after))
             {
                 MembershipLocks::collect(&mut needed, profile, boundary, key);
             }
@@ -2825,6 +2827,7 @@ impl MutationTransaction {
                 &target.entity_id,
                 &keys_for_row(
                     authority.target_membership(&target.entity_id),
+                    None,
                     &target.after,
                 ),
             ) {
@@ -2884,6 +2887,7 @@ impl MutationTransaction {
             {
                 if super::membership::keys_for_row(
                     authority.target_membership(&entity_id),
+                    Some(id),
                     &row.data,
                 ) != *expected
                 {

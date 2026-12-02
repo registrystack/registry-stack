@@ -2750,6 +2750,7 @@ impl MutationTransaction {
                     transaction,
                     claims.access_profile(),
                     claims.target_membership(entity_id),
+                    Some(current.record_uuid),
                     &current.data,
                 )
                 .await?;
@@ -2893,6 +2894,7 @@ impl MutationTransaction {
                     transaction,
                     claims.access_profile(),
                     target_context.membership_boundaries(),
+                    Some(current.record_uuid),
                     &current.data,
                 )
                 .await?;
@@ -2983,6 +2985,7 @@ impl MutationTransaction {
                     transaction.transaction(),
                     claims.access_profile(),
                     target_context.membership_boundaries(),
+                    Some(current.record_uuid),
                     &current.data,
                 )
                 .await?;
@@ -3011,6 +3014,7 @@ impl MutationTransaction {
                     transaction.transaction(),
                     claims.access_profile(),
                     link_context.membership_boundaries(),
+                    Some(current.record_uuid),
                     &current.data,
                 )
                 .await?;
@@ -3128,6 +3132,7 @@ impl MutationTransaction {
                     transaction,
                     claims.access_profile(),
                     link_context.membership_boundaries(),
+                    Some(current.record_uuid),
                     &current.data,
                 )
                 .await?;
@@ -3231,6 +3236,7 @@ impl MutationTransaction {
                     transaction,
                     claims.access_profile(),
                     target_context.membership_boundaries(),
+                    Some(current.record_uuid),
                     &current.data,
                 )
                 .await?;
@@ -4263,6 +4269,7 @@ impl MutationTransaction {
                 transaction,
                 claims.access_profile(),
                 context.membership_boundaries(),
+                Some(uuid),
                 &current.data,
             )
             .await?;

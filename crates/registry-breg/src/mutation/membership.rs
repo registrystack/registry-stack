@@ -71,6 +71,7 @@ pub(crate) async fn probe_action_memberships(
     transaction: &Transaction<'_>,
     profile: &str,
     boundaries: &[CompiledMembershipBoundary],
+    record_id: Option<Uuid>,
     snapshot: &Map<String, Value>,
 ) -> Result<(), MutationError> {
     for boundary in boundaries {
@@ -78,7 +79,7 @@ pub(crate) async fn probe_action_memberships(
             transaction,
             profile,
             boundary,
-            json_key(snapshot.get(&boundary.field)),
+            boundary_key(boundary, record_id, snapshot),
         )
         .await?
         {
@@ -111,13 +112,29 @@ pub(super) fn json_key(value: Option<&Value>) -> Option<Uuid> {
         .and_then(|value| Uuid::parse_str(value).ok())
 }
 
+/// The membership key one boundary reads from a row. The canonical
+/// identifier names the row itself, so its key is the row's own UUID, which
+/// a proposed write that has none cannot supply.
+pub(super) fn boundary_key(
+    boundary: &CompiledMembershipBoundary,
+    record_id: Option<Uuid>,
+    row: &Map<String, Value>,
+) -> Option<Uuid> {
+    if boundary.field == crate::membership::CANONICAL_ID {
+        record_id
+    } else {
+        json_key(row.get(&boundary.field))
+    }
+}
+
 pub(super) fn keys_for_row(
     boundaries: &[CompiledMembershipBoundary],
+    record_id: Option<Uuid>,
     row: &Map<String, Value>,
 ) -> Vec<Option<Uuid>> {
     boundaries
         .iter()
-        .map(|boundary| json_key(row.get(&boundary.field)))
+        .map(|boundary| boundary_key(boundary, record_id, row))
         .collect()
 }
 
@@ -151,7 +168,7 @@ impl<'a> RecordMembership<'a> {
                         &mut keys,
                         profile,
                         boundary,
-                        json_key(data.get(&boundary.field)),
+                        boundary_key(boundary, None, data),
                     ),
                     MutationBody::Patch(operations) => {
                         for operation in operations {
@@ -177,7 +194,13 @@ impl<'a> RecordMembership<'a> {
         if !record_ids.is_empty() {
             let columns = boundaries
                 .iter()
-                .map(|boundary| quote_identifier(&entity.fields[&boundary.field].physical_name))
+                .map(|boundary| {
+                    if boundary.field == crate::membership::CANONICAL_ID {
+                        "record_id".to_owned()
+                    } else {
+                        quote_identifier(&entity.fields[&boundary.field].physical_name)
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
             let table = quote_identifier(&entity.physical_table);
@@ -228,7 +251,7 @@ impl<'a> RecordMembership<'a> {
     }
 
     pub(super) fn verify_locked(&self, current: &CurrentRow) -> Result<(), MutationError> {
-        let keys = keys_for_row(self.boundaries, &current.data);
+        let keys = keys_for_row(self.boundaries, Some(current.record_uuid), &current.data);
         if self.observed.get(&current.record_uuid) != Some(&keys) {
             return Err(MutationError::MembershipKeyDrift);
         }
@@ -240,7 +263,7 @@ impl<'a> RecordMembership<'a> {
 
     pub(super) fn record_batch_write(&mut self, current: &CurrentRow) {
         if let Some(keys) = self.observed.get_mut(&current.record_uuid) {
-            *keys = keys_for_row(self.boundaries, &current.data);
+            *keys = keys_for_row(self.boundaries, Some(current.record_uuid), &current.data);
         }
     }
 
@@ -248,7 +271,7 @@ impl<'a> RecordMembership<'a> {
         &self,
         data: &Map<String, Value>,
     ) -> Result<(), MutationError> {
-        if self.allows(&keys_for_row(self.boundaries, data)) {
+        if self.allows(&keys_for_row(self.boundaries, None, data)) {
             Ok(())
         } else {
             Err(MutationError::MembershipWriteOutsideBoundary)

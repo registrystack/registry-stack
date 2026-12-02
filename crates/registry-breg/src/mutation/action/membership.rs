@@ -33,7 +33,7 @@ impl ActionMembership {
             if boundaries.is_empty() {
                 continue;
             }
-            let existing = keys_for_row(boundaries, &row.data);
+            let existing = keys_for_row(boundaries, Some(*id), &row.data);
             for (boundary, key) in boundaries.iter().zip(&existing) {
                 MembershipLocks::collect(&mut needed, profile, boundary, *key);
             }
@@ -91,7 +91,7 @@ impl ActionMembership {
                 .rows
                 .get(&(entity.clone(), *id))
                 .ok_or(MutationError::MembershipPreconditionFailed)?;
-            if keys_for_row(claims.target_membership(entity), &row.data) != *expected {
+            if keys_for_row(claims.target_membership(entity), Some(*id), &row.data) != *expected {
                 return Err(MutationError::RetryableConflict);
             }
         }
@@ -104,7 +104,10 @@ impl ActionMembership {
         boundaries: &[CompiledMembershipBoundary],
         proposed: &Map<String, Value>,
     ) -> Result<(), MutationError> {
-        for (boundary, key) in boundaries.iter().zip(keys_for_row(boundaries, proposed)) {
+        for (boundary, key) in boundaries
+            .iter()
+            .zip(keys_for_row(boundaries, None, proposed))
+        {
             record_admission(&self.locks, &mut self.used, profile, boundary, key)?;
         }
         Ok(())
@@ -206,6 +209,7 @@ pub(super) async fn preflight_evidence(
             transaction,
             profile,
             claims.target_membership(&entity.id),
+            None,
             &preview,
         )
         .await?;

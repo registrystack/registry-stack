@@ -16,6 +16,10 @@ use crate::model::{
 use crate::physical_names::hex_prefix;
 use sha2::{Digest, Sha256};
 
+/// The canonical identifier every Record type carries. As a membership
+/// boundary field it names the protected row's own `record_id`.
+pub(crate) const CANONICAL_ID: &str = "id";
+
 pub(crate) fn validate(
     project: &RegistryProject,
     actions: &BTreeMap<String, crate::immediate_actions::CollectedActionSource>,
@@ -23,7 +27,7 @@ pub(crate) fn validate(
     errors: &mut Vec<Diagnostic>,
 ) {
     for entity in entities.values() {
-        validate_declaration(entity, entities, errors);
+        validate_declaration(project, entity, entities, errors);
         for profile in &entity.access_profiles {
             let location = format!(
                 "recordTypes[id={}].accessProfiles[id={}].rowBoundaries",
@@ -85,7 +89,12 @@ pub(crate) fn validate(
                 .iter()
                 .map(MembershipBoundarySource::entry)
                 .collect::<Vec<_>>();
-            for source in validate_entries(entity, &entries, entities, &location, errors) {
+            let writes_rows = writes
+                || profile.operations.contains(&Operation::Batch)
+                || profile.operations.contains(&Operation::Import);
+            for source in
+                validate_entries(entity, &entries, writes_rows, entities, &location, errors)
+            {
                 if let Some(requirements) = &source.access_requirements {
                     crate::access::check_profile_authority(
                         requirements,
@@ -120,6 +129,7 @@ pub(crate) fn validate(
 }
 
 fn validate_declaration(
+    project: &RegistryProject,
     entity: &EntitySource,
     entities: &BTreeMap<String, EntitySource>,
     errors: &mut Vec<Diagnostic>,
@@ -181,17 +191,14 @@ fn validate_declaration(
             ),
         ));
     }
-    // A membership source is a leaf authorization fact. Its own RLS must
-    // never traverse back into the protected root, even through an OR arm.
-    if entity
-        .access_profiles
-        .iter()
-        .any(|profile| !profile.membership_boundaries.is_empty())
-        || entities.values().any(|candidate| {
-            candidate
-                .read_paths
-                .iter()
-                .any(|path| path.through == entity.id || path.to == entity.id)
+    // A membership source's own RLS must never traverse back into the
+    // protected root, even through an OR arm. It may be bounded one level
+    // over a different source that is itself a leaf, and no further.
+    if has_incoming_read_path(entities, &entity.id)
+        || entity.access_profiles.iter().any(|profile| {
+            profile.membership_boundaries.iter().any(|boundary| {
+                !is_leaf_over(project, entities, &entity.id, &boundary.entry().membership)
+            })
         })
     {
         refuse_recursive(&location, errors);
@@ -206,17 +213,73 @@ fn validate_declaration(
     }
 }
 
+/// Whether `source` is a membership leaf that `root`, itself a membership
+/// source, may be bounded over: a different Record type that declares
+/// membership, has no incoming read paths, and is bounded by no membership
+/// entry anywhere, as a Record grant or as an Action or Proposal target.
+fn is_leaf_over(
+    project: &RegistryProject,
+    entities: &BTreeMap<String, EntitySource>,
+    root: &str,
+    source: &str,
+) -> bool {
+    source != root
+        && entities
+            .get(source)
+            .is_some_and(|candidate| candidate.membership.is_some())
+        && !has_incoming_read_path(entities, source)
+        && !has_membership_entries(project, entities, source)
+}
+
+fn has_incoming_read_path(entities: &BTreeMap<String, EntitySource>, id: &str) -> bool {
+    entities.values().any(|candidate| {
+        candidate
+            .read_paths
+            .iter()
+            .any(|path| path.through == id || path.to == id)
+    })
+}
+
+fn has_membership_entries(
+    project: &RegistryProject,
+    entities: &BTreeMap<String, EntitySource>,
+    id: &str,
+) -> bool {
+    entities.get(id).is_some_and(|entity| {
+        entity
+            .access_profiles
+            .iter()
+            .any(|profile| !profile.membership_boundaries.is_empty())
+    }) || project.access_profiles.iter().any(|profile| {
+        profile
+            .permissions
+            .actions
+            .iter()
+            .flat_map(|grant| &grant.targets)
+            .any(|target| target.entity == id && !target.membership_row_boundaries.is_empty())
+            || profile
+                .permissions
+                .proposals
+                .iter()
+                .flat_map(|grant| &grant.targets)
+                .any(|target| {
+                    target.record_type == id && !target.membership_row_boundaries.is_empty()
+                })
+    })
+}
+
 fn refuse_recursive(location: &str, errors: &mut Vec<Diagnostic>) {
     errors.push(Diagnostic::error(
         "breg.access.membership-source-recursive",
         location,
-        "A Record type declaring membership must have no membership row boundaries or incoming read paths.",
+        "A Record type declaring membership must have no incoming read paths, and its membership row boundaries may only name a different membership source that has no membership row boundaries or incoming read paths.",
     ));
 }
 
 fn validate_entries<'a>(
     entity: &EntitySource,
     entries: &[MembershipRowBoundarySource],
+    writes_rows: bool,
     entities: &'a BTreeMap<String, EntitySource>,
     location: &str,
     errors: &mut Vec<Diagnostic>,
@@ -262,17 +325,32 @@ fn validate_entries<'a>(
             .fields
             .iter()
             .find(|field| field.id == declaration.key);
-        if let Some(key) =
-            key.filter(|key| matches!(key.field_type, FieldTypeSource::Reference { .. }))
-        {
-            if !root.is_some_and(|root| matches!(
-                (&root.field_type, &key.field_type),
-                (FieldTypeSource::Reference { target: a, .. }, FieldTypeSource::Reference { target: b, .. }) if a == b
-            )) {
+        if entry.field == CANONICAL_ID && writes_rows {
+            // A create has no identifier to probe, and a write's key checks
+            // read stored fields. The identifier bounds reads and targets an
+            // Action or Proposal only references.
+            errors.push(Diagnostic::error(
+                "breg.access.membership-key-type",
+                &site,
+                "field id can bound only reads and Action or Proposal targets the plan does not write; bound writes by a stored reference field",
+            ));
+        }
+        if let Some(FieldTypeSource::Reference { target, .. }) = key.map(|key| &key.field_type) {
+            // The canonical identifier names the protected row itself, so it
+            // matches a key that references the protected Record type.
+            let matches = if entry.field == CANONICAL_ID {
+                *target == entity.id
+            } else {
+                root.is_some_and(|root| matches!(
+                    &root.field_type,
+                    FieldTypeSource::Reference { target: field_target, .. } if field_target == target
+                ))
+            };
+            if !matches {
                 errors.push(Diagnostic::error(
                     "breg.access.membership-key-type",
                     &site,
-                    &format!("field {} and membership.key {} must be stored references to the same Record type", entry.field, declaration.key),
+                    &format!("field {} and membership.key {} must be stored references to the same Record type, or field must be id when membership.key references this Record type", entry.field, declaration.key),
                 ));
             }
         }
@@ -341,11 +419,10 @@ fn validate_target_entries(
             let declares_membership = entities
                 .get(id)
                 .is_some_and(|entity| entity.membership.is_some());
-            let writes_membership = write_grant
-                && declares_membership
-                && actions
-                    .get(action)
-                    .is_some_and(|action| plan_writes(&action.source, id));
+            let plan_writes_target = actions
+                .get(action)
+                .is_some_and(|action| plan_writes(&action.source, id));
+            let writes_membership = write_grant && declares_membership && plan_writes_target;
             validate_write_admission(
                 profile.required_scopes.is_empty(),
                 profile.requester_clients.is_empty(),
@@ -360,7 +437,11 @@ fn validate_target_entries(
             if entries.is_empty() {
                 continue;
             }
-            if declares_membership {
+            if declares_membership
+                && entries
+                    .iter()
+                    .any(|entry| !is_leaf_over(project, entities, id, &entry.membership))
+            {
                 refuse_recursive(&format!("recordTypes[id={id}].membership"), errors);
             }
             if surface == "actions" && hook_principals.contains(profile.id.as_str()) {
@@ -378,7 +459,14 @@ fn validate_target_entries(
                 ));
             }
             if let Some(entity) = entities.get(id) {
-                for source in validate_entries(entity, entries, entities, &location, errors) {
+                for source in validate_entries(
+                    entity,
+                    entries,
+                    plan_writes_target,
+                    entities,
+                    &location,
+                    errors,
+                ) {
                     if let Some(requirements) = &source.access_requirements {
                         crate::access::check_profile_authority(
                             requirements,
@@ -882,7 +970,11 @@ pub(super) fn append_target_probes(
             format!(
                 "registry_context.{}({})",
                 quote_identifier(&target_function_name(profile, &boundary.membership_entity)),
-                quote_identifier(&entity.fields[&boundary.field].physical_name)
+                if boundary.field == CANONICAL_ID {
+                    "record_id".to_owned()
+                } else {
+                    quote_identifier(&entity.fields[&boundary.field].physical_name)
+                }
             )
         })
         .collect::<Vec<_>>()
