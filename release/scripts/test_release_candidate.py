@@ -1567,6 +1567,20 @@ class ReleaseCandidateTest(TestCase):
             self.assertNotIn(f"{service}-v0.38.0-install.sh", inventory)
             self.assertNotIn(f"{service}-v0.38.0-macos-arm64", inventory)
 
+    @roster_patch("release_roster.SESSION_FIRST_RELEASE", (0, 51, 0))
+    def test_session_first_release_closes_native_platform_assets(self) -> None:
+        old = self.module._release_payload_inventory("0.50.0")
+        self.assertFalse(any(name.startswith("registry-session-") for name in old))
+        current = self.module._release_payload_inventory("0.51.0")
+        self.assertEqual(
+            {
+                "registry-session-v0.51.0-linux-amd64": "binary",
+                "registry-session-v0.51.0-linux-arm64": "binary",
+                "registry-session-v0.51.0-macos-arm64.tar.gz": "binary",
+            },
+            {name: kind for name, kind in current.items() if name.startswith("registry-session-")},
+        )
+
     @roster_patch("release_roster.COORDINATOR_FIRST_RELEASE", (0, 42, 0))
     def test_no_version_ships_the_breg_services_until_the_roster_names_one(
         self,
