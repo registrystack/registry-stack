@@ -118,6 +118,12 @@ pub(crate) async fn load_service(
     declared: DeclaredPosture,
 ) -> Result<(runtime::RenderRuntime, String, Arc<Service>), RenderProblem> {
     let (mut loaded, positions) = runtime::load_before_posture_decision(runtime_path, declared)?;
+    // Report the shared-key posture refusal before opening the package. OIDC
+    // configurations still collect runtime and package-dependent seal findings together.
+    if loaded.development.is_none() && loaded.config.authentication.api_key_ref.is_some() {
+        loaded.posture.log_startup();
+        runtime::decide_runtime_posture(&loaded.posture, runtime_path)?;
+    }
     let runtime = loaded.config;
     let config_id = loaded.effective_digest;
     let bundle = runtime::load_package(&runtime)?;

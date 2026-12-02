@@ -4,10 +4,12 @@
 
 - BREAKING: Production `check`, `serve`, `healthcheck`, and `generate identity-facts` refuse
   `authentication.apiKeyRef` with `render.posture.shared-api-key`. Shared keys require explicit
-  development posture and a loopback API listener. Migration: Configure `authentication.oidc`,
+  development posture and a loopback API listener. An otherwise permitted non-loopback
+  address fails with `render.runtime.shared-key-requires-loopback`. Migration: Configure `authentication.oidc`,
   list the permitted clients, and supply OIDC access tokens for the Render audience with
   `render:render`. For local key-based runs, declare development for every command that reads
-  the runtime file.
+  the runtime file. The OpenFn example now expects `renderAccessToken` in place of
+  `renderApiKey`.
 
 - BREAKING: Render reaches a seal's timestamp authority only at the
   destination the shared outbound selector chooses for its URL. Render
@@ -27,7 +29,8 @@
   for rendering and sealing. Replace `type` when calling those operations.
   Operation names and concrete HTTP URLs stay the same.
 - Render calls `authentication.apiKeyRef` the shared API key instead of the legacy API key.
-  The seal refusal detail uses the same terminology.
+  The seal refusal detail, `render.runtime.signing-requires-oidc` message and
+  `render.runtime.authentication` action text use the same terminology.
 
 ## 0.49.0 - 2026-12-01
 

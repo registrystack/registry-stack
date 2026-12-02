@@ -139,7 +139,10 @@
       "properties": {
         "apiKeyRef": {
           "$ref": "#/$defs/SecretReference",
-          "description": "Secret reference to the shared API key, under a declared provider.\nRequires explicit development posture and a loopback API listener.\nEvery call shares one bearer credential and one audit fingerprint.\nOmit when using OIDC, which is required for production and sealing."
+          "description": "Secret reference to the shared API key, under a declared provider.\nRequires explicit development posture and a loopback API listener.\nEvery call shares one bearer credential and one audit fingerprint.\nOmit when using OIDC, which is required for production and sealing.",
+          "x-registry-development-only": [
+            "render.posture.shared-api-key"
+          ]
         },
         "oidc": {
           "$ref": "#/$defs/OidcRuntime"

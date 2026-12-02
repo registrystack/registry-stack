@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::os::unix::fs::FileExt as _;
 use std::path::Path;
 use std::sync::Mutex;
@@ -20,10 +20,14 @@ use std::time::Duration;
 /// server then exits with "Address already in use", and the caller retries
 /// after [`move_to_fresh_port`].
 pub fn free_port() -> u16 {
+    free_port_on(Ipv4Addr::LOCALHOST.into())
+}
+
+fn free_port_on(ip: IpAddr) -> u16 {
     static ISSUED_PORTS: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
     let mut issued = ISSUED_PORTS.lock().expect("issued test ports");
     for _ in 0..1024 {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind for port discovery");
+        let listener = TcpListener::bind((ip, 0)).expect("bind for port discovery");
         let port = listener.local_addr().expect("local addr").port();
         if issued.insert(port) {
             return port;
@@ -35,13 +39,34 @@ pub fn free_port() -> u16 {
 /// Point the runtime file's listener at a fresh [`free_port`].
 pub fn move_to_fresh_port(runtime_path: &Path) {
     let text = std::fs::read_to_string(runtime_path).unwrap();
-    let bind = text
-        .lines()
-        .find(|l| l.contains("bind:"))
-        .expect("listener bind");
-    let (address, _) = bind.rsplit_once(':').expect("bind port");
-    let moved = text.replacen(bind, &format!("{address}:{}", free_port()), 1);
+    let line = listener_bind(&text);
+    let address = listener_address(&text);
+    let fresh = SocketAddr::new(address.ip(), free_port_on(address.ip()));
+    let updated = if address.is_ipv6() {
+        format!("  bind: \"{fresh}\"")
+    } else {
+        format!("  bind: {fresh}")
+    };
+    let moved = text.replacen(line, &updated, 1);
     std::fs::write(runtime_path, moved).unwrap();
+}
+
+/// The fixture listener, accepting quoted IPv6 and bare IPv4 socket addresses.
+pub fn listener_address(text: &str) -> SocketAddr {
+    listener_bind(text)
+        .trim_start()
+        .strip_prefix("bind:")
+        .expect("listener bind key")
+        .trim()
+        .trim_matches('"')
+        .parse()
+        .expect("listener socket address")
+}
+
+fn listener_bind(text: &str) -> &str {
+    text.lines()
+        .find(|line| line.trim_start().starts_with("bind:"))
+        .expect("listener bind")
 }
 
 /// Everything the server has written to `stderr`, its standard error file,
@@ -65,8 +90,8 @@ pub fn server_output(stderr: &File) -> String {
 /// this server yet"; the caller checks for that exit and bounds the wait.
 /// The answer may still come from another test's server given the same
 /// port; [`logged_health_request`] settles which server answered.
-pub fn answers_render_health(port: u16) -> bool {
-    let Ok(mut stream) = TcpStream::connect(("127.0.0.1", port)) else {
+pub fn answers_render_health(address: impl ToSocketAddrs) -> bool {
+    let Ok(mut stream) = TcpStream::connect(address) else {
         return false;
     };
     if stream

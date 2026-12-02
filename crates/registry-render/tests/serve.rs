@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 
 mod common;
 use common::{
-    answers_render_health, free_port, logged_health_request, move_to_fresh_port, server_output,
+    answers_render_health, free_port, listener_address, logged_health_request, move_to_fresh_port,
+    server_output,
 };
 
 const API_KEY: &str = "test-key-0123456789abcdef0123456789abcdef";
@@ -134,6 +135,11 @@ fn shared_key_requires_explicit_loopback_development() {
             "[::]",
             "render.runtime.shared-key-requires-loopback",
         ),
+        (
+            Some("development"),
+            "[::ffff:127.0.0.1]",
+            "render.runtime.public-bind",
+        ),
     ] {
         let mut text = with_bind(bind);
         if matches!(bind, "0.0.0.0" | "[::]") {
@@ -164,6 +170,35 @@ fn shared_key_requires_explicit_loopback_development() {
         }
     }
 
+    std::fs::write(&runtime, &original).unwrap();
+    let bundle = home.join("bundle");
+    let facts = home.join("identity-facts.json");
+    for action in [
+        vec!["healthcheck"],
+        vec![
+            "generate",
+            "identity-facts",
+            bundle.to_str().unwrap(),
+            "--output",
+            facts.to_str().unwrap(),
+        ],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_registry-render"))
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .args(&action)
+            .arg("--runtime-config")
+            .arg(&runtime)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("render.posture.shared-api-key"),
+            "{action:?}: {stderr}"
+        );
+    }
+    assert!(!facts.exists());
+
     std::fs::write(&runtime, with_bind("[::1]")).unwrap();
     let ipv6 = Command::new(env!("CARGO_BIN_EXE_registry-render"))
         .env("REGISTRY_STACK_POSTURE", "development")
@@ -176,8 +211,10 @@ fn shared_key_requires_explicit_loopback_development() {
         String::from_utf8_lossy(&ipv6.stdout).contains("warning[render.posture.shared-api-key]")
     );
 
-    std::fs::write(&runtime, original).unwrap();
     write_secret(&home.join("api.key"), API_KEY);
+    move_to_fresh_port(&runtime);
+    drop(start_development_server(&runtime));
+    std::fs::write(&runtime, original).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_registry-render"))
         .env_remove("REGISTRY_STACK_POSTURE")
         .args(["check", "--posture", "development", "--runtime-config"])
@@ -222,6 +259,28 @@ fn shared_key_requires_explicit_loopback_development() {
         None,
     );
     assert_eq!(response.status, 200);
+}
+
+#[test]
+fn production_shared_key_refusal_precedes_package_loading() {
+    let (home, runtime, _) = deployment(
+        DEFAULT_LIMITS,
+        &repo_root().join("products/render/bundles/receipt"),
+    );
+    let text = std::fs::read_to_string(&runtime).unwrap().replace(
+        &format!("root: {}", home.join("bundle").display()),
+        &format!("root: {}", home.join("missing-package").display()),
+    );
+    std::fs::write(&runtime, text).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_registry-render"))
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .args(["serve", "--runtime-config"])
+        .arg(&runtime)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("render.posture.shared-api-key"), "{stderr}");
 }
 
 fn audit_file(home: &Path) -> PathBuf {
@@ -330,24 +389,18 @@ fn try_spawn_server(
     }
     command.args(["--posture", posture]);
     let mut child = command.spawn().expect("spawn registry-render serve");
-    let port: u16 = std::fs::read_to_string(runtime_path)
-        .unwrap()
-        .lines()
-        .find(|l| l.contains("bind:"))
-        .and_then(|l| l.rsplit(':').next())
-        .and_then(|p| p.trim().parse().ok())
-        .expect("port from runtime");
+    let address = listener_address(&std::fs::read_to_string(runtime_path).unwrap());
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if let Some(status) = child.try_wait().expect("server status") {
             fail_unless_port_taken(status, &stderr, "server exited early");
             return None;
         }
-        if answers_render_health(port) && logged_health_request(&stderr) {
+        if answers_render_health(address) && logged_health_request(&stderr) {
             return Some(Server {
                 child,
                 stderr,
-                port,
+                port: address.port(),
                 home: PathBuf::from("/tmp"),
             });
         }

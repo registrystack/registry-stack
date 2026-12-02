@@ -802,6 +802,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn authentication_schema_marks_the_shared_api_key_as_development_only() {
+        let documents = schema_documents().unwrap();
+        let runtime: Value = serde_json::from_str(&documents[RUNTIME_SCHEMA_FILE]).unwrap();
+        assert_eq!(
+            runtime["$defs"]["AuthenticationRuntime"]["properties"]["apiKeyRef"]
+                ["x-registry-development-only"],
+            json!(["render.posture.shared-api-key"])
+        );
+    }
+
     fn signing_runtime_document() -> Value {
         json!({
             "apiVersion": RUNTIME_API_VERSION,
