@@ -79,7 +79,8 @@ Other reach is wider than the function needs:
 ## Run the browser smoke on a disposable host
 
 Use the automated runner when you want to verify this recipe from a source
-checkout. It compiles the business preview with the matching client, runs the
+checkout. It exports the business preview with the matching client and starts
+the host with the exported directory and the digest rstack prints. It runs the
 BReg schema test against its own TLS-backed database, and activates the
 sealed package in a second database. It generates temporary certificates and
 synthetic identities, starts the reference host, checks the browser receipt,
@@ -151,10 +152,12 @@ per host: the host ports 8443 and 9443 are fixed.
 
 Export the preview bundle with `rstack dev export-preview`. Set `PREVIEW` to the
 `products/platform/examples/service-previews/business-registration` directory
-of the release source, with its locked dependencies installed (`npm ci`), and
-`BUSINESS_BUNDLE` to a path that does not exist yet. The command checks and
-builds the preview without starting a service, and refuses an existing
-output path.
+of the release source. Place the `registry-preview-client.tgz` pinned by the
+preview's `package-lock.json` in that directory before running `npm ci`. Set
+`BUSINESS_BUNDLE` to a path that does not exist yet. Set `RSTACK_BREGCTL_BIN`
+to the staged `bregctl` if it is outside rstack's managed installation and
+off `PATH`. The command checks and builds the preview without starting a
+service, and refuses an existing output path.
 
 ```bash
 rstack --format json dev export-preview "$PREVIEW" --output "$BUSINESS_BUNDLE" \

@@ -257,9 +257,22 @@ test('pins the digest rstack dev export-preview prints for the same bundle', asy
 
 test('covers every file in the bundle, not only the files the host serves', async t => {
   const root = await fixture(t)
+  const path = join(root, 'project/web/dist/extra.txt')
+  const bytes = Buffer.alloc(256 * 1024 + 1, 0x61)
+  await writeFile(path, bytes)
   const expected = await bundleDigest(root)
-  await writeFile(join(root, 'project/web/dist/extra.txt'), 'unserved')
+  bytes[bytes.length - 1] = 0x62
+  await writeFile(path, bytes)
   assert.notEqual(await bundleDigest(root), expected)
+})
+
+test('serves the page bytes verified at startup after the file changes', async t => {
+  const root = await fixture(t)
+  const expected = await bundleDigest(root)
+  const host = await startHost(root, expected, { functionsPort: 0, pagesPort: 0, client: generatedClient().client })
+  t.after(() => host.close())
+  await writeFile(join(root, 'project/web/dist/index.html'), 'replacement')
+  assert.equal(await (await fetch(host.pagesOrigin)).text(), 'index.html')
 })
 
 test('refuses a bundle without a file the host serves', async t => {

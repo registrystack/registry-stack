@@ -450,6 +450,7 @@ SERVICE_PREVIEW_INPUTS = (
     "clients/typescript/generate-project.ts",
     "clients/typescript/generate-service.ts",
     "clients/typescript/package*.json",
+    "clients/typescript/registry-generate.js",
     "clients/typescript/preview/**",
     "products/platform/examples/service-previews/**",
     "products/platform/scripts/test-service-previews.mjs",
@@ -457,6 +458,8 @@ SERVICE_PREVIEW_INPUTS = (
     "deploy/examples/business-registration/session.yaml",
     # The end-to-end export check serves the exported bundle with this host.
     "deploy/examples/business-registration/host.mjs",
+    "deploy/examples/business-registration/package.json",
+    "deploy/examples/business-registration/package-lock.json",
     "deploy/examples/business-registration/tests/build-host-client.mjs",
 )
 

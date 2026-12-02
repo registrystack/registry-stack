@@ -53,7 +53,6 @@ project=reference-${profile}-$(openssl rand -hex 6)
 export REFERENCE_CONFIG="$scratch/input"
 export REFERENCE_HOST_CLIENT="$scratch/host-client"
 export BUSINESS_BUNDLE="$scratch/bundle"
-export BUSINESS_BUNDLE_SHA256=building
 export RSTACK_BREG_BIN="$REFERENCE_ARTIFACTS/breg"
 export RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl"
 export RSTACK_CASEWORKCTL_BIN="$REFERENCE_ARTIFACTS/caseworkctl"
@@ -68,15 +67,12 @@ compose=(docker compose --project-name "$project")
 for path in "${compose_files[@]}"; do
   compose+=(--file "$path")
 done
-preview_run=
 cleanup() {
   local status=$?
   trap - EXIT
-  if [[ -n "$preview_run" ]]; then
-    "$rstack" dev stop --clean "$preview_run" || status=1
-  fi
   bash "$recipe/tests/cleanup-preview.sh" "$RSTACK_DEV_STATE_DIR" || status=1
-  "${compose[@]}" --profile setup down --volumes --remove-orphans --rmi local || status=1
+  BUSINESS_BUNDLE_SHA256="${BUSINESS_BUNDLE_SHA256:-unavailable}" \
+    "${compose[@]}" --profile setup down --volumes --remove-orphans --rmi local || status=1
   local containers volumes networks
   if ! containers=$(docker ps -aq --filter "label=com.docker.compose.project=$project") ||
     ! volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$project") ||
@@ -114,19 +110,12 @@ const { previewClientArchive, stagePreviewClient } = await import(pathToFileURL(
 await stagePreviewClient(preview, await previewClientArchive(path), { pin: true })
 JS
 npm ci --prefix "$preview" --ignore-scripts --no-audit --no-fund
-if ! "$rstack" dev start "$preview" --ttl 10m --format json >"$scratch/preview.json"; then
-  jq -r '.error.message // "Preview startup failed."' "$scratch/preview.json" >&2
+if ! "$rstack" dev export-preview "$preview" --output "$BUSINESS_BUNDLE" --format json >"$scratch/export.json"; then
+  jq -r '.error.message // "Preview export failed."' "$scratch/export.json" >&2
   exit 1
 fi
-preview_run=$(jq -er '.run_id' "$scratch/preview.json")
-built="$(dirname -- "$(jq -er '.logs' "$scratch/preview.json")")/application-preview"
-static=$(jq -er '.staticOutput' "$built/manifest.json")
-install -d "$BUSINESS_BUNDLE/functions" "$BUSINESS_BUNDLE/$static"
-install -m 0644 "$built/manifest.json" "$BUSINESS_BUNDLE/"
-install -m 0644 "$built/functions/register-business.mjs" "$BUSINESS_BUNDLE/functions/"
-install -m 0644 "$built/$static/"{index.html,app.js,service.css} "$BUSINESS_BUNDLE/$static/"
-"$rstack" dev stop --clean "$preview_run"
-preview_run=
+BUSINESS_BUNDLE_SHA256=$(jq -er 'select(.status == "exported") | .bundleDigest | select(test("^[0-9a-f]{64}$"))' "$scratch/export.json")
+export BUSINESS_BUNDLE_SHA256
 
 install -d "$REFERENCE_CONFIG"/{app-tls,issuer-tls,postgres/schema,trust,browser-passwords}
 install -d "$REFERENCE_CONFIG"/{session/secrets,session/audit,breg/audit,breg/runtime,casework/audit,casework/runtime,casework/project}
@@ -151,8 +140,6 @@ RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl" \
   node "$recipe/tests/build-host-client.mjs" --check "$preview" "$REFERENCE_HOST_CLIENT"
 
 "${compose[@]}" build application
-BUSINESS_BUNDLE_SHA256=$(docker run --rm --network none --user "$REFERENCE_UID:$REFERENCE_GID" --mount "type=bind,source=$BUSINESS_BUNDLE,target=/run/bundle,readonly" "$project-application" --digest /run/bundle)
-export BUSINESS_BUNDLE_SHA256
 
 for schema in config:configdb entity:entitydb runtime_transient:runtime_transient runtime_persistent:runtime_persistent; do
   "${compose[@]}" run -T --rm --no-deps --entrypoint cat thunderid-setup "dbscripts/${schema#*:}/postgres.sql" >"$REFERENCE_CONFIG/postgres/schema/${schema%%:*}.sql"
