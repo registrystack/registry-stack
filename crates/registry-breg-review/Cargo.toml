@@ -59,7 +59,7 @@ zeroize.workspace = true
 [dev-dependencies]
 jsonschema.workspace = true
 registry-platform-canonical-json.workspace = true
-registry-platform-testing = { workspace = true, features = ["test-authorization-server"] }
+registry-platform-testing = { workspace = true, features = ["test-authorization-server", "token-fixtures"] }
 reqwest.workspace = true
 tempfile.workspace = true
 

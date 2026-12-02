@@ -9,7 +9,8 @@ A fixture is data. The test loader signs it in memory when a test runs. Each con
 | Path | Content |
 | --- | --- |
 | `fixtures/<id>.json` | One decoded token shape per file. |
-| `expected.yaml` | The expected result for each fixture, product and configuration. |
+| `expected.yaml` | The expected bearer result for each fixture, product and configuration. |
+| `browser-callback-expected.json` | The BReg Review callback column, using the same token shapes in the authorization-code response. |
 | `token-fixture.schema.json` | The JSON Schema every fixture must satisfy. |
 
 The loader, the signer and the test driver live in `crates/registry-platform-testing`, behind the `token-fixtures` feature. Each product's test passes its own authenticator to that driver.
@@ -18,7 +19,7 @@ The loader, the signer and the test driver live in `crates/registry-platform-tes
 
 A **positive** fixture is a token that a correctly configured product can admit for a plain read. It is here to show what a product must accept from a provider's stock output, or what it refuses today and why.
 
-A **negative** fixture is a token that every product must refuse, in every configuration. Examples are an ID token, a refresh token, an API key, and a token from an issuer that no product trusts. A negative fixture admitted by any product is a security defect. Report it through `SECURITY.md`. Do not open a public issue or pull request.
+A **negative** bearer fixture is a token that every resource server must refuse in every corpus configuration. Examples include an ID token, a refresh token, an API key and a token from an issuer that no product trusts. Bearer admission of any negative fixture is a security defect. Report it through `SECURITY.md`. Do not open a public issue or pull request.
 
 ## Providers covered
 
@@ -116,6 +117,17 @@ The head of `expected.yaml` lists the choices the driver makes for every row, su
 5. Add a row to `expected.yaml` for each configuration you want to cover, with a cell for every product. If you could not read a product's code to the end, write `unknown` and give the reason. Do not guess.
 6. Run the corpus test. It checks that every fixture has a row and every row has every product, and that negative fixtures have no admission expectations.
 
+## BReg Review sign-in callback
+
+The browser callback table gives BReg Review its own column in production and development.
+An authorization-code response carries an ID token for the Review client. The callback verifies the token and creates a browser session.
+The bearer table continues to refuse those same ID token shapes at resource servers.
+
+The callback test reuses the loaded corpus fixtures and binds the test issuer, the Review client audience and the pending browser nonce.
+A foreign-issuer row retains the fixture's literal issuer. The fixture records use synthetic values.
+The test crosses the actual callback and code redemption over loopback.
+It asserts the HTML result, session cookie and terminal sign-in audit, including no cookie after a refusal.
+
 ## Surfaces with dedicated credential tests
 
 | Surface | Credential and test that verifies it |
@@ -131,7 +143,7 @@ The head of `expected.yaml` lists the choices the driver makes for every row, su
 | Coordinator signed webhook ingress | Signed event and correlated delivery envelope. [Event trigger tests](../../../../crates/registry-coordinator/src/event_trigger_tests.rs). |
 | BReg signed webhook ingress | Signed review completion bound to its recipient. [Authentication refusal goldens](../../../../crates/registry-breg/tests/authentication_refusals.rs). |
 | Messaging provider callbacks | Provider-configured HMAC or path token. [PostgreSQL callback tests](../../../../crates/registry-messaging/tests/postgres_callbacks.rs). |
-| BReg Review browser routes | Authorization-code sign-in, callback state and browser session cookies. [Review page tests](../../../../crates/registry-breg-review/tests/review_pages.rs). |
+| BReg Review browser routes | Authorization-code sign-in, callback state and browser session cookies. [Callback corpus](../../../../crates/registry-breg-review/tests/review_pages/token_characterisation.rs) and [review page tests](../../../../crates/registry-breg-review/tests/review_pages.rs). |
 | Registry Session browser routes | Authorization-code sign-in and host-only session cookies. [Public session tests](../../../../crates/registry-session/tests/public.rs). |
 | Discovery public routes | Public unauthenticated search and resolution. [HTTP journey](../../../../crates/registry-discovery/tests/http_journey.rs). |
 
@@ -149,6 +161,7 @@ cargo test --locked -p registry-breg --features runtime --lib token_characterisa
 cargo test --locked -p registry-casework -p registry-documents -p registry-evidence -p registry-evidence-oid4vci -p registry-messaging -p registry-scheduling --lib token_characterisation -- --nocapture
 cargo test --locked -p registry-adapter -p registry-coordinator -p registry-mcp-edge -p registry-render --lib token_characterisation -- --nocapture
 cargo test --locked -p registry-evidence-oid4vp --lib token_characterisation -- --nocapture
+cargo test --locked -p registry-breg-review --test review_pages token_characterisation -- --nocapture
 cargo test --locked -p registry-mcp --test serve production_and_development_refusals_preserve_status_and_posture_detail
 cargo test --locked -p registry-breg-mcp --test mcp_gateway production_and_development_refusals_preserve_status_and_posture_detail
 ```
