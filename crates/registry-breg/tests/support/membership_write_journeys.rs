@@ -494,10 +494,7 @@ impl Reply {
     }
 
     fn record_id(&self) -> String {
-        self.body["data"]["recordIdentifier"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+        self.body["data"]["recordId"].as_str().unwrap().to_owned()
     }
 
     fn etag(&self) -> &str {
@@ -663,7 +660,7 @@ async fn a_member_writes_in_their_key() {
     )
     .await
     .success(StatusCode::CREATED);
-    assert_eq!(created.body["data"]["revisionIdentifier"], "1");
+    assert_eq!(created.body["data"]["revisionId"], "1");
     let path = record(&created.record_id());
     let same_key = request(
         &fixture.app,
@@ -676,7 +673,7 @@ async fn a_member_writes_in_their_key() {
     )
     .await
     .success(StatusCode::OK);
-    assert_eq!(same_key.body["data"]["revisionIdentifier"], "2");
+    assert_eq!(same_key.body["data"]["revisionId"], "2");
     let cross_key = request(
         &fixture.app,
         &member,
@@ -688,7 +685,7 @@ async fn a_member_writes_in_their_key() {
     )
     .await
     .success(StatusCode::OK);
-    assert_eq!(cross_key.body["data"]["revisionIdentifier"], "3");
+    assert_eq!(cross_key.body["data"]["revisionId"], "3");
     assert_eq!(
         cross_key.body["data"]["domainData"]["organization"],
         fixture.keys.second
@@ -704,7 +701,7 @@ async fn a_member_writes_in_their_key() {
     )
     .await
     .success(StatusCode::OK);
-    assert_eq!(deleted.body["data"]["revisionIdentifier"], "4");
+    assert_eq!(deleted.body["data"]["revisionId"], "4");
 
     let batch = request(
         &fixture.app, &member, Method::POST, &format!("{RECORDS}:batch"), MEMBER,
@@ -714,9 +711,7 @@ async fn a_member_writes_in_their_key() {
         ]}), None,
     ).await.success(StatusCode::OK);
     assert_eq!(batch.body["results"].as_array().unwrap().len(), 2);
-    let open = batch.body["results"][1]["recordIdentifier"]
-        .as_str()
-        .unwrap();
+    let open = batch.body["results"][1]["recordId"].as_str().unwrap();
     let linked = action(
         &fixture.app,
         &member,
@@ -1360,7 +1355,7 @@ async fn a_membership_refusal_never_answers_service_unavailable() {
     let before = fixture.durable_state().await;
     let refused_create = json!({"operation":"create","data":{"organization":fixture.keys.foreign,"label":"existing-label"}});
     let missing_patch = json!({
-        "operation":"patch","recordIdentifier":Uuid::new_v4(),"ifMatch":row.etag(),
+        "operation":"patch","recordId":Uuid::new_v4(),"ifMatch":row.etag(),
         "patch":patch("label", "missing")
     });
     for (items, status, code) in [
@@ -1969,7 +1964,7 @@ async fn action_rechecks_drifted_keys_for_current_revision_and_unconditioned_lin
         .await
         .success(StatusCode::OK);
         assert_eq!(get.body["data"]["domainData"]["label"], "open");
-        assert_eq!(get.body["data"]["revisionIdentifier"], "2");
+        assert_eq!(get.body["data"]["revisionId"], "2");
         fixture
             .database
             .admin
@@ -2282,7 +2277,10 @@ fn membership_file_project(with_proposal: bool) -> Value {
             .unwrap()
             .values_mut()
         {
-            if let Some(grants) = profile["permissions"]["records"].as_array_mut() {
+            if let Some(grants) = profile
+                .pointer_mut("/permissions/records")
+                .and_then(Value::as_array_mut)
+            {
                 for grant in grants
                     .iter_mut()
                     .filter(|grant| grant["recordType"] == "facility")
@@ -2843,7 +2841,7 @@ async fn membership_file_action_and_apply_settle_with_one_shared_blob() {
         } else {
             "proposed-file"
         };
-        assert_eq!(result.body["data"]["label"], label);
+        assert_eq!(result.body["data"]["domainData"]["label"], label);
     }
     let blobs: i64 = fixture
         .database

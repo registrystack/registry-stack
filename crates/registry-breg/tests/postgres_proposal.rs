@@ -2643,7 +2643,7 @@ async fn proposal_list_correlates_membership_filtered_page_with_its_journal() {
             .json()
             .await
             .unwrap_or_else(|_| panic!("steward create response must be JSON"));
-        let id = body["data"]["recordIdentifier"]
+        let id = body["data"]["recordId"]
             .as_str()
             .expect("steward create returns a Record identifier")
             .to_owned();
