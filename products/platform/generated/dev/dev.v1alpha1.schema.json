@@ -545,8 +545,17 @@
           "$ref": "#/$defs/Routes",
           "description": "BReg paths exposed to the page of the single `actor`, grouped by method."
         },
+        "coordinatorFunctions": {
+          "default": [],
+          "description": "Declared functions callable only by Coordinator. These names must be distinct from functions.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
         "functions": {
-          "description": "Declared functions to expose on the loopback preview origin.",
+          "description": "Declared functions callable by the page and Coordinator.",
           "items": {
             "$ref": "#/$defs/LocalId"
           },

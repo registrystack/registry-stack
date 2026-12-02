@@ -74,7 +74,7 @@ test('preview generation splits page and function bindings and keeps request cre
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 const generated = pathToFileURL(process.argv[2] + '/')
-const { coordinatorBearer, functionHostAuthorizer, startFunctionHost } = await import(pathToFileURL(process.argv[3]))
+const { functionHostAuthorizer, startFunctionHost } = await import(pathToFileURL(process.argv[3]))
 globalThis.location = { origin: 'http://127.0.0.1:12345' }
 const calls = []
 const networkFetch = globalThis.fetch
@@ -153,7 +153,7 @@ const hostedHandler = defineFunction(async (request, licences) => {
 })({ products: { 'licence-registry': { baseUrl: 'http://127.0.0.1:54322' } } })
 const functionKey = 'synthetic-function-key'
 const server = await startFunctionHost(new Map([['renew', hostedHandler]]), {
-  authorize: request => request.headers.get('x-registry-preview-function') === functionKey,
+  authorize: request => request.headers.get('x-registry-preview-function') === functionKey && 'gateway',
 })
 try {
   const post = (profile, credential) => networkFetch(server.origin + '/functions/renew?profile=' + profile, {
@@ -181,38 +181,52 @@ assert.deepEqual(calls.slice(3).map(([url, headers]) => {
   ['http://127.0.0.1:54322/v1/records/licences', 'licence-officer', 'Bearer hosted-officer'],
 ])
 
-// A Coordinator call presents the run host key as its bearer. The host admits
-// it and hands the binding a fixed non-secret placeholder instead, so the key
-// never leaves the host and the registry refuses the placeholder.
+// The same generated handler sees authenticated page and Coordinator callers.
 const hostKey = 'synthetic-run-function-host-key-0123456789'
-const coordinatorHosted = []
-const coordinatorHandler = defineFunction(async (request, licences) => {
-  coordinatorHosted.push([request.headers.has('authorization'), request.headers.get('cookie'),
+const observed = []
+const sharedHandler = defineFunction(async (request, licences, caller) => {
+  observed.push([caller, request.headers.get('authorization'), request.headers.get('cookie'),
     request.headers.get('proxy-authorization'), request.headers.get('idempotency-key')])
-  await licences.list('licence', { accessProfile: 'licence-officer' })
+  const list = () => licences.list('licence', { accessProfile: 'licence-officer' })
+  if (caller === 'coordinator') {
+    await assert.rejects(list, /Coordinator.*registry authority/)
+  } else {
+    await list()
+  }
   return new Response(null, { status: 204 })
 })({ products: { 'licence-registry': { baseUrl: 'http://127.0.0.1:54323' } } })
-const coordinatorHost = await startFunctionHost(new Map([['renew', coordinatorHandler]]), {
+const sharedHost = await startFunctionHost(new Map([['renew', sharedHandler]]), {
   authorize: functionHostAuthorizer(hostKey),
 })
 const before = calls.length
 try {
-  const response = await networkFetch(coordinatorHost.origin + '/functions/renew', {
+  const post = headers => networkFetch(sharedHost.origin + '/functions/renew', {
     method: 'POST', body: '{}',
     headers: {
-      authorization: 'Bearer ' + hostKey, 'content-type': 'application/json', 'idempotency-key': 'frozen-key',
+      'content-type': 'application/json', 'idempotency-key': 'frozen-key',
       cookie: 'session=browser', 'proxy-authorization': 'Basic cHJveHk6cHJveHk=',
+      ...headers,
     },
   })
-  assert.equal(response.status, 204)
+  const coordinator = await post({
+    authorization: 'Bearer ' + hostKey, 'x-registry-preview-caller-kind': 'page',
+  })
+  assert.equal(coordinator.status, 204)
+  assert.equal(calls.length, before, 'Coordinator must refuse before network dispatch')
+  const page = await post({
+    authorization: 'Bearer synthetic-page', 'x-registry-preview-function': hostKey,
+    'x-registry-preview-caller-kind': 'coordinator',
+  })
+  assert.equal(page.status, 204)
+  assert.equal(calls.length, before + 1)
+  assert.equal(calls[before][1].get('authorization'), 'Bearer synthetic-page')
 } finally {
-  await coordinatorHost.close()
+  await sharedHost.close()
 }
-assert.deepEqual(coordinatorHosted, [[false, null, null, 'frozen-key']])
-const upstream = calls.slice(before)
-assert.equal(upstream.length, 1)
-assert.equal(upstream[0][1].get('authorization'), coordinatorBearer)
-assert.ok(!JSON.stringify(upstream.map(([url, headers]) => [url, [...headers]])).includes(hostKey))
+assert.deepEqual(observed, [
+  ['coordinator', null, null, null, 'frozen-key'],
+  ['page', null, null, null, 'frozen-key'],
+])
 ` })
   assert.equal(run.status, 0, run.stderr)
 })

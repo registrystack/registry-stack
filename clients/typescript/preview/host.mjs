@@ -10,11 +10,6 @@ function same(value, expected) {
   return given.length === expected.length && timingSafeEqual(given, expected)
 }
 
-// The fixed bearer a function called by Coordinator receives in place of the
-// host key. It is not a secret and no product accepts it, so the key never
-// leaves the host and the function holds no record authority.
-export const coordinatorBearer = 'Bearer registry-preview-coordinator-call'
-
 // The run's function host key admits two callers: the preview gateway, which
 // relays the page's principal and names the key in its own header, and
 // Coordinator, which presents the key itself as its bearer credential. The
@@ -32,7 +27,7 @@ export function functionHostAuthorizer(key) {
   }
 }
 
-export async function startFunctionHost(handlers, { authorize, port = 0 }) {
+export async function startFunctionHost(handlers, { authorize, coordinatorOnly = new Set(), port = 0 }) {
   if (typeof authorize !== 'function') throw new TypeError('The private function host requires an authorization check.')
   const server = serve({
     hostname: '127.0.0.1',
@@ -52,10 +47,15 @@ export async function startFunctionHost(handlers, { authorize, port = 0 }) {
       if (request.method !== 'POST' || !handler) return new Response('Not Found', { status: 404 })
       const caller = /^Bearer [A-Za-z0-9._-]+$/u.test(request.headers.get('authorization') ?? '') &&
         authorize(request)
-      if (!caller) return new Response('Caller required', { status: 401 })
+      if (caller !== 'coordinator' && caller !== 'gateway') {
+        return new Response('Caller required', { status: 401 })
+      }
+      if (caller === 'gateway' && coordinatorOnly.has(name)) {
+        return new Response('Not Found', { status: 404 })
+      }
       request.headers.delete('x-registry-preview-function')
-      if (caller === 'coordinator') request.headers.set('authorization', coordinatorBearer)
-      return handler(request)
+      if (caller === 'coordinator') request.headers.delete('authorization')
+      return handler(request, caller === 'gateway' ? 'page' : 'coordinator')
     },
   })
   await server.ready()
