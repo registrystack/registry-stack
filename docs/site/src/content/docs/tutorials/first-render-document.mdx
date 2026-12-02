@@ -137,10 +137,11 @@ EOF
 registry-render check --posture development --runtime-config "$here/deploy/runtime.yaml"
 ```
 
-```text test-expect
-0 errors, 0 warnings in 1 file
+```text test-excerpt
+0 errors, 1 warning in 1 file
 ```
 
+The `render.posture.shared-api-key` warning records that the runtime uses a development-only shared key.
 Start the service and leave it running in this terminal:
 
 ```sh test-background="http://127.0.0.1:64123/health"

@@ -12,3 +12,5 @@ covers the rest of the serving boundary.
 The retained development credential is replayable by its holders. All its calls
 share one audit fingerprint. Production uses resource-bound OIDC tokens and
 an operator-configured client policy.
+
+A same-host proxy, host networking, or a sidecar can expose a loopback listener remotely. The explicit development posture gates shared-key use.

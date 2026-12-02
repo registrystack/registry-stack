@@ -152,8 +152,14 @@ pub(crate) async fn load_service(
             runtime
                 .authentication
                 .api_key_ref
-                .as_deref()
-                .expect("validated key mode"),
+                .as_ref()
+                .expect("validated key mode")
+                .get(loaded.development.as_ref())
+                .map_err(|error| {
+                    RenderProblem::new(ProblemKind::RuntimeInvalid, error.to_string())
+                })?
+                .0
+                .as_str(),
         )?)?
     } else {
         Vec::new()
