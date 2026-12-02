@@ -4826,7 +4826,13 @@ on:
         self.assertEqual(set(PROVISION_JOURNEY_PACKAGES), set(journeys))
         edgeless = Workspace(without_dependency_edges(self.metadata))
         paths = [
-            *(f"crates/{package}/src/provision.rs" for package in journeys),
+            # A journey test target names its source: `provision_postgres.rs`
+            # and `provision.rs` test `provision.rs`, `store_provision.rs`
+            # tests `store_provision.rs`.
+            *(
+                f"crates/{package}/src/{target.removesuffix('_postgres')}.rs"
+                for package, (target, _) in journeys.items()
+            ),
             *(f"crates/{package}/tests/{target}.rs" for package, (target, _) in journeys.items()),
             "crates/registry-adapterctl/src/job_provision.rs",
             "crates/registry-adapterctl/tests/job_provision_postgres.rs",
@@ -4938,11 +4944,39 @@ on:
             '"${log}"',
             command,
         )
+        # Each log needs its journey's own line. A journey that serves
+        # matches the shared serve pattern, and one that only provisions,
+        # such as the Evidence stores, names its exact test.
+        serve = re.compile(r"provision_then_(apply_then_)?serve_with_[a-z_]+")
         self.assertIn(
-            "grep -Eq '^test ([a-z_]+::)?provision_then_(apply_then_)?serve_with_[a-z_]+ "
-            "\\.\\.\\. ok$' \"${log}\"",
+            "*) journey='^test ([a-z_]+::)?provision_then_(apply_then_)?serve_with_[a-z_]+ "
+            "\\.\\.\\. ok$' ;;",
             command,
         )
+        for package, (_, tests) in journeys.items():
+            if any(serve.fullmatch(test) for test in tests):
+                continue
+            with self.subTest(package=package):
+                self.assertEqual(1, len(tests), "a provision-only journey names one test")
+                self.assertIn(
+                    f"{package}) journey='^test {tests[0]} \\.\\.\\. ok$' ;;",
+                    command,
+                )
+        self.assertIn('grep -Eq "${journey}" "${log}"', command)
+
+    def test_no_workflow_reads_a_roster_answer_inside_a_conditional(self) -> None:
+        # Inside [[ ]], set -e does not stop a failed command substitution, so
+        # a roster error would read as "not in release". Assign the answer to
+        # a variable first, so the failure stops the step.
+        inline = re.compile(
+            r'\[\[[^\]]*?"\$\(python3 release/scripts/release_roster\.py', re.S
+        )
+        for workflow in sorted(Path(".github/workflows").glob("*.yml")):
+            jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
+            for job_name, job in jobs.items():
+                for step in job.get("steps", []):
+                    with self.subTest(workflow=workflow.name, job=job_name, step=step.get("name")):
+                        self.assertIsNone(inline.search(step.get("run", "")))
 
     def test_other_postgres_steps_leave_the_provisioning_journeys_to_the_tls_lane(
         self,
