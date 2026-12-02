@@ -304,6 +304,11 @@ pub(super) fn replayed_record_ids(body: &[u8]) -> Result<Vec<Uuid>, MutationErro
 /// A replay returns a stored write only while the caller still holds the
 /// membership each written row needs now. A removed member who resends a
 /// key gets the refusal a fresh request would.
+///
+/// The key comes from the record's latest revision, not the live row: a
+/// tombstoned row, or one a create-only profile cannot read back, still has
+/// its key there. A revision whose snapshot was erased cannot be rechecked,
+/// so its replay is refused.
 pub(super) async fn recheck_replayed_membership(
     transaction: &Transaction<'_>,
     entity: &CompiledEntity,
@@ -314,29 +319,30 @@ pub(super) async fn recheck_replayed_membership(
     if boundaries.is_empty() {
         return Ok(());
     }
-    let columns = boundaries
-        .iter()
-        .map(|boundary| {
-            if boundary.field == crate::membership::CANONICAL_ID {
-                "record_id".to_owned()
-            } else {
-                quote_identifier(&entity.fields[&boundary.field].physical_name)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    let table = quote_identifier(&entity.physical_table);
     for record_id in record_ids {
-        let row = transaction
+        let snapshot: Option<String> = transaction
             .query_opt(
-                &format!("SELECT {columns} FROM registry_data.{table} WHERE record_id = $1"),
-                &[record_id],
+                "SELECT convert_from(snapshot, 'UTF8')
+                   FROM registry_internal.registry_revisions
+                  WHERE entity_id = $1::text AND record_id = $2::uuid
+                  ORDER BY record_revision DESC
+                  LIMIT 1",
+                &[&entity.id, record_id],
             )
             .await
             .map_err(map_database_error)?
+            .map(|row| row.try_get(0))
+            .transpose()
+            .map_err(map_database_error)?
+            .flatten();
+        let snapshot: Map<String, Value> = snapshot
+            .as_deref()
+            .and_then(|text| serde_json::from_str(text).ok())
             .ok_or(MutationError::MembershipPreconditionFailed)?;
-        for (index, _) in boundaries.iter().enumerate() {
-            let key: Option<Uuid> = row.try_get(index).map_err(map_database_error)?;
+        for (index, key) in keys_for_row(boundaries, Some(*record_id), &snapshot)
+            .into_iter()
+            .enumerate()
+        {
             let Some(key) = key else {
                 return Err(MutationError::MembershipPreconditionFailed);
             };

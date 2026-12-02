@@ -134,14 +134,15 @@ fn refuse_source_key_write(location: &str, errors: &mut Vec<Diagnostic>) {
     errors.push(Diagnostic::error(
         "breg.access.membership-source-key-write",
         location,
-        "Change a membership source's key or principal through an Action whose reference target grant is bounded, or through an unrestricted grant.",
+        "Change a membership source's key, principal or active flag through an Action whose reference target grant you scope, or through an unrestricted grant. A bounded grant can only deactivate an existing row.",
     ));
 }
 
-/// Whether a plan can set `source`'s key or principal without the key coming
-/// from a reference input, whose target grant BReg checks: a function
-/// ceiling over either field, a key set any other way, or a principal set on
-/// an existing row.
+/// Whether a plan can decide who a row of `source` names, or for which key,
+/// other than by a create whose key comes from a reference input: a function
+/// ceiling over the key, principal or active field, a key set any other way,
+/// a principal set on an existing row, or an existing row's active flag set
+/// to anything but a fixed `false`.
 fn plan_sets_key_unchecked(
     action: &ActionSource,
     source: &str,
@@ -160,10 +161,20 @@ fn plan_sets_key_unchecked(
             .any(|effect| {
                 effect.set.iter().any(|(field, value)| {
                     if *field == declaration.key {
+                        // Defence in depth: compiling the plan already requires
+                        // a reference field to come from a reference input or
+                        // an earlier create, so no test reaches this arm alone.
                         !(value.from_field.as_deref().is_some_and(reference_input)
                             || value.from_effect.is_some())
+                    } else if effect.operation == Operation::Create {
+                        false
+                    } else if *field == declaration.principal {
+                        true
                     } else {
-                        *field == declaration.principal && effect.operation != Operation::Create
+                        *field == declaration.active
+                            && !(value.from_field.is_none()
+                                && value.from_effect.is_none()
+                                && value.value == Some(serde_json::Value::Bool(false)))
                     }
                 })
             }),
@@ -171,18 +182,25 @@ fn plan_sets_key_unchecked(
             .iter()
             .filter(|ceiling| writes_target(action, &ceiling.target, source))
             .any(|ceiling| {
-                ceiling
-                    .fields
-                    .iter()
-                    .any(|field| *field == declaration.key || *field == declaration.principal)
+                ceiling.fields.iter().any(|field| {
+                    *field == declaration.key
+                        || *field == declaration.principal
+                        || *field == declaration.active
+                })
             }),
     }
 }
 
-/// Whether a grant is bounded only by claims: not unrestricted, and with no
-/// membership entry that would check the key it writes.
-fn claim_bounded(rows: &[RowBoundarySource], membership_entries: usize) -> bool {
-    !rows.is_empty() && membership_entries == 0
+/// Whether a grant is bounded, yet not on the source's key: by claims, or by
+/// a membership entry on another field. Neither checks which key it writes.
+/// A grant with no boundary at all is unrestricted by the author's choice.
+fn bounded_off_key(
+    rows: &[RowBoundarySource],
+    membership_fields: &[String],
+    declaration: &MembershipDeclarationSource,
+) -> bool {
+    (!rows.is_empty() || !membership_fields.is_empty())
+        && !bounds_key(membership_fields.iter().cloned(), declaration)
 }
 
 /// A grant bounded only by claims on a membership source's own row cannot
@@ -197,8 +215,14 @@ fn validate_source_key_writes(
         let Some(declaration) = &source.membership else {
             continue;
         };
+        let fields = probe_fields(declaration);
         for grant in &source.access_profiles {
-            if !claim_bounded(&grant.row_boundaries, grant.membership_boundaries.len()) {
+            let entries = grant
+                .membership_boundaries
+                .iter()
+                .map(|boundary| boundary.entry().field)
+                .collect::<Vec<_>>();
+            if !bounded_off_key(&grant.row_boundaries, &entries, declaration) {
                 continue;
             }
             let location = format!(
@@ -216,11 +240,20 @@ fn validate_source_key_writes(
                 && grant
                     .writable_fields
                     .iter()
-                    .any(|field| *field == declaration.key || *field == declaration.principal)
+                    .any(|field| fields.contains(&field.as_str()))
             {
+                // A Patch of the active flag can set it back to true.
                 refuse_source_key_write(&format!("{location}.writableFields"), errors);
             }
         }
+        let target_bounded_off_key =
+            |rows: &[RowBoundarySource], entries: &[MembershipRowBoundarySource]| {
+                let fields = entries
+                    .iter()
+                    .map(|entry| entry.field.clone())
+                    .collect::<Vec<_>>();
+                bounded_off_key(rows, &fields, declaration)
+            };
         for profile in &project.access_profiles {
             let action_grants = profile.permissions.actions.iter().map(|grant| {
                 (
@@ -231,9 +264,9 @@ fn validate_source_key_writes(
                         .iter()
                         .find(|target| target.entity == source.id)
                         .map(|target| {
-                            claim_bounded(
+                            target_bounded_off_key(
                                 &target.row_boundaries,
-                                target.membership_row_boundaries.len(),
+                                &target.membership_row_boundaries,
                             )
                         }),
                 )
@@ -252,9 +285,9 @@ fn validate_source_key_writes(
                             .iter()
                             .find(|target| target.record_type == source.id)
                             .map(|target| {
-                                claim_bounded(
+                                target_bounded_off_key(
                                     &target.row_boundaries,
-                                    target.membership_row_boundaries.len(),
+                                    &target.membership_row_boundaries,
                                 )
                             }),
                     )
@@ -339,6 +372,8 @@ fn plan_grants_authority(
             .iter()
             .filter(|effect| targets(&effect.target))
             .any(|effect| {
+                // Defence in depth: a create must set the key, which the
+                // field check below already refuses.
                 effect.operation == Operation::Create
                     || effect.set.iter().any(|(field, value)| {
                         fields.contains(&field.as_str())
@@ -377,8 +412,25 @@ fn validate_source_writes(
     entities: &BTreeMap<String, EntitySource>,
     errors: &mut Vec<Diagnostic>,
 ) {
-    for profile in &project.access_profiles {
-        for source_id in bounding_sources(project, entities, &profile.id) {
+    // A module can declare a profile on its Record types alone, so walk every
+    // profile id a grant can carry, not only the project's.
+    let profile_ids = project
+        .access_profiles
+        .iter()
+        .map(|profile| profile.id.as_str())
+        .chain(
+            entities
+                .values()
+                .flat_map(|entity| &entity.access_profiles)
+                .map(|grant| grant.id.as_str()),
+        )
+        .collect::<BTreeSet<_>>();
+    for profile_id in profile_ids {
+        let profile = project
+            .access_profiles
+            .iter()
+            .find(|profile| profile.id == profile_id);
+        for source_id in bounding_sources(project, entities, profile_id) {
             let Some((source, declaration)) = entities.get(&source_id).and_then(|source| {
                 source
                     .membership
@@ -388,11 +440,16 @@ fn validate_source_writes(
                 continue;
             };
             let fields = probe_fields(declaration);
-            if let Some(grant) = source
-                .access_profiles
-                .iter()
-                .find(|grant| grant.id == profile.id && grant.membership_boundaries.is_empty())
-            {
+            if let Some(grant) = source.access_profiles.iter().find(|grant| {
+                grant.id == profile_id
+                    && !bounds_key(
+                        grant
+                            .membership_boundaries
+                            .iter()
+                            .map(|boundary| boundary.entry().field),
+                        declaration,
+                    )
+            }) {
                 let location = format!(
                     "recordTypes[id={}].accessProfiles[id={}]",
                     source.id, grant.id
@@ -413,6 +470,13 @@ fn validate_source_writes(
                     refuse_source_write(&format!("{location}.writableFields"), errors);
                 }
             }
+            // Action and Proposal grants exist on project profiles only.
+            let Some(profile) = profile else {
+                continue;
+            };
+            let key_bounded = |entries: &[MembershipRowBoundarySource]| {
+                bounds_key(entries.iter().map(|entry| entry.field.clone()), declaration)
+            };
             let action_grants = profile.permissions.actions.iter().map(|grant| {
                 (
                     "actions",
@@ -421,7 +485,7 @@ fn validate_source_writes(
                         .targets
                         .iter()
                         .find(|target| target.entity == source.id)
-                        .map(|target| target.membership_row_boundaries.is_empty()),
+                        .map(|target| !key_bounded(&target.membership_row_boundaries)),
                 )
             });
             let proposal_grants = profile
@@ -437,12 +501,13 @@ fn validate_source_writes(
                             .targets
                             .iter()
                             .find(|target| target.record_type == source.id)
-                            .map(|target| target.membership_row_boundaries.is_empty()),
+                            .map(|target| !key_bounded(&target.membership_row_boundaries)),
                     )
                 });
             for (surface, action, unbounded) in action_grants.chain(proposal_grants) {
-                // A target bounded over another source is governed by the
-                // one-level rule; a missing target is refused elsewhere.
+                // A target whose key is bounded over another source is
+                // governed by the one-level rule; a missing target is
+                // refused elsewhere.
                 if unbounded == Some(true)
                     && actions.get(action).is_some_and(|collected| {
                         plan_grants_authority(&collected.source, &source.id, declaration)
@@ -459,6 +524,16 @@ fn validate_source_writes(
             }
         }
     }
+}
+
+/// Whether a membership entry among `fields` sits on the source's key. Only
+/// such an entry checks which key a write sets; an entry on another field
+/// bounds that field alone.
+fn bounds_key(
+    mut fields: impl Iterator<Item = String>,
+    declaration: &MembershipDeclarationSource,
+) -> bool {
+    fields.any(|field| field == declaration.key)
 }
 
 fn validate_declaration(
