@@ -1808,7 +1808,8 @@ def classify(
     breg_integration = integration and breg_contracts
     adapter_contracts = bool(affected & (ADAPTER_PACKAGES | RSTACK_DEV_HARNESS_PACKAGES))
     # The payment host's real OpenBao Transit signing proof is heavy
-    # integration: review leaves it to the merge queue and `ci:full`.
+    # integration: review runs it only with `ci:full`; every other event,
+    # main pushes and manual runs included, runs it.
     adapter_openbao = integration and adapter_contracts
     bregctl_wasm_in_rust = (
         breg_integration

@@ -1724,8 +1724,9 @@ jobs:
     runs-on: ubuntu-24.04
     # The payment host's legacy request signature against a real local
     # OpenBao Transit and its token-injecting Unix proxy. Heavy integration:
-    # the merge queue, the nightly sweep and `ci:full` run it, so the
-    # contract job stays the same in every tier.
+    # every event except review runs it (the merge queue, main pushes, the
+    # nightly sweep and manual runs), and so does `ci:full`, so the contract
+    # job stays the same in every tier.
     timeout-minutes: 20
     steps:
       - name: Checkout
