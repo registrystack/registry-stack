@@ -969,7 +969,7 @@ fn a_bounded_member_cannot_apply_a_proposal_that_reactivates_its_source() {
         "permissions":{
             "actions":[{"action":"reactivate","operations":["start"],
                 "targets":[{"recordType":"membership","rowBoundaries":own.clone()}]}],
-            "proposals":[{"action":"reactivate","operations":["get","submit"],"ownership":"caller",
+            "proposals":[{"action":"reactivate","operations":["get","submit"],"party":"owner",
                 "targets":[{"recordType":"membership","rowBoundaries":own.clone()}]}]
         }
     });

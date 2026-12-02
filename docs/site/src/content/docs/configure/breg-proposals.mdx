@@ -262,6 +262,8 @@ For one Proposal, the owner entry governs a caller who filed it, then the subjec
 The governing entry alone decides the operation and the projection, including `readableInputs` and attachments, so a self-filer always sees the owner entry's view.
 A subject entry may hold only `get`, `list`, `get-review-status`, `answer`, `add` and `cancel`.
 The subject cannot change what someone else filed.
+An operation the subject entry does not hold answers `403 profile.not-authorized`, because the subject can already read the Proposal.
+Every other refusal after a Proposal is found stays a concealed `404 resource.not-found`.
 The profile's `actorKind` must be `human` or unset, and an open profile with a subject entry must use `sub` as its principal.
 Target row boundaries still apply to both parties.
 

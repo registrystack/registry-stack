@@ -342,18 +342,73 @@ pub(crate) fn select_proposal_grant<'a>(
             .find(holds)
             .copied(),
         PartySelection::Proposal { owner, subject } => {
-            let party = |party| entries.iter().find(|grant| grant.party == Some(party));
-            let governing = entries
-                .iter()
-                .find(|grant| grant.party.is_none())
-                .or_else(|| owner.then(|| party(ProposalParty::Owner)).flatten())
-                .or_else(|| subject.then(|| party(ProposalParty::Subject)).flatten());
-            match governing {
-                Some(grant) => holds(&grant).then_some(*grant),
+            match governing_entry(&entries, owner, subject) {
+                Some(grant) => holds(&&grant).then_some(grant),
                 None => entries.iter().find(holds).copied(),
             }
         }
     }
+}
+
+/// The entry of one profile that governs a caller on one Proposal: the entry
+/// bound to no party, else the owner entry for its owner, else the subject
+/// entry for its subject.
+fn governing_entry<'a>(
+    entries: &[&'a CompiledProposalPermission],
+    owner: bool,
+    subject: bool,
+) -> Option<&'a CompiledProposalPermission> {
+    let party = |party| {
+        entries
+            .iter()
+            .find(|grant| grant.party == Some(party))
+            .copied()
+    };
+    entries
+        .iter()
+        .find(|grant| grant.party.is_none())
+        .copied()
+        .or_else(|| owner.then(|| party(ProposalParty::Owner)).flatten())
+        .or_else(|| subject.then(|| party(ProposalParty::Subject)).flatten())
+}
+
+/// Whether the caller is the Proposal's subject and the subject entry that
+/// governs them, in a profile they reach, does not hold `operation`. The
+/// subject can already read the Proposal, so the refusal need not conceal it.
+/// An owner's refusals stay concealed, as every other refusal after a
+/// Proposal lookup is.
+fn party_entry_lacks_operation(
+    action: &CompiledAction,
+    claims: &VerifiedRequestClaims,
+    selected: Option<&str>,
+    operation: ProposalAuthorityOperation,
+    parties: PartySelection,
+) -> bool {
+    let (
+        CompiledActionExecution::Proposal { proposal },
+        ProposalAuthorityOperation::Lifecycle(operation),
+        PartySelection::Proposal { owner, subject },
+    ) = (&action.execution, operation, parties)
+    else {
+        return false;
+    };
+    let profiles = proposal
+        .permissions
+        .iter()
+        .map(|grant| grant.profile_id.as_str())
+        .filter(|profile| selected.is_none_or(|selected| selected == *profile))
+        .filter(|profile| claims.reaches_profile(profile))
+        .collect::<BTreeSet<_>>();
+    profiles.into_iter().any(|profile| {
+        let entries = proposal
+            .permissions
+            .iter()
+            .filter(|grant| grant.profile_id == profile)
+            .collect::<Vec<_>>();
+        governing_entry(&entries, owner, subject).is_some_and(|grant| {
+            grant.party == Some(ProposalParty::Subject) && !grant.operations.contains(&operation)
+        })
+    })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1095,10 +1150,7 @@ pub(super) async fn authorize_target<'a>(
                 method,
                 correlation,
                 check,
-                matches!(
-                    parties,
-                    PartySelection::Proposal { owner, subject } if owner || subject
-                ),
+                party_entry_lacks_operation(action, claims, selected, operation, parties),
             )
             .await);
         }
