@@ -6,6 +6,8 @@
 //! changes its members through two bounded Actions, and can never write a
 //! stewardship.
 
+#![cfg(all(feature = "runtime", feature = "tooling"))]
+
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::diagnostics::CompileFailure;
 use registry_breg::{parse_project_yaml, CompiledRegistry};
@@ -44,6 +46,18 @@ fn assert_refused(project: &Value, code: &str) {
             .iter()
             .any(|diagnostic| diagnostic.code == code),
         "wanted {code}: {:?}",
+        failure.diagnostics()
+    );
+}
+
+fn assert_refused_at(project: &Value, code: &str, path: &str) {
+    let failure = compile(project).expect_err("the project must be refused");
+    assert!(
+        failure
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.code == code && diagnostic.path == path),
+        "wanted {code} at {path}: {:?}",
         failure.diagnostics()
     );
 }
@@ -312,4 +326,396 @@ fn the_organisation_stewardship_example_and_its_journey_validate_for_production(
         registry_breg::fixtures::validate_fixture_journeys(&read("tests/journeys.yaml"), &registry)
             .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(suite.journey_ids(), ["organisation-steward"]);
+}
+
+// Chains through targets. Each removes one arm of the leaf check.
+
+/// A third membership source, keyed like the other two.
+fn with_delegation(mut project: Value) -> Value {
+    let mut delegation = project["recordTypes"]["membership"].clone();
+    delegation["route"] = json!("delegations");
+    delegation["indexes"][0]["id"] = json!("delegation-principal-key");
+    project["recordTypes"]["delegation"] = delegation;
+    project
+}
+
+fn stewardship_action(mode: &str) -> Value {
+    let execution = if mode == "proposal" {
+        json!({"mode":"proposal","proposal":{"review":{"type":"none"},
+            "application":{"mode":"manual"},"retention":{"mode":"operator-erase"}}})
+    } else {
+        json!({"mode":"immediate"})
+    };
+    json!({
+        "execution": execution,
+        "inputs":[{"id":"stewardship","type":"reference","target":"stewardship","required":true,
+                   "classification":"internal"}],
+        "plan":{"type":"fixed","effects":[{
+            "id":"stewardship","target":{"fromInput":"stewardship"},"operation":"patch",
+            "set":{"active":{"value":false}}
+        }]}
+    })
+}
+
+#[test]
+fn a_two_level_chain_through_an_action_target_is_refused() {
+    // membership is bounded over stewardship by a Record grant, and
+    // stewardship is an Action target bounded over delegation: two levels.
+    let mut project = with_delegation(with_member_read(base()));
+    project["actions"] = json!({"end-stewardship": stewardship_action("immediate")});
+    project["accessProfiles"][STEWARD]["permissions"]["actions"] = json!([
+        {"action":"end-stewardship","operations":["invoke"],"results":["stewardship"],
+         "targets":[{"recordType":"stewardship",
+                     "rowBoundaries":[{"field":"organization","membership":"delegation"}]}]}
+    ]);
+    assert_refused_at(
+        &project,
+        "breg.access.membership-source-recursive",
+        "recordTypes[id=membership].membership",
+    );
+}
+
+#[test]
+fn a_two_level_chain_through_a_proposal_target_is_refused() {
+    let mut project = with_delegation(with_member_read(base()));
+    project["actions"] = json!({"end-stewardship": stewardship_action("proposal")});
+    let bounded = json!([{"field":"organization","membership":"delegation"}]);
+    project["accessProfiles"][STEWARD]["permissions"]["actions"] = json!([
+        {"action":"end-stewardship","operations":["start"],
+         "targets":[{"recordType":"stewardship","rowBoundaries":"unrestricted"}]}
+    ]);
+    project["accessProfiles"][STEWARD]["permissions"]["proposals"] = json!([
+        {"action":"end-stewardship","operations":["get","submit","apply"],"ownership":"caller",
+         "targets":[{"recordType":"stewardship","rowBoundaries":bounded}]}
+    ]);
+    assert_refused_at(
+        &project,
+        "breg.access.membership-source-recursive",
+        "recordTypes[id=membership].membership",
+    );
+}
+
+// The identifier boundary on every kind of write.
+
+fn with_organisation_write(mut project: Value, action: Value, proposal: bool) -> Value {
+    project["actions"] = json!({"change-organisation": action});
+    let own = json!([{"field":"id","membership":"stewardship"}]);
+    if proposal {
+        project["accessProfiles"][STEWARD]["permissions"]["actions"] = json!([
+            {"action":"change-organisation","operations":["start"],
+             "targets":[{"recordType":"organization","rowBoundaries":"unrestricted"}]}
+        ]);
+        project["accessProfiles"][STEWARD]["permissions"]["proposals"] = json!([
+            {"action":"change-organisation","operations":["get","submit","apply"],
+             "ownership":"caller","targets":[{"recordType":"organization","rowBoundaries":own}]}
+        ]);
+    } else {
+        project["accessProfiles"][STEWARD]["permissions"]["actions"] = json!([
+            {"action":"change-organisation","operations":["invoke"],"results":["organization"],
+             "targets":[{"recordType":"organization","rowBoundaries":own}]}
+        ]);
+    }
+    project
+}
+
+fn rename(mode: &str) -> Value {
+    let mut action = stewardship_action(mode);
+    action["inputs"][0] = json!({"id":"organization","type":"reference","target":"organization",
+        "required":true,"classification":"internal"});
+    action["plan"] = json!({"type":"fixed","effects":[{
+        "id":"organization","target":{"fromInput":"organization"},"operation":"patch",
+        "set":{"name":{"value":"renamed"}}
+    }]});
+    action
+}
+
+#[test]
+fn the_identifier_field_cannot_bound_any_kind_of_write() {
+    let path = "accessProfiles[id=organisation-steward].permissions.actions[action=change-organisation].targets[recordType=organization].rowBoundaries[membership=stewardship:field=id]";
+    // A create target.
+    let mut create = rename("immediate");
+    create["inputs"] = json!([]);
+    create["plan"] = json!({"type":"fixed","effects":[{
+        "id":"organization","target":{"recordType":"organization"},"operation":"create",
+        "set":{"name":{"value":"new"}}
+    }]});
+    assert_refused_at(
+        &with_organisation_write(base(), create, false),
+        "breg.access.membership-key-type",
+        path,
+    );
+    // A Proposal target.
+    assert_refused_at(
+        &with_organisation_write(base(), rename("proposal"), true),
+        "breg.access.membership-key-type",
+        "accessProfiles[id=organisation-steward].permissions.proposals[action=change-organisation].targets[recordType=organization].rowBoundaries[membership=stewardship:field=id]",
+    );
+    // A function plan's write ceiling.
+    let mut function = rename("immediate");
+    function["plan"] = json!({"type":"function","function":"rename","inputs":["organization"],
+        "writes":[{"id":"organization","target":{"fromInput":"organization"},
+                   "operation":"patch","fields":["name"]}]});
+    let mut project = with_organisation_write(base(), function, false);
+    project["functions"] = json!({"rename": {"runtime":"rhai","source":"scripts/rename.rhai",
+        "entrypoint":"handle","abi":"registry.action-plan/v1"}});
+    let failure = compile_with_script(&project, "organization").expect_err("refused");
+    assert!(
+        failure.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code == "breg.access.membership-key-type" && diagnostic.path == path
+        }),
+        "{:?}",
+        failure.diagnostics()
+    );
+    // Batch and Import Record grants.
+    for operation in ["batch", "import"] {
+        let mut project = base();
+        stewards(&mut project).push(json!({
+            "recordType":"organization","rowBoundaries":[{"field":"id","membership":"stewardship"}],
+            "operations":["get", operation],"readableFields":["name"],"writableFields":["name"]
+        }));
+        assert_refused(&project, "breg.access.membership-key-type");
+    }
+}
+
+/// Compile with the script the function plan names. It returns one empty
+/// effect for `effect`; the checks under test never run it.
+fn compile_with_script(project: &Value, effect: &str) -> Result<CompiledRegistry, CompileFailure> {
+    use registry_breg::compiler::compile_project_with_assets;
+    use registry_breg::contract::ModuleAssetSource;
+    let source = parse_project_yaml(&serde_json::to_vec_pretty(project).unwrap())?;
+    compile_project_with_assets(
+        &source,
+        &[],
+        &[ModuleAssetSource {
+            module: None,
+            path: "scripts/rename.rhai".to_owned(),
+            bytes: format!(r#"fn handle(ctx) {{ #{{effects:[#{{id:"{effect}"}}]}} }}"#)
+                .into_bytes(),
+        }],
+        CompileProfile::Authoring,
+    )
+}
+
+// A profile bounded through a source cannot write what that source's probe
+// reads, except to remove authority.
+
+const PROTECTED: &str = "breg.access.membership-source-write";
+
+/// `member` reads facilities through `membership`, and gains a grant on its
+/// own membership rows by its principal claim.
+fn member_with_membership_grant(grant: Value) -> Value {
+    let mut project = base();
+    project["recordTypes"]["membership"]["tombstone"] = json!(true);
+    let mut grant = grant;
+    grant["recordType"] = json!("membership");
+    grant["rowBoundaries"] = json!([{"field":"principal","claim":"principal","operator":"equals"}]);
+    grant["readableFields"] = json!(["organization", "principal", "active"]);
+    project["accessProfiles"]["member"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(grant);
+    project
+}
+
+fn member_with_membership_action(effects: Value, mode: &str) -> Value {
+    let mut project = base();
+    let mut action = stewardship_action(mode);
+    action["inputs"][0] = json!({"id":"membership","type":"reference","target":"membership",
+        "required":true,"classification":"internal"});
+    action["plan"] = json!({"type":"fixed","effects":effects});
+    project["actions"] = json!({"change-membership": action});
+    let own = json!([{"field":"principal","claim":"principal","operator":"equals"}]);
+    project["accessProfiles"]["member"]["permissions"]["actions"] = json!([
+        {"action":"change-membership","operations":["invoke"],"results":["membership"],
+         "targets":[{"recordType":"membership","rowBoundaries":own}]}
+    ]);
+    project
+}
+
+fn patch_membership(set: Value) -> Value {
+    json!([{"id":"membership","target":{"fromInput":"membership"},"operation":"patch","set":set}])
+}
+
+#[test]
+fn a_member_cannot_write_the_fields_their_membership_probe_reads() {
+    let record = "recordTypes[id=membership].accessProfiles[id=member]";
+    for field in ["active", "organization", "principal"] {
+        assert_refused_at(
+            &member_with_membership_grant(
+                json!({"operations":["get","patch"],"writableFields":[field]}),
+            ),
+            PROTECTED,
+            &format!("{record}.writableFields"),
+        );
+    }
+    for operation in ["create", "batch", "import"] {
+        assert_refused(
+            &member_with_membership_grant(json!({
+                "operations":["get", operation],
+                "writableFields":["organization","principal","active"]
+            })),
+            PROTECTED,
+        );
+    }
+    let action = "accessProfiles[id=member].permissions.actions[action=change-membership].targets[recordType=membership]";
+    for set in [
+        json!({"active":{"value":true}}),
+        json!({"active":{"fromInput":"membership"}}),
+        json!({"principal":{"value":"someone-else"}}),
+    ] {
+        assert_refused_at(
+            &member_with_membership_action(patch_membership(set), "immediate"),
+            PROTECTED,
+            action,
+        );
+    }
+    let create = json!([{"id":"membership","target":{"recordType":"membership"},"operation":"create",
+        "set":{"organization":{"fromInput":"membership"},"principal":{"value":"x"},"active":{"value":true}}}]);
+    assert_refused(
+        &member_with_membership_action(create, "immediate"),
+        PROTECTED,
+    );
+}
+
+#[test]
+fn a_function_ceiling_over_a_probe_field_is_refused() {
+    let mut project = member_with_membership_action(
+        patch_membership(json!({"active":{"value":false}})),
+        "immediate",
+    );
+    project["actions"]["change-membership"]["plan"] = json!({"type":"function",
+        "function":"rename","inputs":["membership"],
+        "writes":[{"id":"membership","target":{"fromInput":"membership"},
+                   "operation":"patch","fields":["active"]}]});
+    project["functions"] = json!({"rename": {"runtime":"rhai","source":"scripts/rename.rhai",
+        "entrypoint":"handle","abi":"registry.action-plan/v1"}});
+    let failure = compile_with_script(&project, "membership").expect_err("refused");
+    assert!(
+        failure
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| diagnostic.code == PROTECTED),
+        "{:?}",
+        failure.diagnostics()
+    );
+}
+
+#[test]
+fn a_proposal_that_reactivates_the_callers_source_is_refused() {
+    let mut project = member_with_membership_action(
+        patch_membership(json!({"active":{"value":true}})),
+        "proposal",
+    );
+    let own = json!([{"field":"principal","claim":"principal","operator":"equals"}]);
+    project["accessProfiles"]["member"]["permissions"]["actions"] = json!([
+        {"action":"change-membership","operations":["start"],
+         "targets":[{"recordType":"membership","rowBoundaries":own.clone()}]}
+    ]);
+    project["accessProfiles"]["member"]["permissions"]["proposals"] = json!([
+        {"action":"change-membership","operations":["get","submit","apply"],"ownership":"caller",
+         "targets":[{"recordType":"membership","rowBoundaries":own}]}
+    ]);
+    assert_refused(&project, PROTECTED);
+}
+
+#[test]
+fn a_steward_cannot_hold_a_write_on_stewardship() {
+    let mut project = steward_project();
+    stewards(&mut project).push(json!({
+        "recordType":"stewardship","rowBoundaries":"unrestricted",
+        "operations":["get","patch"],"readableFields":["active"],"writableFields":["active"]
+    }));
+    assert_refused_at(
+        &project,
+        PROTECTED,
+        "recordTypes[id=stewardship].accessProfiles[id=organisation-steward].writableFields",
+    );
+}
+
+#[test]
+fn writes_that_only_remove_authority_stay_admitted() {
+    // Leaving: a fixed deactivation, a tombstone, or a field the probe
+    // does not read.
+    assert_compiles(&member_with_membership_action(
+        patch_membership(json!({"active":{"value":false}})),
+        "immediate",
+    ));
+    assert_compiles(&member_with_membership_grant(
+        json!({"operations":["get","tombstone"]}),
+    ));
+    assert_compiles(&member_with_membership_grant(
+        json!({"operations":["get","patch"],"writableFields":["private-note"]}),
+    ));
+    // The steward's own Actions write membership, a different source from
+    // the one that bounds them.
+    assert_compiles(&steward_project());
+}
+
+// Consent and membership together.
+
+#[test]
+fn a_membership_source_requiring_consent_read_through_itself_is_refused() {
+    use registry_breg::compiler::module_digest;
+    use registry_breg::contract::parse_module_yaml;
+    let project =
+        include_str!("../../../products/breg/fixtures/consent-person-registry/registry.yaml");
+    let modules = [
+        include_str!(
+            "../../../products/breg/fixtures/consent-person-registry/modules/consent-person/module.yaml"
+        ),
+        include_str!(
+            "../../../products/breg/fixtures/consent-person-registry/modules/consent-person-registry-core/module.yaml"
+        ),
+    ];
+    // A read-only recipient reads the decision through the link's
+    // membership, and its grant on the link requires that decision's
+    // consent: each probe needs the other.
+    let profile = "  person-consent-self:\n";
+    assert_eq!(project.matches(profile).count(), 1);
+    let cyclic = project.replacen(
+        profile,
+        &format!(
+            "  link-reader:
+    principalClaim: registry_principal
+    actorKind: service
+    requesterClients: [food-agency-portal]
+    requiredScopes: ['consent:link:read']
+    requiredPurposes: [food-assistance]
+    permissions:
+      records:
+      - recordType: person-consent-decision
+        rowBoundaries:
+        - {{field: subject, membership: person-consent-link}}
+        operations: [get]
+        readableFields: [subject]
+      - recordType: person-consent-link
+        rowBoundaries:
+        - {{field: principal, claim: registry_principal, operator: equals}}
+        operations: [get]
+        readableFields: [subject]
+        requireConsent:
+        - {{record: person-consent-decision, on: subject}}
+{profile}"
+        ),
+        1,
+    );
+    let mut source = parse_project_yaml(cyclic.as_bytes()).expect("the edit parses");
+    let modules = modules
+        .iter()
+        .map(|module| parse_module_yaml(module.as_bytes()).expect("module parses"))
+        .collect::<Vec<_>>();
+    for lock in &mut source.modules {
+        let module = modules.iter().find(|module| module.id == lock.id).unwrap();
+        lock.digest = Some(module_digest(module));
+    }
+    let failure = compile_project(&source, &modules, CompileProfile::Authoring)
+        .expect_err("a consent and membership cycle must be refused");
+    assert!(
+        failure.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code == "breg.access.membership-source-recursive"
+                && diagnostic.path == "recordTypes[id=person-consent-link].membership"
+        }),
+        "{:?}",
+        failure.diagnostics()
+    );
 }
