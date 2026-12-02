@@ -32,10 +32,8 @@ package, secret providers, authentication, limits, and audit.
 
 `authentication` takes exactly one mode. `oidc` admits resource-bound access tokens and names each
 client. `apiKeyRef` names a shared API key: one static bearer credential that every request
-presents. The shared API key is a supported mode for a single trusted caller where no OIDC issuer
-is available. It never seals. Every request carries the same key, so the audit records one
-fingerprint for all calls and cannot tell callers apart. Use `oidc` when more than one system calls
-Render or when a deployment seals.
+presents. It requires explicit development posture and a loopback `listener.bind`. Every call
+shares one audit fingerprint. Use `oidc` in production and for sealing.
 
 The JSON Schema a document type names for its data is yours to write; Render applies it to every
 request and has no schema of its own for it. A schema-valid file still needs `registry-render
@@ -163,6 +161,8 @@ Serve and `check` report these as runtime problems at the position of the key.
 
 | Code | Meaning |
 |---|---|
+| `render.runtime.shared-key-requires-development` | Production configures `authentication.apiKeyRef`. |
+| `render.runtime.shared-key-requires-loopback` | Development configures a shared key on a private or link-local API address, or a container wildcard. |
 | `render.runtime.signing-requires-oidc` | `signing` is declared with the shared API key. |
 | `render.runtime.no-seals` | `signing.seals` is empty. |
 | `render.runtime.relative-path` | `certificateChainFile`, or a `transit` signer's `unixSocketPath`, is relative or has a `.` or `..` segment. |

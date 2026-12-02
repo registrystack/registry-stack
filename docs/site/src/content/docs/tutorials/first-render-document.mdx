@@ -111,7 +111,7 @@ The `sha256:` digest names this package. A later change to any file in it is ref
 
 ## Serve the package
 
-Create the API key callers present, and a runtime file that names the package, the key, and an
+Use explicit development posture for this loopback exercise. Create the API key callers present, and a runtime file that names the package, the key, and an
 audit file. Its paths are absolute:
 
 ```sh
@@ -134,7 +134,7 @@ authentication:
 audit:
   path: $here/audit/render.jsonl
 EOF
-registry-render check --runtime-config "$here/deploy/runtime.yaml"
+registry-render check --posture development --runtime-config "$here/deploy/runtime.yaml"
 ```
 
 ```text test-expect
@@ -144,7 +144,7 @@ registry-render check --runtime-config "$here/deploy/runtime.yaml"
 Start the service and leave it running in this terminal:
 
 ```sh test-background="http://127.0.0.1:64123/health"
-registry-render serve --runtime-config "$here/deploy/runtime.yaml"
+registry-render serve --posture development --runtime-config "$here/deploy/runtime.yaml"
 ```
 
 It logs JSON lines to standard error. Open a second terminal in the same directory and run the

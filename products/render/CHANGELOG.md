@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- BREAKING: Production `check` and `serve` refuse `authentication.apiKeyRef`. Configure
+  `authentication.oidc`, list the permitted clients, and supply OIDC access tokens for the Render
+  audience with `render:render`. Shared keys require explicit development posture and a loopback
+  API listener.
+
 - BREAKING: Render reaches a seal's timestamp authority only at the
   destination the shared outbound selector chooses for its URL. Render
   resolves only the authority's host and refuses an answer that is

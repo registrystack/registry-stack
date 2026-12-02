@@ -1,4 +1,5 @@
 # yaml-language-server: $schema=https://id.registrystack.org/schemas/render/runtime/runtime.v1alpha1.schema.json
+# Local example. Pass --posture development to registry-render check and serve.
 apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1
 kind: RenderRuntimeConfig
 listener:

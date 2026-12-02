@@ -340,12 +340,10 @@ fn default_shutdown_grace(
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AuthenticationRuntime {
-    /// Secret reference to the shared API key, under a declared provider: one
-    /// static bearer credential that every request presents. It is supported for a
-    /// single trusted caller where no OIDC issuer is available. It never seals.
-    /// Every request carries the same key, so the audit records one fingerprint
-    /// for all calls and cannot tell callers apart. Omit when OIDC authentication
-    /// is configured.
+    /// Secret reference to the shared API key, under a declared provider.
+    /// Requires explicit development posture and a loopback API listener.
+    /// Every call shares one bearer credential and one audit fingerprint.
+    /// Omit when using OIDC, which is required for production and sealing.
     #[cfg_attr(
         feature = "schema",
         schemars(with = "registry_platform_config::SecretReference")
@@ -1537,7 +1535,24 @@ fn findings(
                 }
             }
         }
+        (None, Some(_)) if posture == Posture::Production => findings.push(Finding {
+            code: "render.runtime.shared-key-requires-development",
+            pointer: "/authentication/apiKeyRef".to_owned(),
+            message: "Production Render requires OIDC authentication.".to_owned(),
+            action: "Replace authentication.apiKeyRef with authentication.oidc and configure callers to obtain Render access tokens.".to_owned(),
+        }),
         (None, Some(api_key_ref)) => {
+            if !listener_deferred
+                && runtime.listener.bind_allowed()
+                && !runtime.listener.bind.socket_addr().ip().is_loopback()
+            {
+                findings.push(Finding {
+                    code: "render.runtime.shared-key-requires-loopback",
+                    pointer: "/listener/bind".to_owned(),
+                    message: "The shared API key requires a loopback listener.".to_owned(),
+                    action: "Bind the API listener to 127.0.0.1 or ::1, or configure authentication.oidc.".to_owned(),
+                });
+            }
             if let Err(error) = runtime.secret_providers.check_reference("authentication.apiKeyRef", api_key_ref) { findings.push(block_finding(&error)); }
         }
         _ => findings.push(Finding { code: "render.runtime.authentication", pointer: "/authentication".to_owned(), message: "authentication must configure exactly one of oidc or apiKeyRef".to_owned(), action: "Configure authentication.oidc for the Render resource, or one shared API key in apiKeyRef; remove the other mode.".to_owned() }),
@@ -2317,7 +2332,9 @@ mod tests {
     fn load_text(home: &Path, text: &str) -> Result<RenderRuntime, RenderProblem> {
         let file = home.join("runtime.yaml");
         std::fs::write(&file, text).expect("runtime file");
-        let declared = if text.lines().any(|line| line == "assuranceProfile: local") {
+        let declared = if text.contains("apiKeyRef:")
+            || text.lines().any(|line| line == "assuranceProfile: local")
+        {
             DEVELOPMENT_POSTURE
         } else {
             DEFAULT_POSTURE
@@ -2362,7 +2379,8 @@ mod tests {
         std::fs::write(&path, minimal(&home)).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-        load(&path).expect("an owner-writable runtime in a private directory loads");
+        load_with_positions(&path, DEVELOPMENT_POSTURE)
+            .expect("an owner-writable runtime in a private directory loads");
     }
 
     #[cfg(unix)]
@@ -2404,7 +2422,9 @@ mod tests {
         let (_dir, home) = home();
         let file = home.join("runtime.yaml");
         std::fs::write(&file, minimal(&home)).expect("runtime file");
-        let (runtime, digest) = load(&file).expect("the minimal runtime loads");
+        let (loaded, _) =
+            load_with_positions(&file, DEVELOPMENT_POSTURE).expect("the minimal runtime loads");
+        let (runtime, digest) = (loaded.config, loaded.effective_digest);
         assert_eq!(runtime.listener.bind.socket_addr().port(), 8080);
         assert_eq!(runtime.package.root, PathBuf::from("/srv/render/package"));
         assert!(
@@ -2656,7 +2676,9 @@ mod tests {
             ),
         )
         .expect("runtime file");
-        let (runtime, _) = load(&file).expect("a defaulted expression loads");
+        let (loaded, _) =
+            load_with_positions(&file, DEVELOPMENT_POSTURE).expect("a defaulted expression loads");
+        let runtime = loaded.config;
         assert_eq!(runtime.package.root, PathBuf::from("/srv/render/default"));
 
         let text = minimal(&home).replace(
@@ -2795,10 +2817,12 @@ mod tests {
     #[test]
     fn container_private_exposure_is_explicit_and_still_refuses_public_addresses() {
         let (_dir, home) = home();
-        let text = minimal(&home).replace(
-            "bind: 127.0.0.1:8080",
-            "bind: 0.0.0.0:8080\n  networkExposure: container-private",
-        );
+        let text = minimal(&home)
+            .replace("apiKeyRef: secret:file/api.key", OIDC_ONE_ISSUER)
+            .replace(
+                "bind: 127.0.0.1:8080",
+                "bind: 0.0.0.0:8080\n  networkExposure: container-private",
+            );
         assert!(
             load_text(&home, &text).is_ok(),
             "container-private wildcard must load"
@@ -3521,13 +3545,13 @@ mod tests {
                 ),
         )
         .expect("runtime file");
-        let offline = check_runtime(&file, false, None);
+        let offline = check_runtime_with_bundle(&file, false, None, None, DEVELOPMENT_POSTURE);
         assert!(offline.diagnostics.is_empty(), "{:?}", offline.diagnostics);
         assert!(!offline.unavailable);
 
         // Substituting from the environment checks the values, and an unset
         // variable is reported where it is written.
-        let substituted = check_runtime(&file, true, None);
+        let substituted = check_runtime_with_bundle(&file, true, None, None, DEVELOPMENT_POSTURE);
         assert_eq!(
             substituted
                 .diagnostics
@@ -3618,7 +3642,7 @@ mod tests {
             ),
         )
         .expect("runtime file");
-        let offline = check_runtime(&file, false, None);
+        let offline = check_runtime_with_bundle(&file, false, None, None, DEVELOPMENT_POSTURE);
         assert!(offline.diagnostics.is_empty(), "{:?}", offline.diagnostics);
     }
 
@@ -3634,7 +3658,7 @@ mod tests {
             ),
         )
         .expect("runtime file");
-        let offline = check_runtime(&file, false, None);
+        let offline = check_runtime_with_bundle(&file, false, None, None, DEVELOPMENT_POSTURE);
         assert!(offline.diagnostics.is_empty(), "{:?}", offline.diagnostics);
     }
 
@@ -3651,7 +3675,7 @@ mod tests {
                 ),
             )
             .expect("runtime file");
-            let offline = check_runtime(&file, false, None);
+            let offline = check_runtime_with_bundle(&file, false, None, None, DEVELOPMENT_POSTURE);
             let found: Vec<_> = offline
                 .diagnostics
                 .iter()
@@ -4497,7 +4521,11 @@ mod tests {
     fn a_sealed_package_without_signing_requires_development() {
         let (_dir, home) = home();
         let file = home.join("runtime.yaml");
-        std::fs::write(&file, minimal(&home)).unwrap();
+        std::fs::write(
+            &file,
+            minimal(&home).replace("apiKeyRef: secret:file/api.key", OIDC_ONE_ISSUER),
+        )
+        .unwrap();
         let manifest = signing_manifest(&[
             ("licence", Some("ministry")),
             ("permit", Some("regional")),
