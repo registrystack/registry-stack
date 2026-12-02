@@ -321,5 +321,4 @@ jobs:
         run: |
           node scripts/smoke-docs-deployment.mjs \
             --url https://docs.registrystack.org \
-            --released-tag "${{ needs.build.outputs.released_tag }}" \
-            --attempts 12
+            --released-tag "${{ needs.build.outputs.released_tag }}"
