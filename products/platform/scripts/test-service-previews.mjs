@@ -333,8 +333,8 @@ async function permitReview(browser, url, report) {
   assert.equal(neighbourApplication?.domainData.status, 'submitted')
 
   const errors = []
-  const requests = []
   const open = async () => {
+    const requests = []
     const context = await browser.newContext({ viewport: { width: 390, height: 900 } })
     const page = await context.newPage()
     page.setDefaultTimeout(8_000)
@@ -343,11 +343,22 @@ async function permitReview(browser, url, report) {
       const path = new URL(request.url()).pathname
       if (path.startsWith('/registry/') || path.startsWith('/_rstack/actor')) requests.push(request)
     })
-    return { context, page }
+    return { context, page, requests }
+  }
+  async function checkHeaders(requests) {
+    for (const request of requests) {
+      const headers = await request.allHeaders()
+      assert.equal(Boolean(headers.authorization), false, 'The browser sent an Authorization header.')
+      assert.equal(headers['registry-client'], 'page')
+    }
   }
   const retry = await open()
   try {
     await permitRetry(retry.page, applicantUrl)
+    assert.ok(retry.requests.some(request => new URL(request.url()).pathname === '/_rstack/actor'))
+    assert.ok(retry.requests.some(request => new URL(request.url()).pathname.startsWith('/registry/permit-flow/')))
+    // Playwright needs the owning context to read full request headers.
+    await checkHeaders(retry.requests)
   } finally {
     await retry.context.close()
   }
@@ -481,13 +492,10 @@ async function permitReview(browser, url, report) {
     assert.deepEqual([untouched.activity, untouched.status], ['Night works', 'submitted'])
 
     assert.deepEqual(errors, [])
+    const requests = [...applicant.requests, ...officer.requests]
     assert.ok(requests.some(request => new URL(request.url()).pathname.startsWith('/registry/casework/')))
     assert.ok(requests.some(request => new URL(request.url()).pathname.startsWith('/registry/permit-flow/')))
-    for (const request of requests) {
-      const headers = await request.allHeaders()
-      assert.equal(Boolean(headers.authorization), false, 'The browser sent an Authorization header.')
-      assert.equal(headers['registry-client'], 'page')
-    }
+    await checkHeaders(requests)
     return {
       actors: 3, identicalPages: true, applicantDecisionStatus: 403, forgedCompletionStatus: 401,
       foreignRunStatus: 404, contentStartRefused: true, outcome: 'approved', assessment: 'conditions', registerStatus: 'approved',
