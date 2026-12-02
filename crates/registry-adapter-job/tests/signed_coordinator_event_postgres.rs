@@ -371,9 +371,11 @@ async fn signed_destination_refuses_invalid_transports_and_origins_before_keys()
                 "baseUrl": base_url,
                 "hmacSha256KeyRef": "secret:file/key-canary",
                 "attemptTimeoutMilliseconds": 2000,
-                "tlsTrustProfile": tls_profile,
             }
         });
+        if let Some(profile) = tls_profile {
+            document["destinations"]["coordinator-test"]["tlsTrustProfile"] = json!(profile);
+        }
         std::fs::write(&fixture.runtime, serde_json::to_vec(&document).unwrap()).unwrap();
         let program = compile_job(&fixture.pack, &fixture.job, &fixture.runtime).unwrap();
         let mut runtime = JobRuntimeConfig::load(&fixture.runtime).unwrap();

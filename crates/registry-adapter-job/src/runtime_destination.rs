@@ -1167,9 +1167,9 @@ mod tests {
             "endpoints": [],
         }))
         .unwrap();
-        let refusal = signed_destination_policy(&binding, &base_url, &core, false)
-            .err()
-            .expect("the origin id policy refuses a trailing separator");
+        let Err(refusal) = signed_destination_policy(&binding, &base_url, &core, false) else {
+            panic!("the origin id policy refuses a trailing separator");
+        };
         assert!(refusal.contains("error[adapter.job.destination-origin-id]"));
         assert!(refusal.contains("/destinations/coordinator-"));
         assert!(refusal.contains("update destination.binding"));
