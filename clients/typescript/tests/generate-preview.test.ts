@@ -196,7 +196,11 @@ const sharedHandler = defineFunction(async (request, licences, caller) => {
   }
   return new Response(null, { status: 204 })
 })({ products: { 'licence-registry': { baseUrl: 'http://127.0.0.1:54323' } } })
-const sharedHost = await startFunctionHost(new Map([['renew', sharedHandler]]), {
+const rejectRegistryCall = defineFunction(async (_request, licences) => {
+  await licences.list('licence', { accessProfile: 'licence-officer' })
+  return new Response(null, { status: 204 })
+})({ products: { 'licence-registry': { baseUrl: 'http://127.0.0.1:54323' } } })
+const sharedHost = await startFunctionHost(new Map([['renew', sharedHandler], ['deny-registry', rejectRegistryCall]]), {
   authorize: functionHostAuthorizer(hostKey),
   coordinatorOnly: new Set(),
 })
@@ -222,6 +226,12 @@ try {
   assert.equal(page.status, 204)
   assert.equal(calls.length, before + 1)
   assert.equal(calls[before][1].get('authorization'), 'Bearer synthetic-page')
+  const denied = await networkFetch(sharedHost.origin + '/functions/deny-registry', {
+    method: 'POST', headers: { authorization: 'Bearer ' + hostKey },
+  })
+  assert.equal(denied.status, 403)
+  assert.deepEqual(await denied.json(), { code: 'preview.coordinator-registry-authority-denied' })
+  assert.equal(calls.length, before + 1)
 } finally {
   await sharedHost.close()
 }
@@ -229,6 +239,15 @@ assert.deepEqual(observed, [
   ['coordinator', null, null, null, 'frozen-key'],
   ['page', null, null, null, 'frozen-key'],
 ])
+
+// Exercise the generated binding independently of the host's bearer stripping.
+const beforeDirect = calls.length
+const refused = await rejectRegistryCall(new Request('http://127.0.0.1:54323/functions/renew', {
+  method: 'POST', headers: { authorization: 'Bearer unexpected-page-token' },
+}), 'coordinator')
+assert.equal(calls.length, beforeDirect, 'an unexpected bearer must never authorize Coordinator dispatch')
+assert.equal(refused.status, 403)
+assert.deepEqual(await refused.json(), { code: 'preview.coordinator-registry-authority-denied' })
 ` })
   assert.equal(run.status, 0, run.stderr)
 })

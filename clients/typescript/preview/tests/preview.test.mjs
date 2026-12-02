@@ -1,12 +1,15 @@
 import { strict as assert } from 'node:assert'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer, request } from 'node:http'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { functionHostAuthorizer, startFunctionHost } from '../host.mjs'
 import { actorGatewayOptions, collectStaticFiles, compileRoutes, previewPolicy, startPreviewGateway } from '../gateway.mjs'
-import { configure, prepareRuntimeConfig, readHostKey } from '../config.mjs'
+import { configEnvironment, configure, healthPath, prepareRuntimeConfig, readHostKey } from '../config.mjs'
 import { buildPreview, generationError, generatorArguments } from '../build.mjs'
 import { createHash } from 'node:crypto'
 
@@ -282,7 +285,7 @@ test('build refuses a changed declaration or a linked function before staging', 
   }, join(root, 'artifact')), /source resolves outside/i)
 })
 
-test('preview build bundles the page and Coordinator-only selections', async t => {
+test('preview build and run respect the page and Coordinator-only selections', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'registry-preview-selection-')))
   t.after(() => rm(root, { recursive: true }))
   const file = join(root, 'service.yaml')
@@ -304,16 +307,16 @@ test('preview build bundles the page and Coordinator-only selections', async t =
   }
   const plan = {
     file, workspaceRoot: root, declarationDigest: createHash('sha256').update('fixture declaration').digest('hex'),
-    product: { id: 'permits', member: 'permits', project: root, profile: 'reader' },
+    product: { id: 'permits', member: 'permits', project: root, profile: 'reader', audience: 'urn:preview' },
     ui: { project: ui, output: join(ui, 'dist') }, functions,
     preview: { page: '/', functions: ['draft'], coordinatorFunctions: ['publish'], breg: {} },
   }
+  const coordinatorArtifact = join(root, 'coordinator-artifact')
   const execPath = process.execPath
   process.execPath = generator
   try {
     await buildPreview(plan, artifact)
     const coordinatorOnly = { ...plan, preview: { ...plan.preview, functions: [] } }
-    const coordinatorArtifact = join(root, 'coordinator-artifact')
     await buildPreview(coordinatorOnly, coordinatorArtifact)
     const coordinatorManifest = JSON.parse(await readFile(join(coordinatorArtifact, 'manifest.json'), 'utf8'))
     assert.deepEqual(coordinatorManifest.functions, ['publish'])
@@ -328,6 +331,64 @@ test('preview build bundles the page and Coordinator-only selections', async t =
   assert.deepEqual((await readdir(join(artifact, 'functions'))).sort(), ['draft.mjs', 'publish.mjs'])
   const args = generatorArguments(plan, join(artifact, 'project'))
   assert.deepEqual(args.filter((_, index) => args[index - 1] === '--preview-function'), ['draft'])
+
+  // Reserve distinct addresses as the runner does before it launches the artifact.
+  const reservations = [createServer(), createServer(), createServer()]
+  await Promise.all(reservations.map(server => new Promise(resolve => server.listen(0, '127.0.0.1', resolve))))
+  const [port, hostPort, bregPort] = reservations.map(server => server.address().port)
+  const origin = 'http://127.0.0.1:' + port
+  const runFile = join(root, 'application-run.json')
+  const configFile = join(root, 'config.json')
+  const authorizationFile = join(root, 'authorization')
+  const keyFile = join(root, 'function-host-key')
+  const key = 'synthetic-run-function-host-key-0123456789'
+  const run = {
+    schema: 'registry-stack.local-service-preview/v1',
+    runId: 'fixture-run', origin, port, insecureLocal: true,
+    breg: { baseUrl: 'http://127.0.0.1:' + bregPort, audience: plan.product.audience },
+    preview: {
+      productId: 'permits', profile: 'reader', declarationDigest: plan.declarationDigest,
+      authorizationFile, functionHost: { port: hostPort, keyFile },
+    },
+  }
+  try {
+    await writeFile(authorizationFile, 'Authorization: Bearer synthetic.actor.token\n', { mode: 0o600 })
+    await writeFile(keyFile, key + '\n', { mode: 0o600 })
+    await writeFile(runFile, JSON.stringify(run))
+    const coordinatorManifest = JSON.parse(await readFile(join(coordinatorArtifact, 'manifest.json'), 'utf8'))
+    const prepared = await configure({ artifact: coordinatorManifest, deployment: file, runFile })
+    await writeFile(configFile, JSON.stringify(prepared))
+  } finally {
+    await Promise.all(reservations.map(server => new Promise(resolve => server.close(resolve))))
+  }
+
+  const runner = spawn(process.execPath, [join(coordinatorArtifact, 'run.mjs')], {
+    env: { ...process.env, [configEnvironment]: configFile }, stdio: ['ignore', 'ignore', 'pipe'],
+  })
+  let stderr = ''
+  runner.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk })
+  const finished = once(runner, 'close')
+  try {
+    const ready = async () => {
+      for (let attempt = 0; attempt < 200 && runner.exitCode === null; attempt++) {
+        const response = await fetch(origin + healthPath, { signal: AbortSignal.timeout(250) }).catch(() => undefined)
+        if (response?.ok) return true
+        await delay(25)
+      }
+      return false
+    }
+    assert.equal(await Promise.race([ready(), finished.then(() => false)]), true, stderr)
+    const endpoint = 'http://127.0.0.1:' + hostPort + '/functions/publish'
+    const page = await fetch(endpoint, { method: 'POST', headers: {
+      authorization: 'Bearer synthetic.actor.token', 'x-registry-preview-function': key,
+    } })
+    assert.equal(page.status, 404)
+    const coordinator = await fetch(endpoint, { method: 'POST', headers: { authorization: 'Bearer ' + key } })
+    assert.equal(coordinator.status, 200)
+  } finally {
+    runner.kill()
+    await finished
+  }
 })
 
 test('preview policy refuses invalid Coordinator-only selections', () => {
@@ -335,6 +396,16 @@ test('preview policy refuses invalid Coordinator-only selections', () => {
   for (const coordinatorFunctions of ['publish', [null], ['publish', 'publish'], ['draft']]) {
     assert.throws(() => previewPolicy({ ...preview, coordinatorFunctions }), /distinct Coordinator-only function IDs/u)
   }
+})
+
+test('preview policy bounds the combined function selection', () => {
+  const functions = Array.from({ length: 32 }, (_, index) => 'page-' + index)
+  const coordinatorFunctions = Array.from({ length: 32 }, (_, index) => 'coordinator-' + index)
+  const preview = { page: '/', functions, coordinatorFunctions, breg: {} }
+  assert.equal(previewPolicy(preview).coordinatorFunctions.size, 32)
+  assert.throws(() => previewPolicy({
+    ...preview, coordinatorFunctions: [...coordinatorFunctions, 'over-limit'],
+  }), /64-function limit/u)
 })
 
 test('the function host refuses an unrecognized caller kind', async t => {
