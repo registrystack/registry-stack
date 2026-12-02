@@ -116,3 +116,28 @@ test('Discovery classifies a problem by type, status and code, never by its pros
     error instanceof RegistryError && error.kind === 'refused' && error.code === 'request.future-limit'
       && error.problem?.type === prefix + 'future-limit')
 })
+
+test('Discovery validates supplied codes on unrecognised problem types', async () => {
+  const type = 'https://id.registrystack.org/problems/registry-discovery/future-problem'
+  const problem: Record<string, unknown> = { type, status: 409, title: 'Future problem' }
+  const client = new Client(new Transport({
+    baseUrl: 'https://directory.example',
+    fetch: async () => Response.json(problem, { status: 409, headers: {
+      'content-type': 'application/problem+json',
+    } }),
+  }))
+
+  for (const code of ['', 'Request.future', 'request/future', 'request..future',
+    'request.future--limit', 'request.future\n', 'x'.repeat(129), 7, null]) {
+    problem.code = code
+    await assert.rejects(client.call('getV1Services'), (error: unknown) =>
+      error instanceof RegistryError && error.kind === 'unexpected'
+        && error.code === undefined && error.problem === undefined, JSON.stringify(code))
+  }
+  for (const code of ['request.future-limit.v2', 'request.invalid', 'x'.repeat(128), undefined]) {
+    problem.code = code
+    await assert.rejects(client.call('getV1Services'), (error: unknown) =>
+      error instanceof RegistryError && error.kind === 'refused'
+        && error.code === code && error.problem?.type === type, JSON.stringify(code))
+  }
+})
