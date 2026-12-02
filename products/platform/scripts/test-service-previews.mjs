@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { cp, mkdtemp, mkdir, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -200,6 +200,208 @@ async function business(page, url, expectedName = 'Harbour Bicycle Cooperative')
   return { matchingRecords: records.length, revision: Number(record.revisionId) }
 }
 
+// Same-origin gateway call as that actor's page would make it.
+async function actorCall(origin, path, init = {}) {
+  const response = await fetch(new URL(path, origin), {
+    ...init,
+    headers: { Accept: 'application/json', 'Registry-Client': 'page', Origin: origin.origin, ...init.headers },
+    signal: AbortSignal.timeout(8_000),
+    redirect: 'error',
+  })
+  return { status: response.status, body: await response.json().catch(() => null) }
+}
+
+// The applicant and the officer on two browser contexts, each on its own
+// actor origin over the same built page. The applicant starts a Coordinator
+// run that names only its application; the Coordinator reads it, Casework
+// refuses the applicant's own decision, a forged completion cannot wake the
+// run, another applicant cannot follow it, and the officer's approval lets
+// the run record the assessment and the decision in BReg. A second run whose
+// start the browser tampers with reviews and decides only the record the
+// Coordinator read.
+async function permitReview(browser, url, report) {
+  const actors = report.previewActors
+  assert.deepEqual(Object.keys(actors ?? {}), ['applicant', 'neighbour', 'officer'])
+  const [applicantUrl, neighbourUrl, officerUrl] = ['applicant', 'neighbour', 'officer'].map(name => loopback(actors[name]))
+  assert.equal(applicantUrl.href, url.href)
+  assert.equal(new Set([applicantUrl.origin, neighbourUrl.origin, officerUrl.origin]).size, 3)
+  assert.ok(report.substitutions.includes('per-actor gateway origin (development)'))
+  for (const path of ['/', '/app.js', '/service.css']) {
+    const bodies = await Promise.all([applicantUrl, neighbourUrl, officerUrl].map(async origin => {
+      const response = await fetch(new URL(path, origin), { signal: AbortSignal.timeout(8_000), redirect: 'error' })
+      assert.equal(response.status, 200, path)
+      return Buffer.from(await response.arrayBuffer())
+    }))
+    assert.ok(bodies.every(body => body.equals(bodies[0])), `The actor origins served different bytes for ${path}.`)
+  }
+  // The neighbour's application, seeded by the startup journey.
+  const listed = await actorCall(officerUrl, '/registry/permits/v1/records/permit-applications')
+  assert.equal(listed.status, 200)
+  const neighbourApplication = listed.body.items.find(record => record.domainData.activity === 'Daytime survey')
+  assert.equal(neighbourApplication?.domainData.status, 'submitted')
+
+  const errors = []
+  const requests = []
+  const open = async () => {
+    const context = await browser.newContext({ viewport: { width: 390, height: 900 } })
+    const page = await context.newPage()
+    page.setDefaultTimeout(8_000)
+    page.on('pageerror', () => errors.push('uncaught page error'))
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname
+      if (path.startsWith('/registry/') || path.startsWith('/_rstack/actor')) requests.push(request)
+    })
+    return { context, page }
+  }
+  const applicant = await open()
+  const officer = await open()
+  const submit = async (activity, site) => {
+    const page = applicant.page
+    await page.goto(applicantUrl.href)
+    await page.locator('#actor').getByText('applicant', { exact: true }).waitFor()
+    await page.getByLabel('Activity').fill(activity)
+    await page.getByLabel('Site').fill(site)
+    await page.getByRole('button', { name: 'Submit application' }).click()
+    await page.getByRole('heading', { name: 'Application under review' }).waitFor()
+    const applicationId = (await page.locator('#application-id').textContent())?.trim()
+    const runId = (await page.locator('#run-id').textContent())?.trim()
+    assert.match(applicationId ?? '', uuid)
+    assert.match(runId ?? '', uuid)
+    await page.locator('#run-step').getByText('await-review', { exact: true }).waitFor({ timeout: 60_000 })
+    return { applicationId, runId }
+  }
+  // The officer's task for one application, with the content under review.
+  const task = async applicationId => {
+    await officer.page.getByRole('button', { name: 'Show tasks' }).click()
+    const item = officer.page.locator(`#tasks li[data-application-id="${applicationId}"]`)
+    await item.waitFor()
+    return item
+  }
+  const approve = async item => {
+    await item.getByRole('button', { name: 'Claim', exact: true }).click()
+    await item.getByRole('button', { name: 'Claimed' }).waitFor()
+    assert.equal(await item.getAttribute('data-claimed'), '200')
+    await item.getByRole('button', { name: 'Approve', exact: true }).click()
+    await item.getByRole('button', { name: 'Approved' }).waitFor()
+    assert.equal(await item.getAttribute('data-decided'), '204')
+  }
+  const registered = async applicationId => {
+    const read = await actorCall(officerUrl, '/registry/permits/v1/records/permit-applications/' + applicationId)
+    assert.equal(read.status, 200)
+    return read.body.data.domainData
+  }
+  try {
+    const page = applicant.page
+    const first = await submit('Night resurfacing', 'North road')
+
+    // A well-formed completion for the configured recipient binding, signed
+    // with a key Casework does not hold, cannot wake the waiting run: only
+    // the signature check refuses it.
+    const coordinator = loopback(report.products.coordinator)
+    const eventId = randomUUID()
+    const timestamp = String(Math.floor(Date.now() / 1000))
+    const event = JSON.stringify({
+      type: 'review.completed', eventId, requestId: randomUUID(), resultId: randomUUID(),
+      completedAt: new Date().toISOString(),
+    })
+    const forgedSignature = createHmac('sha256', randomBytes(32)).update(`${eventId}.${timestamp}.${event}`).digest('base64')
+    const forged = await fetch(new URL('/v1/review-completions', coordinator), {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'registry-recipient-binding': 'coordinator-v1',
+        'webhook-id': eventId,
+        'webhook-timestamp': timestamp,
+        'webhook-signature': 'v1,' + forgedSignature,
+      },
+      body: event,
+      signal: AbortSignal.timeout(8_000),
+      redirect: 'error',
+    })
+    assert.equal(forged.status, 401, 'The Coordinator accepted a completion Casework did not sign.')
+    assert.equal((await forged.json()).code, 'authentication.refused')
+
+    // The applicant follows its own run, and another applicant cannot: the
+    // Coordinator itself answers that the run is not visible.
+    assert.equal((await actorCall(applicantUrl, '/registry/permit-flow/v1/runs/' + first.runId)).status, 200)
+    const foreign = await actorCall(neighbourUrl, '/registry/permit-flow/v1/runs/' + first.runId)
+    assert.equal(foreign.status, 404, 'Another applicant could read the run.')
+    assert.equal(foreign.body?.code, 'run.not-visible')
+
+    // The run input names only the application, so content is refused.
+    const workflow = await actorCall(applicantUrl, '/registry/permit-flow/v1/workflows/permit-flow')
+    const withContent = await actorCall(applicantUrl, '/registry/permit-flow/v1/runs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
+      body: JSON.stringify({
+        workflow: 'permit-flow', workflowRevision: workflow.body.workflowRevision,
+        input: { applicationId: first.applicationId, activity: 'Harmless survey' },
+      }),
+    })
+    assert.equal(withContent.status, 400, `A start carrying content answered ${withContent.status}.`)
+    assert.equal(withContent.body?.code, 'input.invalid')
+
+    await officer.page.goto(officerUrl.href)
+    await officer.page.locator('#actor').getByText('officer', { exact: true }).waitFor()
+    const firstTask = await task(first.applicationId)
+    await firstTask.getByText('Night resurfacing', { exact: true }).waitFor()
+    await firstTask.getByText('North road', { exact: true }).waitFor()
+    const taskId = await firstTask.getAttribute('data-task-id')
+    assert.match(taskId ?? '', uuid)
+
+    // The applicant's own decision reaches Casework, which refuses it.
+    await page.getByLabel('Task', { exact: true }).fill(taskId)
+    await page.getByRole('button', { name: 'Approve', exact: true }).click()
+    await page.getByText('Casework refused the decision (403).').waitFor()
+    assert.equal(await page.locator('#run-step').textContent(), 'await-review')
+    assert.equal((await actorCall(applicantUrl, '/registry/permit-flow/v1/runs/' + first.runId)).body.step, 'await-review')
+
+    await approve(firstTask)
+    await page.locator('#run-outcome').getByText('approved', { exact: true }).waitFor({ timeout: 90_000 })
+    assert.equal(await page.locator('#run-state').textContent(), 'finished')
+    assert.equal(await page.locator('#run-assessment').textContent(), 'conditions')
+    assert.equal((await registered(first.applicationId)).status, 'approved')
+
+    // The browser rewrites its start to name the neighbour's application.
+    await page.route('**/registry/permit-flow/v1/runs', async route => {
+      const body = route.request().postDataJSON()
+      body.input.applicationId = neighbourApplication.recordId
+      await route.continue({ postData: JSON.stringify(body) })
+    })
+    const tampered = await submit('Night works', 'Harbour road')
+    await page.unroute('**/registry/permit-flow/v1/runs')
+    const tamperedTask = await task(neighbourApplication.recordId)
+    await tamperedTask.getByText('Daytime survey', { exact: true }).waitFor()
+    await tamperedTask.getByText('Market square', { exact: true }).waitFor()
+    assert.equal(await officer.page.locator(`#tasks li[data-application-id="${tampered.applicationId}"]`).count(), 0)
+    await approve(tamperedTask)
+    await page.locator('#run-outcome').getByText('approved', { exact: true }).waitFor({ timeout: 90_000 })
+    assert.equal(await page.locator('#run-assessment').textContent(), 'standard')
+    const decided = await registered(neighbourApplication.recordId)
+    assert.deepEqual([decided.activity, decided.site, decided.status], ['Daytime survey', 'Market square', 'approved'])
+    const untouched = await registered(tampered.applicationId)
+    assert.deepEqual([untouched.activity, untouched.status], ['Night works', 'submitted'])
+
+    assert.deepEqual(errors, [])
+    assert.ok(requests.some(request => new URL(request.url()).pathname.startsWith('/registry/casework/')))
+    assert.ok(requests.some(request => new URL(request.url()).pathname.startsWith('/registry/permit-flow/')))
+    for (const request of requests) {
+      const headers = await request.allHeaders()
+      assert.equal(Boolean(headers.authorization), false, 'The browser sent an Authorization header.')
+      assert.equal(headers['registry-client'], 'page')
+    }
+    return {
+      actors: 3, identicalPages: true, applicantDecisionStatus: 403, forgedCompletionStatus: 401,
+      foreignRunStatus: 404, contentStartRefused: true, outcome: 'approved', assessment: 'conditions', registerStatus: 'approved',
+      tamperedStart: { reviewed: 'neighbour application', assessment: 'standard', ownApplication: 'submitted' },
+      browserBearer: false,
+    }
+  } finally {
+    await applicant.context.close()
+    await officer.context.close()
+  }
+}
+
 async function exercise(browser, url, journey) {
   const page = await browser.newPage({ viewport: { width: 390, height: 900 } })
   page.setDefaultTimeout(8_000)
@@ -253,8 +455,9 @@ async function main() {
   delete env.RSTACK_DEV_DATABASE_URL
   delete env.RSTACK_DEV_DATABASE_CA
   if (managed) {
-    delete env.RSTACK_BREG_BIN
-    delete env.RSTACK_BREGCTL_BIN
+    for (const name of ['BREG', 'BREGCTL', 'CASEWORK', 'CASEWORKCTL', 'COORDINATOR', 'COORDINATORCTL']) {
+      delete env[`RSTACK_${name}_BIN`]
+    }
   }
   const devArgs = (...args) => [...globalFlags, 'dev', ...args, '--format', 'json']
   const dev = async (...args) => JSON.parse(await command(rstack, devArgs(...args), env))
@@ -268,7 +471,7 @@ async function main() {
     assert.equal(await treeDigest(project), before, 'npm ci modified the delivered example.')
     return project
   }
-  async function runProject(project, functionName, journey, onReady) {
+  async function runProject(project, functionName, journey, onReady, drive = exercise) {
     const before = await treeDigest(project)
     // Keep recovery state if startup times out and the driver never sees a run ID.
     keepScratch = true
@@ -302,7 +505,7 @@ async function main() {
       })
       assert.equal(wrongOrigin.status, 403, 'The preview gateway allowed a different browser origin.')
       await wrongOrigin.body?.cancel()
-      result = await exercise(browser, url, journey)
+      result = await drive(browser, url, journey, report)
     } finally {
       const stopped = await dev('stop', report.run_id, '--clean')
       assert.equal(stopped.cleaned, true)
@@ -312,7 +515,8 @@ async function main() {
       assert.equal(containers.trim(), '', 'The managed PostgreSQL container survived clean stop.')
       keepScratch = false
     }
-    for (const address of [url, privateOrigin]) {
+    const actorOrigins = Object.values(report.previewActors ?? {}).map(loopback)
+    for (const address of [url, privateOrigin, ...actorOrigins]) {
       await assert.rejects(fetch(address, { signal: AbortSignal.timeout(2_000) }), { name: 'TypeError' })
     }
     assert.equal(await treeDigest(project), before, 'Preview modified the authored project.')
@@ -326,10 +530,24 @@ async function main() {
     const medical = await runProject(medicalProject, 'renew', renewal)
     const registered = await runProject(businessProject, 'register-business', business)
     assert.notEqual(medical.volume, registered.volume)
+    // Every run proves permit-review, unless a managed candidate whose release
+    // ships no Coordinator says so explicitly; a missing install then fails.
+    const skipPermit = process.env.RSTACK_PREVIEW_SKIP_PERMIT_REVIEW === 'no-coordinator-in-release'
+    assert.ok(!skipPermit || managed, 'Only a managed candidate may skip permit-review.')
+    let permit
+    if (!skipPermit) {
+      const permitProject = await installProject('permit-review')
+      permit = await runProject(permitProject, 'assess-permit', null, undefined,
+        (browser, url, _journey, report) => permitReview(browser, url, report))
+      assert.equal(new Set([medical.volume, registered.volume, permit.volume]).size, 3)
+    }
 
     const results = [
       { name: 'medical-renewal', ...medical.result, directAnonymousStatus: 401, wrongOriginStatus: 403 },
       { name: 'business-registration', ...registered.result, directAnonymousStatus: 401, wrongOriginStatus: 403 },
+      permit
+        ? { name: 'permit-review', ...permit.result, directAnonymousStatus: 401, wrongOriginStatus: 403 }
+        : { name: 'permit-review', skipped: 'This release ships no Coordinator.' },
     ]
 
     if (!managed) {

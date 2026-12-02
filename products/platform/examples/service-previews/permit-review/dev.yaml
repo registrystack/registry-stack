@@ -1,0 +1,90 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
+kind: RStackDev
+issuer: run
+audiences:
+  permits: "urn:example:permits"
+  casework: "urn:example:permit-review"
+  permit-flow: "urn:example:permit-flow"
+people:
+  applicant:
+    subject: applicant
+    client: permit-applicant
+    roles: [applicant]
+    claims:
+      breg: {registry_office: central}
+  officer:
+    subject: officer
+    client: permit-officer
+    roles: [officer]
+    claims:
+      breg: {registry_office: central}
+  administrator:
+    subject: administrator
+    client: permit-administrator
+    roles: [administrator]
+  coordinator-producer:
+    subject: coordinator-producer
+    client: coordinator-producer
+    roles: [coordinator-producer]
+  neighbour:
+    subject: neighbour
+    client: permit-applicant
+    roles: [applicant]
+    claims:
+      breg: {registry_office: central}
+  coordinator-service:
+    subject: coordinator-service
+    client: permit-coordinator
+    roles: [coordinator-service]
+    claims:
+      breg: {registry_office: central}
+  # The BReg schema tests decide as this person, so the Coordinator's own
+  # BReg identity stays dedicated to the Coordinator. In development it holds
+  # the Coordinator's decide authority for those journeys, and a decision it
+  # makes bypasses review.
+  register-tester:
+    subject: register-tester
+    client: permit-coordinator
+    roles: [coordinator-service]
+    claims:
+      breg: {registry_office: central}
+journeyFile: dev-journeys.yaml
+bindings:
+  coordinatorReviewProducer:
+    connection: review
+    producer: coordinator
+    identity: coordinator-producer
+    completionDestination: coordinator-wake
+    runIssuerBinding:
+      producer:
+        expectedIssuer: https://identity.permit-review.example.test
+        expectedProfile: coordinator-producer
+        expectedSubject: coordinator-producer
+  coordinatorBregClient:
+    connection: permits
+    identity: coordinator-service
+preview:
+  page: /
+  functions: [assess-permit, digest-application]
+  actors:
+    # The applicant submits and follows its own run. It reads no
+    # application from BReg, and Casework refuses its decisions.
+    applicant:
+      breg:
+        post: [/v1/actions/submit-application]
+      casework:
+        post: ["/v1/review-tasks/{taskId}/decisions"]
+      coordinator:
+        get: [/v1/workflows/permit-flow, "/v1/runs/{runId}"]
+        post: [/v1/runs]
+    # A second applicant, to show one applicant cannot follow another's run.
+    neighbour:
+      coordinator:
+        get: ["/v1/runs/{runId}"]
+    officer:
+      breg:
+        get: [/v1/records/permit-applications, "/v1/records/permit-applications/{recordId}"]
+      casework:
+        get: [/v1/review-tasks, "/v1/review-tasks/{taskId}/context"]
+        post: ["/v1/review-tasks/{taskId}/claim", "/v1/review-tasks/{taskId}/decisions"]

@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+kind: RStackJourneys
+journeys:
+  - id: staff-permit-officers
+    steps:
+      # The officer decides only once Casework staffs the queue with that
+      # person under the run's issuer.
+      - id: staff-the-queue
+        product: casework
+        as: administrator
+        method: POST
+        path: /v1/directory/bootstrap
+        headers: {If-Match: '"0"', Idempotency-Key: staff-permit-officers}
+        body:
+          teamId: permit-officers-team
+          staff: [{issuer: "{{run.issuer}}", subject: officer}]
+          supervisors: []
+          queueId: permit-officers
+        expect: {status: 200}
+  - id: neighbour-application
+    steps:
+      # Another applicant's application, so the preview has a second record.
+      - id: neighbour-submits
+        product: breg
+        as: neighbour
+        method: POST
+        path: /v1/actions/submit-application
+        headers: {Idempotency-Key: neighbour-application}
+        body: {input: {activity: Daytime survey, site: Market square}}
+        expect: {status: 200}

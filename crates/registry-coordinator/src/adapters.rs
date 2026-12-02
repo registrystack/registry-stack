@@ -474,18 +474,25 @@ fn distinct_function_keys(
     secrets: &registry_platform_config::SecretResolver,
 ) -> Result<()> {
     use sha2::Digest as _;
+    // Key files may hold binary material with NUL bytes, so compare bytes.
     let identity = |reference: &registry_platform_config::SecretReference| -> Result<String> {
         let secret = secrets
-            .resolve_reference(reference)
+            .resolve_binary_reference(reference)
             .map_err(|_| config_error())?;
         let bytes = secret.expose_secret();
         let jwk = std::str::from_utf8(bytes)
             .ok()
             .and_then(|text| PrivateJwk::parse(text).ok())
             .and_then(|key| key.public().jkt().ok());
+        // A host key is sent without its trailing newlines, so bytes compare
+        // in that form: a file differing only by them holds the same key.
+        let trimmed = bytes
+            .iter()
+            .rposition(|byte| *byte != b'\n')
+            .map_or(&bytes[..0], |last| &bytes[..=last]);
         Ok(match jwk {
             Some(thumbprint) => format!("jwk:{thumbprint}"),
-            None => format!("bytes:{}", hex::encode(sha2::Sha256::digest(bytes))),
+            None => format!("bytes:{}", hex::encode(sha2::Sha256::digest(trimmed))),
         })
     };
     let mut functions = Vec::new();
@@ -513,7 +520,7 @@ fn distinct_function_keys(
         if let Some((other, _)) = others.iter().find(|(_, value)| value == key) {
             return Err(CoordinatorError::new(
                 "coordinator.runtime-config.refused",
-                format!("connections {function} and {other} resolve to the same key; a service function host must hold a key nothing else in this runtime uses"),
+                format!("connection {function} and {other} resolve to the same key; a service function host must hold a key nothing else in this runtime uses"),
             )
             .at("runtime.yaml", format!("/connections/{function}"))
             .suggest(format!("Give connections.{function} its own key, distinct from {other}.")));

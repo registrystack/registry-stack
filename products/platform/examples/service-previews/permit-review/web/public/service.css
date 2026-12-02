@@ -1,0 +1,29 @@
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: #f7f3f3;
+  color: #2c2c2c;
+  font: 18px/1.5 system-ui, sans-serif;
+}
+.skip-link { position: absolute; left: -9999px; }
+.skip-link:focus { left: 1rem; top: 1rem; background: white; padding: 0.75rem; }
+.official-banner { background: #2c2c2c; color: white; padding: 0.5rem 1.5rem; text-align: center; font-size: 0.8rem; }
+header { background: #ffc726; border-bottom: 3px solid #2c2c2c; padding: 1rem 1.5rem; font-size: 1.35rem; font-weight: 700; }
+main { max-width: 46rem; margin: 2rem auto; padding: 0 1.5rem; }
+h1 { font-size: 2.25rem; line-height: 1.2; }
+.field { margin: 1.75rem 0; }
+label { display: block; font-size: 1.15rem; font-weight: 700; }
+.hint { display: block; color: #595959; font-size: 1rem; margin-bottom: 0.5rem; }
+input { width: 100%; max-width: 32rem; border: 2px solid #2c2c2c; padding: 0.65rem; font: inherit; }
+input:focus, button:focus, a:focus { outline: 4px solid #ffc726; outline-offset: 2px; }
+button { border: 0; background: #00703c; color: white; padding: 0.75rem 1.5rem; font: inherit; font-weight: 700; cursor: pointer; }
+button:disabled { opacity: 0.7; cursor: default; }
+.error:not(:empty) { border: 4px solid #b71c1c; padding: 1rem; }
+.confirmation { margin-top: 2rem; background: #e8f5e9; border-left: 6px solid #00703c; padding: 1rem 1.25rem; }
+.confirmation h2 { margin-top: 0; }
+dl { background: white; margin-bottom: 0; }
+dl div { display: grid; grid-template-columns: minmax(9rem, 1fr) 2fr; gap: 1rem; border-bottom: 1px solid #ddd; padding: 0.75rem; }
+dl div:last-child { border-bottom: 0; }
+dt { font-weight: 700; }
+dd { margin: 0; overflow-wrap: anywhere; }
+[hidden], #error:empty, #status:empty { display: none; }
