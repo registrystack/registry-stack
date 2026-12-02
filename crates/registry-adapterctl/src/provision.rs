@@ -11,7 +11,7 @@ use registry_adapter_core::{
     ADAPTER_RUNTIME_KIND,
 };
 use registry_platform_config::{
-    describe_secret_failure, DatabaseMember, DeclaredPosture, RuntimeConfigLoader, RuntimeEnvelope,
+    describe_secret_reason, DatabaseMember, DeclaredPosture, RuntimeConfigLoader, RuntimeEnvelope,
     SecretProvider, SecretResolver,
 };
 use registry_platform_provision::{
@@ -84,7 +84,7 @@ pub(crate) fn load(
             refuse(
                 "config.refused",
                 &format!("/database/{member}"),
-                describe_secret_failure(&format!("database.{member}"), reference, &error),
+                describe_secret_reason(&format!("database.{member}"), &error),
                 error.suggested_action(),
             )
         })

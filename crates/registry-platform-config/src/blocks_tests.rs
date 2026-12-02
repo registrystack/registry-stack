@@ -1215,6 +1215,41 @@ fn a_secret_failure_names_the_member_and_never_the_reference() {
     }
 }
 
+#[test]
+fn a_secret_reason_is_the_failure_without_its_fix() {
+    use crate::SecretFileCheck::WorldReadable;
+
+    for error in [
+        SecretError::InvalidReference,
+        SecretError::ProviderDisabled,
+        SecretError::InvalidProviderConfiguration,
+        SecretError::Unavailable,
+        SecretError::UnsafeFile(WorldReadable),
+        SecretError::UnsafePublicDocument(WorldReadable),
+        SecretError::PrivateKeyInPublicDocument,
+        SecretError::PublicDocumentNotText,
+        SecretError::Read,
+        SecretError::InvalidValue,
+    ] {
+        let reason = describe_secret_reason("database.caBundleRef", &error);
+        let failure = describe_secret_failure("database.caBundleRef", "secret:file/canary", &error);
+        assert!(reason.contains("database.caBundleRef"), "{reason}");
+        assert!(!reason.contains(error.suggested_action()), "{reason}");
+        // The failure is the reason, with the fix appended where the runtime
+        // refusal carries no separate fix field.
+        assert!(failure.starts_with(&reason), "{failure}");
+        match error {
+            SecretError::UnsafeFile(_)
+            | SecretError::UnsafePublicDocument(_)
+            | SecretError::PrivateKeyInPublicDocument
+            | SecretError::PublicDocumentNotText => {
+                assert_eq!(failure, format!("{reason}. {}", error.suggested_action()));
+            }
+            _ => assert_eq!(failure, reason),
+        }
+    }
+}
+
 const TASK_GRANT_STATUS: &str = "sourceIssuer: urn:authority:source\n\
 baseUrl: https://authority.example.test\n\
 tokenEndpoint: https://identity.example.test/oauth2/token\n\

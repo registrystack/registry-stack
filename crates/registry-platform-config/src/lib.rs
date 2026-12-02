@@ -33,13 +33,13 @@ pub use blocks::non_empty_assertion_issuers;
 #[cfg(feature = "schema")]
 pub use blocks::{assertion_issuers_schema, url_hook_destinations_schema};
 pub use blocks::{
-    check_database_hosts, describe_secret_failure, deserialize_insecure_http,
+    check_database_hosts, describe_secret_failure, describe_secret_reason, deserialize_insecure_http,
     deserialize_issuer_endpoint, deserialize_jwks_source, deserialize_published_issuer,
-    is_sha256_label, plaintext_host_addresses, published_http_issuer_setting,
-    resolve_database_host, url_hook_destinations, AdmittedClients, AttachmentVerifierConfig,
-    AttemptTimeoutMilliseconds, AuditKeyConfig, AuditKeyCustody, CheckedHost, ConfigBlockError,
-    ConfigBlockErrorKind, DatabaseConfig, DatabaseHost, DatabaseMember, DatabaseSslModePolicy,
-    DatabaseTransport, DatabaseTransportError, DatabaseUrlError, EnvironmentSecretProviderConfig,
+    is_sha256_label, plaintext_host_addresses, published_http_issuer_setting, resolve_database_host,
+    url_hook_destinations, AdmittedClients, AttachmentVerifierConfig, AttemptTimeoutMilliseconds,
+    AuditKeyConfig, AuditKeyCustody, CheckedHost, ConfigBlockError, ConfigBlockErrorKind,
+    DatabaseConfig, DatabaseHost, DatabaseMember, DatabaseSslModePolicy, DatabaseTransport,
+    DatabaseTransportError, DatabaseUrlError, EnvironmentSecretProviderConfig,
     FileSecretProviderConfig, HostResolver, InsecureHttp, JwksSource, ListenerBind, ListenerConfig,
     ListenerNetworkExposure, MetricsListenerConfig, ObjectStorageConfig, OidcClientsConfig,
     OidcIssuerConfig, OidcPackageClientsConfig, PackageClients, PackageClientsError, PackageConfig,
