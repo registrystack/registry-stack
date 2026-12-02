@@ -457,6 +457,7 @@ SERVICE_PREVIEW_INPUTS = (
     "deploy/examples/business-registration/session.yaml",
     # The end-to-end export check serves the exported bundle with this host.
     "deploy/examples/business-registration/host.mjs",
+    "deploy/examples/business-registration/tests/build-host-client.mjs",
 )
 
 # registry-rstack-dev pins the digest of this shared bundle fixture, and the
