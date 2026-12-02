@@ -505,6 +505,7 @@ class CiChangesTest(unittest.TestCase):
             "adapter-postgres": (
                 "needs.changes.outputs.adapter_contracts == 'true'"
             ),
+            "adapter-openbao": "needs.changes.outputs.adapter_openbao == 'true'",
             "evidence-postgres": (
                 "needs.changes.outputs.evidence_postgres == 'true'"
             ),
@@ -654,6 +655,7 @@ class CiChangesTest(unittest.TestCase):
             "documents-postgres",
             "adapter-contracts",
             "adapter-postgres",
+            "adapter-openbao",
             "coordinator-postgres",
             "release-tool",
             "release-tool-required",
@@ -704,6 +706,7 @@ class CiChangesTest(unittest.TestCase):
                 "documents-postgres",
                 "adapter-contracts",
                 "adapter-postgres",
+                "adapter-openbao",
                 "coordinator-postgres",
                 "config-conformance",
             ),
@@ -738,6 +741,7 @@ class CiChangesTest(unittest.TestCase):
                 "documents-postgres",
                 "adapter-contracts",
                 "adapter-postgres",
+                "adapter-openbao",
                 "coordinator-postgres",
                 "config-conformance",
                 "release-tool",
@@ -806,7 +810,7 @@ class CiChangesTest(unittest.TestCase):
             final_needs,
             previous_final_needs.difference({"rust-result"}).union(rust_needs),
         )
-        self.assertEqual(46, len(final_needs))
+        self.assertEqual(47, len(final_needs))
         # Platform line coverage publishes from main and the nightly sweep;
         # it does not hold the merge queue.
         self.assertNotIn("platform-coverage", final_needs)
@@ -1160,6 +1164,7 @@ class CiChangesTest(unittest.TestCase):
             "casework-tutorial": "casework_tutorial",
             "breg-evidence-composition": "breg_evidence_composition",
             "acceptance-journeys": "acceptance_journeys",
+            "adapter-openbao": "adapter_openbao",
             "deployment": "deployment",
         }
 
@@ -1598,6 +1603,30 @@ class CiChangesTest(unittest.TestCase):
         self.assertEqual(
             runner["run"],
             "products/adapter/scripts/test-facade-recovery-runner.sh",
+        )
+
+    def test_adapter_contract_job_is_the_same_in_every_tier(self) -> None:
+        # The OpenBao Transit proof has its own job, so the contract job runs
+        # the same steps in review and in the merge queue.
+        job = self.workflow_jobs["adapter-contracts"]
+        self.assertNotIn("github.event", json.dumps(job))
+        self.assertNotIn("ADAPTER_TEST_OPENBAO_TRANSIT", json.dumps(job))
+        runs = [step.get("run", "") for step in job["steps"]]
+        self.assertNotIn("products/adapter/scripts/test-payments-openbao.sh", runs)
+
+    def test_adapter_openbao_job_runs_the_transit_proof(self) -> None:
+        job = self.workflow_jobs["adapter-openbao"]
+        transit = next(
+            step
+            for step in job["steps"]
+            if step.get("run") == "products/adapter/scripts/test-payments-openbao.sh"
+        )
+        self.assertEqual(
+            {
+                "CARGO_TARGET_DIR": "${{ github.workspace }}/target",
+                "OPENBAO_PULL": "true",
+            },
+            transit["env"],
         )
 
     def test_adapter_postgres_job_runs_the_live_postgres_suites(self) -> None:
@@ -5206,6 +5235,22 @@ class EventScopedSelectionTest(unittest.TestCase):
         for name in heavy:
             with self.subTest(event="unrelated", output=name):
                 self.assertFalse(unrelated[name])
+
+    def test_adapter_openbao_transit_waits_for_the_merge_queue_or_ci_full(
+        self,
+    ) -> None:
+        path = ("crates/registry-adapter/src/lib.rs",)
+        reviewed = classify(self.workspace, path, pull_request=True)
+        self.assertTrue(reviewed["adapter_contracts"])
+        self.assertFalse(reviewed["adapter_openbao"])
+        for event, outputs in (
+            ("ci:full", classify(self.workspace, path, pull_request=True, ci_full=True)),
+            ("merge_group", classify(self.workspace, path)),
+            ("full sweep", classify(self.workspace, (), pull_request=True, full_sweep=True)),
+        ):
+            with self.subTest(event=event):
+                self.assertTrue(outputs["adapter_openbao"])
+        self.assertFalse(classify(self.workspace, ("README.md",))["adapter_openbao"])
 
     def test_linux_release_recipe_runs_only_in_the_full_sweep(self) -> None:
         for paths in (

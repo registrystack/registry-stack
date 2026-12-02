@@ -82,6 +82,7 @@ jobs:
       documents_contracts: ${{ steps.filter.outputs.documents_contracts }}
       documents_postgres: ${{ steps.filter.outputs.documents_postgres }}
       adapter_contracts: ${{ steps.filter.outputs.adapter_contracts }}
+      adapter_openbao: ${{ steps.filter.outputs.adapter_openbao }}
       coordinator: ${{ steps.filter.outputs.coordinator }}
       release_tool: ${{ steps.filter.outputs.release_tool }}
       release_source_proof: ${{ steps.filter.outputs.release_source_proof }}
@@ -1654,8 +1655,6 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
           ADAPTER_CONTRACTS_CLEAN_BETWEEN_LANES: "1"
-          ADAPTER_TEST_OPENBAO_TRANSIT: ${{ needs.changes.outputs.full_sweep == 'true' || github.event_name == 'merge_group' || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
-          OPENBAO_PULL: "true"
         run: products/adapter/scripts/check-contracts.sh
 
       - name: Registry Adapter facade recovery runner
@@ -1694,6 +1693,36 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         run: products/adapter/scripts/test-postgres.sh
+
+  adapter-openbao:
+    name: Registry Adapter OpenBao Transit signing
+    needs: [changes, rust-policy]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.adapter_openbao == 'true' }}
+    runs-on: ubuntu-24.04
+    # The payment host's legacy request signature against a real local
+    # OpenBao Transit and its token-injecting Unix proxy. Heavy integration:
+    # the merge queue, the nightly sweep and `ci:full` run it, so the
+    # contract job stays the same in every tier.
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Cache Cargo registry
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          shared-key: workspace-registry
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Registry Adapter OpenBao Transit signing proof
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          OPENBAO_PULL: "true"
+        run: products/adapter/scripts/test-payments-openbao.sh
 
   coordinator-postgres:
     name: Coordinator PostgreSQL runtime
@@ -2518,6 +2547,7 @@ jobs:
       - documents-postgres
       - adapter-contracts
       - adapter-postgres
+      - adapter-openbao
       - coordinator-postgres
       - config-conformance
     runs-on: ubuntu-slim
@@ -4213,6 +4243,7 @@ jobs:
       - documents-postgres
       - adapter-contracts
       - adapter-postgres
+      - adapter-openbao
       - coordinator-postgres
       - config-conformance
       - release-tool
@@ -4264,6 +4295,7 @@ jobs:
               "casework-tutorial": "casework_tutorial",
               "breg-evidence-composition": "breg_evidence_composition",
               "acceptance-journeys": "acceptance_journeys",
+              "adapter-openbao": "adapter_openbao",
               "deployment": "deployment",
           }
           selection = jobs["changes"].get("outputs", {})
