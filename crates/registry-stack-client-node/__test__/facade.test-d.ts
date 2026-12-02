@@ -38,7 +38,7 @@ new scheduling.SchedulingClient({ baseUrl: 'https://scheduling.example.invalid/'
 // @ts-expect-error null is not an omission in JavaScript configuration
 new scheduling.SchedulingClient({ baseUrl: 'https://scheduling.example.invalid/', userAgent: null })
 
-bregClient.listRecords('people', { top: 25 })
+bregClient.listRecords('people', { limit: 25 })
 void bregClient.registryContract('reader').then((metadata) => {
   const datasets: ReadonlyArray<breg.BRegStatisticalDatasetDescriptor> | null =
     metadata.statisticalDatasets

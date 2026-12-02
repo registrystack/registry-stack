@@ -61,9 +61,11 @@ class CapabilityInventoryTests(unittest.TestCase):
             "export interface CollectionOptions extends RecordProjectionOptions {\n  bbox?: BoundingBox | null",
         )
         widened_python = python.replace(
-            "        path_route: str,\n        *,\n        top: int | None = None,",
-            "        path_route: str,\n        *,\n        bbox: tuple[str, str, str, str] | None = None,\n        top: int | None = None,",
+            "        path_route: str,\n        *,\n        limit: int | None = None,",
+            "        path_route: str,\n        *,\n        bbox: tuple[str, str, str, str] | None = None,\n        limit: int | None = None,",
         )
+        self.assertNotEqual(node, widened_node, "the Node fixture edit must apply")
+        self.assertNotEqual(python, widened_python, "the Python fixture edit must apply")
         errors = CHECK.check_query_option_bindings(
             inventory, rust, widened_node, widened_python
         )

@@ -871,8 +871,17 @@ async fn every_published_route_is_served_and_every_served_route_is_published() {
     let harness = Harness::new(&Options::default()).await;
     let (server, _) = harness.server().await;
     let document = openapi_document();
+    assert_eq!(
+        document["paths"].as_object().unwrap().len(),
+        ROUTES.len(),
+        "every published path is a served route"
+    );
     for path in ROUTES {
-        let method = document["paths"][path]
+        // The contract publishes descriptive parameter names for the same routes.
+        let published = path
+            .replace("{reference}", "{sessionReference}")
+            .replace("{request_id}", "{requestId}");
+        let method = document["paths"][published.as_str()]
             .as_object()
             .unwrap()
             .keys()
