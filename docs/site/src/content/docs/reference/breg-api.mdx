@@ -65,7 +65,10 @@ profile's target row boundary also answers `403 write.outside-boundary`. BReg de
 request alone, before it reads any target or evaluates any guard, so the answer is the same
 whatever the guards and the named targets hold. A Create that takes a value from another effect's
 Record, a boundary on a generated field, an immediate Action Patch, and an Action whose plan runs
-on Evidence keep the generic `412`, as do ingestion items and Proposal targets and effects.
+on Evidence keep the generic `412`, as do ingestion items.
+Proposal Apply returns the same generic `412 precondition.failed` for a hidden or missing target.
+If Apply admits the target and the resulting write falls outside the applying caller's write
+boundary, it returns `403 write.outside-boundary`.
 
 {/* Evidence: crates/registry-breg/src/auth.rs;
     crates/registry-breg/src/api/mod.rs, probe_routes(), authenticated_router(), not_found(), refuse_head(), select_surface_by_fit();
@@ -73,7 +76,9 @@ on Evidence keep the generic `412`, as do ingestion items and Proposal targets a
     crates/registry-breg/src/contract.rs, ProjectAccessProfileSource and PermissionsSource;
     crates/registry-breg/tests/postgres_mutation.rs, real_postgres_row_boundary_write_refusals_are_safe_audited_and_atomic;
     crates/registry-breg/src/mutation/action.rs, refuse_create_outside_boundary;
-    crates/registry-breg/tests/postgres_immediate_actions.rs, an_action_create_outside_the_boundary_is_refused_before_targets_and_guards. */}
+    crates/registry-breg/tests/postgres_immediate_actions.rs, an_action_create_outside_the_boundary_is_refused_before_targets_and_guards;
+    crates/registry-breg/src/mutation/proposal.rs, load_proposal_row();
+    crates/registry-breg/tests/postgres_proposal.rs, admitted_apply_outside_the_callers_write_boundary_persists_nothing. */}
 
 ## Routes
 
