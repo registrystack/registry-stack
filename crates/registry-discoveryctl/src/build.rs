@@ -14,10 +14,11 @@ use registry_platform_config::{
     write_package, DeclaredPosture, PackageError, PackageLimits, Posture, PostureReport,
     VerifiedPackage,
 };
+use registry_platform_httputil::select::{select_destination, validate_selected_fetch};
 use registry_platform_httputil::{
     read_bounded, validate_response_headers, FetchUrlPolicy, PeerPolicy, ResponseHeaderError,
 };
-use reqwest::header::{ACCEPT, CONTENT_ENCODING, CONTENT_TYPE};
+use reqwest::header::{HeaderValue, ACCEPT, CONTENT_ENCODING, CONTENT_TYPE};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
@@ -200,17 +201,31 @@ async fn fetch_origins(
 
     for approved in project.origins.iter().filter(|origin| origin.enabled) {
         let url = approved.catalog_url.to_url();
-        let validated = policy
-            .validate_dns_pinned_for_immediate_fetch_with_timeout(&url, dns_timeout)
-            .await
-            .map_err(|_| BuildError::Fetch)?;
-        let response = validated
-            .immediate_get_with_timeout(fetch_timeout)
-            .map_err(|_| BuildError::Fetch)?
-            .header(ACCEPT, registry_discovery_profile::MEDIA_TYPE)
-            .send()
-            .await
-            .map_err(|_| BuildError::Fetch)?;
+        // Named hosts and HTTPS keep their existing DNS admission policy.
+        let response = if url.scheme() == "http"
+            && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+        {
+            let selected = select_destination(&url, None, &[]).map_err(|_| BuildError::Fetch)?;
+            validate_selected_fetch(&selected)
+                .map_err(|_| BuildError::Fetch)?
+                .get(
+                    &HeaderValue::from_static(registry_discovery_profile::MEDIA_TYPE),
+                    fetch_timeout,
+                )
+                .await
+                .map_err(|_| BuildError::Fetch)?
+        } else {
+            policy
+                .validate_dns_pinned_for_immediate_fetch_with_timeout(&url, dns_timeout)
+                .await
+                .map_err(|_| BuildError::Fetch)?
+                .immediate_get_with_timeout(fetch_timeout)
+                .map_err(|_| BuildError::Fetch)?
+                .header(ACCEPT, registry_discovery_profile::MEDIA_TYPE)
+                .send()
+                .await
+                .map_err(|_| BuildError::Fetch)?
+        };
         validate_response_headers(response.headers(), peer_policy).map_err(
             |error| match error {
                 ResponseHeaderError::DevelopmentPeer => BuildError::DevelopmentPeer,

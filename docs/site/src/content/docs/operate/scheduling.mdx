@@ -153,6 +153,34 @@ databaseAccess: false
 networkAccess: false
 ```
 
+### Use Keycloak for catalogue reads
+
+Follow the [Keycloak issuer recipe](../advanced/connect-an-oidc-issuer/#keycloak)
+for the entry under `authentication.oidc.issuers`. Set `audience` to your
+Scheduling API client ID in Keycloak. Give the calling client's service account
+a role on that API client so Keycloak includes it in the access token's
+audience. Attach `scheduling:read` as a default client scope to the calling
+client, or use the scope you configured in `readsScope`.
+
+After Scheduling is ready, obtain a client-credentials access token and call
+`GET /v1/locations`. Expect HTTP `200`. If you receive
+`authentication.refused`, check the issuer URL, token type, audience and
+`allowedClients`. If you receive `profile.not-authorized`, check that the
+token contains the read scope in the configured `scopeClaim`.
+
+A hold or appointment requires a token carrying a [Scheduling task
+grant](../../reference/scheduling-task-grants/). A catalogue token without the
+grant receives HTTP `403` with `operation.not-authorized` on a hold request.
+To book with Keycloak, provision and verify a grant flow that binds the token
+to the exact Scheduling resource and action. The catalogue setup above issues
+the identity used for the read.
+
+{/* Evidence: products/platform/journeys/own-provider.sh, write_keycloak_recipe,
+    keycloak_default_scope, step_token, call_request;
+    products/platform/journeys/keycloak/realm.json, scheduling-booking-agent;
+    crates/registry-scheduling/src/auth.rs; crates/registry-scheduling/src/http.rs,
+    create_hold; products/scheduling/generated/registry-scheduling.openapi.json. */}
+
 ## Package the policy
 
 ```sh
