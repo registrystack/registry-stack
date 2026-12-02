@@ -26,6 +26,58 @@ test('BReg refuses paths outside the route scheme', () => {
   const input = { ...document({ type: 'string' }), paths: { '/v1/foreign': {} } }
   assert.throws(() => generate(JSON.stringify(input), { breg: true }), /\/paths\/~1v1~1foreign/)
 })
+test('BReg generates a typed call for Record revision reads', () => {
+  const path = '/v1/records/applications/{record_id}/revisions/{revision}'
+  const input = { ...document({ type: 'string' }), paths: { [path]: { get: {
+    operationId: 'readApplicationRevision',
+    parameters: [
+      { in: 'path', name: 'record_id', required: true, schema: { type: 'string', format: 'uuid' } },
+      { in: 'path', name: 'revision', required: true, schema: { type: 'integer', minimum: 1 } },
+    ],
+    responses: { 200: { description: 'ok', content: { 'application/json': { schema: { type: 'string' } } } } },
+  } } } }
+  const output = generate(JSON.stringify(input), { breg: true })
+  assert.match(output, /"readApplicationRevision": \{ input:.*"record_id": \(string\); "revision": \(number\)/u)
+  assert.ok(output.includes(path))
+  const unsupported = { ...input, paths: { [path.replace('{revision}', '{other}')]: input.paths[path] } }
+  assert.throws(() => generate(JSON.stringify(unsupported), { breg: true }), /outside BReg route scheme/u)
+})
+test('BReg accepts the route families emitted by the native fixture set', () => {
+  for (const path of [
+    '/v1/statistics/entry-counts/releases/{period}/versions',
+    '/v1/external-refresh-plans/{plan}/source-changes',
+    '/v1/external-views/licence-holder-indexed/holder/records',
+    '/v1/external-views/licence-holder-indexed/holder/records/{root}',
+    '/v1/external-views/licence-holder-indexed/holder/records/{root}/refresh',
+    '/v1/proposals/{proposal_id}/additions/supporting',
+    '/v1/proposals/{proposal_id}/additions/{addition_id}',
+    '/v1/proposals/{proposal_id}/asks/{ask_id}/answer',
+  ]) assert.doesNotThrow(() => generate(JSON.stringify({ ...document({ type: 'string' }), paths: { [path]: {} } }), { breg: true }), path)
+})
+
+test('BReg generates a CSV alternative on statistical releases', () => {
+  const path = '/v1/statistics/entry-counts/releases/{period}'
+  const operation = { operationId: 'publishedRelease', parameters: [
+    { in: 'path', name: 'period', required: true, schema: { type: 'string' } },
+  ], responses: { 200: { description: 'ok', content: { 'text/csv': { schema: { type: 'string' } } } } } }
+  const input = { ...document({ type: 'string' }), paths: { [path]: { get: operation } } }
+  assert.match(generate(JSON.stringify(input), { breg: true }), /WireText<"text\/csv">/u)
+  const nonStatistic = { ...input, paths: { '/v1/records/entries': { get: { ...operation, parameters: [] } } } }
+  assert.throws(() => generate(JSON.stringify(nonStatistic), { breg: true }), /unsupported success media/u)
+})
+
+test('BReg generates only the native batch patch value as unconstrained JSON', () => {
+  const batchPatch = (field: string) => ({ type: 'object', properties: { items: { type: 'array', items: { oneOf: [
+    { type: 'string', const: 'other' },
+    { type: 'object', properties: { patch: { type: 'array', items: { type: 'object', properties: { [field]: true } } } } },
+  ] } } } })
+  const input = (field: string) => ({ ...document({ type: 'string' }), paths: {
+    '/v1/records/entries:batch': { post: { operationId: 'batchEntries', responses: success,
+      requestBody: { content: { 'application/json': { schema: batchPatch(field) } } } } },
+  } })
+  assert.ok(generate(JSON.stringify(input('value')), { breg: true }).includes('// Unconstrained JSON '))
+  assert.throws(() => generate(JSON.stringify(input('extra')), { breg: true }), /outside the reviewed allowlist/u)
+})
 test('a generated module exports its Client over a Transport and no factory', () => {
   const output = generate(JSON.stringify({ ...document({ type: 'string' }), info: { title: 'licence-registry' } }))
   assert.match(output, /^export class Client \{$/mu)

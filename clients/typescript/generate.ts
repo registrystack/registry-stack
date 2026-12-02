@@ -154,20 +154,25 @@ const record = '[a-z0-9][a-z0-9-]*'
 const bregRoutes = [
   'records/' + record + '(?::(?:lookup|batch|snapshot|current|as-of)|/ingestion-runs' +
     '(?:/\\{run_id\\}(?:/(?:cancel|chunks(?:/\\{chunk_index\\}/receipt)?))?)?|/\\{record_id\\}' +
-    '(?:/(?:' + record + '|attachments/' + record + '))?)?',
+    '(?:/(?:' + record + '|attachments/' + record + '|revisions/\\{revision\\}))?)?',
   'actions/' + record + '(?:/(?:proposals|availability|target-conditions))?',
   'proposals(?:/review-context|/\\{proposal_id\\}(?:/(?:apply|cancel|edit|rebase|retry|revise|review-context|' +
-    'review-status|task-grant-context|submit|submissions/\\{submission_version\\}|attachments/' + record + '))?)?',
+    'review-status|task-grant-context|submit|submissions/\\{submission_version\\}|attachments/' + record +
+    '|additions/(?:' + record + '|\\{addition_id\\})|asks/\\{ask_id\\}/answer))?)?',
   'statistics/' + record + '(?::(?:live|exact)|/releases(?::series|/\\{period\\}' +
-    '(?:/versions(?::dry-run|/\\{version\\}(?:/withdrawal)?))?)?)',
+    '(?:/versions(?::dry-run|/\\{version\\}(?:/withdrawal)?)?)?)?)',
+  'external-views/' + record + '/' + record + '/records(?:/\\{root\\}(?:/refresh)?)?',
+  'external-refresh-plans/\\{plan\\}/source-changes',
   'review-completions',
 ]
 const bregRoute = new RegExp('^/v1/(?:' + bregRoutes.join('|') + ')$')
 
-// A record patch can target fields of different types, so BReg leaves its value open.
+// BReg leaves patch values open because they can target fields of different types.
 const bregPatchValue = new RegExp(
-  '^/paths/~1v1~1records~1' + record + '~1\\{record_id\\}/patch/requestBody/content/' +
-  'application~1json-patch\\+json/schema/items/properties/value$',
+  '^/paths/~1v1~1records~1' + record +
+  '(?:~1\\{record_id\\}/patch/requestBody/content/application~1json-patch\\+json/schema/items' +
+  '|:batch/post/requestBody/content/application~1json/schema/properties/items/items/oneOf/1/properties/patch/items)' +
+  '/properties/value$',
   'u',
 )
 
@@ -756,7 +761,8 @@ export function generate(source: string, settings: Settings = {}): string {
             mode = 'json'
             validationRoots.add(schemaAt)
           }
-          else if (media === 'application/dc+sd-jwt' || media.endsWith('+jwt')) mode = 'text'
+          else if (media === 'application/dc+sd-jwt' || media.endsWith('+jwt')
+            || (breg && method === 'get' && path.startsWith('/v1/statistics/') && media === 'text/csv')) mode = 'text'
           else if (media === '*/*' || media === 'application/octet-stream' || media === 'application/pdf') mode = 'binary'
           else mode = fail(schemaAt, 'unsupported success media')
           responseMedia.add(media)
