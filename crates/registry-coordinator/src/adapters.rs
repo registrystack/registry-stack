@@ -111,20 +111,13 @@ fn config_error() -> CoordinatorError {
 
 // Destinations are explicit, reviewed deployment bindings. Institutional peers
 // may use private HTTPS networks; all token requests remain DNS-pinned and
-// reject metadata addresses. Cleartext remains numeric loopback only.
+// reject metadata addresses. Cleartext remains numeric loopback only. An
+// endpoint the Coordinator would not admit gets the strict policy, which
+// refuses it again at request time.
 fn configured_endpoint_policy(endpoint: &Url) -> FetchUrlPolicy {
-    if endpoint.scheme() == "http" {
-        FetchUrlPolicy::https_or_loopback()
-    } else {
-        FetchUrlPolicy {
-            allowed_schemes: vec!["https".into()],
-            allow_localhost: true,
-            allow_http_private_network: false,
-            allow_http_non_loopback: false,
-            deny_private_ranges: false,
-            deny_cloud_metadata: true,
-        }
-    }
+    crate::outbound::select_endpoint(endpoint).map_or_else(FetchUrlPolicy::strict, |selected| {
+        crate::outbound::fetch_policy(&selected)
+    })
 }
 
 fn tokens(
@@ -2132,5 +2125,21 @@ mod tests {
         assert!(configured_endpoint_policy(&cleartext)
             .validate_dns_pinned_for_immediate_fetch(&cleartext)
             .is_err());
+        for loopback in ["http://127.0.0.1:9999/token", "http://[::1]:9999/token"] {
+            let loopback: Url = loopback.parse().unwrap();
+            assert!(configured_endpoint_policy(&loopback)
+                .validate_dns_pinned_for_immediate_fetch(&loopback)
+                .is_ok());
+        }
+        for refused in [
+            "https://[::ffff:169.254.169.254]/token",
+            "https://169.254.1.1/token",
+            "http://localhost:9999/token",
+        ] {
+            let refused: Url = refused.parse().unwrap();
+            assert!(configured_endpoint_policy(&refused)
+                .validate_dns_pinned_for_immediate_fetch(&refused)
+                .is_err());
+        }
     }
 }

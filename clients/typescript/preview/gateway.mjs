@@ -41,7 +41,7 @@ function compilePaths(paths = []) {
     if (parts.length < 2 || parts.filter(part => placeholders.has(part)).length > 1
       || parts.filter(part => part === '{revision}').length > 1
       || !parts.every(part => segment.test(part) || placeholders.has(part) || part === '{revision}')) {
-      throw new Error('Expected an exact /v1/ preview route with at most one {recordId}, {taskId} or {runId} and at most one {revision}.')
+      throw new Error('Expected an exact /v1/ preview route with at most one {recordId}, {record_id}, {taskId} or {runId} and at most one {revision}.')
     }
     return parts
   })

@@ -11,12 +11,12 @@ use jsonschema::JSONSchema;
 use registry_platform_canonical_json::parse_json_strict;
 use registry_platform_httputil::{
     client::{RetryAfter, TokenProvider},
-    read_bounded, BoundedReadError, FetchUrlError, FetchUrlPolicy, ServiceBaseUrl,
+    read_bounded, BoundedReadError, FetchUrlError, ServiceBaseUrl,
 };
 use registry_platform_yaml::{BoundedU64, ExternalId, ForeignValue, LocalId, UniqueList};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
-use url::{Host, Url};
+use url::Url;
 
 use crate::{protocol::CallOutcome, runtime::AuthorizationConfig, CoordinatorError, Result};
 use registry_platform_config::SecretReference;
@@ -182,16 +182,7 @@ impl ExternalHttpConfig {
             );
         };
         let base = ServiceBaseUrl::new(self.base_url.clone());
-        let numeric_loopback = match self.base_url.host() {
-            Some(Host::Ipv4(ip)) => {
-                registry_platform_httputil::loopback::loopback_address(ip.into())
-            }
-            Some(Host::Ipv6(ip)) => {
-                registry_platform_httputil::loopback::loopback_address(ip.into())
-            }
-            _ => false,
-        };
-        if base.is_err() || (self.base_url.scheme() == "http" && !numeric_loopback) {
+        if base.is_err() || crate::outbound::select_endpoint(&self.base_url).is_none() {
             refuse("baseUrl", "Use HTTPS or explicit numeric loopback HTTP, without credentials, query, fragment or empty interior path segments.");
         }
         if self.paths.is_empty()
@@ -515,19 +506,10 @@ impl ExternalHttpConnection {
         // The destination was reviewed by the operator. Institutional HTTPS
         // peers may be private, but metadata and non-loopback cleartext remain
         // denied. Each request connects to only the addresses validated here.
-        let policy = if url.scheme() == "http" {
-            FetchUrlPolicy::https_or_loopback()
-        } else {
-            FetchUrlPolicy {
-                allowed_schemes: vec!["https".into()],
-                allow_localhost: true,
-                allow_http_private_network: false,
-                allow_http_non_loopback: false,
-                deny_private_ranges: false,
-                deny_cloud_metadata: true,
-            }
+        let Some(selected) = crate::outbound::select_endpoint(&url) else {
+            return Err(refused("external-destination-refused"));
         };
-        let validated = match policy
+        let validated = match crate::outbound::fetch_policy(&selected)
             .validate_dns_pinned_for_immediate_fetch_with_timeout(&url, timeout)
             .await
         {
