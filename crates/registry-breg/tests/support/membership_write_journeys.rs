@@ -4170,3 +4170,233 @@ async fn a_steward_reads_their_organisation_by_its_identifier_and_no_other() {
     assert_eq!(outside.status, StatusCode::NOT_FOUND, "{}", outside.body);
     assert_concealed(&outside, &read(Uuid::new_v4().to_string()).await);
 }
+
+/// A principal's answers on every path a membership probe guards: a facility
+/// read, a direct create, and an Action on a facility target.
+async fn member_answers(
+    fixture: &Fixture,
+    principal: &str,
+    open: &str,
+) -> Vec<(StatusCode, Value)> {
+    let token = mint(&fixture.idp, principal, "", &[]);
+    let read = request(
+        &fixture.app,
+        &token,
+        Method::GET,
+        &record(open),
+        MEMBER,
+        Value::Null,
+        None,
+    )
+    .await;
+    let create = request(
+        &fixture.app,
+        &token,
+        Method::POST,
+        RECORDS,
+        MEMBER,
+        json!({"data":{"organization":fixture.keys.allowed,"label":format!("{principal}-create")}}),
+        None,
+    )
+    .await;
+    let close = action(
+        &fixture.app,
+        &token,
+        "close-facility",
+        MEMBER,
+        json!({"facility":open}),
+    )
+    .await;
+    [read, create, close]
+        .into_iter()
+        .map(|reply| (reply.status, reply.body["code"].clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_removed_member_gets_a_strangers_answer_on_every_membership_path() {
+    let fixture = steward_fixture().await;
+    fixture
+        .stewardship(&fixture.keys.allowed, STEWARD_OF_ALLOWED)
+        .await;
+    let steward = fixture.organisation_steward(STEWARD_OF_ALLOWED);
+    let open = fixture
+        .seed(Some(&fixture.keys.allowed), "open")
+        .await
+        .record_id();
+    let membership = appoint(&fixture, &steward, &fixture.keys.allowed, "removed-member")
+        .await
+        .success(StatusCode::OK)
+        .body["results"]["membership"]["recordId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let member = member_answers(&fixture, "removed-member", &open).await;
+    assert_eq!(member[0].0, StatusCode::OK, "{member:?}");
+    assert_eq!(member[1].0, StatusCode::CREATED, "{member:?}");
+
+    remove(&fixture, &steward, &membership)
+        .await
+        .success(StatusCode::OK);
+    let stranger = member_answers(&fixture, "never-a-member", &open).await;
+    assert!(
+        stranger.iter().all(|(status, _)| status.is_client_error()),
+        "{stranger:?}"
+    );
+    assert_eq!(
+        member_answers(&fixture, "removed-member", &open).await,
+        stranger
+    );
+    // The nested probe: the steward's membership read runs the stewardship
+    // probe inside the same policies, and the removed member stays out.
+    let members = request(
+        &fixture.app,
+        &steward,
+        Method::GET,
+        "/v1/records/memberships",
+        ORGANISATION_STEWARD,
+        Value::Null,
+        None,
+    )
+    .await
+    .success(StatusCode::OK);
+    assert!(members.body.to_string().contains("removed-member"));
+    assert_eq!(
+        member_answers(&fixture, "removed-member", &open).await,
+        stranger
+    );
+}
+
+#[tokio::test]
+async fn removing_an_inactive_member_is_refused_by_the_commit_guard() {
+    let fixture = steward_fixture().await;
+    fixture
+        .stewardship(&fixture.keys.allowed, STEWARD_OF_ALLOWED)
+        .await;
+    let steward = fixture.organisation_steward(STEWARD_OF_ALLOWED);
+    let membership = appoint(&fixture, &steward, &fixture.keys.allowed, "twice-removed")
+        .await
+        .success(StatusCode::OK)
+        .body["results"]["membership"]["recordId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    remove(&fixture, &steward, &membership)
+        .await
+        .success(StatusCode::OK);
+    let before = fixture.durable_state().await;
+    let again = remove(&fixture, &steward, &membership).await;
+    assert_eq!(
+        again.status,
+        StatusCode::PRECONDITION_FAILED,
+        "{}",
+        again.body
+    );
+    assert_eq!(fixture.durable_state().await, before);
+}
+
+#[tokio::test]
+async fn one_live_appointment_per_person_and_reappointment_creates_a_new_row() {
+    let fixture = steward_fixture().await;
+    fixture
+        .stewardship(&fixture.keys.allowed, STEWARD_OF_ALLOWED)
+        .await;
+    let steward = fixture.organisation_steward(STEWARD_OF_ALLOWED);
+    fixture
+        .seed(Some(&fixture.keys.allowed), "reappointed-facility")
+        .await;
+    let first = appoint(&fixture, &steward, &fixture.keys.allowed, "reappointed")
+        .await
+        .success(StatusCode::OK)
+        .body["results"]["membership"]["recordId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let before = fixture.durable_state().await;
+    let duplicate = appoint(&fixture, &steward, &fixture.keys.allowed, "reappointed").await;
+    assert_eq!(duplicate.status, StatusCode::CONFLICT, "{}", duplicate.body);
+    assert_eq!(fixture.durable_state().await, before);
+
+    remove(&fixture, &steward, &first)
+        .await
+        .success(StatusCode::OK);
+    assert!(!facilities_seen_by(&fixture, "reappointed")
+        .await
+        .contains("reappointed-facility"));
+    let second = appoint(&fixture, &steward, &fixture.keys.allowed, "reappointed")
+        .await
+        .success(StatusCode::OK)
+        .body["results"]["membership"]["recordId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(first, second);
+    assert!(facilities_seen_by(&fixture, "reappointed")
+        .await
+        .contains("reappointed-facility"));
+}
+
+#[tokio::test]
+async fn a_steward_cannot_reactivate_or_change_any_stewardship_or_membership_directly() {
+    let fixture = steward_fixture().await;
+    let stewardship = fixture
+        .stewardship(&fixture.keys.allowed, STEWARD_OF_ALLOWED)
+        .await;
+    let steward = fixture.organisation_steward(STEWARD_OF_ALLOWED);
+    let membership = appoint(&fixture, &steward, &fixture.keys.allowed, "kept-member")
+        .await
+        .success(StatusCode::OK)
+        .body["results"]["membership"]["recordId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The registrar deactivates the stewardship. The steward cannot restore
+    // it, nor change its own or any member row, by a direct write.
+    let deactivated = request(
+        &fixture.app,
+        &fixture.steward(),
+        Method::PATCH,
+        &format!("/v1/records/stewardships/{}", stewardship.record_id()),
+        MEMBERSHIP_WRITER,
+        patch("active", false),
+        Some(stewardship.etag()),
+    )
+    .await
+    .success(StatusCode::OK);
+    let before = fixture.durable_state().await;
+    for (path, etag) in [
+        (
+            format!("/v1/records/stewardships/{}", stewardship.record_id()),
+            deactivated.etag().to_owned(),
+        ),
+        (
+            format!("/v1/records/memberships/{membership}"),
+            "\"any\"".to_owned(),
+        ),
+    ] {
+        for (method, body) in [
+            (Method::PATCH, patch("active", true)),
+            (Method::PATCH, patch("principal", STEWARD_OF_ALLOWED)),
+            (Method::DELETE, Value::Null),
+        ] {
+            request(
+                &fixture.app,
+                &steward,
+                method,
+                &path,
+                ORGANISATION_STEWARD,
+                body,
+                Some(&etag),
+            )
+            .await
+            .problem(StatusCode::FORBIDDEN, "profile.not-authorized");
+        }
+    }
+    // remove-member takes only a membership: a stewardship identifier is
+    // concealed like a missing one.
+    assert_concealed(
+        &remove(&fixture, &steward, &stewardship.record_id()).await,
+        &remove(&fixture, &steward, &Uuid::new_v4().to_string()).await,
+    );
+    assert_eq!(fixture.durable_state().await, before);
+}

@@ -52,6 +52,12 @@ fn assert_refused(project: &Value, code: &str) {
 /// only a registrar writes, keyed like `membership` by organisation.
 fn base() -> Value {
     let mut project: Value = serde_json::from_slice(PROJECT).unwrap();
+    // One live appointment per person and organisation. Removal deactivates
+    // the row, so re-appointing creates a new one.
+    project["recordTypes"]["membership"]["constraints"] = json!([{
+        "type":"unique","fields":["organization","principal"],
+        "when":[{"type":"field-equals","field":"active","value":true},{"type":"active-lifecycle"}]
+    }]);
     let mut stewardship = project["recordTypes"]["membership"].clone();
     stewardship["route"] = json!("stewardships");
     stewardship["indexes"][0]["id"] = json!("stewardship-principal-key");
@@ -113,12 +119,14 @@ fn with_actions(mut project: Value) -> Value {
             }]}
         },
         "remove-member": {
-            "execution":{"mode":"immediate"},
+            "execution":{"mode":"immediate","concurrency":"current-revision"},
             "inputs":[{"id":"membership","type":"reference","target":"membership","required":true,
                        "classification":"internal"}],
-            "commitGuards":{"targets":[{"input":"membership","revision":"unchanged"}]},
+            "commitGuards":{"targets":[{"input":"membership","field":"active","equals":true,
+                                           "reason":"membership-inactive"}]},
             "plan":{"type":"fixed","effects":[{
-                "id":"membership","target":{"fromInput":"membership"},"operation":"tombstone"
+                "id":"membership","target":{"fromInput":"membership"},"operation":"patch",
+            "set":{"active":{"value":false}}
             }]}
         }
     });

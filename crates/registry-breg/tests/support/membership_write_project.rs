@@ -271,6 +271,12 @@ pub(super) fn proposal_project() -> Value {
 /// which that profile changes members.
 pub(super) fn steward_project() -> Value {
     let mut project = project();
+    // One live appointment per person and organisation. Removal deactivates
+    // the row, so re-appointing creates a new one.
+    project["recordTypes"]["membership"]["constraints"] = json!([{
+        "type":"unique","fields":["organization","principal"],
+        "when":[{"type":"field-equals","field":"active","value":true},{"type":"active-lifecycle"}]
+    }]);
     let mut stewardship = project["recordTypes"]["membership"].clone();
     stewardship["route"] = json!("stewardships");
     stewardship["indexes"][0]["id"] = json!("stewardship-principal-key");
@@ -299,12 +305,14 @@ pub(super) fn steward_project() -> Value {
         }]}
     });
     project["actions"]["remove-member"] = json!({
-        "execution":{"mode":"immediate"},
+        "execution":{"mode":"immediate","concurrency":"current-revision"},
         "inputs":[{"id":"membership","type":"reference","target":"membership","required":true,
                    "classification":"internal"}],
-        "commitGuards":{"targets":[{"input":"membership","revision":"unchanged"}]},
+        "commitGuards":{"targets":[{"input":"membership","field":"active","equals":true,
+                                           "reason":"membership-inactive"}]},
         "plan":{"type":"fixed","effects":[{
-            "id":"membership","target":{"fromInput":"membership"},"operation":"tombstone"
+            "id":"membership","target":{"fromInput":"membership"},"operation":"patch",
+            "set":{"active":{"value":false}}
         }]}
     });
     let bounded = json!([{"field":"organization","membership":"stewardship"}]);
