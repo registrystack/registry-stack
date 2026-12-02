@@ -3900,10 +3900,25 @@ on:
         self.assertIn("needs.changes.outputs.reference_host_smoke", job["if"])
         self.assertEqual(job["strategy"]["matrix"]["profile"], ["breg", "casework"])
         self.assertIn("reference-host-smoke", self.workflow_jobs["ci-result"]["needs"])
-        run = next(step for step in job["steps"] if step.get("name") ==
-                   "Run the reference host and verify its browser receipt")
-        self.assertRegex(run["run"], r'(?m)^bash "\$recipe/tests/run-reference\.sh" ')
-        self.assertIn('"$RUNNER_TEMP/reference-host-receipt.json"', run["run"])
+        run = next(
+            step["run"] for step in job["steps"]
+            if step.get("name") == "Run the reference host and verify its browser receipt"
+        )
+        logical_lines = run.replace("\\\n", "").splitlines()
+        commands = [words for line in logical_lines if (words := shlex.split(line, comments=True))]
+        # Pin the sequence so an earlier successful exit cannot bypass either check.
+        self.assertEqual(commands, [
+            ["set", "-euo", "pipefail"],
+            ["recipe=$GITHUB_WORKSPACE/deploy/examples/business-registration"],
+            ["client=$GITHUB_WORKSPACE/clients/typescript"],
+            ["node", "--test", "$recipe/tests/receipt.test.mjs"],
+            [
+                "bash", "$recipe/tests/run-reference.sh", "$REFERENCE_PROFILE",
+                "$GITHUB_WORKSPACE/target/release",
+                "$client/node_modules/playwright-core/index.mjs", "$client/node_modules/yaml/dist/index.js",
+                "$RUNNER_TEMP/reference-host-receipt.json",
+            ],
+        ])
 
     def test_service_preview_inputs_select_installed_browser_proof(self) -> None:
         for path in (
