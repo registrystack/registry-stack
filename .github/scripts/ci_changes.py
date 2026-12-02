@@ -223,6 +223,7 @@ TOKEN_FIXTURE_PACKAGES = frozenset(
         "registry-platform-testing",
         "registry-adapter",
         "registry-breg",
+        "registry-breg-review",
         "registry-casework",
         "registry-coordinator",
         "registry-documents",

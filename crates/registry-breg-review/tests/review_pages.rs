@@ -4,6 +4,9 @@
 
 mod support;
 
+#[path = "review_pages/token_characterisation.rs"]
+mod token_characterisation;
+
 use std::time::Duration;
 
 use axum::http::StatusCode;
