@@ -2162,6 +2162,7 @@ step_call() {
 	esac
 	call_request || status=$?
 	if [[ $status -eq 0 ]]; then
+		[[ "$CALL_METHOD" != GET ]] || journey_reached t1
 		if [[ "$ISSUER_KIND" == thunderid ]]; then
 			check_thunderid_negative_auth
 			REACHED_AUTH_PRODUCTS+=("$CELL")
@@ -2171,7 +2172,6 @@ step_call() {
 			breg_no_mapper_control
 		fi
 		journey_pass call
-		[[ "$CALL_METHOD" != GET ]] || journey_reached t1
 		return 0
 	fi
 	[[ "$JOURNEY_HTTP_STATUS" != 000 ]] ||

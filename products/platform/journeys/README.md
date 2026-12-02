@@ -180,6 +180,18 @@ a human reader. Explicit `--typed ''` marks a harness-only command or HTTP
 control whose output is still recorded but whose command and characters are
 excluded from reader effort. Generated fixture contents carry no typing charge.
 
+Managed retention charges the JSON request syntax as
+`curl -H @HEADER_FILE -H 'Idempotency-Key:journey-keep' --json @keep-body.json URL`.
+`HEADER_FILE` stands for the path reported by `rstack dev token`. `--json`
+sends the named body file with `Content-Type: application/json`. Document Store reserves with
+`curl -H @HEADER_FILE -H 'Idempotency-Key:journey-document-reservation' --json @document-reserve.json DOCUMENTS_URL`
+and uploads with
+`curl -X PUT -H @HEADER_FILE -H 'Content-Type: application/pdf' --data-binary @retained.pdf UPLOAD_URL`
+at the returned upload path. The fixture sink reads verify that the expected
+events arrived and carry no typing charge. Own-provider T1 snapshots machine
+time at the successful GET. Later diagnostic controls contribute to the cell's
+total machine time and any measured counter 10 credit.
+
 The ThunderID journey counts its wrong-audience control only when the refusal
 log names the `aud` claim and audience configuration. It matches the request's
 trace where both sides expose one. Adapter and Documents lack that pairing,
