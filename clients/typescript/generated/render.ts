@@ -1,9 +1,9 @@
-// Generated for Stack version 0.51.0, client version 0.51.0.
-// Source SHA-256 aedf1cb0402eee9fb30e3a0606bfa6ba209102a612174716cf006c8fab5e7b96
+// Generated for Stack version 0.50.0, client version 0.50.0.
+// Source SHA-256 3932fc501fa2ca0d8a982595fb073ee64cc218aa9726ec9cea5b09e28d938901
 import { assertClientVersion, type Transport, type Answer, type CallOptions, type JsonValue, type Operation, type Page, type RequestValues, type ResponseVariant, type WireBytes, type WireText } from "../core.ts"
 import { validator } from "../schema.ts"
 
-export type Schema_Problem = ({ "type": (string); "title": (string); "status": (number); "detail": (string); "code": (string); "traceId": (string); "pointers"?: (Array<(string)>) })
+export type Schema_Problem = ({ "type": (string); "title": (string); "status": (number); "detail": (string); "code": (string); "traceId": (string); "failedCheck"?: (string); "pointers"?: (Array<(string)>) })
 export type Schema_Digest = (string)
 
 export interface Operations {
@@ -17,7 +17,7 @@ export interface Operations {
 
 const rules: Record<string, unknown> = Object.fromEntries([
   ["/components/schemas/Digest", JSON.parse("{\"type\":\"string\",\"pattern\":\"^sha256:[0-9a-f]{64}$\"}")],
-  ["/components/schemas/Problem", JSON.parse("{\"type\":\"object\",\"required\":[\"type\",\"title\",\"status\",\"detail\",\"code\",\"traceId\"],\"properties\":{\"type\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"status\":{\"type\":\"integer\"},\"detail\":{\"type\":\"string\"},\"code\":{\"type\":\"string\"},\"traceId\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{32}$\"},\"pointers\":{\"type\":\"array\",\"maxItems\":32,\"items\":{\"type\":\"string\",\"maxLength\":256}}}}")],
+  ["/components/schemas/Problem", JSON.parse("{\"type\":\"object\",\"required\":[\"type\",\"title\",\"status\",\"detail\",\"code\",\"traceId\"],\"properties\":{\"type\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"status\":{\"type\":\"integer\"},\"detail\":{\"type\":\"string\"},\"code\":{\"type\":\"string\"},\"traceId\":{\"type\":\"string\",\"pattern\":\"^[0-9a-f]{32}$\"},\"failedCheck\":{\"type\":\"string\"},\"pointers\":{\"type\":\"array\",\"maxItems\":32,\"items\":{\"type\":\"string\",\"maxLength\":256}}}}")],
   ["/paths/~1health/get/responses/200/content/application~1json/schema", JSON.parse("{\"type\":\"object\",\"required\":[\"status\",\"projectVersion\",\"bundleHash\",\"rendererVersion\",\"typstPin\"],\"properties\":{\"status\":{\"const\":\"ok\"},\"projectVersion\":{\"type\":\"string\"},\"bundleHash\":{\"type\":\"string\"},\"rendererVersion\":{\"type\":\"string\"},\"typstPin\":{\"type\":\"string\"}}}")],
   ["/paths/~1openapi.json/get/responses/200/content/application~1json/schema", JSON.parse("{\"type\":\"object\",\"required\":[\"openapi\",\"info\",\"paths\"],\"properties\":{\"openapi\":{\"const\":\"3.1.0\"},\"info\":{\"type\":\"object\",\"required\":[\"title\",\"version\"],\"properties\":{\"title\":{\"type\":\"string\"},\"version\":{\"type\":\"string\"}}},\"paths\":{\"type\":\"object\"}}}")],
   ["/paths/~1ready/get/responses/200/content/application~1json/schema", JSON.parse("{\"type\":\"object\",\"required\":[\"status\",\"posture\",\"developmentSettings\"],\"properties\":{\"status\":{\"const\":\"ready\"},\"posture\":{\"enum\":[\"development\",\"production\"]},\"developmentSettings\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"required\":[\"code\"],\"properties\":{\"code\":{\"type\":\"string\"},\"pointer\":{\"type\":\"string\"}}}},\"signing\":{\"type\":\"object\"}}}")],
@@ -68,7 +68,7 @@ for (const [id, definition] of Object.entries(definitions)) {
 export class Client {
   readonly #transport: Transport
   constructor(transport: Transport) {
-    assertClientVersion("0.51.0")
+    assertClientVersion("0.50.0")
     this.#transport = transport
   }
   async call<K extends keyof Operations>(operation: K, ...args: Operations[K]["required"] extends true ? [Operations[K]["input"]] : [Operations[K]["input"]?]): Promise<Answer<Operations[K]["output"]>> {

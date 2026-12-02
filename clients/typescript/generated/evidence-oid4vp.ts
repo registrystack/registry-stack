@@ -1,5 +1,5 @@
-// Generated for Stack version 0.51.0, client version 0.51.0.
-// Source SHA-256 96efd52e3c7176c603e3f9d47a23a9fbb1f7d4bb673bdc1682fb5eb74d115fc9
+// Generated for Stack version 0.50.0, client version 0.50.0.
+// Source SHA-256 d75c4179f20a0db17beff06e65f74b00d6e5950ae789d8861d0e767929bffca8
 import { assertClientVersion, type Transport, type Answer, type CallOptions, type JsonValue, type Operation, type Page, type RequestValues, type ResponseVariant, type WireBytes, type WireText } from "../core.ts"
 import { validator } from "../schema.ts"
 
@@ -9,9 +9,9 @@ export type Schema_DidDocument = ({ "@context": (Array<(string)>); "assertionMet
 export type Schema_Empty = (Record<string, never>)
 export type Schema_HealthResponse = ({ "status": "ok" })
 export type Schema_Jwks = ({ "keys": (Array<({ "alg": "EdDSA"; "crv": "Ed25519"; "kid": (string); "kty": "OKP"; "use": "sig"; "x": (string) })>) })
-export type Schema_OAuthError = ({ "error": ("invalid_request" | "temporarily_unavailable") })
+export type Schema_OAuthError = ({ "error": ("invalid_request" | "temporarily_unavailable"); "failedCheck"?: (string) })
 export type Schema_Principal = ({ "issuer": (string); "subject": (string) })
-export type Schema_Problem = ({ "detail"?: (string); "status": (number); "title": (string); "type": (string) })
+export type Schema_Problem = ({ "detail"?: (string); "failedCheck"?: (string); "status": (number); "title": (string); "type": (string) })
 export type Schema_ReadRequest = ({ "principal": Schema_Principal; "reference": (string) })
 export type Schema_ReadResponse = ({ "context": ({ "clientId": (string); "createdBy": Schema_Principal; "nonce": (string); "policyId": (string); "receivedAt": (string); "responseKeyThumbprint": (string); "responseUri": (string) }); "presentation": (Record<string, (Array<(string)>)>) })
 export type Schema_ReadinessResponse = ({ "developmentSettings"?: (Array<({ "code": (string); "pointer"?: (string) })>); "posture"?: ("development" | "production"); "status": ("ready" | "not_ready") })
@@ -37,9 +37,9 @@ const rules: Record<string, unknown> = Object.fromEntries([
   ["/components/schemas/Empty", JSON.parse("{\"additionalProperties\":false,\"type\":\"object\"}")],
   ["/components/schemas/HealthResponse", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"status\":{\"const\":\"ok\"}},\"required\":[\"status\"],\"type\":\"object\"}")],
   ["/components/schemas/Jwks", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"keys\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"alg\":{\"const\":\"EdDSA\"},\"crv\":{\"const\":\"Ed25519\"},\"kid\":{\"type\":\"string\"},\"kty\":{\"const\":\"OKP\"},\"use\":{\"const\":\"sig\"},\"x\":{\"type\":\"string\"}},\"required\":[\"kty\",\"crv\",\"x\",\"kid\",\"use\",\"alg\"],\"type\":\"object\"},\"minItems\":1,\"type\":\"array\"}},\"required\":[\"keys\"],\"type\":\"object\"}")],
-  ["/components/schemas/OAuthError", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"error\":{\"enum\":[\"invalid_request\",\"temporarily_unavailable\"]}},\"required\":[\"error\"],\"type\":\"object\"}")],
+  ["/components/schemas/OAuthError", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"error\":{\"enum\":[\"invalid_request\",\"temporarily_unavailable\"]},\"failedCheck\":{\"type\":\"string\"}},\"required\":[\"error\"],\"type\":\"object\"}")],
   ["/components/schemas/Principal", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"issuer\":{\"type\":\"string\"},\"subject\":{\"type\":\"string\"}},\"required\":[\"issuer\",\"subject\"],\"type\":\"object\"}")],
-  ["/components/schemas/Problem", JSON.parse("{\"properties\":{\"detail\":{\"type\":\"string\"},\"status\":{\"type\":\"integer\"},\"title\":{\"type\":\"string\"},\"type\":{\"type\":\"string\"}},\"required\":[\"type\",\"title\",\"status\"],\"type\":\"object\"}")],
+  ["/components/schemas/Problem", JSON.parse("{\"properties\":{\"detail\":{\"type\":\"string\"},\"failedCheck\":{\"type\":\"string\"},\"status\":{\"type\":\"integer\"},\"title\":{\"type\":\"string\"},\"type\":{\"type\":\"string\"}},\"required\":[\"type\",\"title\",\"status\"],\"type\":\"object\"}")],
   ["/components/schemas/ReadRequest", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"principal\":{\"$ref\":\"/components/schemas/Principal\"},\"reference\":{\"type\":\"string\"}},\"required\":[\"reference\",\"principal\"],\"type\":\"object\"}")],
   ["/components/schemas/ReadResponse", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"context\":{\"additionalProperties\":false,\"properties\":{\"clientId\":{\"type\":\"string\"},\"createdBy\":{\"$ref\":\"/components/schemas/Principal\"},\"nonce\":{\"type\":\"string\"},\"policyId\":{\"type\":\"string\"},\"receivedAt\":{\"type\":\"string\"},\"responseKeyThumbprint\":{\"type\":\"string\"},\"responseUri\":{\"type\":\"string\"}},\"required\":[\"nonce\",\"clientId\",\"responseUri\",\"responseKeyThumbprint\",\"policyId\",\"createdBy\",\"receivedAt\"],\"type\":\"object\"},\"presentation\":{\"additionalProperties\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"type\":\"object\"}},\"required\":[\"presentation\",\"context\"],\"type\":\"object\"}")],
   ["/components/schemas/ReadinessResponse", JSON.parse("{\"additionalProperties\":false,\"else\":{\"maxProperties\":1},\"if\":{\"properties\":{\"status\":{\"const\":\"ready\"}}},\"properties\":{\"developmentSettings\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"code\":{\"type\":\"string\"},\"pointer\":{\"type\":\"string\"}},\"required\":[\"code\"],\"type\":\"object\"},\"type\":\"array\"},\"posture\":{\"enum\":[\"development\",\"production\"]},\"status\":{\"enum\":[\"ready\",\"not_ready\"]}},\"required\":[\"status\"],\"then\":{\"required\":[\"posture\",\"developmentSettings\"]},\"type\":\"object\"}")],
@@ -120,7 +120,7 @@ for (const [id, definition] of Object.entries(definitions)) {
 export class Client {
   readonly #transport: Transport
   constructor(transport: Transport) {
-    assertClientVersion("0.51.0")
+    assertClientVersion("0.50.0")
     this.#transport = transport
   }
   async call<K extends keyof Operations>(operation: K, ...args: Operations[K]["required"] extends true ? [Operations[K]["input"]] : [Operations[K]["input"]?]): Promise<Answer<Operations[K]["output"]>> {

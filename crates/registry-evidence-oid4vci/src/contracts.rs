@@ -367,7 +367,8 @@ fn schemas() -> Value {
                     "invalid_grant", "invalid_credential_request", "invalid_proof", "invalid_nonce",
                     "credential_request_denied", "temporarily_unavailable", "server_error"
                 ]},
-                "error_description": {"type": "string"}
+                "error_description": {"type": "string"},
+                "failedCheck": {"type": "string", "description": "The check that refused the request, included only in development."}
             }
         },
         "CredentialIssuerMetadata": {

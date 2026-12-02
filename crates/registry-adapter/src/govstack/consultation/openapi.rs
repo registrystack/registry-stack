@@ -657,6 +657,11 @@ fn problem_schema(validation: bool) -> Value {
     }});
     if validation {
         schema["required"] = json!(["type", "title", "status", "traceId", "errors"]);
+    } else {
+        schema["properties"]["failedCheck"] = json!({
+            "type": "string",
+            "description": "The check that refused the request, included only in development."
+        });
     }
     schema
 }
@@ -1052,6 +1057,26 @@ mod tests {
             assert_eq!(collection_id["maxLength"], 128);
             assert_eq!(collection_id["pattern"], "^[a-z][a-z0-9-]{0,127}$");
         }
+    }
+
+    #[test]
+    fn problem_schema_accepts_development_refusal_diagnostics() {
+        let schema = problem_schema(false);
+        let compiled = jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(&schema)
+            .expect("problem schema compiles");
+        let mut problem = json!({
+            "type": "https://govstack.global/problems/digital-registries/unauthorized",
+            "title": "the request carries no valid credential",
+            "status": 401,
+            "traceId": "0123456789abcdef0123456789abcdef"
+        });
+        assert!(compiled.is_valid(&problem));
+        problem["failedCheck"] = json!("credential-missing");
+        assert!(compiled.is_valid(&problem));
+        problem["failedCheck"] = json!(false);
+        assert!(!compiled.is_valid(&problem));
     }
 
     fn admits(schema: &Value, value: &str) -> bool {

@@ -66,6 +66,7 @@ for (const { answer, reason, requestInput, options, extra } of [
 test('service Proposal start and attach keep the existing HTTP exchange', async () => {
   const draft = JSON.parse(readFileSync(new URL('./fixtures/tasks/proposal-draft-optional.json', import.meta.url), 'utf8'))
   const attached = JSON.parse(readFileSync(new URL('./fixtures/tasks/proposal-draft-attached.json', import.meta.url), 'utf8'))
+  const proposalPath = `/v1/proposals/${draft.id}`
   const requests: Array<{ method: string; path: string; query: string; headers: Headers; body: RequestInit['body'] }> = []
   let view = draft
   const client = facility({ baseUrl, fetch: async (url, init) => {
@@ -80,9 +81,9 @@ test('service Proposal start and attach keep the existing HTTP exchange', async 
   await client.facility.proposals.attach(proposal, 'supporting-document', file)
   assert.deepEqual(requests.map(({ method, path }) => [method, path]), [
     ['POST', '/v1/actions/correct-address/proposals'],
-    ['GET', '/v1/proposals/prop-1'],
-    ['PATCH', '/v1/proposals/prop-1/attachments/supporting-document'],
-    ['GET', '/v1/proposals/prop-1'],
+    ['GET', proposalPath],
+    ['PATCH', `${proposalPath}/attachments/supporting-document`],
+    ['GET', proposalPath],
   ])
   assert.ok(requests.every(({ query }) => query === '?accessProfile=facility-correction-author'))
   assert.deepEqual(JSON.parse(String(requests[0]?.body)), { input: { city: 'Springfield' } })

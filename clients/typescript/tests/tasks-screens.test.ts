@@ -120,7 +120,7 @@ test('a replaced table reaches every can.* message, as the same table reaches de
 test('proposalCommands takes the table, so what it reads and what describeError shows agree', async () => {
   const doc = fixture('proposal-draft')
   const commands = proposalCommands({ call: async () => ({ data: doc }) }, { accessProfile: 'facility-correction-author', clientSentences: { available: 'Oui.' } })
-  const p = await commands.get('prop-1')
+  const p = await commands.get(doc.id)
   assert.equal(p.can.submit.message, 'Oui.')
   const { items } = await proposalCommands({ call: async () => ({ data: { items: [doc] } }) }, { accessProfile: 'x', clientSentences: { available: 'Oui.' } }).list()
   assert.equal(items[0]!.can.submit.message, 'Oui.')

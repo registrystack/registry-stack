@@ -185,7 +185,10 @@ def problem_component_name(code: str) -> str:
 
 def problem_schemas(entries: list[dict]) -> dict:
     text={"type":"string"}
-    base=object_schema({"type":text,"title":text,"status":{"type":"integer"},"detail":text,"code":text,"traceId":text},["type","title","status","detail","code","traceId"])
+    base=object_schema({
+        "type":text,"title":text,"status":{"type":"integer"},"detail":text,"code":text,"traceId":text,
+        "failedCheck":{"type":"string","description":"The check that refused the request, included only in development."},
+    },["type","title","status","detail","code","traceId"])
     result={"Problem":base}
     for entry in entries:
         uri=entry["uri"]

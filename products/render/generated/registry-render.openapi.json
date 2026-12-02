@@ -272,6 +272,7 @@
           "detail": { "type": "string" },
           "code": { "type": "string" },
           "traceId": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+          "failedCheck": { "type": "string", "description": "The check that refused the request, included only in development." },
           "pointers": { "type": "array", "maxItems": 32, "items": { "type": "string", "maxLength": 256 } }
         }
       },

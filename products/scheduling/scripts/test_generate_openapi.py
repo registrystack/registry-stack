@@ -1012,8 +1012,11 @@ class GeneratedOpenApiTests(unittest.TestCase):
 
     def test_the_problem_envelope_is_the_platform_one(self) -> None:
         problem = self.openapi["components"]["schemas"]["Problem"]
-        self.assertEqual({"type", "title", "status", "detail", "code", "traceId"},
+        self.assertEqual({"type", "title", "status", "detail", "code", "traceId", "failedCheck"},
                          set(problem["properties"]))
+        self.assertEqual("string", problem["properties"]["failedCheck"]["type"])
+        ambiguous = self.openapi["components"]["schemas"]["ProblemAccessProfileAmbiguous"]
+        self.assertNotIn("failedCheck", ambiguous["properties"])
         self.assertEqual(["code", "detail", "status", "title", "traceId", "type"],
                          sorted(problem["required"]))
         self.assertEqual(36, len(problem["properties"]["code"]["enum"]))
