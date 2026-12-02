@@ -17,11 +17,14 @@ const examples = join(root, 'products/platform/examples/service-previews')
 const reference = join(root, 'deploy/examples/business-registration')
 const sampleId = '00000000-0000-4000-8000-000000000001'
 
-// Only browser API routes are in scope. Static files and Session sign-in
-// endpoints belong to the page host and authentication service respectively.
+// Deployment-side scope exceptions:
+// - Module prefixes forward any method and path. Compare the declared upstream
+//   browser contract, since Envoy applies prefix routing and upstreams decide admission.
+// - /session/* serves Session's sign-in and identity flow. Dev uses synthetic identities.
+// - /apply/ serves the reference UI. Page and asset routes are outside the browser API.
 const developmentOnly = new Map([
   ['GET /_rstack/ready', 'The development supervisor checks preview readiness.'],
-  ['GET /_rstack/actor', 'A multi-actor preview tells its page which synthetic identity it serves.'],
+  ['GET /_rstack/actor', 'The development-only permit-review page uses this to select its synthetic actor. Deployed pages obtain identity through Session.'],
 ])
 
 function route(method, path) {
@@ -56,6 +59,17 @@ for (const [label, seeded, message] of [
     assert.throws(() => assertRouteParity([original], [seeded]), message)
   })
 }
+
+test('route parity rejects an unused development-only exception', () => {
+  const ready = new Map([['GET /_rstack/ready', developmentOnly.get('GET /_rstack/ready')]])
+  assert.throws(() => assertRouteParity([], [], ready), /Unused development-only exception: GET \/_rstack\/ready/u)
+})
+
+test('route parity rejects a development-only exception served by the deployment', () => {
+  const ready = route('GET', '/_rstack/ready')
+  const exceptions = new Map([['GET /_rstack/ready', developmentOnly.get('GET /_rstack/ready')]])
+  assert.throws(() => assertRouteParity([ready], [ready], exceptions), /Deployment now serves the development-only route: GET \/_rstack\/ready/u)
+})
 
 async function deployedRoutes(scratch, deployment) {
   const binary = process.env.REGISTRY_SESSION_BIN ?? join(root, 'target/debug/registry-session')
@@ -97,7 +111,10 @@ async function deployedRoutes(scratch, deployment) {
   const config = JSON.parse(assemblyBytes)
   const [host] = config.static_resources.listeners[0].filter_chains[0].filters[0].typed_config.route_config.virtual_hosts
   const routes = []
-  assert.deepEqual(checked.modules.map(module => module.id).sort(), Object.keys(deployment.upstreams).sort())
+  assert.deepEqual(checked.modules.map(module => module.id).sort(), Object.keys(deployment.upstreams).sort(),
+    'Checked Session modules differ from the declared upstream browser contract.')
+  // The checked assembly supplies the mounts and rewrites. The upstream
+  // declarations supply the methods and path templates, including parameter names.
   for (const module of checked.modules) {
     const envoyRoute = host.routes.find(candidate => candidate.match.prefix === module.prefix)
     assert(envoyRoute, 'Missing Envoy prefix ' + module.prefix)
@@ -128,8 +145,11 @@ async function developmentRoutes(t, scratch, name) {
     routeProducts: Object.entries(ids).map(([kind, id]) => ({ kind, id })),
   }
 
-  // Probe the actual Node gateway, with inert local upstreams and credentials.
-  // This checks the mount paths and methods as well as the plan's declarations.
+  // The real rstack dev actor inputs are assembled during startup from product
+  // grants, credentials and reserved listeners. Use synthetic inputs here so
+  // the route check runs without a product or database startup. The probes
+  // cover declared routes across actors. Undeclared routes and per-actor
+  // authorization are outside this check's scope.
   const upstream = createServer((request, response) => response.end(request.url))
   upstream.listen(0, '127.0.0.1')
   await once(upstream, 'listening')
@@ -191,7 +211,7 @@ async function developmentRoutes(t, scratch, name) {
   return { routes, exceptions }
 }
 
-test('shipped service preview browser API routes agree with checked Session and Envoy routes', async t => {
+test('shipped development routes agree with their declared browser API contracts under checked Session prefixes', async t => {
   const shipped = (await readdir(examples, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
   assert.deepEqual(Object.keys(deployments).sort(), shipped)
   for (const name of shipped) {
@@ -205,5 +225,20 @@ test('shipped service preview browser API routes agree with checked Session and 
         await rm(scratch, { recursive: true })
       }
     })
+  }
+})
+
+test('route parity rejects a seeded extra module in a checked Session inventory', async () => {
+  const deployment = structuredClone(deployments['medical-renewal'])
+  deployment.modules.push({ id: 'extra', product: 'breg', prefix: '/registry/extra/', rewrite: '/' })
+  const scratch = await mkdtemp(join(tmpdir(), 'registry-route-parity-'))
+  try {
+    await assert.rejects(deployedRoutes(scratch, deployment), {
+      message: /Checked Session modules differ/u,
+      actual: ['extra', 'functions', 'licences'],
+      expected: ['functions', 'licences'],
+    })
+  } finally {
+    await rm(scratch, { recursive: true })
   }
 })
