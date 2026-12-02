@@ -1021,6 +1021,21 @@ class GateInventoryTest(unittest.TestCase):
             with self.subTest(gate=label):
                 self.assertIn(label, self.module.missing_gates(self.workflow.replace(snippet, "true # disabled")))
 
+    def test_session_dependency_guards_cannot_be_removed_from_ci(self) -> None:
+        for label, snippet in (
+            (
+                "Session dependency boundary",
+                "run: python3 products/platform/scripts/check-session-dependencies.py",
+            ),
+            (
+                "Session dependency boundary tests",
+                "run: python3 -m unittest products/platform/scripts/test_check_session_dependencies.py",
+            ),
+        ):
+            with self.subTest(gate=label):
+                self.assertIn(snippet, self.workflow)
+                self.assertIn(label, self.module.missing_gates(self.workflow.replace(snippet, "run: true # disabled")))
+
     def test_missing_casework_schema_runner_step_is_reported(self) -> None:
         runner = self.casework_schema_runner.replace(
             "python3 products/casework/scripts/generate_openapi.py --check",
