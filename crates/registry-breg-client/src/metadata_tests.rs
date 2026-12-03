@@ -185,6 +185,47 @@ fn runtime_v2_accepts_statistical_datasets_without_adding_entity_authority() {
 }
 
 #[test]
+fn statistical_metadata_exposes_typed_measures_and_optional_display() {
+    let mut source = fixture();
+    source["statisticalDatasets"] = json!([statistical_dataset()]);
+    let legacy = parse(&source);
+    let descriptor = &legacy.statistical_dataset_descriptors().unwrap()[0];
+    assert!(descriptor.measures.is_none());
+    assert!(descriptor.display.is_none());
+
+    let dataset = &mut source["statisticalDatasets"][0];
+    dataset["display"] = json!({"description": "Registered companies"});
+    dataset["measures"] = json!([
+        {"id":"count","type":"count","display":{"label":"Companies"}},
+        {"id":"owners","type":"distinct-count","field":"owner"},
+        {"id":"total","type":"sum","field":"amount","scale":2},
+        {"id":"mean","type":"mean","field":"amount","scale":3},
+        {"id":"ratio","type":"ratio","numerator":"total","denominator":"count","scale":2},
+        {"id":"median","type":"percentile","field":"amount","percentile":50,"scale":2}
+    ]);
+    let parsed = parse(&source);
+    let descriptor = &parsed.statistical_dataset_descriptors().unwrap()[0];
+    assert_eq!(
+        descriptor.display.as_ref().unwrap().description.as_deref(),
+        Some("Registered companies")
+    );
+    let measures = descriptor.measures.as_deref().unwrap();
+    assert_eq!(measures.len(), 6);
+    assert_eq!(
+        measures[0].display.as_ref().unwrap().label.as_deref(),
+        Some("Companies")
+    );
+    assert!(matches!(
+        measures[5].measure,
+        BRegStatisticalMeasure::Percentile { percentile: 50, .. }
+    ));
+    assert_eq!(
+        parsed.statistical_datasets(),
+        Some(&source["statisticalDatasets"])
+    );
+}
+
+#[test]
 fn statistical_dataset_metadata_validates_known_domains_and_periods() {
     type MetadataMutation = fn(&mut Value);
     let cases: &[(&str, BRegMetadataErrorKind, MetadataMutation)] = &[

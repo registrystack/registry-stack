@@ -2576,6 +2576,7 @@ struct PlanSuccessReport {
     checks: &'static [&'static str],
     migration: MigrationInspectionSummary,
     timer_previews: Vec<TimerActivationPreview>,
+    statistical_release_impacts: Vec<registry_breg::migration::StatisticalReleaseImpact>,
 }
 
 /// The activation `bregctl apply` would report, or `none` when the package is
@@ -7296,6 +7297,7 @@ fn plan(posture: DeclaredPosture, args: &PlanArgs) -> Result<PlanSuccessReport, 
         checks: outcome.plan.checks,
         migration: outcome.migration,
         timer_previews: outcome.plan.timer_previews,
+        statistical_release_impacts: outcome.plan.statistical_release_impacts,
     })
 }
 
@@ -14902,6 +14904,21 @@ fn write_plan_success(
         pairs.push(("checks passed", report.checks.join(", ")));
         lines.pairs(&pairs);
         push_timer_activation_previews(&report.timer_previews, &mut lines);
+        if !report.statistical_release_impacts.is_empty() {
+            lines.blank();
+            lines.item("statistical release series hidden by activation");
+            for impact in &report.statistical_release_impacts {
+                lines.item_at(
+                    1,
+                    &format!(
+                        "{} ({} to {})",
+                        impact.dataset_id,
+                        impact.old_definition_digest,
+                        impact.candidate_definition_digest
+                    ),
+                );
+            }
+        }
         if !report.required_backups.is_empty() {
             lines.blank();
             lines.item("apply requires --backup for");

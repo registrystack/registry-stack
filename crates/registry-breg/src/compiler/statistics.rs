@@ -53,12 +53,12 @@ pub(super) fn compile(
             ));
             continue;
         }
-        let Some(unit) = entities.get(&source.unit) else {
+        let Some(unit) = entities.get(&source.record_type) else {
             errors.push(error(
-                "breg.statistical-dataset.unit-unknown",
-                &format!("{root}.unit"),
+                "breg.statistical-dataset.record-type-unknown",
+                &format!("{root}.recordType"),
                 &source.id,
-                &format!("declare the unit entity `{}`", source.unit),
+                &format!("declare the Record type `{}`", source.record_type),
             ));
             continue;
         };
@@ -85,7 +85,10 @@ pub(super) fn compile(
         // The fields a live reader must be able to filter on. A measure field is
         // read, never filtered, so it joins the referenced fields only afterwards.
         let filtered_fields = referenced_fields.clone();
-        let (measures, measure_fields) = compile_measures(source, unit, &root, &mut errors);
+        let (mut measures, measure_fields) = compile_measures(source, unit, &root, &mut errors);
+        if !source.historical_statistics {
+            measures.sort_by(|left, right| left.id().cmp(right.id()));
+        }
         referenced_fields.extend(measure_fields.iter().cloned());
         validate_referenced_fields(source, unit, &referenced_fields, &root, &mut errors);
 
@@ -323,7 +326,9 @@ pub(super) fn compile(
             // from that total and recover a cell the other withholds. Every
             // sum of a field over a unit is released by one dataset.
             for earlier in &sum_releases {
-                if earlier.unit == source.unit && !earlier.sum_fields.is_disjoint(&sum_fields) {
+                if earlier.unit == source.record_type
+                    && !earlier.sum_fields.is_disjoint(&sum_fields)
+                {
                     errors.push(error(
                         "breg.statistical-dataset.sum-field-released-twice",
                         &root,
@@ -337,7 +342,7 @@ pub(super) fn compile(
             }
             sum_releases.push(SumRelease {
                 id: source.id.to_string(),
-                unit: source.unit.clone(),
+                unit: source.record_type.clone(),
                 sum_fields,
             });
         }
@@ -581,7 +586,14 @@ pub(super) fn compile(
                 CompiledStatisticalDataset {
                     id: source.id.to_string(),
                     display: source.display.clone(),
-                    unit_entity_id: source.unit.clone(),
+                    historical_statistics: source.historical_statistics,
+                    measure_display: source
+                        .measures
+                        .iter()
+                        .filter(|measure| !measure.display().is_empty())
+                        .map(|measure| (measure.id().to_string(), measure.display().clone()))
+                        .collect(),
+                    unit_entity_id: source.record_type.clone(),
                     population: source.population.clone(),
                     period,
                     dimensions,
@@ -680,7 +692,7 @@ fn maximum_release_document_bytes(
     let envelope = canonicalize_json(&json!({
         "dataset": {
             "id": source.id,
-            "unit": source.unit,
+            "unit": source.record_type,
             "measures": measures,
             "periodKind": period_kind,
             "granularity": granularity,
@@ -1081,8 +1093,8 @@ fn compile_measures(
     let mut counts = 0_usize;
     let mut distinct_fields = BTreeSet::new();
     let mut measures = Vec::new();
-    for (index, measure) in source.measures.iter().enumerate() {
-        let path = format!("{path}[{index}]");
+    for measure in &source.measures {
+        let path = format!("{path}[id={}]", measure.id());
         let id = measure.id();
         if !seen.insert(id.as_str()) {
             errors.push(error(
@@ -1686,7 +1698,7 @@ fn definition_digest(
         require_consent: serde_json::Value,
         access_requirement_row_boundaries: serde_json::Value,
     }
-    let unit = &dependencies.entities[&source.unit];
+    let unit = &dependencies.entities[&source.record_type];
     let source_columns = dependencies
         .entities
         .values()
@@ -1788,7 +1800,7 @@ fn definition_digest(
         } => json!({"kind": "stock", "granularity": granularity, "validity": validity}),
     };
     let mut value = json!({
-        "unit": source.unit,
+        "unit": source.record_type,
         "population": source.population,
         "populationFieldBindings": dependencies.population_field_bindings,
         "referencedFieldDefinitions": referenced_field_definitions,
@@ -2312,7 +2324,7 @@ fn compile_sum_disclosure_rules(
             )),
         }
     }
-    for (index, measure) in source.measures.iter().enumerate() {
+    for measure in &source.measures {
         let StatisticalMeasureSource::Sum {
             field: field_id, ..
         } = measure
@@ -2326,7 +2338,7 @@ fn compile_sum_disclosure_rules(
             if !non_negative {
                 errors.push(error(
                     "breg.statistical-dataset.sum-release-negative-values",
-                    &format!("{root}.measures[{index}]"),
+                    &format!("{root}.measures[id={}]", measure.id()),
                     &source.id,
                     &format!(
                         "declare a minimum of 0 or more on decimal field `{field_id}`: a released sum of values that may be negative can hide a contributor behind an offsetting one"

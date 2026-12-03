@@ -61,7 +61,7 @@ async fn million_unit_three_dimension_statistics_measurement() {
                     {"dataset":"units-by-category","operations":["read-releases"]}
                 ]
             }}},
-        "statisticalDatasets":{"units-by-category": {"unit":"unit","population":"active ne null",
+        "statisticalDatasets":{"units-by-category": {"recordType":"unit","population":"active ne null",
             "period":{"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":["active","category","region"],
             "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5}}}

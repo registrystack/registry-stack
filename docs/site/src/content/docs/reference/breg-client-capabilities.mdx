@@ -269,6 +269,11 @@ returns the new revision. Permitted retained history stays readable.
 
 ## Statistical datasets
 
+Caller-filtered registry metadata describes each visible dataset, including its optional display text
+and ordered measure descriptors with their arguments and optional display text. Rust exposes typed
+descriptors through `statistical_dataset_descriptors()`, Node through `statisticalDatasets`, and Python
+through `statistical_datasets`. Older servers may omit measures and display.
+
 The `statistics*` methods read live figures and releases, and publish or withdraw a release. A withdrawn version answers `410` with code
 `statistical-dataset.version-withdrawn` and the withdrawal reason in `reasonCode`. A refused release
 carries `refusalCode`. Datasets are declared in the
@@ -276,7 +281,8 @@ carries `refusalCode`. Datasets are declared in the
 
 {/* Evidence: crates/registry-breg-client/src/statistics.rs, statistics_withdraw,
     crates/registry-breg-client/src/error.rs, StatisticalDatasetVersionWithdrawn,
-    StatisticalDatasetReleaseRefused */}
+    StatisticalDatasetReleaseRefused;
+    crates/registry-breg-client/src/metadata.rs, statistical_dataset_descriptors */}
 
 ## Ingestion runs
 

@@ -7,6 +7,10 @@
 #[allow(dead_code)]
 mod postgres_harness;
 
+#[path = "support/source_bytes.rs"]
+#[allow(dead_code)]
+mod source_bytes;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -159,9 +163,9 @@ async fn a_sum_and_mean_are_served_as_decimal_strings_in_json_and_csv() {
     assert_eq!(
         document["dataset"]["measures"],
         json!([
-            {"id":"records","type":"count"},
             {"id":"amount-sum","type":"sum","field":"amount","scale":2},
-            {"id":"quantity-mean","type":"mean","field":"quantity","scale":1}
+            {"id":"quantity-mean","type":"mean","field":"quantity","scale":1},
+            {"id":"records","type":"count"}
         ])
     );
     let a_count = &document["cells"]
@@ -658,9 +662,9 @@ fn registry_source(dimensions: &[&str], measures: Value) -> Value {
             }]}}
         },
         "vocabularies":{"category": {"values":["a","b","c"]}},
-        "statisticalDatasets":{"records-by-category": {"unit":"record","population":"active eq true",
+        "statisticalDatasets":{"records-by-category": {"recordType":"record","population":"active eq true",
             "period":{"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
-            "dimensions":dimensions,"measures":measures,
+            "dimensions":dimensions,"measures":source_bytes::keyed_measures(measures),
             "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5}
         }}
     })

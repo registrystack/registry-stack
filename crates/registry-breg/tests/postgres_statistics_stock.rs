@@ -618,11 +618,11 @@ fn last_day_registry() -> registry_breg::CompiledRegistry {
             ]}
         }},
         "vocabularies":{"administrative-boundary": {"values":["north-district","south-district"]}},
-        "statisticalDatasets":{"permits-in-force-temporal": {"unit":"permit","population":"validFrom ne null",
+        "statisticalDatasets":{"permits-in-force-temporal": {"recordType":"permit","population":"validFrom ne null",
                 "period":{"type":"stock","granularity":"month","firstPeriod":"2025-01","validity":"temporal"},
                 "dimensions":["administrative-boundary"],
                 "disclosure":{"type":"minimum-count-and-rounding","minimumCount":2,"roundingBase":2}
-            }, "permits-in-force-fields": {"unit":"permit","population":"validFrom ne null",
+            }, "permits-in-force-fields": {"recordType":"permit","population":"validFrom ne null",
                 "period":{"type":"stock","granularity":"month","firstPeriod":"2025-01",
                     "validity":{"from":"valid-from","until":"valid-through"}},
                 "dimensions":["administrative-boundary"],
@@ -670,7 +670,7 @@ fn twelve_dimension_registry() -> registry_breg::CompiledRegistry {
             }],"datasets":[{"dataset":"permits-by-twelve-dimensions","operations":["read-live"]}]}
         }},
         "vocabularies":vocabularies,
-        "statisticalDatasets":{"permits-by-twelve-dimensions": {"unit":"permit","population":"validFrom ne null",
+        "statisticalDatasets":{"permits-by-twelve-dimensions": {"recordType":"permit","population":"validFrom ne null",
             "period":{"type":"flow","field":"valid-from","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":dimension_ids,
             "disclosure":{"type":"minimum-count-and-rounding","minimumCount":2,"roundingBase":2}
@@ -706,7 +706,7 @@ fn cube_registry() -> registry_breg::CompiledRegistry {
             }],"datasets":[{"dataset":"permits-by-type-and-region","operations":["read-live"]}]}
         }},
         "vocabularies":{"permit-type": {"values":["air","water"]}, "region": {"values":["north","south"]}},
-        "statisticalDatasets":{"permits-by-type-and-region": {"unit":"permit","population":"validFrom ne null",
+        "statisticalDatasets":{"permits-by-type-and-region": {"recordType":"permit","population":"validFrom ne null",
             "period":{"type":"flow","field":"valid-from","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":["permit-type","region"],
             "disclosure":{"type":"minimum-count-and-rounding","minimumCount":2,"roundingBase":2}
@@ -742,7 +742,7 @@ fn partial_text_registry() -> registry_breg::CompiledRegistry {
             }],"datasets":[{"dataset":"monthly-air-permits","operations":["read-live"]}]}
         }},
         "vocabularies":{"permit-type": {"values":["air-emissions","water-discharge"]}, "administrative-boundary": {"values":["north-district","south-district"]}},
-        "statisticalDatasets":{"monthly-air-permits": {"unit":"permit","population":"startswith(permitType,'a')",
+        "statisticalDatasets":{"monthly-air-permits": {"recordType":"permit","population":"startswith(permitType,'a')",
             "period":{"type":"flow","field":"valid-from","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":["administrative-boundary"],
             "disclosure":{"type":"minimum-count-and-rounding","minimumCount":2,"roundingBase":2}

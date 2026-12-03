@@ -688,20 +688,18 @@ pub(crate) fn project_diagnostics(
         &keyed_ids("/accessProfiles", &project.access_profiles, |item| &item.id),
     );
     for dataset in &project.statistical_datasets {
-        let values = indexed_ids(
-            &format!(
-                "{}/measures",
-                keyed_pointer("/statisticalDatasets", dataset.id.as_str())
-            ),
-            &dataset.measures,
-            |item| item.id().as_str(),
+        let path = format!(
+            "{}/measures",
+            keyed_pointer("/statisticalDatasets", dataset.id.as_str())
         );
-        add_collisions(
-            document,
-            &mut errors,
-            "breg.statistical-dataset.measure-id-collision",
-            &values,
-        );
+        let code = "breg.statistical-dataset.measure-id-collision";
+        if dataset.historical_statistics {
+            let values = indexed_ids(&path, &dataset.measures, |item| item.id().as_str());
+            add_collisions(document, &mut errors, code, &values);
+        } else {
+            let values = keyed_ids(&path, &dataset.measures, |item| item.id().as_str());
+            add_key_collisions(document, &mut errors, code, &values);
+        }
     }
     add_key_collisions(
         document,

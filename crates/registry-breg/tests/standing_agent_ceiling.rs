@@ -450,7 +450,7 @@ fn with_dataset(clerk: &[&str], assistant: &[&str]) -> Value {
             json!({"id": "filed", "type": "date", "required": true, "classification": "internal"}),
         ]);
     value["project"]["timezone"] = json!("UTC");
-    value["statisticalDatasets"] = json!({"notes-by-status": {"unit": "note", "population": "open eq true",
+    value["statisticalDatasets"] = json!({"notes-by-status": {"recordType": "note", "population": "open eq true",
         "period": {"type": "flow", "field": "filed", "granularity": "month", "firstPeriod": "2025-01"},
         "dimensions": ["open"],
         "disclosure": {"type":"minimum-count-and-rounding","minimumCount": 5, "roundingBase": 5}

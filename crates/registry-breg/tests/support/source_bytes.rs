@@ -25,3 +25,20 @@ fn drop_null_members(value: &mut Value) {
         _ => {}
     }
 }
+
+/// Convert a list of test measure variants into the authored keyed collection.
+#[allow(dead_code)]
+pub fn keyed_measures(measures: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    let Value::Array(items) = measures else {
+        return measures;
+    };
+    let mut keyed = serde_json::Map::new();
+    for mut item in items {
+        let id = item.as_object_mut().unwrap().remove("id").unwrap();
+        assert!(keyed
+            .insert(id.as_str().unwrap().to_owned(), item)
+            .is_none());
+    }
+    Value::Object(keyed)
+}

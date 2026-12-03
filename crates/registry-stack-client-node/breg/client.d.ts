@@ -194,6 +194,23 @@ export interface BRegStatisticalDimensionDescriptor {
   readonly codes: ReadonlyArray<string>
 }
 
+export interface BRegStatisticalDisplay {
+  readonly label?: string
+  readonly description?: string
+}
+
+export type BRegStatisticalMeasureDescriptor = {
+  readonly id: string
+  readonly display?: BRegStatisticalDisplay
+} & (
+  | { readonly type: 'count' }
+  | { readonly type: 'distinct-count'; readonly field: string }
+  | { readonly type: 'sum'; readonly field: string; readonly scale: number }
+  | { readonly type: 'mean'; readonly field: string; readonly scale: number }
+  | { readonly type: 'ratio'; readonly numerator: string; readonly denominator: string; readonly scale: number }
+  | { readonly type: 'percentile'; readonly field: string; readonly percentile: number; readonly scale: number }
+)
+
 export interface BRegStatisticalDatasetDescriptor {
   readonly id: string
   readonly unit: string
@@ -201,6 +218,8 @@ export interface BRegStatisticalDatasetDescriptor {
   readonly granularity: 'day' | 'month' | 'quarter' | 'year'
   readonly firstPeriod: string
   readonly dimensions: ReadonlyArray<BRegStatisticalDimensionDescriptor>
+  readonly measures?: ReadonlyArray<BRegStatisticalMeasureDescriptor>
+  readonly display?: BRegStatisticalDisplay
   readonly definitionDigest: string
   readonly operations: ReadonlyArray<
     | 'read-live'

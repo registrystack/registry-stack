@@ -132,15 +132,15 @@ with; they fail a check only under `--deny-warnings`.
 
 ## Statistical dataset declarations
 
-`unit` on a `statisticalDatasets` entry names the Record type a dataset aggregates. `measures` is an optional list
-whose items are tagged by `type`: `{id, type: count}`, `{id, type: sum, field}`, and
-`{id, type: mean, field, scale}`, `{id, type: distinct-count, field}`,
-`{id, type: ratio, numerator, denominator, scale}`, and
-`{id, type: percentile, field, percentile, scale}`, where `scale` is required and an integer from 0 to 38, and
-`percentile` is an integer from 1 to 99. Omitting the list
-declares one count measure with the id `count`. `bregctl check` refuses an empty list
-(`breg.statistical-dataset.measures-empty`), a repeated id (`breg.statistical-dataset.measure-duplicate`), ids that differ only by `-` versus `_` (`breg.statistical-dataset.measure-id-collision`, reported at the second id),
-and more than one `count` measure (`breg.statistical-dataset.measure-count-duplicate`). The `field` of a sum,
+`recordType` on a `statisticalDatasets` entry names the Record type a dataset aggregates. `measures` is an
+optional map keyed by measure ID. Its values are `{type: count}`, `{type: sum, field}`, `{type: mean, field, scale}`,
+`{type: distinct-count, field}`, `{type: ratio, numerator, denominator, scale}`, and
+`{type: percentile, field, percentile, scale}`. `scale` is an integer from 0 to 38 and `percentile` is an
+integer from 1 to 99. A dataset and its measures may each declare `display` with `label` and `description`.
+Omitting `measures` declares one count measure with the ID `count`. BReg refuses an empty map
+(`breg.statistical-dataset.measures-empty`), duplicate mapping keys (`yaml.duplicate-key`), IDs that differ
+only by `-` versus `_` (`breg.statistical-dataset.measure-id-collision`), and more than one `count` measure
+(`breg.statistical-dataset.measure-count-duplicate`). The `field` of a sum,
 a mean, a percentile, or a distinct count must be a declared, unencrypted field of the unit
 (`breg.statistical-dataset.field-unknown`, `breg.statistical-dataset.field-encrypted`) of type `int64` or
 `decimal` for a sum, a mean, or a percentile, and `reference` for a distinct count

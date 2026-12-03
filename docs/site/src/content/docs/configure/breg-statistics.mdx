@@ -28,20 +28,23 @@ A consumer chooses periods and JSON or CSV, never SQL, a grouping, or the popula
 
 ## Declare a dataset
 
-The facility template declares none; add one under the root `statisticalDatasets` key of `registry.yaml`, with these members:
+Add the definition under its dataset ID in the root `statisticalDatasets` map of `registry.yaml`. Each definition has these members:
 
-- `id`, and `unit`, the Record type whose records are counted
-- `population`, a filter in the same `$filter` grammar as a list query, over that Record type's fields
+- `recordType`, the Record type whose records the dataset aggregates
+- `population`, a filter in the same `$filter` grammar as a list query, using the Record type's API field names
 - `period`, either `type: flow` with a date `field` that places each record in one period, or `type: stock` with a `validity` (`temporal`, or `from` and an optional `until` date field) that counts the records valid on the period's reference date
 - `granularity` (`day`, `month`, `quarter`, or `year`) and `firstPeriod`, both inside `period`
 - `dimensions`, boolean or vocabulary-code fields of the unit Record type
-- `measures`, optional, a list tagged by `type`, described in [Choose the measures](#choose-the-measures). Omitting the list gives one count measure with the id `count`
+- `measures`, an optional map keyed by measure ID. Omitting it gives one count measure with the ID `count`. An explicit map must contain at least one measure.
+- `display`, optional `label` and `description` for registry metadata
 - `disclosure`, tagged by a required `type`, either `minimum-count-and-rounding` with `minimumCount` and `roundingBase`, each at least 2, or `exact-public-values` with no other member
 
 One period, with every dimension code, every total, and every measure, must fit in 10,000 cells.
 A dataset declares at most 12 dimensions (`breg.statistical-dataset.dimensions-exceeded`), because PostgreSQL computes the totals with one `CUBE` that accepts no more.
 
 ### Choose the measures
+
+Each measure has a `type` and may have `display` with a `label` and `description`. Use logical field IDs in measure, dimension, and period declarations, and sibling measure IDs for ratio operands. BReg publishes the display text in registry metadata for callers who can discover the dataset.
 
 A dataset may declare these measure types:
 
@@ -68,12 +71,12 @@ A reader of a release who wants a mean divides a released sum by a released coun
 
 ```yaml
 measures:
-  - id: count
+  count:
     type: count
-  - id: amount_total
+  amount_total:
     type: sum
     field: amount
-  - id: amount_mean
+  amount_mean:
     type: mean
     field: amount
     scale: 2
@@ -83,9 +86,9 @@ A distinct count reports how many different values a `reference` field takes amo
 
 ```yaml
 measures:
-  - id: count
+  count:
     type: count
-  - id: owner_count
+  owner_count:
     type: distinct-count
     field: owner
 ```
@@ -96,13 +99,13 @@ A ratio divides one measure by another: the share of irrigated area is a sum of 
 
 ```yaml
 measures:
-  - id: area_total
+  area_total:
     type: sum
     field: area
-  - id: owner_count
+  owner_count:
     type: distinct-count
     field: owner
-  - id: hectares_per_owner
+  hectares_per_owner:
     type: ratio
     numerator: area_total
     denominator: owner_count
@@ -115,7 +118,7 @@ A percentile is the value below which the given share of a field's values fall. 
 
 ```yaml
 measures:
-  - id: area_median
+  area_median:
     type: percentile
     field: area
     percentile: 50
@@ -211,11 +214,20 @@ A version from another definition stays stored but is unavailable until that exa
 active again, because read eligibility uses the active definition digest.
 The digest covers the unit, population, period, measures, dimensions and codes, the definitions of
 referenced fields and derived SQL inputs, and publisher visibility on every source dependency.
-For measures it covers their ids and order, and each one's type, field, operands, percentile, and
+For measures it covers their IDs and order, and each one's type, field, operands, percentile, and
 scale, but not `display`.
 It also covers the disclosure method and its parameters, except `dominancePercent`.
 The `read-releases`, `read-live`, and `read-exact` grants, `exactReads`, and `firstPeriod` do not
 change it.
+
+When upgrading an older project, rename `unit` to `recordType`. Move each list item's `id` to the key of the `measures` map and preserve the population filter text.
+Existing sealed packages keep their original measure order. A successor can change the definition digest if its legacy measures were in a different order.
+The database-aware `bregctl plan` reports affected retained, non-withdrawn release series under `statisticalReleaseImpacts`, with the dataset ID and both definition digests.
+Display edits preserve the definition digest and release bytes.
+
+{/* Evidence: crates/registry-breg/tests/postgres_statistics_http.rs,
+    sorting_legacy_measures_is_previewed_before_it_hides_the_release_series;
+    changing_population_through_package_apply_starts_a_new_release_series */}
 
 {/* Evidence: crates/registry-breg/tests/postgres_statistics_http.rs
     publication_rejects_a_snapshot_older_than_the_locked_release_head,
@@ -481,7 +493,7 @@ A policy-simulation or costing service sometimes needs exact statistics over rec
 ```yaml
 statisticalDatasets:
   monthly-discharge-reports:
-    unit: discharge-report
+    recordType: discharge-report
     population: "substanceCode ne null"
     period:
       type: flow
@@ -491,9 +503,9 @@ statisticalDatasets:
     dimensions:
       - administrative-boundary
     measures:
-      - id: count
+      count:
         type: count
-      - id: amount_total
+      amount_total:
         type: sum
         field: amount
     disclosure:
@@ -754,7 +766,7 @@ A dataset that releases a sum adds `contributor`, `dominanceRule`, and `sumTotal
 dominance percentage.
 Under `exact-public-values` it is exactly `{"method": "exact-public-values"}`.
 
-`dataset.measures` lists the declared measures in declared order:
+`dataset.measures` lists the measures in byte order by ID for newly compiled definitions:
 
 - a count has `id` and `type`
 - a sum and a mean have `id`, `type`, `field`, and `scale`, where a sum's scale is its field's scale,

@@ -1284,7 +1284,10 @@ pub struct StatisticalDatasetSource {
     /// Authored presentation only; labels never establish identity or authority.
     #[serde(default, skip_serializing_if = "PresentationSource::is_empty")]
     pub display: PresentationSource,
-    pub unit: String,
+    pub record_type: String,
+    // Set only when replaying sealed sources whose measure lists defined order.
+    #[serde(skip)]
+    pub(crate) historical_statistics: bool,
     pub population: String,
     pub period: StatisticalPeriodSource,
     /// Unit Record fields used to group every measure. Each field must be boolean or
@@ -1296,14 +1299,16 @@ pub struct StatisticalDatasetSource {
     /// The values the dataset publishes, one cell per period, dimension
     /// combination, and measure. Each id is unique, and at most one measure has
     /// type `count`. Omitting the member publishes one `count` measure named
-    /// `count`; an empty list is refused.
+    /// `count`; an empty map is refused.
     #[serde(
         default = "default_statistical_measures",
+        deserialize_with = "registry_platform_yaml::id_keyed_or_list",
+        serialize_with = "registry_platform_yaml::serialize_id_keyed",
         skip_serializing_if = "is_default_statistical_measures"
     )]
     #[cfg_attr(
         feature = "schema",
-        schemars(extend("default" = [{"id": "count", "type": "count"}]))
+        schemars(schema_with = "statistical_measures_schema")
     )]
     pub measures: Vec<StatisticalMeasureSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1337,6 +1342,8 @@ pub enum StatisticalMeasureSource {
     Count {
         /// Names the measure on every cell that reports it.
         id: LocalId,
+        #[serde(default, skip_serializing_if = "PresentationSource::is_empty")]
+        display: PresentationSource,
     },
     /// The sum of an `int64` or `decimal` unit Record field over the
     /// population, at the field's scale. Records with no value for the field
@@ -1344,6 +1351,8 @@ pub enum StatisticalMeasureSource {
     Sum {
         /// Names the measure on every cell that reports it.
         id: LocalId,
+        #[serde(default, skip_serializing_if = "PresentationSource::is_empty")]
+        display: PresentationSource,
         /// The unit Record field to add up.
         field: String,
     },
@@ -1353,6 +1362,8 @@ pub enum StatisticalMeasureSource {
     Mean {
         /// Names the measure on every cell that reports it.
         id: LocalId,
+        #[serde(default, skip_serializing_if = "PresentationSource::is_empty")]
+        display: PresentationSource,
         /// The unit Record field to average.
         field: String,
         /// Fractional digits of the reported mean, 0 to 38.
@@ -1368,6 +1379,8 @@ pub enum StatisticalMeasureSource {
     DistinctCount {
         /// Names the measure on every cell that reports it.
         id: LocalId,
+        #[serde(default, skip_serializing_if = "PresentationSource::is_empty")]
+        display: PresentationSource,
         /// The unit Record `reference` field whose distinct values are counted.
         field: String,
     },
@@ -1377,6 +1390,8 @@ pub enum StatisticalMeasureSource {
     Ratio {
         /// Names the measure on every cell that reports it.
         id: LocalId,
+        #[serde(default, skip_serializing_if = "PresentationSource::is_empty")]
+        display: PresentationSource,
         /// The `count`, `distinct-count` or `sum` measure to divide.
         numerator: LocalId,
         /// The `count`, `distinct-count` or `sum` measure to divide by, other
@@ -1399,6 +1414,8 @@ pub enum StatisticalMeasureSource {
     Percentile {
         /// Names the measure on every cell that reports it.
         id: LocalId,
+        #[serde(default, skip_serializing_if = "PresentationSource::is_empty")]
+        display: PresentationSource,
         /// The unit Record field to take the percentile of.
         field: String,
         /// Which percentile, 1 to 99; the median is 50.
@@ -1417,10 +1434,38 @@ pub enum StatisticalMeasureSource {
 registry_platform_yaml::tagged_union!(StatisticalMeasureSource, tag = "type");
 serialize_tagged_union!(StatisticalMeasureSource, tag = "type");
 
+impl registry_platform_yaml::Identified for StatisticalMeasureSource {
+    fn id(&self) -> &str {
+        self.id().as_str()
+    }
+}
+
+#[cfg(feature = "schema")]
+fn statistical_measures_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let mut schema = registry_platform_yaml::id_keyed_schema::<StatisticalMeasureSource>(generator);
+    schema.insert("minProperties".to_owned(), 1.into());
+    schema.insert(
+        "default".to_owned(),
+        serde_json::json!({"count":{"type":"count"}}),
+    );
+    schema
+}
+
 impl StatisticalMeasureSource {
+    pub fn display(&self) -> &PresentationSource {
+        match self {
+            Self::Count { display, .. }
+            | Self::Sum { display, .. }
+            | Self::Mean { display, .. }
+            | Self::DistinctCount { display, .. }
+            | Self::Ratio { display, .. }
+            | Self::Percentile { display, .. } => display,
+        }
+    }
+
     pub fn id(&self) -> &LocalId {
         match self {
-            Self::Count { id }
+            Self::Count { id, .. }
             | Self::Sum { id, .. }
             | Self::Mean { id, .. }
             | Self::DistinctCount { id, .. }
@@ -1433,6 +1478,7 @@ impl StatisticalMeasureSource {
 fn default_statistical_measures() -> Vec<StatisticalMeasureSource> {
     vec![StatisticalMeasureSource::Count {
         id: LocalId::new("count").expect("`count` is a local id"),
+        display: PresentationSource::default(),
     }]
 }
 
@@ -6942,8 +6988,19 @@ fn read_project(
     } else {
         &PROJECT_FORMAT
     };
-    let (mut decoded, translated) =
-        read_with_value_types(file, bytes, format, sealed, predecessor_memberships)?;
+    let (mut decoded, translated) = read_with_value_types::<RegistryProject>(
+        file,
+        bytes,
+        format,
+        sealed,
+        predecessor_memberships,
+    )?;
+    if sealed {
+        for dataset in &mut decoded.value.statistical_datasets {
+            let path = format!("/statisticalDatasets/{}/unit", dataset.id);
+            dataset.historical_statistics = decoded.document.span_of(&path).is_some();
+        }
+    }
     let errors = crate::authoring_integrity::project_diagnostics(&mut decoded);
     if errors.is_empty() {
         Ok((decoded, translated))
@@ -7305,6 +7362,54 @@ fn read_with_value_types<T: DeserializeOwned>(
         }
         Err(report) => return Err(report),
     };
+    let mut normalized_statistics = false;
+    let mut statistical_errors = Vec::new();
+    for (pointer, dataset) in entries_mut(&mut value, "statisticalDatasets", "") {
+        let Some(members) = dataset.as_object_mut() else {
+            continue;
+        };
+        let old_unit = members.contains_key("unit");
+        if sealed && old_unit {
+            if members.get("measures").is_some_and(Value::is_object) {
+                return Err(document.report_with([document.diagnostic_at_value(
+                    Severity::Error,
+                    "breg.statistical-dataset.mixed-spelling",
+                    &format!("{pointer}/measures"),
+                    "The sealed source mixes historical and current statistical dataset spellings.",
+                    "Use the original sources sealed by one release.",
+                )]));
+            }
+            normalized_statistics |=
+                rename_sealed_key(members, "unit", "recordType", &pointer, &document)?;
+            continue;
+        }
+        for (invalid, member, next) in [
+            (
+                old_unit,
+                "unit",
+                "Rename `unit` to `recordType`, keeping the Record type ID.",
+            ),
+            (
+                members.get("measures").is_some_and(Value::is_array),
+                "measures",
+                "Write a map keyed by each measure ID and remove the inline `id` members.",
+            ),
+        ] {
+            if invalid {
+                statistical_errors.push(document.diagnostic_at_value(
+                    Severity::Error,
+                    "config.removed-key",
+                    &format!("{pointer}/{member}"),
+                    "This statistical dataset member uses a retired authoring spelling.",
+                    next,
+                ));
+            }
+        }
+    }
+    if !statistical_errors.is_empty() {
+        let removed = removed_error.into_iter().flat_map(Report::into_diagnostics);
+        return Err(document.report_with(removed.chain(statistical_errors)));
+    }
     let mut translated = if sealed {
         let action_plans = normalize_sealed_action_plans(&mut value, &document)?;
         let proposal_parties = normalize_sealed_proposal_parties(&mut value, &document)?;
@@ -7405,7 +7510,12 @@ fn read_with_value_types<T: DeserializeOwned>(
         if let Some(report) = removed_error {
             return Err(report);
         }
-        if !translated && !has_value_types && !resolved_sets && !has_row_boundary_sets {
+        if !translated
+            && !normalized_statistics
+            && !has_value_types
+            && !resolved_sets
+            && !has_row_boundary_sets
+        {
             return document
                 .decode()
                 .map(|value| (Decoded { value, document }, false));
@@ -8099,6 +8209,45 @@ mod tests {
                 2 + usize::from(legacy_ownership)
             );
         }
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    fn sealed_statistics_preserve_historical_measure_order_and_identity() {
+        use crate::compiler::{compile_project, CompileProfile};
+
+        let base = include_str!("../../../products/breg/fixtures/authoring-display/registry.yaml")
+            .replacen("      - {id: active, type: boolean, required: true, classification: internal}",
+                "      - {id: active, type: boolean, required: true, classification: internal}\n      - {id: amount, type: int64, classification: internal}", 1)
+            .replace("readableFields: [code, active, recorded-on]", "readableFields: [code, active, recorded-on, amount]")
+            .replace("operations: [publish, read-releases]", "operations: [read-live]");
+        let old_order = base.replace("    recordType: entry\n    population:", "    unit: entry\n    measures:\n      - {id: z-count, type: count}\n      - {id: a-mean, type: mean, field: amount, scale: 2}\n    population:");
+        let old_sorted = base.replace("    recordType: entry\n    population:", "    unit: entry\n    measures:\n      - {id: a-mean, type: mean, field: amount, scale: 2}\n      - {id: z-count, type: count}\n    population:");
+        let current = base.replace("    recordType: entry\n    population:", "    recordType: entry\n    measures:\n      z-count: {type: count}\n      a-mean: {type: mean, field: amount, scale: 2}\n    population:");
+
+        assert!(parse_project_yaml(old_order.as_bytes()).is_err());
+        let compile = |bytes: &str| {
+            let (project, translated) = parse_sealed_project_yaml(bytes.as_bytes()).unwrap();
+            assert!(
+                !translated,
+                "the historical source can verify a sealed artifact"
+            );
+            let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+            registry.statistical_datasets()["entry-counts"].clone()
+        };
+        let old = compile(&old_order);
+        let sorted = compile(&old_sorted);
+        let current = compile(&current);
+        assert_eq!(
+            old.measures
+                .iter()
+                .map(crate::statistics::Measure::id)
+                .collect::<Vec<_>>(),
+            ["z-count", "a-mean"]
+        );
+        assert_eq!(sorted.measures, current.measures);
+        assert_eq!(sorted.definition_digest, current.definition_digest);
+        assert_ne!(old.definition_digest, current.definition_digest);
     }
 
     #[cfg(feature = "runtime")]

@@ -1240,6 +1240,73 @@ impl fmt::Debug for BRegActionDescriptor {
     }
 }
 
+/// Presentation supplied by the registry author.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
+pub struct BRegStatisticalDisplay {
+    pub label: Option<String>,
+    pub description: Option<String>,
+}
+
+/// One authored statistical operation with its compiled arguments.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum BRegStatisticalMeasure {
+    Count,
+    DistinctCount {
+        field: String,
+    },
+    Sum {
+        field: String,
+        scale: u8,
+    },
+    Mean {
+        field: String,
+        scale: u8,
+    },
+    Ratio {
+        numerator: String,
+        denominator: String,
+        scale: u8,
+    },
+    Percentile {
+        field: String,
+        percentile: u8,
+        scale: u8,
+    },
+}
+
+/// A measure within caller-filtered dataset metadata.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
+pub struct BRegStatisticalMeasureDescriptor {
+    pub id: String,
+    pub display: Option<BRegStatisticalDisplay>,
+    #[serde(flatten)]
+    pub measure: BRegStatisticalMeasure,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
+pub struct BRegStatisticalDimensionDescriptor {
+    pub field: String,
+    pub vocabulary: String,
+    pub codes: Vec<String>,
+}
+
+/// A caller-visible statistical dataset. Older servers can omit measures and display.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BRegStatisticalDatasetDescriptor {
+    pub id: String,
+    pub unit: String,
+    pub period_kind: String,
+    pub granularity: String,
+    pub first_period: String,
+    pub dimensions: Vec<BRegStatisticalDimensionDescriptor>,
+    pub definition_digest: String,
+    pub operations: Vec<String>,
+    pub measures: Option<Vec<BRegStatisticalMeasureDescriptor>>,
+    pub display: Option<BRegStatisticalDisplay>,
+}
+
 /// Validated Base Registry Engine runtime metadata v2 for one caller projection.
 #[derive(Clone, PartialEq)]
 pub struct BRegMetadata {
@@ -1250,6 +1317,7 @@ pub struct BRegMetadata {
     operations: Vec<BRegMetadataOperation>,
     action_metadata: Option<Value>,
     statistical_datasets: Option<Value>,
+    statistical_dataset_descriptors: Option<Vec<BRegStatisticalDatasetDescriptor>>,
     proposals: Option<Value>,
     proposal_actions: Vec<BRegProposalActionDescriptor>,
     actions: Vec<BRegActionDescriptor>,
@@ -1420,6 +1488,11 @@ impl BRegMetadata {
     #[must_use]
     pub fn statistical_datasets(&self) -> Option<&Value> {
         self.statistical_datasets.as_ref()
+    }
+
+    /// Typed descriptions of the same caller-visible statistical datasets.
+    pub fn statistical_dataset_descriptors(&self) -> Option<&[BRegStatisticalDatasetDescriptor]> {
+        self.statistical_dataset_descriptors.as_deref()
     }
 
     /// Exact caller-visible Action/profile Proposal inventory, without execution authority.
@@ -2728,10 +2801,14 @@ fn parse_metadata(value: Value) -> Result<BRegMetadata, BRegMetadataError> {
             parse_proposal_actions(required(object, "actions")?)?
         }
     };
-    let statistical_datasets = root
-        .remove("statisticalDatasets")
-        .map(parse_statistical_datasets)
-        .transpose()?;
+    let (statistical_datasets, statistical_dataset_descriptors) =
+        match root.remove("statisticalDatasets") {
+            Some(value) => {
+                let (wire, typed) = parse_statistical_datasets(value)?;
+                (Some(wire), Some(typed))
+            }
+            None => (None, None),
+        };
     let actions = action_metadata
         .as_ref()
         .map(|value| parse_actions(value.clone()))
@@ -2752,6 +2829,7 @@ fn parse_metadata(value: Value) -> Result<BRegMetadata, BRegMetadataError> {
         operations,
         action_metadata,
         statistical_datasets,
+        statistical_dataset_descriptors,
         proposals,
         proposal_actions,
         actions,
@@ -2759,9 +2837,12 @@ fn parse_metadata(value: Value) -> Result<BRegMetadata, BRegMetadataError> {
     })
 }
 
-fn parse_statistical_datasets(value: Value) -> Result<Value, BRegMetadataError> {
+fn parse_statistical_datasets(
+    value: Value,
+) -> Result<(Value, Vec<BRegStatisticalDatasetDescriptor>), BRegMetadataError> {
     let mut ids = BTreeSet::new();
     let mut supported = Vec::new();
+    let mut descriptors = Vec::new();
     for value in array(value)? {
         let original = value.clone();
         let mut dataset = object(value)?;
@@ -2829,12 +2910,68 @@ fn parse_statistical_datasets(value: Value) -> Result<Value, BRegMetadataError> 
         }) {
             vocabulary_is_supported = false;
         }
+        if let Some(display) = dataset.remove("display") {
+            validate_statistical_display(display)?;
+        }
+        if let Some(measures) = dataset.remove("measures") {
+            let mut measures_seen = BTreeSet::new();
+            for measure in array(measures)? {
+                let mut measure = object(measure)?;
+                let id = identifier(required(&mut measure, "id")?)?;
+                if !measures_seen.insert(id) {
+                    return Err(metadata_error(BRegMetadataErrorKind::DuplicateIdentifier));
+                }
+                if let Some(display) = measure.remove("display") {
+                    validate_statistical_display(display)?;
+                }
+                let kind = string(required(&mut measure, "type")?)?;
+                match kind.as_str() {
+                    "count" => {}
+                    "distinct-count" | "sum" | "mean" | "percentile" => {
+                        identifier(required(&mut measure, "field")?)?;
+                    }
+                    "ratio" => {
+                        identifier(required(&mut measure, "numerator")?)?;
+                        identifier(required(&mut measure, "denominator")?)?;
+                    }
+                    _ => vocabulary_is_supported = false,
+                }
+                if matches!(kind.as_str(), "sum" | "mean" | "ratio" | "percentile")
+                    && required(&mut measure, "scale")?
+                        .as_u64()
+                        .is_none_or(|scale| scale > 38)
+                {
+                    return Err(metadata_error(BRegMetadataErrorKind::Shape));
+                }
+                if kind == "percentile"
+                    && required(&mut measure, "percentile")?
+                        .as_u64()
+                        .is_none_or(|percentile| !(1..=99).contains(&percentile))
+                {
+                    return Err(metadata_error(BRegMetadataErrorKind::Shape));
+                }
+            }
+        }
         finish(dataset)?;
         if vocabulary_is_supported {
+            descriptors.push(
+                serde_json::from_value(original.clone())
+                    .map_err(|_| metadata_error(BRegMetadataErrorKind::Shape))?,
+            );
             supported.push(original);
         }
     }
-    Ok(Value::Array(supported))
+    Ok((Value::Array(supported), descriptors))
+}
+
+fn validate_statistical_display(value: Value) -> Result<(), BRegMetadataError> {
+    let mut display = object(value)?;
+    for member in ["label", "description"] {
+        if let Some(text) = display.remove(member) {
+            bounded_string(text)?;
+        }
+    }
+    finish(display)
 }
 
 fn valid_statistical_period(period: &str, granularity: &str) -> bool {

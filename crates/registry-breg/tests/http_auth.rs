@@ -3422,7 +3422,7 @@ fn dataset_only_claim_source() -> Value {
             "reader": { "principalClaim":"registry_principal", "requiredScopes":["statistics:read"], "requiredPurposes":[PURPOSE],
                 "permissions":{"datasets":[{"dataset":"counts", "operations":["read-releases"]}]}}
         },
-        "statisticalDatasets":{"counts": {"unit":"record", "population":"active eq true",
+        "statisticalDatasets":{"counts": {"recordType":"record", "population":"active eq true",
             "period":{"type":"flow", "field":"occurred-on", "granularity":"month", "firstPeriod":"2025-01"},
             "dimensions":["active"], "disclosure":{"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5}}}
     })

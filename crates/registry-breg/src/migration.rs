@@ -1082,6 +1082,7 @@ pub async fn plan_verified_package(
             resumes_activation_id: None,
             required_backups: Vec::new(),
             timer_previews: Vec::new(),
+            statistical_release_impacts: Vec::new(),
             checks: PlannedActivation::AlreadyActive.checks(),
         }),
         Err(error) => Err(error),
@@ -1116,8 +1117,60 @@ pub struct ActivationPlan {
     /// this successor. These are cached predecessor facts, not a projection
     /// of historical Records or a promise that successor work is runnable.
     pub timer_previews: Vec<TimerActivationPreview>,
+    /// Retained release series whose definition digest changes on activation.
+    pub statistical_release_impacts: Vec<StatisticalReleaseImpact>,
     /// The database checks that passed, in the order they ran.
     pub checks: &'static [&'static str],
+}
+
+/// A retained statistical release series hidden by activating a new definition.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatisticalReleaseImpact {
+    pub dataset_id: String,
+    pub old_definition_digest: String,
+    pub candidate_definition_digest: String,
+}
+
+async fn read_statistical_release_impacts(
+    client: &tokio_postgres::Client,
+    predecessor: &CompiledRegistryMigrationBaseline,
+    candidate: &crate::CompiledRegistry,
+) -> Result<Vec<StatisticalReleaseImpact>> {
+    let mut impacts = Vec::new();
+    for (id, before) in &predecessor.statistical_datasets {
+        let Some(after) = candidate.statistical_datasets().get(id) else {
+            continue;
+        };
+        if before.definition_digest == after.definition_digest || before.releases.is_none() {
+            continue;
+        }
+        let retained: bool = client
+            .query_one(
+                "SELECT EXISTS (
+                     SELECT 1
+                       FROM registry_internal.registry_statistical_release_versions AS version
+                       JOIN registry_internal.registry_statistical_release_contents AS content
+                           USING (dataset_id, period_code, release_version)
+                       LEFT JOIN registry_internal.registry_statistical_release_withdrawals AS withdrawal
+                           USING (dataset_id, period_code, release_version)
+                      WHERE version.dataset_id = $1 AND version.definition_digest = $2
+                        AND withdrawal.dataset_id IS NULL
+                 )",
+                &[id, &before.definition_digest],
+            )
+            .await
+            .map_err(|error| named_refusal(error.into()).unwrap_or(MigrationError::ApplyFailed))?
+            .get(0);
+        if retained {
+            impacts.push(StatisticalReleaseImpact {
+                dataset_id: id.clone(),
+                old_definition_digest: before.definition_digest.clone(),
+                candidate_definition_digest: after.definition_digest.clone(),
+            });
+        }
+    }
+    Ok(impacts)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1584,7 +1637,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             )
             .map_err(|_| MigrationError::PackageBinding)?;
             read_timer_activation_previews(
-                connection.client_for_proposal_retention_guard(),
+                connection.client_for_activation_inspection(),
                 definitions,
             )
             .await
@@ -1592,6 +1645,17 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
         } else {
             Vec::new()
         };
+        let statistical_release_impacts =
+            if let Some(predecessor) = successor_history.and_then(|(baseline, _)| baseline) {
+                read_statistical_release_impacts(
+                    connection.client_for_activation_inspection(),
+                    predecessor,
+                    request.package.registry(),
+                )
+                .await?
+            } else {
+                Vec::new()
+            };
         let released = connection.release().await;
         released.map_err(|_| MigrationError::ApplyFailed)?;
         let activation = match current {
@@ -1605,6 +1669,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             resumes_activation_id,
             required_backups,
             timer_previews,
+            statistical_release_impacts,
             checks: activation.checks(),
         }));
     }
@@ -1634,7 +1699,7 @@ async fn activate(request: ApplyVerifiedPackageRequest<'_>, mode: ApplyMode) -> 
             Ok(())
         } else {
             crate::proposal_retention::guard_successor_activation(
-                connection.client_for_proposal_retention_guard(),
+                connection.client_for_activation_inspection(),
                 request.package.registry(),
             )
             .await
@@ -1998,7 +2063,7 @@ async fn rehearse_begin(
     // The guard reads current Proposal state before successor maintenance.
     if !role_change {
         crate::proposal_retention::guard_successor_activation(
-            connection.client_for_proposal_retention_guard(),
+            connection.client_for_activation_inspection(),
             request.package.registry(),
         )
         .await

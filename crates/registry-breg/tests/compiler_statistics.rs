@@ -81,7 +81,7 @@ fn source() -> Value {
             "other-reader": {"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{}}
         },
         "vocabularies": {"category": {"values":["a","b"]}},
-        "statisticalDatasets": {"records-by-category": {"unit":"record",
+        "statisticalDatasets": {"records-by-category": {"recordType":"record",
             "population":"active eq true",
             "period":{"type":"flow","field":"event-date","granularity":"month","firstPeriod":"2025-01"},
             "dimensions":["category"],
@@ -686,9 +686,9 @@ fn statistical_dataset_core_refusals_are_stable_and_actionable() {
     let cases: Vec<RefusalCase> = vec![
         (
             Box::new(|v| {
-                v["statisticalDatasets"]["records-by-category"]["unit"] = json!("missing")
+                v["statisticalDatasets"]["records-by-category"]["recordType"] = json!("missing")
             }),
-            "breg.statistical-dataset.unit-unknown",
+            "breg.statistical-dataset.record-type-unknown",
         ),
         (
             Box::new(|v| {
@@ -2260,10 +2260,10 @@ fn omitted_measures_compile_to_one_count_measure_named_count() {
 }
 
 #[test]
-fn declared_measures_compile_in_declared_order_with_their_ids() {
+fn declared_measures_compile_with_their_ids() {
     let mut value = source();
     value["statisticalDatasets"]["records-by-category"]["measures"] =
-        json!([{"id":"parcels","type":"count"}]);
+        json!({"parcels": {"type":"count"}});
     let compiled = compile(&value).expect("a declared count measure compiles");
     assert_eq!(
         measures_of(&compiled),
@@ -2279,24 +2279,15 @@ fn declared_measures_compile_in_declared_order_with_their_ids() {
 #[test]
 fn measure_declarations_are_refused_with_stable_codes() {
     assert_refused(
-        |v| v["statisticalDatasets"]["records-by-category"]["measures"] = json!([]),
+        |v| v["statisticalDatasets"]["records-by-category"]["measures"] = json!({}),
         "breg.statistical-dataset.measures-empty",
     );
     assert_refused(
         |v| {
-            v["statisticalDatasets"]["records-by-category"]["measures"] = json!([
-                {"id":"parcels","type":"count"},
-                {"id":"parcels","type":"count"}
-            ])
-        },
-        "breg.statistical-dataset.measure-duplicate",
-    );
-    assert_refused(
-        |v| {
-            v["statisticalDatasets"]["records-by-category"]["measures"] = json!([
-                {"id":"parcels","type":"count"},
-                {"id":"holdings","type":"count"}
-            ])
+            v["statisticalDatasets"]["records-by-category"]["measures"] = json!({
+                "parcels": {"type":"count"},
+                "holdings": {"type":"count"}
+            })
         },
         "breg.statistical-dataset.measure-count-duplicate",
     );
@@ -2305,11 +2296,12 @@ fn measure_declarations_are_refused_with_stable_codes() {
 #[test]
 fn a_measure_with_an_unknown_type_or_member_or_a_bad_id_does_not_read() {
     for measures in [
-        json!([{"id":"parcels","type":"sum"}]),
-        json!([{"id":"parcels","type":"count","field":"x"}]),
-        json!([{"id":"Parcels","type":"count"}]),
-        json!([{"id":"parcels"}]),
-        json!([{"type":"count"}]),
+        json!({"parcels":{"type":"sum"}}),
+        json!({"parcels":{"type":"count","field":"x"}}),
+        json!({"Parcels":{"type":"count"}}),
+        json!({"parcels":{}}),
+        json!({"parcels":{"type":"unknown"}}),
+        json!({"parcels":{"type":"count","id":"other"}}),
     ] {
         let mut value = source();
         value["statisticalDatasets"]["records-by-category"]["measures"] = measures.clone();
@@ -2331,7 +2323,7 @@ fn definition_digest_covers_the_measures_including_the_defaulted_one() {
     let omitted = digest(&source());
     let mut spelled = source();
     spelled["statisticalDatasets"]["records-by-category"]["measures"] =
-        json!([{"id":"count","type":"count"}]);
+        json!({"count": {"type":"count"}});
     assert_eq!(
         omitted,
         digest(&spelled),
@@ -2340,7 +2332,7 @@ fn definition_digest_covers_the_measures_including_the_defaulted_one() {
 
     let mut renamed = source();
     renamed["statisticalDatasets"]["records-by-category"]["measures"] =
-        json!([{"id":"parcels","type":"count"}]);
+        json!({"parcels": {"type":"count"}});
     assert_ne!(omitted, digest(&renamed));
 }
 
@@ -2362,7 +2354,8 @@ fn live_measure_source(measures: Value) -> Value {
     grant(&mut value, ANALYST, &["read-live"]);
     grant(&mut value, PUBLISHER, &[]);
     grant(&mut value, READER, &[]);
-    value["statisticalDatasets"]["records-by-category"]["measures"] = measures;
+    value["statisticalDatasets"]["records-by-category"]["measures"] =
+        source_bytes::keyed_measures(measures.clone());
     value
 }
 
@@ -2391,11 +2384,11 @@ fn a_sum_and_a_mean_compile_with_the_scale_their_field_gives() {
     assert_eq!(
         measures_of(&compiled),
         json!([
+            {"id":"average-amount","type":"mean","field":"amount","scale":3},
+            {"id":"average-units","type":"mean","field":"quantity","scale":0},
             {"id":"parcels","type":"count"},
             {"id":"total-amount","type":"sum","field":"amount","scale":2},
-            {"id":"total-units","type":"sum","field":"quantity","scale":0},
-            {"id":"average-amount","type":"mean","field":"amount","scale":3},
-            {"id":"average-units","type":"mean","field":"quantity","scale":0}
+            {"id":"total-units","type":"sum","field":"quantity","scale":0}
         ])
     );
     let metadata = artifact_json(&compiled, "generated/metadata/registry.json");
@@ -2616,7 +2609,8 @@ fn public_register_source(measures: Value) -> Value {
             .unwrap()
             .extend([json!("amount"), json!("quantity")]);
     }
-    value["statisticalDatasets"]["records-by-category"]["measures"] = measures;
+    value["statisticalDatasets"]["records-by-category"]["measures"] =
+        source_bytes::keyed_measures(measures.clone());
     value["statisticalDatasets"]["records-by-category"]["disclosure"] =
         json!({"type":"exact-public-values"});
     value
@@ -3033,7 +3027,7 @@ fn measure_ids_that_differ_only_by_a_separator_are_refused() {
     assert!(
         refusals.iter().any(|(code, path, message)| {
             code == "breg.statistical-dataset.measure-id-collision"
-                && path == "project.statisticalDatasets.records-by-category.measures[1].id"
+                && path == "project.statisticalDatasets.records-by-category.measures.mean_amount"
                 && message.contains("`mean-amount`")
                 && message.contains("`mean_amount`")
         }),
@@ -3237,8 +3231,8 @@ fn a_distinct_count_over_a_reference_field_compiles() {
     assert_eq!(
         measures_of(&compiled),
         json!([
-            {"id":"parcels","type":"count"},
-            {"id":"owners","type":"distinct-count","field":"owner"}
+            {"id":"owners","type":"distinct-count","field":"owner"},
+            {"id":"parcels","type":"count"}
         ])
     );
     let metadata = artifact_json(&compiled, "generated/metadata/registry.json");
@@ -3257,7 +3251,7 @@ fn a_distinct_count_field_must_be_a_known_reference_field() {
         assert_distinct_refused(
             &distinct_source(json!([{"id":"owners","type":"distinct-count","field":field}])),
             "breg.statistical-dataset.measure-field-type",
-            "measures[0].field",
+            "measures[id=owners].field",
         );
     }
     let failure = compile(&distinct_source(
@@ -3284,7 +3278,7 @@ fn two_distinct_counts_over_one_field_are_refused_and_over_two_fields_are_not() 
     assert_distinct_refused(
         &value,
         "breg.statistical-dataset.measure-distinct-count-duplicate",
-        "measures[1].field",
+        "measures[id=owners].field",
     );
     value["recordTypes"]["record"]["fields"]
         .as_array_mut()
@@ -3296,10 +3290,10 @@ fn two_distinct_counts_over_one_field_are_refused_and_over_two_fields_are_not() 
         .as_array_mut()
         .unwrap()
         .push(json!("agent"));
-    value["statisticalDatasets"]["records-by-category"]["measures"] = json!([
-        {"id":"owners","type":"distinct-count","field":"owner"},
-        {"id":"agents","type":"distinct-count","field":"agent"}
-    ]);
+    value["statisticalDatasets"]["records-by-category"]["measures"] = json!({
+        "owners": {"type":"distinct-count","field":"owner"},
+        "agents": {"type":"distinct-count","field":"agent"}
+    });
     compile(&value).expect("distinct counts over different fields compile");
 }
 
@@ -3409,11 +3403,11 @@ fn a_distinct_count_is_released_with_rounding_but_a_sum_beside_it_is_not() {
         .push(json!("owner"));
     compile(&value).expect("a count and a distinct count release with rounding");
 
-    value["statisticalDatasets"]["records-by-category"]["measures"] = json!([
-        {"id":"parcels","type":"count"},
-        {"id":"owners","type":"distinct-count","field":"owner"},
-        {"id":"total","type":"sum","field":"amount"}
-    ]);
+    value["statisticalDatasets"]["records-by-category"]["measures"] = json!({
+        "parcels": {"type":"count"},
+        "owners": {"type":"distinct-count","field":"owner"},
+        "total": {"type":"sum","field":"amount"}
+    });
     let failure = compile(&value).expect_err("a sum cannot be released with rounding");
     assert!(failure
         .diagnostics()
@@ -3540,15 +3534,15 @@ fn a_ratio_and_a_percentile_compile_with_the_scale_they_declare() {
 
 fn ratio_measures_compiled() -> Value {
     json!([
-        {"id":"parcels","type":"count"},
-        {"id":"total-amount","type":"sum","field":"amount","scale":2},
         {"id":"amount-per-parcel","type":"ratio","numerator":"total-amount","denominator":"parcels","scale":2},
-        {"id":"median-amount","type":"percentile","field":"amount","percentile":50,"scale":2}
+        {"id":"median-amount","type":"percentile","field":"amount","percentile":50,"scale":2},
+        {"id":"parcels","type":"count"},
+        {"id":"total-amount","type":"sum","field":"amount","scale":2}
     ])
 }
 
 #[test]
-fn a_ratio_may_name_an_operand_declared_after_it_and_a_distinct_count_or_sum() {
+fn a_ratio_resolves_sibling_count_distinct_count_and_sum_operands() {
     let compiled = compile(&distinct_source(json!([
         {"id":"per-owner","type":"ratio","numerator":"parcels","denominator":"owners","scale":3},
         {"id":"parcels","type":"count"},
@@ -3556,7 +3550,7 @@ fn a_ratio_may_name_an_operand_declared_after_it_and_a_distinct_count_or_sum() {
         {"id":"total","type":"sum","field":"amount"},
         {"id":"amount-per-owner","type":"ratio","numerator":"total","denominator":"owners","scale":0}
     ])))
-    .expect("operands declared anywhere in the list are found");
+    .expect("operands are resolved by ID");
     assert_eq!(
         measures_of(&compiled)
             .as_array()
@@ -3565,11 +3559,11 @@ fn a_ratio_may_name_an_operand_declared_after_it_and_a_distinct_count_or_sum() {
             .map(|measure| measure["id"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>(),
         [
-            "per-owner",
-            "parcels",
+            "amount-per-owner",
             "owners",
-            "total",
-            "amount-per-owner"
+            "parcels",
+            "per-owner",
+            "total"
         ]
     );
 }
@@ -3589,8 +3583,16 @@ fn a_ratio_operand_is_a_count_distinct_count_or_sum_of_the_same_dataset() {
     let code = "breg.statistical-dataset.ratio-operand";
     let ratio = |numerator: &str, denominator: &str| json!({"id":"r","type":"ratio","numerator":numerator,"denominator":denominator,"scale":2});
     for bad in ["average", "median", "other", "missing", "r"] {
-        assert_measure_refused_at(base(ratio(bad, "parcels")), code, "measures[5].numerator");
-        assert_measure_refused_at(base(ratio("total", bad)), code, "measures[5].denominator");
+        assert_measure_refused_at(
+            base(ratio(bad, "parcels")),
+            code,
+            "measures[id=r].numerator",
+        );
+        assert_measure_refused_at(
+            base(ratio("total", bad)),
+            code,
+            "measures[id=r].denominator",
+        );
     }
     // The same measure on both sides is always 1.
     let failure = compile(&live_measure_source(base(ratio("total", "total"))))
@@ -3600,7 +3602,7 @@ fn a_ratio_operand_is_a_count_distinct_count_or_sum_of_the_same_dataset() {
             .diagnostics()
             .iter()
             .any(|diagnostic| diagnostic.code == code
-                && diagnostic.path.ends_with("measures[5].denominator")
+                && diagnostic.path.ends_with("measures[id=r].denominator")
                 && diagnostic.message.contains("total")),
         "{:?}",
         failure.diagnostics()
@@ -3648,7 +3650,7 @@ fn a_percentile_field_must_be_int64_or_decimal_and_known() {
         assert_measure_refused_at(
             json!([{"id":"p","type":"percentile","field":field,"percentile":50,"scale":1}]),
             "breg.statistical-dataset.measure-field-type",
-            "measures[0].field",
+            "measures[id=p].field",
         );
     }
     assert_measure_refused_at(
@@ -3748,10 +3750,10 @@ fn a_ratio_is_additive_and_a_percentile_is_not() {
     assert_eq!(
         additive,
         [
-            ("parcels", true),
-            ("total-amount", true),
             ("amount-per-parcel", true),
-            ("median-amount", false)
+            ("median-amount", false),
+            ("parcels", true),
+            ("total-amount", true)
         ]
     );
 }
@@ -3981,7 +3983,7 @@ fn a_contributor_or_dominance_without_a_sum_or_a_publisher_is_refused() {
     let counts = || {
         let mut value = sum_release_source();
         value["statisticalDatasets"]["records-by-category"]["measures"] =
-            json!([{"id":"parcels","type":"count"}]);
+            json!({"parcels": {"type":"count"}});
         value
     };
     let unpublished = || {
@@ -4115,11 +4117,11 @@ fn a_summed_decimal_field_must_declare_a_non_negative_minimum() {
     let refusal = diagnostic_for(&amount_minimum(None), "sum-release-negative-values");
     assert!(refusal
         .path
-        .ends_with("statisticalDatasets[id=records-by-category].measures[1]"));
+        .ends_with("statisticalDatasets[id=records-by-category].measures[id=total-amount]"));
     // the int64 sum declares no bounds and is not refused
     let mut int_only = amount_minimum(None);
     int_only["statisticalDatasets"]["records-by-category"]["measures"] =
-        json!([{"id":"total-units","type":"sum","field":"quantity"}]);
+        json!({"total-units": {"type":"sum","field":"quantity"}});
     assert!(!codes_of(&int_only).contains(&code("sum-release-negative-values")));
 }
 
@@ -4263,17 +4265,17 @@ fn a_summed_field_released_by_two_datasets_over_one_unit_is_refused_at_the_secon
     assert_eq!(released_twice_refusals(&different_granularity).len(), 1);
     // a different summed field
     let different_field = two_sum_releases(|second| {
-        second["measures"] = json!([{"id":"total-amount","type":"sum","field":"amount"}]);
+        second["measures"] = json!({"total-amount": {"type":"sum","field":"amount"}});
     });
     let mut only_amount = different_field;
     only_amount["statisticalDatasets"]["records-by-category"]["measures"] =
-        json!([{"id":"total-units","type":"sum","field":"quantity"}]);
+        json!({"total-units": {"type":"sum","field":"quantity"}});
     assert!(released_twice_refusals(&only_amount).is_empty());
 }
 
 #[test]
 fn a_summed_field_released_over_two_units_is_not_refused() {
-    let mut value = two_sum_releases(|second| second["unit"] = json!("record-two"));
+    let mut value = two_sum_releases(|second| second["recordType"] = json!("record-two"));
     let mut second_type = value["recordTypes"]["record"].clone();
     second_type["route"] = json!("records-two");
     value["recordTypes"]["record-two"] = second_type;
@@ -4296,11 +4298,12 @@ fn means_ratios_and_percentiles_are_still_refused_for_release_and_name_what_is_c
         json!({"id":"m","type":"percentile","field":"amount","percentile":50,"scale":2}),
     ] {
         let mut value = sum_release_source();
-        value["statisticalDatasets"]["records-by-category"]["measures"] = json!([
-            {"id":"parcels","type":"count"},
-            {"id":"owners","type":"distinct-count","field":"owner"},
-            measure
-        ]);
+        value["statisticalDatasets"]["records-by-category"]["measures"] =
+            source_bytes::keyed_measures(json!([
+                {"id":"parcels","type":"count"},
+                {"id":"owners","type":"distinct-count","field":"owner"},
+                measure
+            ]));
         value["statisticalDatasets"]["records-by-category"]["disclosure"] =
             json!({"type":"minimum-count-and-rounding","minimumCount":5,"roundingBase":5});
         let refusal = diagnostic_for(&value, "measure-release-unsupported");
@@ -4333,5 +4336,86 @@ fn a_dominance_percent_outside_one_to_one_hundred_is_refused_when_the_project_is
         value["statisticalDatasets"]["records-by-category"]["disclosure"]["dominancePercent"] =
             json!(percent);
         assert_eq!(codes_of(&value), vec![HELD.to_owned()]);
+    }
+}
+
+#[test]
+fn keyed_measures_sort_by_id_and_display_only_changes_metadata() {
+    let mut value = source();
+    let dataset = &mut value["statisticalDatasets"]["records-by-category"];
+    dataset["measures"] = json!({
+        "z-count": {"type":"count", "display":{"label":"Records"}}
+    });
+    let compiled = compile(&value).unwrap();
+    let definition = &compiled.statistical_datasets()["records-by-category"];
+    assert_eq!(definition.measures[0].id(), "z-count");
+    let metadata = artifact_json(&compiled, "generated/metadata/registry.json");
+    assert_eq!(
+        metadata["statisticalDatasets"][0]["measures"][0]["display"]["label"],
+        "Records"
+    );
+    value["statisticalDatasets"]["records-by-category"]["measures"]["z-count"]
+        .as_object_mut()
+        .unwrap()
+        .remove("display");
+    assert_eq!(
+        compile(&value).unwrap().statistical_datasets()["records-by-category"].definition_digest,
+        definition.definition_digest,
+    );
+}
+
+#[test]
+fn raw_statistical_measure_duplicates_are_refused_at_the_key() {
+    let source = source();
+    let mut json = serde_json::to_string(&source).unwrap();
+    json = json.replace(
+        "\"records-by-category\":{",
+        "\"records-by-category\":{\"measures\":{\"count\":{\"type\":\"count\"},\"count\":{\"type\":\"count\"}},",
+    );
+    let yaml = r#"
+apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+kind: BRegProject
+statisticalDatasets:
+  records-by-category:
+    recordType: record
+    measures:
+      count: {type: count}
+      count: {type: count}
+"#;
+    for (name, bytes) in [("registry.json", json.as_str()), ("registry.yaml", yaml)] {
+        let report = registry_breg::contract::read_project_yaml(name, bytes.as_bytes())
+            .expect_err("duplicate measure key");
+        assert!(
+            report.diagnostics().iter().any(|d| {
+                d.code == "yaml.duplicate-key"
+                    && d.path == "/statisticalDatasets/records-by-category/measures/count"
+            }),
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
+fn legacy_statistical_spellings_point_to_their_replacements() {
+    let mut value = source();
+    let dataset = value["statisticalDatasets"]["records-by-category"]
+        .as_object_mut()
+        .unwrap();
+    let record_type = dataset.remove("recordType").unwrap();
+    dataset.insert("unit".to_owned(), record_type);
+    dataset.insert(
+        "measures".to_owned(),
+        json!([{"id":"count","type":"count"}]),
+    );
+    let errors = read_refusals(&value);
+    for (member, replacement) in [("unit", "recordType"), ("measures", "map keyed")] {
+        assert!(
+            errors
+                .iter()
+                .any(|(code, path, message)| code == "config.removed-key"
+                    && path.ends_with(&format!(".records-by-category.{member}"))
+                    && message.contains(replacement)),
+            "{errors:?}"
+        );
     }
 }
