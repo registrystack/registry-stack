@@ -41,7 +41,7 @@ mod transport;
 pub use actions::*;
 pub use attachment::*;
 pub use batch::*;
-pub use client::BaseRegistryClient;
+pub use client::{BRegAccessReason, BaseRegistryClient};
 pub use config::BaseRegistryClientConfig;
 pub use error::{
     BRegConstraintViolation, BRegProblemCode, BRegProblemFieldPath, BRegProtocolFailure,

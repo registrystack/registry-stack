@@ -122,31 +122,31 @@ export declare class BaseRegistryClient {
    * unknown is resent identically under the same key, at most
    * `maximumMutationRetries` times.
    */
-  batchRecords(binding: BRegBatchBinding, request: any, idempotencyKey: string): Promise<CompleteOutcome>
+  batchRecords(binding: BRegBatchBinding, request: any, idempotencyKey: string, accessReason?: string | undefined | null): Promise<CompleteOutcome>
   /**
    * Announce one whole input and open a durable ingestion run for it. The
    * run request names the access profile, which the client selects for the
    * exchange.
    */
-  createIngestionRun(recordRoute: string, request: any): Promise<CompleteOutcome>
+  createIngestionRun(recordRoute: string, request: any, accessReason?: string | undefined | null): Promise<CompleteOutcome>
   /** Read one bounded page of ingestion runs for one record route. */
-  listIngestionRuns(recordRoute: string, query?: any | undefined | null): Promise<CompleteOutcome>
+  listIngestionRuns(recordRoute: string, query?: any | undefined | null, accessReason?: string | undefined | null): Promise<CompleteOutcome>
   /** Read the current durable state of one ingestion run. */
-  readIngestionRun(recordRoute: string, runId: string, accessProfile?: string | undefined | null): Promise<CompleteOutcome>
+  readIngestionRun(recordRoute: string, runId: string, accessProfile?: string | undefined | null, accessReason?: string | undefined | null): Promise<CompleteOutcome>
   /**
    * Submit one bounded chunk of an open ingestion run under the run's
    * access profile. A resubmitted chunk replays its retained receipt
    * instead of executing twice.
    */
-  submitIngestionChunk(recordRoute: string, runId: string, chunk: BRegIngestionChunk, profileId: string): Promise<CompleteOutcome>
+  submitIngestionChunk(recordRoute: string, runId: string, chunk: BRegIngestionChunk, profileId: string, accessReason?: string | undefined | null): Promise<CompleteOutcome>
   /** Cancel an open ingestion run. Committed chunks stay committed. */
-  cancelIngestionRun(recordRoute: string, runId: string, accessProfile?: string | undefined | null): Promise<CompleteOutcome>
+  cancelIngestionRun(recordRoute: string, runId: string, accessProfile?: string | undefined | null, accessReason?: string | undefined | null): Promise<CompleteOutcome>
   /**
    * Read the retained receipt of one committed chunk under the run's
    * access profile. An erased receipt answers with the
    * `ingestion.receipt-erased` problem instead.
    */
-  ingestionChunkReceipt(recordRoute: string, runId: string, chunkIndex: number, profileId: string): Promise<CompleteOutcome>
+  ingestionChunkReceipt(recordRoute: string, runId: string, chunkIndex: number, profileId: string, accessReason?: string | undefined | null): Promise<CompleteOutcome>
   /** Tombstone one record against its current strong ETag. */
   tombstoneRecord(binding: BRegTombstoneBinding, recordId: string, etag: string, idempotencyKey: string, formatValue?: string | undefined | null): Promise<CompleteOutcome>
   getRecordJson(recordRoute: string, recordId: string, options?: any | undefined | null, cancellation?: ReadCancellation | undefined | null): Promise<JsonOutcome>
@@ -183,7 +183,7 @@ export declare class BaseRegistryClient {
   executeRecoveredCreateJson(binding: BRegCreateBinding, recovered: BRegRecoveredCreate): Promise<JsonOutcome>
   patchRecordJson(binding: BRegPatchBinding, recordId: string, etag: string, operationsJson: string, idempotencyKey: string, formatValue?: string | undefined | null): Promise<JsonOutcome>
   /** Execute one metadata-selected atomic batch from exact JSON. */
-  batchRecordsJson(binding: BRegBatchBinding, requestJson: string, idempotencyKey: string): Promise<JsonOutcome>
+  batchRecordsJson(binding: BRegBatchBinding, requestJson: string, idempotencyKey: string, accessReason?: string | undefined | null): Promise<JsonOutcome>
   /** Tombstone one record and preserve exact response values. */
   tombstoneRecordJson(binding: BRegTombstoneBinding, recordId: string, etag: string, idempotencyKey: string, formatValue?: string | undefined | null): Promise<JsonOutcome>
 }

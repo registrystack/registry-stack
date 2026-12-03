@@ -205,13 +205,15 @@ test('native JSON methods preserve values, metadata, cursors and mutation precon
     assert.equal(batchDescriptor.request.allowPatch,true);
     assert.equal(contract.operations.find(op=>op.kind === 'tombstone').request.allowCreate,null);
     const batchResult = await client.batchRecords(batch,{items:[{operation:'create',data:{wide:1}}],
-      changeContext:{kind:'correction',reasonCode:'verified-source',reasonText:'Correct source',sourceReferences:['case:1']}},'batch-one');
+      changeContext:{kind:'correction',reasonCode:'verified-source',reasonText:'Correct source',sourceReferences:['case:1']}},'batch-one','Review é');
+    assert.equal(requests.at(-1).headers['registry-access-reason'], 'UmV2aWV3IMOp');
     assert.equal(batchResult.value.results[0].recordId,id);
     assert.equal(batchResult.value.results[0].revisionIdentifier,'2');
     assert.equal(batchResult.value.results[0].domainData.wide,9007199254740992);
     assert.match(requests.at(-1).body,/"reasonCode":"verified-source"/);
     const batchPatch = await client.batchRecords(batch,{items:[{operation:'patch',recordId:id,
       ifMatch:'"breg-record-000000000001"',patch:[{op:'replace',field:'wide',value:2}]}]},'batch-patch');
+    assert.equal(requests.at(-1).headers['registry-access-reason'], undefined);
     assert.equal(batchPatch.value.results[0].operation,'patch');
     assert.deepEqual(JSON.parse(requests.at(-1).body),{items:[{operation:'patch',recordId:id,
       ifMatch:'"breg-record-000000000001"',patch:[{op:'replace',path:'/data/wide',value:2}]}]});
@@ -221,7 +223,8 @@ test('native JSON methods preserve values, metadata, cursors and mutation precon
     await assert.rejects(client.batchRecords(batch,{items:[{operation:'patch',recordIdentifier:id,
       ifMatch:'"breg-record-000000000001"',patch:[{op:'replace',field:'wide',value:2}]}]},'legacy-record-identifier'),
       error=>error.kind === 'invalid-request');
-    const exactBatch = await client.batchRecordsJson(batch,'{"items":[{"operation":"create","data":{"wide":9007199254740992}}]}','exact-batch');
+    const exactBatch = await client.batchRecordsJson(batch,'{"items":[{"operation":"create","data":{"wide":9007199254740992}}]}','exact-batch','Review é');
+    assert.equal(requests.at(-1).headers['registry-access-reason'], 'UmV2aWV3IMOp');
     assert.match(exactBatch.valueJson,/"revisionIdentifier":"9007199254740992"/);
     assert.match(requests.at(-1).body,/"wide":9007199254740992/);
     const tombstone = contract.selectTombstone('item',profile);

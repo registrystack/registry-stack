@@ -3418,6 +3418,14 @@ fn operation_parameters(
                 json!({"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[\\x21-\\x2B\\x2D-\\x3A\\x3C-\\x7E]+$"}),
                 "Idempotency key bound to method, route, caller, target record, package revision, request body, and response field set.",
             ));
+            if route.operation == Operation::Batch {
+                parameters.push(header_parameter(
+                    "Registry-Access-Reason",
+                    false,
+                    json!({"type": "string", "minLength": 1, "maxLength": 684, "pattern": "^[A-Za-z0-9_-]+$"}),
+                    "Access reason as unpadded base64url UTF-8. Supply it when the selected Batch profile requires a reason or a Batch item names a reference whose target grant requires one.",
+                ));
+            }
             if matches!(route.operation, Operation::Patch | Operation::Tombstone) {
                 parameters.push(header_parameter(
                     "If-Match",
