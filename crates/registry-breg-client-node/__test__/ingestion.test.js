@@ -364,7 +364,12 @@ test('ingestionChunkReceipt reads one retained receipt and reports an erased one
       error instanceof BaseRegistryClientError && error.kind === 'protocol'
     ));
   }
-  assert.equal(seen.length - before, 5);
+  const chunks = `/v1/records/people/ingestion-runs/${RUN_ID}/chunks`;
+  assert.deepEqual(seen.slice(before).map(request => request.url), [
+    `${chunks}/0/receipt?accessProfile=importer.v1`,
+    `${chunks}/1/receipt?accessProfile=importer.v1`,
+    ...Object.keys(malformedReceipts).map(profile => `${chunks}/0/receipt?accessProfile=${profile}`),
+  ]);
 });
 
 test('each ingestion exchange sends only its explicit reason header', async () => {
