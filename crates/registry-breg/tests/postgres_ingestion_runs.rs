@@ -5089,6 +5089,7 @@ async fn listing_runs_pages_by_cursor_and_refuses_after_naming_cursor() {
     assert_eq!(renamed.status(), StatusCode::BAD_REQUEST);
     let problem = body_json(renamed).await;
     assert_eq!(problem["code"], "query.invalid", "{problem}");
+    assert_eq!(problem["fieldPath"], "query", "{problem}");
     assert!(
         problem["detail"].as_str().unwrap().contains("`cursor`"),
         "{problem}"
