@@ -82,6 +82,11 @@ pub(in crate::api) async fn add_form(
             .await
             .map_err(|_| invalid_request())?;
         let value = parse_json_strict(&bytes).map_err(|_| invalid_request())?;
+        if !value.get("input").is_some_and(Value::is_object) {
+            return Err(invalid_request_at(
+                &crate::problem_location::RequestLocation::input(),
+            ));
+        }
         let body: AddFormBody = serde_json::from_value(value).map_err(|_| invalid_request())?;
         Ok((key, etag, body.input))
     }
