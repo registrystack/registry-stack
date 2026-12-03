@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { BrowserAuthorizationHeaders } from './browser-authorization.mjs'
 import { assertReceipt } from './receipt.mjs'
 
 const baseline = {
@@ -75,4 +76,59 @@ test('Casework receipt pins both positive reads and product refusals', () => {
   })) {
     assert.throws(() => assertReceipt('casework', { ...casework, [key]: value }), key)
   }
+})
+
+function observedRequest(inspect, method = 'GET', resourceType = 'document') {
+  return {
+    method: () => method,
+    resourceType: () => resourceType,
+    headerValue(name) {
+      assert.equal(name, 'authorization')
+      return inspect()
+    },
+  }
+}
+
+test('browser authorization inspection accepts resolved null for every request', async () => {
+  const headers = new BrowserAuthorizationHeaders()
+  headers.observe(observedRequest(async () => null))
+  headers.observe(observedRequest(async () => null, 'POST', 'fetch'))
+  await headers.assertAbsent()
+})
+
+test('an unresolved browser authorization inspection fails at the aggregate deadline', { timeout: 1_000 }, async () => {
+  const headers = new BrowserAuthorizationHeaders()
+  headers.observe(observedRequest(async () => null))
+  headers.observe(observedRequest(() => new Promise(() => {}), 'POST', 'fetch'))
+  await assert.rejects(headers.assertAbsent(20), {
+    message: 'request #2 (POST fetch): Authorization header inspection pending after 20 ms',
+  })
+})
+
+test('browser authorization inspection reports every failure using request metadata', { timeout: 1_000 }, async () => {
+  const headers = new BrowserAuthorizationHeaders()
+  headers.observe(observedRequest(async () => ''))
+  headers.observe(observedRequest(async () => { throw new Error('inspection failed') }, 'POST', 'fetch'))
+  headers.observe(observedRequest(() => new Promise(() => {}), 'GET', 'stylesheet'))
+  headers.observe(observedRequest(async () => null))
+  await new Promise(setImmediate)
+  await assert.rejects(headers.assertAbsent(20), {
+    message: [
+      'request #1 (GET document): Authorization header present',
+      'request #2 (POST fetch): Authorization header inspection rejected',
+      'request #3 (GET stylesheet): Authorization header inspection pending after 20 ms',
+    ].join('\n'),
+  })
+})
+
+test('browser authorization inspection includes requests observed while it waits', { timeout: 1_000 }, async () => {
+  const headers = new BrowserAuthorizationHeaders()
+  const first = Promise.withResolvers()
+  headers.observe(observedRequest(() => first.promise))
+  const checked = headers.assertAbsent()
+  headers.observe(observedRequest(async () => '', 'POST', 'fetch'))
+  first.resolve(null)
+  await assert.rejects(checked, {
+    message: 'request #2 (POST fetch): Authorization header present',
+  })
 })

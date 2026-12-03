@@ -5,6 +5,7 @@ import { createHash, randomUUID, X509Certificate } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { BrowserAuthorizationError, BrowserAuthorizationHeaders } from './browser-authorization.mjs'
 import { assertReceipt } from './receipt.mjs'
 
 const [playwright, config, passwords, bundle, profile = 'breg', ...compose] = process.argv.slice(2)
@@ -20,7 +21,7 @@ const registrars = [
   { username: 'reference-registrar', password: 'REGISTRAR_PASSWORD' },
   { username: 'reference-registrar-two', password: 'SECOND_REGISTRAR_PASSWORD' },
 ]
-const authorizationHeaders = []
+const authorizationHeaders = new BrowserAuthorizationHeaders()
 
 async function signIn(person, path = '/apply/', expectedSignIn = 'registrar') {
   const context = await browser.newContext()
@@ -29,8 +30,8 @@ async function signIn(person, path = '/apply/', expectedSignIn = 'registrar') {
   const authorizations = new Map()
   const starts = []
   context.on('request', request => {
+    authorizationHeaders.observe(request)
     const url = new URL(request.url())
-    authorizationHeaders.push(request.headerValue('authorization'))
     if (url.origin === origin && url.pathname === '/session/sign-in') starts.push(request)
     if (request.method() === 'GET' && url.origin === issuer && url.pathname === '/oauth2/authorize'
       && url.searchParams.get('redirect_uri') === origin + '/session/callback') {
@@ -159,6 +160,7 @@ function startStage(name) {
 function reportFailure(error) {
   const kind = ['AssertionError', 'TimeoutError'].includes(error?.name) ? error.name : 'Error'
   console.error('Reference browser test stopped at ' + stage + ' (' + kind + ').')
+  if (error instanceof BrowserAuthorizationError) console.error(error.message)
   process.exitCode = 1
 }
 
@@ -187,6 +189,9 @@ try {
   } else {
     report = await checkBaseline()
   }
+  startStage('check browser authorization headers')
+  await authorizationHeaders.assertAbsent()
+  report.noBrowserAuthorizationHeader = true
   startStage('validate browser report')
   assertReceipt(profile, report)
 } catch (error) {
@@ -244,14 +249,11 @@ async function checkBaseline() {
   startStage('verify that the second registrar is still signed in')
   assert.equal((await sessionIdentity(second.page)).claims?.sub, second.subject)
   await assertOwnRecord(second.page, secondRecord)
-  startStage('check browser authorization headers')
-  assert.ok((await Promise.all(authorizationHeaders)).every(value => value === null))
   return {
     distinctSubjects: true, separateContexts: true, assetSha256, formSubmissions: [200, 200],
     owningRecordReads: [200, 200],
     first: { signOut: 303, recordAfterSignOut: 401, staleCookieSent: true, staleCookie: 401, signInRequired: true },
     second: { sameSubjectAfterFirstSignOut: true, owningRead: 200 },
-    noBrowserAuthorizationHeader: true,
   }
 }
 
@@ -330,8 +332,6 @@ async function checkCasework() {
   const citizen = await signIn(registrars[1])
   assert.notEqual(citizen.subject, reviewer.subject)
   const citizenRefusal = await caseworkJson(citizen.page, taskPath)
-  startStage('check browser authorization headers')
-  const browserHeaders = await Promise.all(authorizationHeaders)
   return {
     reviewerSignIns: reviewer.starts.length,
     authorizedAudiences: audiences.flat(),
@@ -340,6 +340,5 @@ async function checkCasework() {
     caseworkRead: read.status,
     reviewerAdminRefusal: { status: adminRefusal.status, code: adminRefusal.body.code },
     citizenCaseworkRefusal: { status: citizenRefusal.status, code: citizenRefusal.body.code },
-    noBrowserAuthorizationHeader: browserHeaders.every(value => value === null),
   }
 }
