@@ -113,9 +113,11 @@ pub(crate) fn validate_access_requirements(
 /// profile can read. Without a `get` or `reference` grant on the target
 /// Record type every such write would be refused at run time, so the grant
 /// is required here. A `reference` grant serves nothing else, so one that no
-/// write of its profile uses is refused too.
+/// write of its profile uses is refused too. Predecessor rehearsal permits a
+/// missing grant while reconstructing a schema under the archived authority.
 pub(crate) fn validate_reference_targets(
     entities: &BTreeMap<String, EntitySource>,
+    require_target_grants: bool,
     errors: &mut Vec<Diagnostic>,
 ) {
     let mut named = BTreeSet::new();
@@ -148,7 +150,7 @@ pub(crate) fn validate_reference_targets(
                         && (candidate.operations.contains(&Operation::Get)
                             || candidate.operations.contains(&Operation::Reference))
                 });
-                if !readable {
+                if require_target_grants && !readable {
                     errors.push(Diagnostic::error(
                         "breg.access.reference-target-ungranted",
                         format!(
