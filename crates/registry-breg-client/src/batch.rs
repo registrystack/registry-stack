@@ -463,11 +463,9 @@ fn decode_receipt(
     let value =
         crate::strict_json::from_slice(bytes).map_err(|_| BRegBatchError::InvalidResponse)?;
     let object = value.as_object().ok_or(BRegBatchError::InvalidResponse)?;
-    if object.len() != 2 || !object.contains_key("snapshot") || !object.contains_key("results") {
-        return Err(BRegBatchError::InvalidResponse);
-    }
-    let snapshot = object["snapshot"]
-        .as_str()
+    let snapshot = object
+        .get("snapshot")
+        .and_then(Value::as_str)
         .filter(|value| {
             value
                 .strip_prefix("breg1_")
@@ -481,8 +479,9 @@ fn decode_receipt(
         })
         .ok_or(BRegBatchError::InvalidResponse)?
         .to_owned();
-    let results = object["results"]
-        .as_array()
+    let results = object
+        .get("results")
+        .and_then(Value::as_array)
         .filter(|items| items.len() == request.item_operations.len())
         .ok_or(BRegBatchError::InvalidResponse)?
         .iter()
@@ -498,20 +497,7 @@ fn decode_result(
     readable: &BTreeSet<String>,
 ) -> Result<BRegBatchResult, BRegBatchError> {
     let object = value.as_object().ok_or(BRegBatchError::InvalidResponse)?;
-    if object.len() != 5
-        || ![
-            "operation",
-            "recordId",
-            "revisionIdentifier",
-            "etag",
-            "domainData",
-        ]
-        .iter()
-        .all(|key| object.contains_key(*key))
-    {
-        return Err(BRegBatchError::InvalidResponse);
-    }
-    let operation = match object["operation"].as_str() {
+    let operation = match object.get("operation").and_then(Value::as_str) {
         Some("create") => BRegBatchOperation::Create,
         Some("patch") => BRegBatchOperation::Patch,
         _ => return Err(BRegBatchError::InvalidResponse),
@@ -519,28 +505,32 @@ fn decode_result(
     if operation != expected {
         return Err(BRegBatchError::InvalidResponse);
     }
-    let record_id = object["recordId"]
-        .as_str()
+    let record_id = object
+        .get("recordId")
+        .and_then(Value::as_str)
         .and_then(|value| {
             Uuid::parse_str(value)
                 .ok()
                 .filter(|id| id.to_string() == value)
         })
         .ok_or(BRegBatchError::InvalidResponse)?;
-    let revision_identifier = object["revisionIdentifier"]
-        .as_str()
+    let revision_identifier = object
+        .get("revisionIdentifier")
+        .and_then(Value::as_str)
         .filter(|value| {
             value.parse::<u64>().is_ok_and(|revision| {
                 revision > 0 && revision <= i64::MAX as u64 && revision.to_string() == *value
             })
         })
         .ok_or(BRegBatchError::InvalidResponse)?;
-    let etag = object["etag"]
-        .as_str()
+    let etag = object
+        .get("etag")
+        .and_then(Value::as_str)
         .and_then(|value| BRegEtag::parse(value).ok())
         .ok_or(BRegBatchError::InvalidResponse)?;
-    let domain_data = object["domainData"]
-        .as_object()
+    let domain_data = object
+        .get("domainData")
+        .and_then(Value::as_object)
         .filter(|data| data.keys().all(|field| readable.contains(field)))
         .cloned()
         .ok_or(BRegBatchError::InvalidResponse)?;
