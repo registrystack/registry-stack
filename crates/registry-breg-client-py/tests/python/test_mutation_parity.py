@@ -372,17 +372,19 @@ class MutationParityTests(unittest.TestCase):
                         mutation=True,
                     )
                 else:
+                    operation = json.loads(body)["items"][0]["operation"]
+                    legal_name = "Batch Ltd" if operation == "create" else "Renamed Batch Ltd"
                     self.respond(
                         {
                             "snapshot": SNAPSHOT,
                             "futureBatch": True,
                             "results": [
                                 {
-                                    "operation": json.loads(body)["items"][0]["operation"],
+                                    "operation": operation,
                                     "record": {
                                         "recordId": RECORD_ID,
                                         "revisionId": "9007199254740993",
-                                        "domainData": {"legalName": "Batch Ltd"},
+                                        "domainData": {"legalName": legal_name},
                                         "futureRecord": True,
                                     },
                                     "etag": ETAG,
@@ -740,7 +742,20 @@ class MutationParityTests(unittest.TestCase):
             [{"operation": "patch", "record_id": RECORD_ID, "if_match": ETAG, "patch": patch}],
             "batch-patch-1",
         )
-        self.assertEqual(receipt["value"]["results"][0]["operation"], "patch")
+        self.assertEqual(
+            receipt["value"]["results"],
+            [
+                {
+                    "operation": "patch",
+                    "record": {
+                        "recordId": RECORD_ID,
+                        "revisionId": "9007199254740993",
+                        "domainData": {"legalName": "Renamed Batch Ltd"},
+                    },
+                    "etag": ETAG,
+                }
+            ],
+        )
         self.assertNotIn("registry-access-reason", self.requests[-1][2])
         self.assertEqual(
             json.loads(self.requests[-1][3]),
