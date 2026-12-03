@@ -3569,7 +3569,7 @@ async fn action_and_proposal_only_clients_are_checked_at_construction() {
         "proposals": [{
             "action": "register-child",
             "operations": ["edit"],
-            "ownership": "caller",
+            "party": "owner",
             "targets": [
                 {"recordType": "parent", "rowBoundaries": "unrestricted"},
                 {"recordType": "child", "rowBoundaries": "unrestricted"}

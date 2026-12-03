@@ -474,6 +474,11 @@ path = "tests/postgres_proposal_security.rs"
 required-features = ["postgres-test"]
 
 [[test]]
+name = "postgres_proposal_subject"
+path = "tests/postgres_proposal_subject.rs"
+required-features = ["postgres-test"]
+
+[[test]]
 name = "postgres_proposal_s3"
 path = "tests/postgres_proposal_s3.rs"
 required-features = ["postgres-test"]

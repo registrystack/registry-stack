@@ -154,6 +154,7 @@ const MANAGED_INTERNAL_INDEXES: &[&str] = &[
     "registry_internal.registry_proposal_review_completion_reconcile",
     "registry_internal.registry_proposal_review_submission_jobs",
     "registry_internal.registry_proposal_review_submissions_request",
+    "registry_internal.registry_proposal_subject",
     "registry_internal.registry_record_attachment_live_references",
     super::timer::TIMER_BINDINGS_OPEN_INDEX,
     super::timer::TIMER_DUE_INDEX,
@@ -1574,6 +1575,15 @@ async fn verify_closed_ambient_catalog(
             projection_definers.push(*security_definer);
         }
     }
+    let membership_identities: Vec<_> = expected_catalog
+        .objects
+        .iter()
+        .filter(|object| {
+            object.kind == ManagedObjectKind::Function
+                && object.name.starts_with("registry_context.membership_")
+        })
+        .map(|object| object.name.as_str())
+        .collect();
     let row = client
         .query_one(
             "SELECT
@@ -1617,12 +1627,17 @@ async fn verify_closed_ambient_catalog(
                                     AND p.proisstrict
                                     AND p.provolatile = 'i'
                                     AND p.proconfig = ARRAY['search_path=pg_catalog'])
-                                OR (p.proname ~ '^membership_[0-9a-f]{24}$'
+                                OR (p.proname ~ '^membership_(target_|lock_)?[0-9a-f]{24}$'
+                                    AND ('registry_context.' || p.proname || '(uuid)') = ANY($6::text[])
                                     AND pg_catalog.pg_get_function_identity_arguments(p.oid) = 'uuid'
                                     AND p.prorettype = 'boolean'::regtype
                                     AND NOT p.proretset
                                     AND NOT p.prosecdef
-                                    AND p.provolatile = 's')
+                                    AND p.provolatile::text = CASE WHEN p.proname ~ '^membership_lock_' THEN 'v' ELSE 's' END
+                                    AND p.prokind = 'f'
+                                    AND p.proisstrict AND NOT p.proleakproof
+                                    AND p.prolang = (SELECT oid FROM pg_catalog.pg_language WHERE lanname = 'plpgsql')
+                                    AND p.proconfig = ARRAY['search_path=pg_catalog'])
                                 OR (p.proname ~ '^consent_[0-9a-f]{24}$'
                                     AND pg_catalog.pg_get_function_identity_arguments(p.oid) = ''
                                     AND p.prorettype = 'uuid'::regtype
@@ -1695,7 +1710,7 @@ async fn verify_closed_ambient_catalog(
                  ) OR EXISTS (
                      SELECT 1 FROM pg_catalog.pg_publication WHERE puballtables
                  )",
-            &[&MANAGED_SCHEMAS, &projection_identities, &projection_returns, &projection_sets, &projection_definers],
+            &[&MANAGED_SCHEMAS, &projection_identities, &projection_returns, &projection_sets, &projection_definers, &membership_identities],
         )
         .await?;
     if (0..5).any(|index| row.get::<_, bool>(index)) {

@@ -92,7 +92,7 @@ fn record_permissions() -> String {
 fn compile_reader(declarations: &str, other_permissions: &str) -> registry_breg::CompiledRegistry {
     let project = format!(
         "{declarations}\naccessProfiles:\n  reader:\n    default: true\n    \
-         principalClaim: registry_principal\n    requiredScopes: unrestricted\n    \
+         principalClaim: registry_principal\n    requiredScopes: [records:write]\n    \
          permissions:\n{other_permissions}      records:\n{}",
         record_permissions()
     );
@@ -128,7 +128,7 @@ fn claims() -> VerifiedRequestClaims {
     VerifiedRequestClaims::authenticated(
         "registry_principal",
         "event-record-reader-fixture",
-        BTreeSet::new(),
+        BTreeSet::from(["records:write".to_owned()]),
         None,
         BTreeMap::new(),
     )

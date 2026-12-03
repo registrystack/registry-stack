@@ -151,6 +151,11 @@
       ]
     },
     "tenure-right-consent-link": {
+      "membership": {
+        "key": "subject",
+        "principal": "principal",
+        "active": "active"
+      },
       "primaryDataset": "consent",
       "route": "tenure-right-consent-links",
       "mutationMode": "mutable",

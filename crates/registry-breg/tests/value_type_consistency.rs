@@ -62,7 +62,7 @@ fn project_source(definition: Value, use_site: &str) -> Value {
         json!({"operator": {
             "default": true,
             "principalClaim": "principal",
-            "requiredScopes": "unrestricted",
+            "requiredScopes": ["records:write"],
             "permissions": {"actions": [{
                 "action": "set-value",
                 "operations": ["invoke"],
@@ -339,7 +339,7 @@ fn module_host(with_action_permission: bool) -> RegistryProject {
         source["accessProfiles"] = json!({"operator": {
             "default": true,
             "principalClaim": "principal",
-            "requiredScopes": "unrestricted",
+            "requiredScopes": ["records:write"],
             "permissions": {"actions": [{
                 "action": "set-value",
                 "operations": ["invoke"],

@@ -82,7 +82,7 @@
     },
     "recordTypes": {
       "type": "array",
-      "description": "Per-Record type author inspection. Record grants explicitly report allowCount and render an empty compiled claim-bound row list as unrestricted. Other profile members follow the compiled AccessProfileSource.",
+      "description": "Per-Record type author inspection. Record grants explicitly report allowCount. A profile with membership and no claim boundaries reports an empty claim list. Other profile members follow the compiled AccessProfileSource.",
       "items": {
         "type": "object",
         "x-registry-passthrough": "EntityAccessExplanation retains compiled authority with inspection-only explicit defaults on its profiles.",
@@ -99,44 +99,65 @@
                 "rowBoundaries",
                 "allowCount"
               ],
+              "if": {
+                "required": [
+                  "membershipBoundaries"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "membershipBoundaries": {
+                    "$ref": "#/$defs/MembershipBoundaries"
+                  },
+                  "rowBoundaries": {
+                    "type": "array"
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "rowBoundaries": {
+                    "oneOf": [
+                      {
+                        "const": "unrestricted"
+                      },
+                      {
+                        "type": "array",
+                        "minItems": 1
+                      }
+                    ]
+                  }
+                }
+              },
               "properties": {
                 "id": {
                   "$ref": "#/$defs/LocalId"
                 },
                 "rowBoundaries": {
-                  "description": "Unrestricted means no claim-bound row restriction. Membership and consent boundaries, when present, still apply.",
-                  "oneOf": [
-                    {
-                      "const": "unrestricted"
-                    },
-                    {
-                      "type": "array",
-                      "minItems": 1,
-                      "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": [
-                          "field",
-                          "claim",
-                          "operator"
-                        ],
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "claim": {
-                            "type": "string"
-                          },
-                          "operator": {
-                            "enum": [
-                              "equals",
-                              "in"
-                            ]
-                          }
-                        }
+                  "description": "Unrestricted means neither claim nor membership boundaries are present. Consent conditions still apply.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "field",
+                      "claim",
+                      "operator"
+                    ],
+                    "properties": {
+                      "field": {
+                        "type": "string"
+                      },
+                      "claim": {
+                        "type": "string"
+                      },
+                      "operator": {
+                        "enum": [
+                          "equals",
+                          "in"
+                        ]
                       }
                     }
-                  ]
+                  }
                 },
                 "allowCount": {
                   "type": "boolean"
@@ -302,9 +323,12 @@
             ],
             "x-registry-member-names": true
           },
+          "membershipBoundaries": {
+            "$ref": "#/$defs/MembershipBoundaries"
+          },
           "rowBoundaries": {
             "type": "array",
-            "x-registry-passthrough": "The inspector retains the compiler's boundary list exactly; an empty list is the compiled representation of unrestricted row reach."
+            "x-registry-passthrough": "The inspector retains the claim boundary list. Membership restrictions are carried in membershipBoundaries."
           }
         },
         "x-registry-passthrough": "bregctl writes each row-reach explanation as the engine holds it; the target Record type, profile, source path, surface, and row boundaries are pinned. Other members follow RowReachExplanation."
@@ -751,6 +775,28 @@
     }
   ],
   "$defs": {
+    "MembershipBoundaries": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "field",
+          "membershipRecordType",
+          "membershipKeyField",
+          "principalField",
+          "activeField"
+        ],
+        "properties": {
+          "field": {"$ref": "#/$defs/LocalId"},
+          "membershipRecordType": {"$ref": "#/$defs/LocalId"},
+          "membershipKeyField": {"$ref": "#/$defs/LocalId"},
+          "principalField": {"$ref": "#/$defs/LocalId"},
+          "activeField": {"$ref": "#/$defs/LocalId"}
+        }
+      }
+    },
     "LocalId": {
       "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",

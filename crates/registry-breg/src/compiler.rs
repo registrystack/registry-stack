@@ -340,7 +340,13 @@ pub fn compile_project_with_assets(
         &mut diagnostics,
     );
     crate::access::validate_access_requirements(&sources, &mut diagnostics);
-    crate::membership::validate(&sources, &mut diagnostics);
+    crate::membership::validate(project, &action_sources, &sources, &mut diagnostics);
+    crate::proposal_subject::validate_field_writes(
+        project,
+        &action_sources,
+        &sources,
+        &mut diagnostics,
+    );
     crate::consent::validate(project, &sources, &mut diagnostics);
     crate::event_record::validate(&sources, &mut diagnostics);
     findings.extend(crate::access::access_findings(&sources));
@@ -378,6 +384,13 @@ pub fn compile_project_with_assets(
             "relationship compilation",
         )
     })?;
+    crate::membership::compile(&mut entities).map_err(|errors| {
+        stopped_compile_failure(
+            CompileFailure::from_errors(errors),
+            &findings,
+            "membership compilation",
+        )
+    })?;
     let statistical_datasets = statistics::compile(project, &entities).map_err(|errors| {
         stopped_compile_failure(
             CompileFailure::from_errors(errors),
@@ -406,7 +419,6 @@ pub fn compile_project_with_assets(
         &entities,
     ));
     crate::external_views::mark_link_fields(&external_views, &mut entities, &mut physical_names);
-    crate::membership::compile(&mut entities);
     let recipients = crate::consent::compile(project, &sources, &mut entities);
     crate::event_record::compile(&sources, &mut entities);
     let timer_actions = sources
@@ -4218,7 +4230,12 @@ pub(crate) fn expand_project_access(
                 required_filters: grant.required_filters.clone(),
                 spatial_queries: grant.spatial_queries.clone(),
                 row_boundaries: grant.row_boundaries.clone(),
-                membership_boundaries: grant.membership_boundaries.clone(),
+                membership_boundaries: grant
+                    .membership_row_boundaries
+                    .iter()
+                    .cloned()
+                    .map(crate::contract::MembershipBoundarySource::Declared)
+                    .collect(),
                 require_consent: grant.require_consent.clone(),
                 lookups: grant.lookups.clone(),
                 read_paths: grant.read_paths.clone(),
@@ -8384,6 +8401,7 @@ fn compile_entities(
                 batch: source.batch.clone(),
                 classification: source.classification,
                 access_requirements: source.access_requirements.clone(),
+                membership: source.membership.clone(),
                 access_log: source.access_log.clone(),
                 disclosure_conditions: disclosure::compile_conditions(source),
                 geojson: source

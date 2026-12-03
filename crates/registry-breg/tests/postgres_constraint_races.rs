@@ -491,7 +491,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
               "startField":"valid-from","endField":"valid-to"
             }]
           }},
-          "accessProfiles":{"operator": {"default":true,"principalClaim":"principal","requiredScopes":"unrestricted","requiredPurposes":["operations"],
+          "accessProfiles":{"operator": {"default":true,"principalClaim":"principal","requiredScopes":["records:write"],"requiredPurposes":["operations"],
             "permissions":{"records":[{
               "recordType":"parent","operations":["create","get"],"readableFields":["name"],"writableFields":["name"],
               "rowBoundaries": "unrestricted"

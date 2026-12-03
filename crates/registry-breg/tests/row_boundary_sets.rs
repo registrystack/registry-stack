@@ -41,7 +41,7 @@ fn inline() -> Value {
               "rowBoundaries":[boundary()]}],
             "actions":[{"action":"register","operations":["invoke"],
               "targets":[{"recordType":"entry","rowBoundaries":[boundary()]}]}],
-            "proposals":[{"action":"register","operations":["get"],"ownership":"caller",
+            "proposals":[{"action":"register","operations":["get"],"party":"owner",
               "targets":[{"recordType":"entry","rowBoundaries":[boundary()]}]}]
           }}}
     })

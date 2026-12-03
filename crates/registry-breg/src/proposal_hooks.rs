@@ -263,9 +263,10 @@ fn exact_inventory(expected: &[CompiledEventDelivery], actual: &[&CompiledEventD
         })
 }
 
-#[cfg(all(test, feature = "runtime"))]
+#[cfg(test)]
 #[path = "../tests/support/proposal_hooks_model.rs"]
-mod test_model;
+#[cfg_attr(not(feature = "runtime"), allow(dead_code))]
+pub(crate) mod test_model;
 
 #[cfg(all(test, feature = "runtime"))]
 #[test]

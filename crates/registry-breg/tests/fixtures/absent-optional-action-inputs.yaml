@@ -46,7 +46,7 @@ accessProfiles:
   registrar:
     default: true
     principalClaim: registry_principal
-    requiredScopes: unrestricted
+    requiredScopes: [registry:contact:register]
     permissions:
       actions:
         - action: create-entry

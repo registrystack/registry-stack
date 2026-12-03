@@ -7,7 +7,7 @@ use super::*;
 mod answers;
 use crate::model::{
     CompiledAction, CompiledActionExecution, CompiledActionRoute, CompiledProposalPermission,
-    CompiledRegistry, HttpMethod, ProposalOperation,
+    CompiledRegistry, HttpMethod, ProposalOperation, ProposalParty,
 };
 use crate::postgres::{ProposalAuthority, ProposalAuthorityOperation, RowBoundaryContext};
 pub(super) use answers::answer;
@@ -283,8 +283,157 @@ pub(crate) fn authorize(
     selected: Option<&str>,
     operation: ProposalAuthorityOperation,
     proposal_id: Option<Uuid>,
+    parties: PartySelection,
 ) -> Option<ProposalAuthority> {
-    authorize_checked(registry, action, claims, selected, operation, proposal_id).ok()
+    authorize_checked(
+        registry,
+        action,
+        claims,
+        selected,
+        operation,
+        proposal_id,
+        parties,
+    )
+    .ok()
+}
+
+/// Which of a profile's Proposal entries may admit the caller.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PartySelection {
+    /// Any entry that holds the operation: Start, and admission to a route
+    /// before any Proposal is read. The transaction still checks the party.
+    Any,
+    /// The entry bound to exactly this party, or to none.
+    Exact(Option<ProposalParty>),
+    /// The entry that governs the caller on one Proposal. An entry bound to
+    /// no party governs alone. Otherwise the owner entry governs a caller who
+    /// filed the Proposal, then the subject entry a caller who is its
+    /// subject; the governing entry alone decides the operation and every
+    /// projection. A caller who is neither is admitted by any entry holding
+    /// the operation and then refused as concealed.
+    Proposal { owner: bool, subject: bool },
+}
+
+/// The admission's human test: a verified person acting for no one else and
+/// under no task grant. Only such a caller is ever matched as a subject.
+pub(crate) fn acts_for_self(claims: &VerifiedRequestClaims) -> bool {
+    claims.actor_kind() == Some(registry_platform_oidc::ActorKind::Human)
+        && claims.actor_subject().is_none()
+        && claims.grant().is_none()
+}
+
+pub(crate) fn select_proposal_grant<'a>(
+    proposal: &'a crate::model::CompiledProposalPolicy,
+    profile: &str,
+    operation: ProposalOperation,
+    parties: PartySelection,
+) -> Option<&'a CompiledProposalPermission> {
+    let entries = proposal
+        .permissions
+        .iter()
+        .filter(|grant| grant.profile_id == profile)
+        .collect::<Vec<_>>();
+    let holds = |grant: &&&CompiledProposalPermission| grant.operations.contains(&operation);
+    match parties {
+        PartySelection::Any => entries.iter().find(holds).copied(),
+        PartySelection::Exact(party) => entries
+            .iter()
+            .filter(|grant| grant.party == party)
+            .find(holds)
+            .copied(),
+        PartySelection::Proposal { owner, subject } => {
+            match governing_entry(&entries, owner, subject) {
+                Some(grant) => holds(&&grant).then_some(grant),
+                None => entries.iter().find(holds).copied(),
+            }
+        }
+    }
+}
+
+/// The entry of one profile that governs a caller on one Proposal: the entry
+/// bound to no party, else the owner entry for its owner, else the subject
+/// entry for its subject.
+fn governing_entry<'a>(
+    entries: &[&'a CompiledProposalPermission],
+    owner: bool,
+    subject: bool,
+) -> Option<&'a CompiledProposalPermission> {
+    let party = |party| {
+        entries
+            .iter()
+            .find(|grant| grant.party == Some(party))
+            .copied()
+    };
+    entries
+        .iter()
+        .find(|grant| grant.party.is_none())
+        .copied()
+        .or_else(|| owner.then(|| party(ProposalParty::Owner)).flatten())
+        .or_else(|| subject.then(|| party(ProposalParty::Subject)).flatten())
+}
+
+/// Whether the caller is the Proposal's subject and the subject entry that
+/// governs them, in a profile they reach, does not hold `operation`. The
+/// subject can already read the Proposal, so the refusal need not conceal it.
+/// An owner's refusals stay concealed, as every other refusal after a
+/// Proposal lookup is.
+fn party_entry_lacks_operation(
+    action: &CompiledAction,
+    claims: &VerifiedRequestClaims,
+    selected: Option<&str>,
+    operation: ProposalAuthorityOperation,
+    parties: PartySelection,
+) -> bool {
+    let (
+        CompiledActionExecution::Proposal { proposal },
+        ProposalAuthorityOperation::Lifecycle(operation),
+        PartySelection::Proposal { owner, subject },
+    ) = (&action.execution, operation, parties)
+    else {
+        return false;
+    };
+    let profiles = proposal
+        .permissions
+        .iter()
+        .map(|grant| grant.profile_id.as_str())
+        .filter(|profile| selected.is_none_or(|selected| selected == *profile))
+        .filter(|profile| claims.reaches_profile(profile))
+        .collect::<BTreeSet<_>>();
+    profiles.into_iter().any(|profile| {
+        let entries = proposal
+            .permissions
+            .iter()
+            .filter(|grant| grant.profile_id == profile)
+            .collect::<Vec<_>>();
+        governing_entry(&entries, owner, subject).is_some_and(|grant| {
+            grant.party == Some(ProposalParty::Subject) && !grant.operations.contains(&operation)
+        })
+    })
+}
+
+/// Whether the subject entry still admits the caller to read the Proposal,
+/// row boundaries and the transaction check included. A subject whose
+/// target has left their reach is answered as a stranger is.
+async fn subject_still_reads(
+    service: &HttpService,
+    mutations: &crate::postgres::PostgresRecordMutationService,
+    action: &CompiledAction,
+    claims: &VerifiedRequestClaims,
+    selected: Option<&str>,
+    id: Uuid,
+) -> bool {
+    let Ok(reader) = authorize_checked(
+        &service.registry,
+        action,
+        claims,
+        selected,
+        ProposalAuthorityOperation::Lifecycle(ProposalOperation::Get),
+        Some(id),
+        PartySelection::Exact(Some(ProposalParty::Subject)),
+    ) else {
+        return false;
+    };
+    mutations.proposal_visible(id, &reader).await.is_ok()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -303,6 +452,7 @@ pub(crate) fn authorize_checked(
     selected: Option<&str>,
     operation: ProposalAuthorityOperation,
     proposal_id: Option<Uuid>,
+    parties: PartySelection,
 ) -> Result<ProposalAuthority, ProposalAdmissionError> {
     let CompiledActionExecution::Proposal { proposal } = &action.execution else {
         return Err(ProposalAdmissionError::Refused(FailedCheck::Operation));
@@ -315,6 +465,7 @@ pub(crate) fn authorize_checked(
             profile,
             operation,
             proposal_id,
+            parties,
         )
         .map_err(ProposalAdmissionError::Refused);
     }
@@ -367,8 +518,15 @@ pub(crate) fn authorize_checked(
     let mut default_refusal = None;
     let mut first_refusal = None;
     for &candidate in &candidates {
-        match authorize_checked_profile(registry, action, claims, candidate, operation, proposal_id)
-        {
+        match authorize_checked_profile(
+            registry,
+            action,
+            claims,
+            candidate,
+            operation,
+            proposal_id,
+            parties,
+        ) {
             Ok(authority) => admitted.push(authority),
             Err(check) => {
                 if default_profile_id == Some(candidate) {
@@ -434,6 +592,7 @@ fn authorize_checked_profile(
     selected: &str,
     operation: ProposalAuthorityOperation,
     proposal_id: Option<Uuid>,
+    parties: PartySelection,
 ) -> Result<ProposalAuthority, FailedCheck> {
     if !claims.reaches_profile(selected) {
         return Err(FailedCheck::AccessProfile);
@@ -461,7 +620,7 @@ fn authorize_checked_profile(
     {
         return Err(FailedCheck::TaskGrantMissing);
     }
-    let (profile, targets, task_source, profile_kind) = match operation {
+    let (profile, party, targets, task_source, profile_kind) = match operation {
         ProposalAuthorityOperation::Start => {
             let grant = action
                 .permissions
@@ -492,20 +651,18 @@ fn authorize_checked_profile(
                 .ok_or(FailedCheck::RowBoundary)?;
             (
                 grant.profile_id.as_str(),
+                None,
                 targets,
                 grant.task_grant.as_ref(),
                 grant.actor_kind,
             )
         }
         ProposalAuthorityOperation::Lifecycle(operation) => {
-            let grant = proposal
-                .permissions
-                .iter()
-                .find(|grant| selected == grant.profile_id && grant.operations.contains(&operation))
+            let grant = select_proposal_grant(proposal, selected, operation, parties)
                 .ok_or(FailedCheck::AccessProfile)?;
             if standing_agent
                 && operation == ProposalOperation::Edit
-                && grant.ownership != Some(crate::model::ProposalOwnership::Caller)
+                && grant.party != Some(crate::model::ProposalParty::Owner)
             {
                 return Err(FailedCheck::Operation);
             }
@@ -540,6 +697,7 @@ fn authorize_checked_profile(
                 .ok_or(FailedCheck::RowBoundary)?;
             (
                 grant.profile_id.as_str(),
+                grant.party,
                 targets,
                 grant.task_grant.as_ref(),
                 grant.actor_kind,
@@ -552,6 +710,7 @@ fn authorize_checked_profile(
         operation,
         claims.principal().ok_or(FailedCheck::TokenClaims)?,
         profile,
+        party,
         claims.purpose(),
         targets,
     )
@@ -566,10 +725,8 @@ fn authorize_checked_profile(
     // any kind, acting for no one else and under no task grant. A delegated
     // actor, a standing or task-granted agent and a service never receive
     // them, whatever their grant says.
-    authority.receives_review_answers = claims.actor_kind()
-        == Some(registry_platform_oidc::ActorKind::Human)
-        && claims.actor_subject().is_none()
-        && claims.grant().is_none()
+    authority.person = acts_for_self(claims);
+    authority.receives_review_answers = acts_for_self(claims)
         && task_source.is_none()
         && matches!(
             profile_kind,
@@ -707,11 +864,21 @@ pub(super) async fn admitted_http_refusal(
     correlation: &RequestCorrelation,
     response: Response,
 ) -> Response {
+    admitted_http_refusal_with(mutations, authority, method, correlation, || response).await
+}
+
+pub(super) async fn admitted_http_refusal_with(
+    mutations: &crate::postgres::PostgresRecordMutationService,
+    authority: &ProposalAuthority,
+    method: HttpMethod,
+    correlation: &RequestCorrelation,
+    response: impl FnOnce() -> Response,
+) -> Response {
     match mutations
         .record_proposal_http_refusal(authority, method, correlation)
         .await
     {
-        Ok(()) => response,
+        Ok(()) => response(),
         Err(_) => unavailable(),
     }
 }
@@ -726,6 +893,7 @@ async fn known_action_refusal(
     method: HttpMethod,
     correlation: &RequestCorrelation,
     check: FailedCheck,
+    known_party: bool,
 ) -> Response {
     let profile = selected.filter(|profile| match operation {
         ProposalAuthorityOperation::Start => action.permissions.iter().any(|grant| {
@@ -763,8 +931,13 @@ async fn known_action_refusal(
         )
         .await
     {
+        // A party of the Proposal already knows it exists, so its refusal
+        // names the profile; anyone else is answered as concealed.
         Ok(()) => match operation {
             ProposalAuthorityOperation::Start => profile_not_authorized(check),
+            ProposalAuthorityOperation::Lifecycle(_) if known_party => {
+                profile_not_authorized(check)
+            }
             ProposalAuthorityOperation::Lifecycle(_) => concealed(FailedCheck::Visibility),
         },
         Err(_) => unavailable(),
@@ -837,6 +1010,7 @@ async fn ensure_proposal_route_admitted(
             selected,
             ProposalAuthorityOperation::Lifecycle(operation),
             None,
+            PartySelection::Any,
         )
         .and_then(|authority| {
             if operation == ProposalOperation::Rebase {
@@ -847,6 +1021,7 @@ async fn ensure_proposal_route_admitted(
                     selected,
                     ProposalAuthorityOperation::Start,
                     None,
+                    PartySelection::Any,
                 )
             } else {
                 Ok(authority)
@@ -954,14 +1129,14 @@ pub(super) async fn authorize_target<'a>(
         .proposal_route_target(id)
         .await
         .map_err(proposal_target_problem)?;
-    let Some((action, owner)) = target.and_then(|(action_id, owner)| {
+    let Some((action, owner, subject)) = target.and_then(|(action_id, owner, subject)| {
         service
             .registry
             .actions()
             .actions
             .iter()
             .find(|action| action.id == action_id)
-            .map(|action| (action, owner))
+            .map(|action| (action, owner, subject))
     }) else {
         return Err(audited_proposal_route_refusal(
             service,
@@ -976,6 +1151,7 @@ pub(super) async fn authorize_target<'a>(
         .await);
     };
     let operation = ProposalAuthorityOperation::Lifecycle(operation);
+    let parties = mutations.party_selection(claims, &owner, subject.as_deref());
     let authority = match authorize_checked(
         &service.registry,
         action,
@@ -983,6 +1159,7 @@ pub(super) async fn authorize_target<'a>(
         selected,
         operation,
         Some(id),
+        parties,
     ) {
         Ok(authority) => authority,
         Err(error) => {
@@ -999,6 +1176,8 @@ pub(super) async fn authorize_target<'a>(
                 method,
                 correlation,
                 check,
+                party_entry_lacks_operation(action, claims, selected, operation, parties)
+                    && subject_still_reads(service, mutations, action, claims, selected, id).await,
             )
             .await);
         }
@@ -1006,7 +1185,7 @@ pub(super) async fn authorize_target<'a>(
     // The task-context service is admitted by the exact accepted review
     // binding, independently of any caller-owned Get in the same grant.
     if operation != ProposalAuthorityOperation::Lifecycle(ProposalOperation::GetTaskGrantContext)
-        && !mutations.proposal_owner_matches(&authority, &owner)
+        && !mutations.proposal_party_matches(&authority, &owner, subject.as_deref())
     {
         return Err(admitted_http_refusal(
             mutations,
@@ -1055,6 +1234,7 @@ pub(super) async fn start(
         selected.as_deref(),
         ProposalAuthorityOperation::Start,
         None,
+        PartySelection::Any,
     ) {
         Ok(authority) => authority,
         Err(ProposalAdmissionError::Ambiguous(profiles)) => {
@@ -1070,6 +1250,7 @@ pub(super) async fn start(
                 HttpMethod::Post,
                 &correlation,
                 check,
+                false,
             )
             .await;
         }
@@ -1174,6 +1355,9 @@ pub(super) async fn start(
             "",
             service.field_encryption.as_deref(),
         ),
+        Err(MutationError::MembershipPreconditionFailed) => {
+            membership_precondition_problem(&correlation)
+        }
         Err(error) => proposal_problem(error),
     }
 }
@@ -1214,6 +1398,7 @@ pub(super) async fn get(
         .await
     {
         Ok((value, etag)) => json_response(value, Some(&etag)),
+        Err(MutationError::MembershipPreconditionFailed) => concealed(FailedCheck::Membership),
         Err(MutationError::PreconditionFailed) => concealed(FailedCheck::Visibility),
         Err(error) => proposal_target_problem(error),
     }
@@ -1266,6 +1451,7 @@ pub(super) async fn submission(
     {
         Ok(Some(value)) => json_response(value, None),
         Ok(None) => fixed_problem(ProblemCode::ProposalSubmissionExpired),
+        Err(MutationError::MembershipPreconditionFailed) => concealed(FailedCheck::Membership),
         Err(MutationError::PreconditionFailed) => concealed(FailedCheck::Visibility),
         Err(error) => proposal_target_problem(error),
     }
@@ -1323,6 +1509,7 @@ pub(super) async fn transition(
             selected.as_deref(),
             ProposalAuthorityOperation::Start,
             None,
+            PartySelection::Any,
         ) {
             Ok(authority) => Some(authority),
             Err(_) => {
@@ -1521,6 +1708,9 @@ pub(super) async fn transition(
             )
             .await
         }
+        Err(MutationError::MembershipPreconditionFailed) => {
+            membership_precondition_problem(&correlation)
+        }
         Err(error) => proposal_target_problem(error),
     }
 }
@@ -1562,6 +1752,7 @@ async fn guard_failure_response(
         &failure.record_id.to_string(),
         &BTreeSet::from([guard.field.clone()]),
         boundaries,
+        authority.target_membership(&guard.entity_id),
         correlation,
     )
     .await;
@@ -1816,6 +2007,7 @@ pub(super) async fn task_grant_context(
     };
     let granted = proposal.permissions.iter().find(|permission| {
         permission.profile_id == authority.common.access_profile()
+            && permission.party == authority.party
             && permission.operations.contains(&operation)
     });
     if !granted.is_some_and(|permission| {
@@ -1868,6 +2060,7 @@ pub(super) async fn task_grant_context(
             );
             response
         }
+        Err(MutationError::MembershipPreconditionFailed) => concealed(FailedCheck::Membership),
         Err(MutationError::PreconditionFailed) => concealed(FailedCheck::Visibility),
         Err(error) => proposal_target_problem(error),
     }
@@ -1949,6 +2142,7 @@ async fn review_read(
         .await
     {
         Ok((value, etag)) => json_response(value, etag.as_deref()),
+        Err(MutationError::MembershipPreconditionFailed) => concealed(FailedCheck::Membership),
         Err(MutationError::PreconditionFailed) => concealed(FailedCheck::Visibility),
         Err(error) => proposal_target_problem(error),
     }
@@ -2077,8 +2271,30 @@ pub(super) async fn list(
             selected.as_deref(),
             ProposalAuthorityOperation::Lifecycle(ProposalOperation::List),
             None,
+            PartySelection::Any,
         ) {
-            Ok(authority) => authorities.push(authority),
+            Ok(authority) => {
+                // A profile's other party entry lists the Proposals it
+                // governs, under its own projection.
+                if let Some(party) = authority.party {
+                    let other = match party {
+                        ProposalParty::Owner => ProposalParty::Subject,
+                        ProposalParty::Subject => ProposalParty::Owner,
+                    };
+                    if let Ok(sibling) = authorize_checked(
+                        &service.registry,
+                        action,
+                        &claims,
+                        Some(authority.common.access_profile()),
+                        ProposalAuthorityOperation::Lifecycle(ProposalOperation::List),
+                        None,
+                        PartySelection::Exact(Some(other)),
+                    ) {
+                        authorities.push(sibling);
+                    }
+                }
+                authorities.push(authority);
+            }
             Err(ProposalAdmissionError::Ambiguous(ids)) => {
                 ambiguous_profiles.extend(ids);
             }
@@ -2235,4 +2451,47 @@ fn parse_proposal_list_query(raw: Option<&str>) -> Result<ProposalListQuery, Que
         }
     }
     Ok(query)
+}
+
+#[cfg(test)]
+mod party_tests {
+    use super::*;
+
+    fn person() -> VerifiedRequestClaims {
+        VerifiedRequestClaims::authenticated_with_actor_kind(
+            "sub",
+            "subject-canary",
+            BTreeSet::new(),
+            None,
+            BTreeMap::new(),
+            registry_platform_oidc::ActorKind::Human,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn only_a_person_acting_for_themselves_passes_the_human_test() {
+        assert!(acts_for_self(&person()));
+        // A delegated token carries the subject's principal for someone
+        // else: an agent or application acting in their name.
+        let delegated = person()
+            .with_contextual_authority(
+                Some(registry_platform_oidc::ActorKind::Human),
+                None,
+                Some("delegated-actor".to_owned()),
+                None,
+                BTreeMap::new(),
+            )
+            .unwrap();
+        assert!(!acts_for_self(&delegated));
+        for kind in [
+            registry_platform_oidc::ActorKind::Agent,
+            registry_platform_oidc::ActorKind::Service,
+        ] {
+            let claims = person()
+                .with_contextual_authority(Some(kind), None, None, None, BTreeMap::new())
+                .unwrap();
+            assert!(!acts_for_self(&claims), "{kind:?}");
+        }
+    }
 }

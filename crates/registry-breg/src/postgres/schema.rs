@@ -86,6 +86,7 @@ pub async fn install_compiled_schema(
             &statement.sql,
             statement.kind,
             compiled_pattern_field(registry, &statement.id),
+            compiled_membership_source(registry, &statement.id),
             runtime_role,
         )
         .await?;
@@ -95,6 +96,7 @@ pub async fn install_compiled_schema(
             migration,
             &statement.sql,
             statement.kind,
+            None,
             None,
             runtime_role,
         )
@@ -376,17 +378,48 @@ pub(crate) async fn execute_compiled_ddl_statement(
     sql: &str,
     kind: DdlStatementKind,
     pattern_field: Option<(&str, &str)>,
+    membership_source: Option<&str>,
     runtime_role: &SqlIdentifier,
 ) -> Result<()> {
     if kind == DdlStatementKind::View && is_spatial_candidate_view_sql(sql) {
         execute_spatial_candidate_view_ddl(client, sql, runtime_role).await
     } else {
-        client
-            .batch_execute(sql)
-            .await
-            .map_err(|error| map_pattern_database_error(error, pattern_field))?;
+        client.batch_execute(sql).await.map_err(|error| {
+            map_membership_index_error(&error, membership_source)
+                .unwrap_or_else(|| map_pattern_database_error(error, pattern_field))
+        })?;
         Ok(())
     }
+}
+
+/// The membership source whose generated live-row index `statement_id`
+/// builds.
+pub(crate) fn compiled_membership_source<'a>(
+    registry: &'a CompiledRegistry,
+    statement_id: &str,
+) -> Option<&'a str> {
+    registry
+        .entities()
+        .values()
+        .filter(|entity| entity.membership.is_some())
+        .find(|entity| statement_id == format!("entity.{}.membership.key-index", entity.id))
+        .map(|entity| entity.id.as_str())
+}
+
+/// Existing active rows that repeat a key and principal stop the unique
+/// live-row index from building. Name the source, never the values.
+fn map_membership_index_error(
+    error: &tokio_postgres::Error,
+    membership_source: Option<&str>,
+) -> Option<PostgresKernelError> {
+    (error.code() == Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION))
+        .then_some(membership_source)
+        .flatten()
+        .map(
+            |entity_id| PostgresKernelError::MembershipDuplicateLiveRows {
+                entity_id: entity_id.to_owned(),
+            },
+        )
 }
 
 pub(crate) fn compiled_pattern_field<'a>(

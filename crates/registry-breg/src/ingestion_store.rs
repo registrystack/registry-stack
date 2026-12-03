@@ -1619,7 +1619,7 @@ mod tests {
               {"id":"serial-code","apiName":"serialNumber","type":"string","maximumLength":64,"classification":"internal"}
             ]
           }},
-          "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+          "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "requiredPurposes":["review"],
             "permissions":{"records":[{
               "recordType":"entry","operations":["create"],
@@ -1746,7 +1746,7 @@ mod tests {
               "datasets":{{"test-dataset": {{}}}},"recordTypes":{{"entry":{{"primaryDataset":"test-dataset","route":"entries","mutationMode":"mutable","classification":"internal",
                 "fields":[{fields}]
               }}}},
-              "accessProfiles":{{"operator":{{"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+              "accessProfiles":{{"operator":{{"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
                 "requiredPurposes":["review"],
                 "permissions":{{"records":[{{
                   "recordType":"entry","operations":["create"],

@@ -165,7 +165,7 @@ proposals:
       - submit
       - revise
       - cancel
-    ownership: caller
+    party: owner
     readableInputs:
       - holder
       - statement
@@ -174,12 +174,6 @@ proposals:
       - holder
       - statement
 ```
-
-Treat a holder or applicant identifier as an ordinary typed input.
-A self-service application fills it from authenticated caller metadata, and BReg rechecks the matching target boundary against verified claims at Submit.
-BReg does not provide a claim-copy expression for Action inputs.
-It records the Proposal owner and each submitter from the authenticated request, independently of the input value.
-An officer acting for another applicant uses a separate staff profile with its own row boundaries and no caller-ownership restriction.
 
 A standing human officer grant can hold Edit, Revise, Submit, and a bounded `writableInputs` list.
 Revise increments `submissionVersion`; a later Submit records that authenticated submitter and, when Review is required, creates a new exact Review.
@@ -190,9 +184,119 @@ The earlier version remains available through `readProposalSubmission`, includin
     crates/registry-bregctl/tests/cli.rs writable_inputs;
     crates/registry-breg/tests/postgres_proposal.rs writable_inputs. */}
 
+### Owners and subjects
+
+A Proposal has two parties.
+Its owner is the caller who filed it, recorded from the authenticated request.
+Its subject is the person it is about, named by an Action input.
+A Proposal grant written with `party: owner` admits only the owner, and one written with `party: subject` admits only the subject.
+A grant without `party` is bound to no party, as an officer's or reviewer's grant is.
+
+The Action names its subject's input under `execution.proposal.subject`:
+
+```yaml
+actions:
+  apply-for-licence:
+    execution:
+      mode: proposal
+      proposal:
+        subject:
+          input: holder
+```
+
+The input must be a required string, text or uuid input.
+For work on an existing Record, name a required reference input and the field of the referenced Record that holds the person, for example `{input: licence, field: holder}`.
+The field must be a plaintext string or text field.
+BReg reads it inside the Submit transaction, as a commit guard reads its field, and never returns its value to the submitter.
+A submitter who files only for themselves learns one thing: whether it names them.
+An empty field and another person's identifier both answer `403 proposal.subject-not-caller`.
+
+Whoever writes that field chooses who may follow Proposals about the Record, so the compiler treats it as authority.
+A direct Create, Batch, Import or Patch grant that may write it is refused with `breg.proposal.subject-field-write` when its row boundaries let the writer name anyone.
+So is an Action grant whose plan sets it with no person deciding: an immediate Action, or a Proposal Action without required review that is applied automatically.
+An unrestricted grant stays admitted, for staff who may decide who a Record is about.
+So does a grant bounded on that field by the profile's own principal claim, and a Proposal Action that a reviewer decides or a person applies.
+
+BReg binds the subject once, at the first Submit, not at Start.
+A draft binds no one, so the person it names cannot see it.
+After that Submit, Edit, Revise and Rebase must restate the subject input exactly.
+A different value answers `400 request.invalid` with `fieldPath` naming the input.
+For the field form, a later Submit that reads a different value answers `409 proposal.subject-changed`.
+To name someone else, cancel the Proposal and file a new one.
+Declaring or changing `subject` changes the Action's revision, so a Proposal submitted before it needs Rebase and Submit before it has a subject.
+Existing Proposals have none and behave as before.
+
+At Submit, BReg compares the subject with the submitter's verified principal.
+When they differ, Submit answers `403 proposal.subject-not-caller` unless the submitting grant says `submitsFor: anyone`.
+A registry reads one principal claim, so the identifier a clerk types is the value of that same claim in the citizen's token.
+A self-service profile therefore files only for its caller, and a desk profile that files for others says so:
+
+```yaml
+accessProfiles:
+  licence-desk:
+    principalClaim: holder_ref
+    requiredScopes: ["registry:licence:intake"]
+    permissions:
+      proposals:
+        - action: apply-for-licence
+          party: owner
+          submitsFor: anyone
+          operations: [get, list, edit, submit, revise, cancel]
+          readableInputs: [holder, statement, licence-number]
+  citizen:
+    principalClaim: holder_ref
+    requiredScopes: ["registry:licence:self"]
+    permissions:
+      proposals:
+        - action: apply-for-licence
+          party: owner
+          operations: [get, list, edit, submit, revise, cancel]
+          readableInputs: [holder, statement]
+        - action: apply-for-licence
+          party: subject
+          operations: [get, list, get-review-status, answer, add, cancel]
+          readableInputs: [holder]
+```
+
+A caller is the subject when the verified principal of their access profile equals the bound value exactly.
+No other claim, input or header takes part.
+No issuer takes part either: any issuer admitted to the profile whose token carries that principal matches.
+So `authentication.oidc.issuers.<id>.accessProfiles` decides which issuers may.
+Only a verified person acting for themselves, under no task grant and with no delegated actor, is matched.
+An agent, a service or a delegated token with the subject's principal is not.
+A caller whose principal only happens to equal an ordinary input of an Action without `subject` gains nothing.
+
+A profile holds at most one entry for each party of an Action, and an entry without `party` cannot sit beside them.
+For one Proposal, the owner entry governs a caller who filed it, then the subject entry a caller who is its subject.
+The governing entry alone decides the operation and the projection, including `readableInputs` and attachments, so a self-filer always sees the owner entry's view.
+A subject entry may hold only `get`, `list`, `get-review-status`, `answer`, `add` and `cancel`.
+The subject cannot change what someone else filed.
+An operation the subject entry does not hold answers `403 profile.not-authorized` while the subject can still read the Proposal.
+A subject whose target has left their row boundary, and every other caller refused after a Proposal is found, gets a concealed `404 resource.not-found`.
+A subject's `target` filter on the list matches only reference inputs the subject entry reads.
+The profile's `actorKind` must be `human` or unset, and an open profile with a subject entry must use `sub` as its principal.
+Target row boundaries still apply to both parties.
+
+The Proposal document carries `partyRole: owner` or `partyRole: subject` when a party entry admitted the caller.
+Officers' reads carry none.
+`GET /v1/proposals` lists the Proposals the caller filed and those filed about them, each under its own entry, and `turn=party` keeps the ones waiting for either.
+Audit records a keyed subject pseudonym on the Submit that binds it, never the identifier, and `partyRole` on every request a party entry admitted.
+Erasing a Proposal's detail also erases its stored subject, so the subject no longer follows it.
+The owner still reads its state.
+
+Nothing here records a mandate or lets a party delegate.
+The filer keeps the owner access their own profile gives, and BReg does not check that they had the right to act for the subject.
+That is the job of the profile that says `submitsFor: anyone`.
+
+{/* Evidence: crates/registry-breg/tests/proposal_party_compiler.rs;
+    crates/registry-breg/tests/postgres_proposal_subject.rs;
+    crates/registry-breg/src/api/proposals.rs select_proposal_grant;
+    crates/registry-breg/src/mutation/proposal.rs bind_proposal_subject;
+    crates/registry-breg/src/proposal_subject.rs validate_field_writes. */}
+
 ### Access after a target leaves the row boundary
 
-Ownership alone does not preserve access after a target leaves the caller's current row boundary.
+A party binding alone does not preserve access after a target leaves the caller's current row boundary.
 Proposal Get then returns a concealed 404, List omits the Proposal, and transitions such as Cancel return the generic precondition refusal.
 The saved Proposal remains governed work, but that caller can no longer view, cancel or recover it.
 Explain this loss of access to users and provide a service contact path; do not retain a private copy as substitute authority.
@@ -229,7 +333,7 @@ Refetch status for the intended submission after Revise or Rebase; do not use a 
 
 ### Show review progress to the applicant
 
-To show an applicant where their current submission is in review, set `readableReviewProgress: true` on the Action's caller-owned Proposal grant that includes `get-review-status`.
+To show an applicant where their current submission is in review, set `readableReviewProgress: true` on the Action's party-bound Proposal grant (`party: owner` or `party: subject`) that includes `get-review-status`.
 Have the Review provider declare the codes it can release.
 With Casework, set `publicProgressCode` on the stages the applicant sees.
 

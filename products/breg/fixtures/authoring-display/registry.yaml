@@ -103,6 +103,6 @@ accessProfiles:
         - action: register-entry
           operations: [get, list, edit, submit, cancel]
           readableInputs: [code, active, recorded-on]
-          ownership: caller
+          party: owner
           targets:
             - {recordType: entry, rowBoundaries: unrestricted}

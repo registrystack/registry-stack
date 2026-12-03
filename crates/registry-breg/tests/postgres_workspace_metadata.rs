@@ -25,7 +25,7 @@ fn operation<'a>(document: &'a Value, id: &str) -> &'a Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn real_postgres_workspace_metadata_mutation_and_replay_contract() {
     let harness = PilotHarness::start("asset-site-placement").await;
-    let token = harness.token("asset-management", &[]);
+    let token = harness.token_with_scopes("asset-management", &[], &["asset:manage"]);
     let metadata_response = harness
         .send(Method::GET, "/v1/registry", Some(&token), &[], Vec::new())
         .await;
@@ -126,7 +126,7 @@ async fn real_postgres_workspace_metadata_mutation_and_replay_contract() {
             "schema and parser disagree: {document}"
         );
     }
-    let planner_token = harness.token("site-planning", &[]);
+    let planner_token = harness.token_with_scopes("site-planning", &[], &["asset:plan"]);
     let planner = response_json(
         harness
             .send(

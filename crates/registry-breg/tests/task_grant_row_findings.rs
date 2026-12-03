@@ -49,7 +49,7 @@ fn project(rows: Value, classification: &str) -> Value {
                     "actions":[
                         {"action":"relabel-note","operations":["invoke"],"targets":[{"recordType":"note","rowBoundaries":rows.clone()}],"results":["relabelled"]},
                         {"action":"correct-case","operations":["start"],"targets":[{"recordType":"case","rowBoundaries":rows.clone()}]}],
-                    "proposals":[{"action":"correct-case","operations":["get","edit"],"ownership":"caller","readableInputs":["case-ref","new-label"],"targets":[{"recordType":"case","rowBoundaries":rows}]}]}}
+                    "proposals":[{"action":"correct-case","operations":["get","edit"],"party":"owner","readableInputs":["case-ref","new-label"],"targets":[{"recordType":"case","rowBoundaries":rows}]}]}}
         }
     })
 }
@@ -148,10 +148,8 @@ fn membership_bound_task_grant_profile_draws_no_finding() {
         membership_fixture::compile(&source).expect("membership-bound task-grant profile compiles");
     assert_eq!(unbound_paths(&registry), Vec::<String>::new());
 
-    source["accessProfiles"]["member"]["permissions"]["records"][0]
-        .as_object_mut()
-        .expect("record permission object")
-        .remove("membershipBoundaries");
+    source["accessProfiles"]["member"]["permissions"]["records"][0]["rowBoundaries"] =
+        serde_json::json!("unrestricted");
     let registry =
         membership_fixture::compile(&source).expect("unbound task-grant profile compiles");
     assert_eq!(

@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn real_postgres_mutations_use_only_governed_api_field_names() {
     let harness = PilotHarness::start("asset-site-placement").await;
-    let token = harness.token("asset-management", &[]);
+    let token = harness.token_with_scopes("asset-management", &[], &["asset:manage"]);
 
     let created = harness
         .send_json(

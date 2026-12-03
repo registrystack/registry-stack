@@ -58,7 +58,7 @@ accessProfiles:
   author:
     default: true
     principalClaim: sub
-    requiredScopes: unrestricted
+    requiredScopes: [entries:write]
     permissions:
       actions:
         - {action: create-entry, operations: [invoke], targets: [{recordType: entry, rowBoundaries: unrestricted}], results: [entry]}

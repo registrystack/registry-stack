@@ -635,6 +635,9 @@ pub struct ProposalPolicySource {
     pub additions: Option<AdditionSlotSource>,
     #[serde(default)]
     pub review_context: Option<ProposalReviewContextSource>,
+    /// The person the Proposal is about, frozen at its first Submit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<ProposalSubjectSource>,
     /// Post-commit observers of the fixed, value-free Proposal lifecycle event.
     #[serde(
         default,
@@ -878,8 +881,29 @@ impl ProposalOperation {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum ProposalOwnership {
-    Caller,
+pub enum ProposalParty {
+    /// The caller who filed the Proposal.
+    Owner,
+    /// The person the Proposal is about, frozen at its first Submit.
+    Subject,
+}
+/// Whom a Submit may name as the Proposal's subject. Absent means only the
+/// submitter themselves.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProposalSubmitsFor {
+    Anyone,
+}
+/// Where a Proposal's subject comes from: an Action input, or a field of the
+/// Record a reference input names.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProposalSubjectSource {
+    pub input: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
 }
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -891,8 +915,12 @@ pub struct ProposalPermissionSource {
     #[serde(default, skip_serializing_if = "is_false")]
     pub readable_review_progress: bool,
     pub operations: UniqueSet<ProposalOperation>,
-    #[serde(default)]
-    pub ownership: Option<ProposalOwnership>,
+    /// Binds the grant to one party of each Proposal. Absent grants are not
+    /// bound to a party, as a reviewer's or officer's are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub party: Option<ProposalParty>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submits_for: Option<ProposalSubmitsFor>,
     #[serde(default)]
     pub targets: Vec<ProposalTargetPermissionSource>,
     #[serde(default)]
@@ -908,21 +936,24 @@ pub struct ProposalPermissionSource {
     pub writable_inputs: Option<UniqueSet<String>>,
 }
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(
+    feature = "schema",
+    schemars(with = "sentinel::AuthoredTargetPermission")
+)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(
+    try_from = "sentinel::AuthoredTargetPermission",
+    into = "sentinel::AuthoredTargetPermission"
+)]
 pub struct ProposalTargetPermissionSource {
     pub record_type: String,
-    #[serde(
-        deserialize_with = "sentinel::row_boundaries",
-        serialize_with = "sentinel::serialize_row_boundaries"
-    )]
-    #[cfg_attr(feature = "schema", schemars(with = "sentinel::RowBoundaries"))]
     pub row_boundaries: Vec<RowBoundarySource>,
+    pub membership_row_boundaries: Vec<MembershipRowBoundarySource>,
 }
 
 /// A reusable list of row boundaries, written under `rowBoundarySets`.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RowBoundarySetSource(pub Vec<RowBoundarySource>);
+pub struct RowBoundarySetSource(Vec<sentinel::RowBoundaryEntry>);
 
 impl<'de> Deserialize<'de> for RowBoundarySetSource {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -941,7 +972,7 @@ impl schemars::JsonSchema for RowBoundarySetSource {
     }
 
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        generator.subschema_for::<sentinel::Listed<Vec<RowBoundarySource>, sentinel::RowBoundarySetRows>>()
+        generator.subschema_for::<sentinel::Listed<Vec<sentinel::RowBoundaryEntry>, sentinel::RowBoundarySetRows>>()
     }
 }
 
@@ -2117,6 +2148,8 @@ pub struct EntitySource {
     /// Write-once file slots filled by immediate Action create effects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<RecordAttachmentSlotSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub membership: Option<MembershipDeclarationSource>,
     /// Mandatory request-access requirements checked against every profile, including module contributions.
     #[serde(
         default,
@@ -5462,7 +5495,7 @@ pub struct AccessProfileSource {
     pub sortable_fields: UniqueSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spatial_queries: Option<SpatialQueryPermissionSource>,
-    /// Compiled row reach; an empty array permits every row, as the authored `unrestricted` does.
+    /// Compiled claim boundaries. An empty array imposes no claim restriction.
     pub row_boundaries: Vec<RowBoundarySource>,
     /// Current active membership required for each stored reference key.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -5551,19 +5584,101 @@ pub struct RowBoundarySource {
     pub operator: BoundaryOperator,
 }
 
-/// A one-hop current membership requirement, combined with every other row boundary.
-/// The root field and membership key must reference the same entity. The active
-/// field is Boolean, and principalField matches the profile's verified principal.
+/// Stored fields that establish a current membership fact.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct MembershipBoundarySource {
+pub struct MembershipDeclarationSource {
+    #[serde(deserialize_with = "local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
+    pub key: String,
+    #[serde(deserialize_with = "local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
+    pub principal: String,
+    #[serde(deserialize_with = "local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
+    pub active: String,
+}
+
+/// A membership check on one field of the protected Record type.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct MembershipRowBoundarySource {
+    #[serde(deserialize_with = "local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
+    pub field: String,
+    #[serde(deserialize_with = "local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
+    pub membership: String,
+}
+
+/// Membership entries in the normalized profile, before and after expansion.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(
+    feature = "schema",
+    schemars(with = "ExpandedMembershipBoundarySource")
+)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MembershipBoundarySource {
+    Expanded(ExpandedMembershipBoundarySource),
+    Declared(MembershipRowBoundarySource),
+}
+
+impl Serialize for MembershipBoundarySource {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Expanded(boundary) => boundary.serialize(serializer),
+            Self::Declared(_) => Err(serde::ser::Error::custom(
+                "a compiled access profile requires expanded membership entries",
+            )),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for MembershipBoundarySource {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        ExpandedMembershipBoundarySource::deserialize(deserializer).map(Self::Expanded)
+    }
+}
+
+/// Logical membership fields carried in the compiled profile and inventory.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ExpandedMembershipBoundarySource {
     pub field: String,
     #[serde(rename = "membershipRecordType")]
     pub membership_entity: String,
     pub membership_key_field: String,
     pub principal_field: String,
     pub active_field: String,
+}
+
+impl MembershipBoundarySource {
+    pub(crate) fn record_type(&self) -> &str {
+        match self {
+            Self::Expanded(boundary) => &boundary.membership_entity,
+            Self::Declared(boundary) => &boundary.membership,
+        }
+    }
+
+    pub(crate) fn field(&self) -> &str {
+        match self {
+            Self::Expanded(boundary) => &boundary.field,
+            Self::Declared(boundary) => &boundary.field,
+        }
+    }
+
+    pub(crate) fn entry(&self) -> MembershipRowBoundarySource {
+        match self {
+            Self::Expanded(boundary) => MembershipRowBoundarySource {
+                field: boundary.field.clone(),
+                membership: boundary.membership_entity.clone(),
+            },
+            Self::Declared(boundary) => boundary.clone(),
+        }
+    }
 }
 
 /// Compile-time requirements, not grants. Profiles must explicitly satisfy them.
@@ -6031,12 +6146,9 @@ pub struct EntityPermissionSource {
     pub sortable_fields: UniqueSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spatial_queries: Option<SpatialQueryPermissionSource>,
-    /// Row reach, written as `unrestricted` when it holds no boundary.
-    #[serde(serialize_with = "sentinel::serialize_row_boundaries")]
+    /// Row reach, written as unrestricted when both lists are empty.
     pub row_boundaries: Vec<RowBoundarySource>,
-    /// Current active membership required for each stored reference key.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub membership_boundaries: Vec<MembershipBoundarySource>,
+    pub membership_row_boundaries: Vec<MembershipRowBoundarySource>,
     /// Current subject-issued consent required for each row, ANDed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub require_consent: Vec<ConsentRequirementSource>,
@@ -6126,18 +6238,19 @@ pub struct ReadPathPermissionSource<Fields: Default = UniqueSet<String>> {
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(
+    feature = "schema",
+    schemars(with = "sentinel::AuthoredTargetPermission")
+)]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[serde(
+    try_from = "sentinel::AuthoredTargetPermission",
+    into = "sentinel::AuthoredTargetPermission"
+)]
 pub struct ActionTargetPermissionSource {
-    #[serde(rename = "recordType")]
     pub entity: String,
-    /// Row reach: `unrestricted`, or a list of at least one row boundary.
-    #[serde(
-        deserialize_with = "sentinel::row_boundaries",
-        serialize_with = "sentinel::serialize_row_boundaries"
-    )]
-    #[cfg_attr(feature = "schema", schemars(with = "sentinel::RowBoundaries"))]
     pub row_boundaries: Vec<RowBoundarySource>,
+    pub membership_row_boundaries: Vec<MembershipRowBoundarySource>,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -6227,7 +6340,7 @@ const HANDLER_TYPE_REPLACEMENT: &str =
 
 const CHANGE_REQUEST_REPLACEMENT: &str = "Declare one Action with `execution.mode: proposal` and its `execution.proposal` review, application and retention policy. Proposal state is owned by the Action, not a Record type. See https://docs.registrystack.org/configure/breg-proposals/.";
 const CHANGE_CONTROL_REPLACEMENT: &str = "Replace `changeControl.requiredFor` with `mutationPolicy`, setting each governed operation (`create`, `patch`, or `tombstone`) to `proposal-required`. Declare Actions with `execution.mode: proposal` for those writes; keep their review and application policy under `execution.proposal`. See https://docs.registrystack.org/configure/breg-proposals/.";
-const REQUEST_VISIBILITY_REPLACEMENT: &str = "Move Proposal authority into the profile's `permissions.proposals` entry for the Action. Use `ownership: caller` for owner-only access, and explicitly retain the required `operations` and target `rowBoundaries`. See https://docs.registrystack.org/configure/breg-proposals/.";
+const REQUEST_VISIBILITY_REPLACEMENT: &str = "Move Proposal authority into the profile's `permissions.proposals` entry for the Action. Use `party: owner` for owner-only access, and explicitly retain the required `operations` and target `rowBoundaries`. See https://docs.registrystack.org/configure/breg-proposals/.";
 const READABLE_REQUEST_FIELDS_REPLACEMENT: &str = "Declare the profile's `permissions.proposals` entry for the Action with explicit `readableInputs`, `readableAttachments`, and `readableContextFields` for the disclosure it needs. Review status uses the separate `get-review-status` operation; do not widen Record or Proposal grants. See https://docs.registrystack.org/configure/breg-proposals/.";
 const EQUALS_INPUT_REPLACEMENT: &str =
     "Rename `equalsInput` to `equalsFromInput`, keeping the same input reference.";
@@ -6248,9 +6361,17 @@ const RETIRED_ACTION_PLAN_KEYS: [RemovedKey<'static>; 2] = [
 
 /// Members `registry.yaml` no longer accepts, each with the member that
 /// replaced it.
+const MEMBERSHIP_BOUNDARIES_REPLACEMENT: &str = "Declare membership: {key, principal, active} on the membership Record type and write each boundary as a rowBoundaries entry {field, membership}.";
+
+const RETIRED_PROPOSAL_OWNERSHIP: RemovedKey<'static> = RemovedKey {
+    pointer: "/accessProfiles/*/permissions/proposals/*/ownership",
+    replacement: "Replace `ownership: caller` with `party: owner`. See https://docs.registrystack.org/configure/breg-proposals/.",
+};
+
 const PROJECT_REMOVED_KEYS: &[RemovedKey<'static>] = &[
     RETIRED_ACTION_PLAN_KEYS[0],
     RETIRED_ACTION_PLAN_KEYS[1],
+    RETIRED_PROPOSAL_OWNERSHIP,
     RemovedKey {
         pointer: "/datasets/*/id",
         replacement: "Write datasets as a mapping from each id to the rest of its entry, datasets: {DATASET_ID: {display: ...}}, with no id member.",
@@ -6352,12 +6473,12 @@ const PROJECT_REMOVED_KEYS: &[RemovedKey<'static>] = &[
         replacement: FROM_FIELD_REPLACEMENT,
     },
     RemovedKey {
-        pointer: "/recordTypes/*/accessProfiles/*/membershipBoundaries/*/membershipEntity",
-        replacement: "Rename `membershipEntity` to `membershipRecordType`.",
+        pointer: "/recordTypes/*/accessProfiles/*/membershipBoundaries",
+        replacement: MEMBERSHIP_BOUNDARIES_REPLACEMENT,
     },
     RemovedKey {
-        pointer: "/accessProfiles/*/permissions/records/*/membershipBoundaries/*/membershipEntity",
-        replacement: "Rename `membershipEntity` to `membershipRecordType`.",
+        pointer: "/accessProfiles/*/permissions/records/*/membershipBoundaries",
+        replacement: MEMBERSHIP_BOUNDARIES_REPLACEMENT,
     },
     RemovedKey {
         pointer: "/entities",
@@ -6558,12 +6679,12 @@ const MODULE_REMOVED_KEYS: &[RemovedKey<'static>] = &[
         replacement: FROM_FIELD_REPLACEMENT,
     },
     RemovedKey {
-        pointer: "/recordTypes/*/accessProfiles/*/membershipBoundaries/*/membershipEntity",
-        replacement: "Rename `membershipEntity` to `membershipRecordType`.",
+        pointer: "/recordTypes/*/accessProfiles/*/membershipBoundaries",
+        replacement: MEMBERSHIP_BOUNDARIES_REPLACEMENT,
     },
     RemovedKey {
-        pointer: "/extendRecordTypes/*/accessProfiles/*/membershipBoundaries/*/membershipEntity",
-        replacement: "Rename `membershipEntity` to `membershipRecordType`.",
+        pointer: "/extendRecordTypes/*/accessProfiles/*/membershipBoundaries",
+        replacement: MEMBERSHIP_BOUNDARIES_REPLACEMENT,
     },
     RemovedKey {
         pointer: "/recordTypes/*/hooks/*/handler/kind",
@@ -6684,11 +6805,11 @@ pub const MODULE_FORMAT: FormatSpec<'static> = FormatSpec {
     removed_keys: MODULE_REMOVED_KEYS,
 };
 
-// Replaying a verified package can see the Action Plan keys its sealed source
-// predates. Other retired keys are still checked by the shared reader.
+// Verified predecessors may carry historical Action Plan and Proposal grant
+// spellings. Other retired keys are still checked by the shared reader.
 const SEALED_PROJECT_FORMAT: FormatSpec<'static> = FormatSpec {
     removed_keys: PROJECT_REMOVED_KEYS
-        .split_at(RETIRED_ACTION_PLAN_KEYS.len())
+        .split_at(RETIRED_ACTION_PLAN_KEYS.len() + 1)
         .1,
     ..PROJECT_FORMAT
 };
@@ -6733,7 +6854,7 @@ fn normalize_sealed_action_plans(value: &mut Value, document: &Document) -> Resu
         return Ok(false);
     };
     let mut current = root.contains_key("actionPlans");
-    let mut translated = rename_sealed_plan_key(root, "functions", "actionPlans", "", document)?;
+    let mut translated = rename_sealed_key(root, "functions", "actionPlans", "", document)?;
     if let Some(actions) = root.get_mut("actions").and_then(Value::as_object_mut) {
         for (id, action) in actions {
             let Some(plan) = action.get_mut("plan").and_then(Value::as_object_mut) else {
@@ -6761,7 +6882,7 @@ fn normalize_sealed_action_plans(value: &mut Value, document: &Document) -> Resu
             }
             current |= current_plan;
             if (legacy_plan || duplicate_reference)
-                && rename_sealed_plan_key(plan, "function", "actionPlan", &pointer, document)?
+                && rename_sealed_key(plan, "function", "actionPlan", &pointer, document)?
             {
                 plan.insert("type".to_owned(), Value::String("scripted".to_owned()));
                 translated = true;
@@ -6771,7 +6892,44 @@ fn normalize_sealed_action_plans(value: &mut Value, document: &Document) -> Resu
     Ok(translated)
 }
 
-fn rename_sealed_plan_key(
+fn normalize_sealed_proposal_parties(
+    value: &mut Value,
+    document: &Document,
+) -> Result<bool, Report> {
+    let mut translated = false;
+    for (profile_path, profile) in entries_mut(value, "accessProfiles", "") {
+        let Some(permissions) = profile.get_mut("permissions") else {
+            continue;
+        };
+        let permissions_path = format!("{profile_path}/permissions");
+        for (path, entry) in entries_mut(permissions, "proposals", &permissions_path) {
+            let Some(grant) = entry.as_object_mut() else {
+                continue;
+            };
+            if rename_sealed_key(grant, "ownership", "party", &path, document)? {
+                match &grant["party"] {
+                    Value::Null => {}
+                    Value::String(party) if party == "caller" => {
+                        grant.insert("party".to_owned(), Value::String("owner".to_owned()));
+                    }
+                    _ => {
+                        return Err(document.report_with([document.diagnostic_at_value(
+                            Severity::Error,
+                            "config.invalid-value",
+                            &format!("{path}/ownership"),
+                            "A historical Proposal ownership grant must be caller or null.",
+                            "Use a package sealed by the previous release.",
+                        )]));
+                    }
+                }
+                translated = true;
+            }
+        }
+    }
+    Ok(translated)
+}
+
+fn rename_sealed_key(
     members: &mut serde_json::Map<String, Value>,
     old: &str,
     current: &str,
@@ -6800,12 +6958,35 @@ fn read_with_value_types<T: DeserializeOwned>(
     format: &FormatSpec<'_>,
     sealed: bool,
 ) -> Result<(Decoded<T>, bool), Report> {
-    let Decoded {
-        mut value,
-        document,
-    } = read_authored::<Value>(file, bytes, format)?;
+    let (
+        Decoded {
+            mut value,
+            document,
+        },
+        removed_error,
+    ) = match read_authored::<Value>(file, bytes, format) {
+        Ok(decoded) => (decoded, None),
+        Err(report)
+            if report
+                .diagnostics()
+                .iter()
+                .all(|diagnostic| diagnostic.code == "config.removed-key") =>
+        {
+            let without_removed = FormatSpec {
+                removed_keys: &[],
+                ..*format
+            };
+            (
+                read_authored::<Value>(file, bytes, &without_removed)?,
+                Some(report),
+            )
+        }
+        Err(report) => return Err(report),
+    };
     let translated = if sealed {
-        normalize_sealed_action_plans(&mut value, &document)?
+        let action_plans = normalize_sealed_action_plans(&mut value, &document)?;
+        let proposal_parties = normalize_sealed_proposal_parties(&mut value, &document)?;
+        action_plans || proposal_parties
     } else {
         // The key `type` is still valid. The removed-key table can only
         // refuse members, so report the retired tag at its value here.
@@ -6829,13 +7010,15 @@ fn read_with_value_types<T: DeserializeOwned>(
             })
             .collect();
         if !diagnostics.is_empty() {
-            return Err(document.report_with(diagnostics));
+            let removed = removed_error.into_iter().flat_map(Report::into_diagnostics);
+            return Err(document.report_with(removed.chain(diagnostics)));
         }
         false
     };
     let option_errors = field_option_diagnostics(&document, &value);
     if !option_errors.is_empty() {
-        return Err(document.report_with(option_errors));
+        let removed = removed_error.into_iter().flat_map(Report::into_diagnostics);
+        return Err(document.report_with(removed.chain(option_errors)));
     }
     let has_value_types = value.get("valueTypes").is_some();
     let has_row_boundary_sets = value.get("rowBoundarySets").is_some();
@@ -6853,10 +7036,46 @@ fn read_with_value_types<T: DeserializeOwned>(
             "Declare the set under rowBoundarySets in this file and reference it by its identifier, with no other member.",
         )])
     })?;
-    if !translated && !has_value_types && !resolved_sets && !has_row_boundary_sets {
-        return document
-            .decode()
-            .map(|value| (Decoded { value, document }, false));
+    let mut requirement_errors = Vec::new();
+    for collection in ["recordTypes", "extendRecordTypes"] {
+        for (pointer, entity) in entries_mut(&mut value, collection, "") {
+            let Some(rows) = entity
+                .pointer_mut("/accessRequirements/rowBoundaries")
+                .and_then(Value::as_array_mut)
+            else {
+                continue;
+            };
+            for (index, row) in rows.iter_mut().enumerate() {
+                if serde_json::from_value::<MembershipRowBoundarySource>(row.clone()).is_ok() {
+                    let base = format!("{pointer}/accessRequirements/rowBoundaries");
+                    let site = format!("{base}/{index}");
+                    requirement_errors.push(document.diagnostic_at_value(
+                        Severity::Error,
+                        "breg.access.membership-access-requirement-unsupported",
+                        if document.span_of(&site).is_some() {
+                            &site
+                        } else {
+                            &base
+                        },
+                        "Record type accessRequirements.rowBoundaries accepts claim entries only.",
+                        "Use a membership entry in rowBoundaries on a grant.",
+                    ));
+                    // Keep the item index while decoding the rest of the document.
+                    // The requirement diagnostic prevents this placeholder from escaping.
+                    *row = serde_json::json!({"field":"id","claim":"sub","operator":"equals"});
+                }
+            }
+        }
+    }
+    if requirement_errors.is_empty() {
+        if let Some(report) = removed_error {
+            return Err(report);
+        }
+        if !translated && !has_value_types && !resolved_sets && !has_row_boundary_sets {
+            return document
+                .decode()
+                .map(|value| (Decoded { value, document }, false));
+        }
     }
     // Every reference is expanded, so the read file holds the boundaries
     // inline and no set: it serializes to source that reads back the same.
@@ -6877,13 +7096,14 @@ fn read_with_value_types<T: DeserializeOwned>(
     }
     let normalized = serde_json::to_vec(&value).expect("normalized authoring value serializes");
     match read_authored::<T>(file, &normalized, format) {
-        Ok(decoded) => Ok((
+        Ok(decoded) if requirement_errors.is_empty() => Ok((
             Decoded {
                 value: decoded.value,
                 document,
             },
             translated,
         )),
+        Ok(_) => Err(document.report_with(requirement_errors)),
         Err(report) => {
             let diagnostics = report
                 .into_diagnostics()
@@ -6933,6 +7153,7 @@ fn read_with_value_types<T: DeserializeOwned>(
                         .collect();
                     placed
                 })
+                .chain(requirement_errors)
                 .collect();
             Err(Report::new(diagnostics))
         }
@@ -7478,10 +7699,10 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn sealed_formats_skip_only_the_two_retired_action_plan_keys() {
-        for (authored, sealed) in [
-            (&PROJECT_FORMAT, &SEALED_PROJECT_FORMAT),
-            (&MODULE_FORMAT, &SEALED_MODULE_FORMAT),
+    fn sealed_formats_skip_only_translated_retired_keys() {
+        for (authored, sealed, legacy_ownership) in [
+            (&PROJECT_FORMAT, &SEALED_PROJECT_FORMAT, true),
+            (&MODULE_FORMAT, &SEALED_MODULE_FORMAT, false),
         ] {
             let expected = authored
                 .removed_keys
@@ -7491,6 +7712,7 @@ mod tests {
                     !RETIRED_ACTION_PLAN_KEYS
                         .iter()
                         .any(|entry| entry.pointer == *pointer)
+                        && !(legacy_ownership && *pointer == RETIRED_PROPOSAL_OWNERSHIP.pointer)
                 })
                 .collect::<Vec<_>>();
             let observed = sealed
@@ -7499,7 +7721,35 @@ mod tests {
                 .map(|entry| entry.pointer)
                 .collect::<Vec<_>>();
             assert_eq!(observed, expected);
-            assert_eq!(authored.removed_keys.len() - observed.len(), 2);
+            assert_eq!(
+                authored.removed_keys.len() - observed.len(),
+                2 + usize::from(legacy_ownership)
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_sealed_project_translates_historical_proposal_ownership() {
+        let current = include_str!("../../../products/breg/examples/minimal/registry.yaml");
+        let old = current.replace("party: owner", "ownership: caller");
+        let parsed = parse_project_yaml(current.as_bytes()).unwrap();
+        assert_eq!(
+            parse_sealed_project_yaml(old.as_bytes()).unwrap(),
+            (parsed, true)
+        );
+        assert_eq!(
+            parse_project_yaml(old.as_bytes())
+                .unwrap_err()
+                .diagnostics()[0]
+                .code,
+            "config.removed-key"
+        );
+        for invalid in [
+            "party: subject\n          ownership: caller",
+            "ownership: owner",
+        ] {
+            let ambiguous = current.replace("party: owner", invalid);
+            assert!(parse_sealed_project_yaml(ambiguous.as_bytes()).is_err());
         }
     }
 

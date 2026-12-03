@@ -9,6 +9,7 @@ use registry_platform_canonical_json::canonicalize_json;
 use serde_json::{json, Value};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use tokio_postgres::types::Type;
+use tokio_postgres::IsolationLevel;
 use uuid::Uuid;
 
 use crate::contract::{BoundaryOperator, Operation};
@@ -56,6 +57,7 @@ pub(crate) struct ActionClaimContext {
     principal: String,
     access_profile: String,
     purpose: Option<String>,
+    target_memberships: BTreeMap<String, Vec<crate::model::CompiledMembershipBoundary>>,
     result_effects: BTreeSet<String>,
     audit_context: Option<crate::audit::RequestAuditContext>,
     task_grant: Option<crate::task_grant::TaskGrantBinding>,
@@ -75,6 +77,7 @@ impl ActionClaimContext {
             principal,
             access_profile,
             purpose,
+            target_memberships: BTreeMap::new(),
             result_effects,
             audit_context: None,
             task_grant: None,
@@ -82,6 +85,35 @@ impl ActionClaimContext {
         };
         context.validate()?;
         Ok(context)
+    }
+
+    pub(crate) fn with_target_memberships(
+        mut self,
+        memberships: BTreeMap<String, Vec<crate::model::CompiledMembershipBoundary>>,
+    ) -> Self {
+        self.target_memberships = memberships;
+        self
+    }
+
+    pub(crate) fn locks_membership(&self) -> bool {
+        !self.target_memberships.is_empty()
+    }
+
+    pub(crate) fn is_membership_source(&self, entity: &str) -> bool {
+        self.target_memberships
+            .values()
+            .flatten()
+            .any(|boundary| boundary.membership_entity == entity)
+    }
+
+    pub(crate) fn target_membership(
+        &self,
+        entity: &str,
+    ) -> &[crate::model::CompiledMembershipBoundary] {
+        self.target_memberships
+            .get(entity)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 
     /// Name the issuer that verified the caller. Its keys and proposals are
@@ -618,6 +650,25 @@ impl ClaimContext {
         row: &serde_json::Map<String, Value>,
         record_id: Uuid,
     ) -> Result<bool> {
+        self.authorizes_record_snapshot_at(entity, row, record_id, false)
+    }
+
+    pub(crate) fn authorizes_record_snapshot_before_allocation(
+        &self,
+        entity: &crate::model::CompiledEntity,
+        row: &serde_json::Map<String, Value>,
+        record_id: Uuid,
+    ) -> Result<bool> {
+        self.authorizes_record_snapshot_at(entity, row, record_id, true)
+    }
+
+    fn authorizes_record_snapshot_at(
+        &self,
+        entity: &crate::model::CompiledEntity,
+        row: &serde_json::Map<String, Value>,
+        record_id: Uuid,
+        before_allocation: bool,
+    ) -> Result<bool> {
         self.validate()?;
         if entity.id != self.entity_id {
             return Err(invalid_context());
@@ -625,13 +676,23 @@ impl ClaimContext {
         // A state the profile may not see is outside its boundary, as the
         // restrictive disclosure policies would refuse it. A state that
         // cannot be evaluated counts as withheld.
-        if crate::disclosure::plan(entity, &self.access_profile)
-            .withholds_record(row)
-            .unwrap_or(true)
-        {
+        let disclosure = crate::disclosure::plan(entity, &self.access_profile);
+        let withheld = if before_allocation {
+            disclosure.withholds_record_before_allocation(row)
+        } else {
+            disclosure.withholds_record(row)
+        };
+        if withheld.unwrap_or(true) {
             return Ok(false);
         }
-        snapshot_matches_boundaries(entity, row, record_id, &self.row_boundaries)
+        snapshot_matches_selected_boundaries(
+            entity,
+            row,
+            record_id,
+            self.row_boundaries
+                .iter()
+                .filter(|boundary| !before_allocation || !is_allocated_field(entity, boundary)),
+        )
     }
 }
 
@@ -727,6 +788,7 @@ pub(crate) struct ImmediateActionTargetContext {
     lock_only: bool,
     application_id: Option<Uuid>,
     target_row_boundaries: Vec<RowBoundaryContext>,
+    membership_boundaries: Vec<crate::model::CompiledMembershipBoundary>,
     timer: Option<TimerActionTargetAuthority>,
     canonical_context: String,
 }
@@ -801,6 +863,10 @@ impl ImmediateActionTargetContext {
             &target_boundaries,
             &target_grant.row_boundaries,
         )?;
+        let membership_boundaries = action_claims.target_membership(&binding.target_entity_id);
+        if membership_boundaries != target_grant.membership_boundaries {
+            return Err(invalid_context());
+        }
         let mut context = Self {
             action_id: binding.action_id,
             contract_fingerprint: binding.contract_fingerprint,
@@ -817,6 +883,7 @@ impl ImmediateActionTargetContext {
             lock_only: binding.lock_only,
             application_id: binding.application_id,
             target_row_boundaries: target_boundaries,
+            membership_boundaries: membership_boundaries.to_vec(),
             timer: None,
             canonical_context: String::new(),
         };
@@ -925,6 +992,7 @@ impl ImmediateActionTargetContext {
             lock_only: binding.lock_only,
             application_id: binding.application_id,
             target_row_boundaries: Vec::new(),
+            membership_boundaries: Vec::new(),
             timer: Some(TimerActionTargetAuthority {
                 timer_id: timer.id.clone(),
                 target_input_id: None,
@@ -1041,6 +1109,7 @@ impl ImmediateActionTargetContext {
             lock_only: binding.lock_only,
             application_id: binding.application_id,
             target_row_boundaries: Vec::new(),
+            membership_boundaries: Vec::new(),
             timer: Some(TimerActionTargetAuthority {
                 timer_id: timer.id.clone(),
                 target_input_id: target_input_id.map(str::to_owned),
@@ -1061,9 +1130,39 @@ impl ImmediateActionTargetContext {
         Ok(context)
     }
 
+    pub(crate) fn membership_boundaries(&self) -> &[crate::model::CompiledMembershipBoundary] {
+        &self.membership_boundaries
+    }
+
     #[must_use]
     pub(crate) fn canonical_context(&self) -> &str {
         &self.canonical_context
+    }
+
+    pub(crate) fn authorize_create_before_allocation(
+        &self,
+        entity: &crate::model::CompiledEntity,
+        row: &serde_json::Map<String, Value>,
+        record_id: Uuid,
+    ) -> Result<()> {
+        self.validate()?;
+        if self.operation != Operation::Create
+            || entity.id != self.target_entity_id
+            || record_id != self.target_record_id
+        {
+            return Err(invalid_context());
+        }
+        if !snapshot_matches_selected_boundaries(
+            entity,
+            row,
+            record_id,
+            self.target_row_boundaries
+                .iter()
+                .filter(|boundary| !is_allocated_field(entity, boundary)),
+        )? {
+            return Err(invalid_context());
+        }
+        Ok(())
     }
 
     pub(crate) fn authorize_rows(
@@ -1311,6 +1410,7 @@ pub(crate) struct ImmediateActionLinkContext {
     target_entity_id: String,
     target_record_id: Uuid,
     target_row_boundaries: Vec<RowBoundaryContext>,
+    membership_boundaries: Vec<crate::model::CompiledMembershipBoundary>,
     canonical_context: String,
 }
 
@@ -1383,6 +1483,10 @@ impl ImmediateActionLinkContext {
             &target_boundaries,
             &target_grant.row_boundaries,
         )?;
+        let membership_boundaries = action_claims.target_membership(&binding.target_entity_id);
+        if membership_boundaries != target_grant.membership_boundaries {
+            return Err(invalid_context());
+        }
         let mut context = Self {
             action_id: binding.action_id,
             contract_fingerprint: binding.contract_fingerprint,
@@ -1395,11 +1499,16 @@ impl ImmediateActionLinkContext {
             target_entity_id: binding.target_entity_id,
             target_record_id: binding.target_record_id,
             target_row_boundaries: target_boundaries,
+            membership_boundaries: membership_boundaries.to_vec(),
             canonical_context: String::new(),
         };
         context.canonical_context = Self::canonicalize(&context)?;
         context.validate()?;
         Ok(context)
+    }
+
+    pub(crate) fn membership_boundaries(&self) -> &[crate::model::CompiledMembershipBoundary] {
+        &self.membership_boundaries
     }
 
     #[must_use]
@@ -1702,6 +1811,25 @@ pub(crate) fn snapshot_matches_boundaries(
     record_id: Uuid,
     boundaries: &[RowBoundaryContext],
 ) -> Result<bool> {
+    snapshot_matches_selected_boundaries(entity, row, record_id, boundaries)
+}
+
+fn is_allocated_field(
+    entity: &crate::model::CompiledEntity,
+    boundary: &RowBoundaryContext,
+) -> bool {
+    entity
+        .fields
+        .get(boundary.field())
+        .is_some_and(|field| field.generate.is_some())
+}
+
+fn snapshot_matches_selected_boundaries<'a>(
+    entity: &crate::model::CompiledEntity,
+    row: &serde_json::Map<String, Value>,
+    record_id: Uuid,
+    boundaries: impl IntoIterator<Item = &'a RowBoundaryContext>,
+) -> Result<bool> {
     for boundary in boundaries {
         let (actual, field_type) = if boundary.field() == entity.canonical_id.id {
             (record_id.to_string(), &entity.canonical_id.field_type)
@@ -1922,21 +2050,7 @@ impl GuardedTransaction<'_> {
     /// outruns the budget fails its read instead of holding the shared
     /// Registry lock and a pooled connection for an unbounded time.
     pub(crate) async fn set_statement_budget(&self, budget: Duration) -> Result<()> {
-        if budget.is_zero() || budget > Duration::from_secs(30) {
-            return Err(PostgresKernelError::Configuration(
-                "statement budget must be between 1 millisecond and 30 seconds",
-            ));
-        }
-        let budget_millis = i32::try_from(budget.as_millis()).map_err(|_| {
-            PostgresKernelError::Configuration("statement budget is outside PostgreSQL bounds")
-        })?;
-        self.transaction
-            .execute(
-                "SELECT set_config('statement_timeout', $1::text, true)",
-                &[&format!("{budget_millis}ms")],
-            )
-            .await?;
-        Ok(())
+        set_transaction_statement_budget(&self.transaction, budget).await
     }
 
     pub async fn commit(self) -> Result<()> {
@@ -1982,6 +2096,27 @@ impl GuardedTransaction<'_> {
     }
 }
 
+pub(crate) async fn set_transaction_statement_budget(
+    transaction: &Transaction<'_>,
+    budget: Duration,
+) -> Result<()> {
+    if budget.is_zero() || budget > Duration::from_secs(30) {
+        return Err(PostgresKernelError::Configuration(
+            "statement budget must be between 1 millisecond and 30 seconds",
+        ));
+    }
+    let budget_millis = i32::try_from(budget.as_millis()).map_err(|_| {
+        PostgresKernelError::Configuration("statement budget is outside PostgreSQL bounds")
+    })?;
+    transaction
+        .execute(
+            "SELECT set_config('statement_timeout', $1::text, true)",
+            &[&format!("{budget_millis}ms")],
+        )
+        .await?;
+    Ok(())
+}
+
 #[derive(Debug)]
 pub(crate) enum RegistryLockFailure {
     Timeout,
@@ -2014,7 +2149,17 @@ pub(crate) async fn begin_registry_transaction<'a>(
     lock_timeout: Duration,
     expected: &ExpectedRegistryIdentity,
 ) -> Result<GuardedTransaction<'a>> {
-    begin_registry_transaction_with_reason(client, lock_key, lock_timeout, expected)
+    begin_registry_transaction_at_isolation(client, lock_key, lock_timeout, expected, None).await
+}
+
+async fn begin_registry_transaction_at_isolation<'a>(
+    client: &'a mut Client,
+    lock_key: RegistryLockKey,
+    lock_timeout: Duration,
+    expected: &ExpectedRegistryIdentity,
+    isolation: Option<IsolationLevel>,
+) -> Result<GuardedTransaction<'a>> {
+    begin_registry_transaction_inner(client, lock_key, lock_timeout, expected, false, isolation)
         .await
         .map_err(|error| match error {
             RegistryTransactionError::Kernel(error) => error,
@@ -2035,7 +2180,7 @@ pub(crate) async fn begin_registry_transaction_with_reason<'a>(
     lock_timeout: Duration,
     expected: &ExpectedRegistryIdentity,
 ) -> std::result::Result<GuardedTransaction<'a>, RegistryTransactionError> {
-    begin_registry_transaction_inner(client, lock_key, lock_timeout, expected, false).await
+    begin_registry_transaction_inner(client, lock_key, lock_timeout, expected, false, None).await
 }
 
 pub(crate) async fn begin_registry_read_transaction_with_reason<'a>(
@@ -2044,7 +2189,7 @@ pub(crate) async fn begin_registry_read_transaction_with_reason<'a>(
     lock_timeout: Duration,
     expected: &ExpectedRegistryIdentity,
 ) -> std::result::Result<GuardedTransaction<'a>, RegistryTransactionError> {
-    begin_registry_transaction_inner(client, lock_key, lock_timeout, expected, true).await
+    begin_registry_transaction_inner(client, lock_key, lock_timeout, expected, true, None).await
 }
 
 async fn begin_registry_transaction_inner<'a>(
@@ -2053,6 +2198,7 @@ async fn begin_registry_transaction_inner<'a>(
     lock_timeout: Duration,
     expected: &ExpectedRegistryIdentity,
     read_only: bool,
+    isolation: Option<IsolationLevel>,
 ) -> std::result::Result<GuardedTransaction<'a>, RegistryTransactionError> {
     expected.validate()?;
     if lock_timeout.is_zero() || lock_timeout > Duration::from_secs(30) {
@@ -2061,7 +2207,16 @@ async fn begin_registry_transaction_inner<'a>(
         )
         .into());
     }
-    let transaction = client.transaction().await?;
+    let transaction = match isolation {
+        Some(level) => {
+            client
+                .build_transaction()
+                .isolation_level(level)
+                .start()
+                .await?
+        }
+        None => client.transaction().await?,
+    };
     if read_only {
         transaction
             .batch_execute("SET TRANSACTION READ ONLY")
@@ -2098,6 +2253,15 @@ async fn begin_registry_transaction_inner<'a>(
                 _ => RegistryLockFailure::Database,
             })
         })?;
+    verify_registry_transaction_identity(&transaction, lock_key, expected).await?;
+    Ok(GuardedTransaction { transaction })
+}
+
+pub(crate) async fn verify_registry_transaction_identity(
+    transaction: &tokio_postgres::Transaction<'_>,
+    lock_key: RegistryLockKey,
+    expected: &ExpectedRegistryIdentity,
+) -> std::result::Result<(), RegistryTransactionError> {
     let state = transaction
         .query_typed_opt(
             "SELECT package_id, database_id, active_package_digest,
@@ -2119,11 +2283,11 @@ async fn begin_registry_transaction_inner<'a>(
     if !ready {
         return Err(PostgresKernelError::RegistryUnavailable.into());
     }
-    let timer_protocol = super::timer::read_timer_protocol(&*transaction).await?;
+    let timer_protocol = super::timer::read_timer_protocol(transaction).await?;
     if timer_protocol.protocol_version != super::timer::SUPPORTED_TIMER_PROTOCOL_VERSION {
         return Err(RegistryTransactionError::TimerProtocolUnsupported);
     }
-    Ok(GuardedTransaction { transaction })
+    Ok(())
 }
 
 /// Starts a record transaction and installs authority only after the shared
@@ -2135,8 +2299,28 @@ pub async fn begin_record_transaction<'a>(
     expected: &ExpectedRegistryIdentity,
     claims: &ClaimContext,
 ) -> Result<GuardedTransaction<'a>> {
+    begin_record_transaction_for_write(client, lock_key, lock_timeout, expected, claims, false)
+        .await
+}
+
+pub(crate) async fn begin_record_transaction_for_write<'a>(
+    client: &'a mut Client,
+    lock_key: RegistryLockKey,
+    lock_timeout: Duration,
+    expected: &ExpectedRegistryIdentity,
+    claims: &ClaimContext,
+    locks_membership: bool,
+) -> Result<GuardedTransaction<'a>> {
     claims.validate()?;
-    let guarded = begin_registry_transaction(client, lock_key, lock_timeout, expected).await?;
+    let isolation = locks_membership.then_some(IsolationLevel::ReadCommitted);
+    let guarded = begin_registry_transaction_at_isolation(
+        client,
+        lock_key,
+        lock_timeout,
+        expected,
+        isolation,
+    )
+    .await?;
     let transaction = guarded.transaction();
     // A JSON array of strings; `[]` for a client no organization lists.
     let recipients = serde_json::to_string(&claims.recipients).map_err(|_| invalid_context())?;
@@ -2171,8 +2355,28 @@ pub async fn begin_action_transaction<'a>(
     expected: &ExpectedRegistryIdentity,
     claims: &ActionClaimContext,
 ) -> Result<GuardedTransaction<'a>> {
+    begin_action_transaction_for_write(client, lock_key, lock_timeout, expected, claims, false)
+        .await
+}
+
+pub(crate) async fn begin_action_transaction_for_write<'a>(
+    client: &'a mut Client,
+    lock_key: RegistryLockKey,
+    lock_timeout: Duration,
+    expected: &ExpectedRegistryIdentity,
+    claims: &ActionClaimContext,
+    locks_membership: bool,
+) -> Result<GuardedTransaction<'a>> {
     claims.validate()?;
-    let guarded = begin_registry_transaction(client, lock_key, lock_timeout, expected).await?;
+    let isolation = locks_membership.then_some(IsolationLevel::ReadCommitted);
+    let guarded = begin_registry_transaction_at_isolation(
+        client,
+        lock_key,
+        lock_timeout,
+        expected,
+        isolation,
+    )
+    .await?;
     let transaction = guarded.transaction();
     transaction
         .execute(
@@ -2691,10 +2895,10 @@ mod tests {
                 "disclosureConditions":{"hide": {"when":[{"type":"field-equals","field":"level","value":"secret"}],
                     "withhold":"record","exemptProfiles":["officer"]}}}},
             "accessProfiles":{
-                "clerk": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+                "clerk": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
                     "permissions":{"records":[{"recordType":"entry","operations":["get","create"],
                         "rowBoundaries":"unrestricted","readableFields":["level"],"writableFields":["level"]}]}},
-                "officer": {"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+                "officer": {"principalClaim":"registry_principal","requiredScopes":["records:write"],
                     "permissions":{"records":[{"recordType":"entry","operations":["get","create"],
                         "rowBoundaries":"unrestricted","readableFields":["level"],"writableFields":["level"]}]}}}});
         let project = crate::contract::parse_project_json(&serde_json::to_vec(&source).unwrap())
@@ -3175,7 +3379,7 @@ mod tests {
               "accessProfiles":{"contact-registrar": {
                 "default":true,
                 "principalClaim":"registry_principal",
-                "requiredScopes":"unrestricted",
+                "requiredScopes":["records:write"],
                 "requiredPurposes":["contact-registration"],
                 "permissions":{"actions":[{
                   "action":"rename-household-local",

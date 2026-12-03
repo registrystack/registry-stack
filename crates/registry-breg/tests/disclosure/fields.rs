@@ -75,6 +75,7 @@ fn compile_writable_project(mut source: Value) -> registry_breg::CompiledRegistr
         .unwrap()
         .values_mut()
     {
+        profile["requiredScopes"] = json!(["records:write"]);
         let grant = &mut profile["permissions"]["records"][0];
         assert_eq!(grant["recordType"], "person");
         grant["operations"] = json!(["create", "get", "list", "patch", "batch"]);
@@ -206,7 +207,7 @@ async fn send(
     let claims = VerifiedRequestClaims::authenticated(
         "registry_principal",
         "canary-principal",
-        BTreeSet::new(),
+        BTreeSet::from(["records:write".to_owned()]),
         None,
         std::collections::BTreeMap::new(),
     )

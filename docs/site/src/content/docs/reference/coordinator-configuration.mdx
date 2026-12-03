@@ -120,7 +120,7 @@ Keep a task-bound record-read connection separate when a workflow needs both aut
 
 The Proposal operations use the same connection type.
 In the BReg project, grant the connection's profile `get` on every Action the workflow follows, under `permissions.proposals`.
-Where the workflow starts or submits requests itself, also grant `start` on the Action under `permissions.actions`, and `cancel`, plus `submit` when the workflow submits, under `permissions.proposals` with `ownership: caller`.
+Where the workflow starts or submits requests itself, also grant `start` on the Action under `permissions.actions`, and `cancel`, plus `submit` when the workflow submits, under `permissions.proposals` with `party: owner`.
 Leave `writableInputs` off that Proposal grant, or list every input the workflow sends: with the list, Start refuses a value for any other input.
 Never grant `apply`, because no Coordinator operation applies a Proposal.
 Two optional members serve Proposal waits:

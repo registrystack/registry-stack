@@ -469,7 +469,7 @@ async fn additions_reviewer_reads_live_files_under_the_exact_context_binding() {
     reviewer["permissions"]["records"] = json!([]);
     let grant = &mut reviewer["permissions"]["proposals"][0];
     grant["operations"] = json!(["get-review-context"]);
-    grant.as_object_mut().unwrap().remove("ownership");
+    grant.as_object_mut().unwrap().remove("party");
     grant["readableInputs"] = json!([]);
     grant["readableAttachments"] = json!([]);
     grant["writableAttachments"] = json!([]);

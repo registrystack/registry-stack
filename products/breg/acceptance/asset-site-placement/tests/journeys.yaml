@@ -8,6 +8,7 @@ journeys:
         accessProfile: asset-operator
         claims:
           principal: synthetic-asset-operator
+          scopes: [asset:manage]
           purpose: asset-management
         request:
           type: create
@@ -28,6 +29,7 @@ journeys:
         accessProfile: site-planner
         claims:
           principal: synthetic-site-planner
+          scopes: [asset:plan]
           purpose: site-planning
         request:
           type: get
@@ -43,6 +45,7 @@ journeys:
         accessProfile: site-planner
         claims:
           principal: synthetic-site-planner
+          scopes: [asset:plan]
           purpose: site-planning
         request:
           type: list
@@ -55,6 +58,7 @@ journeys:
         accessProfile: asset-operator
         claims:
           principal: synthetic-asset-operator
+          scopes: [asset:manage]
           purpose: asset-management
         request:
           type: patch
@@ -76,6 +80,7 @@ journeys:
         accessProfile: asset-operator
         claims:
           principal: synthetic-asset-operator
+          scopes: [asset:manage]
           purpose: asset-management
         request:
           type: create
@@ -94,6 +99,7 @@ journeys:
         accessProfile: site-planner
         claims:
           principal: synthetic-site-planner
+          scopes: [asset:plan]
           purpose: site-planning
         request:
           type: get
@@ -109,6 +115,7 @@ journeys:
         accessProfile: site-planner
         claims:
           principal: synthetic-site-planner
+          scopes: [asset:plan]
           purpose: site-planning
         request:
           type: list
@@ -121,6 +128,7 @@ journeys:
         accessProfile: site-planner
         claims:
           principal: synthetic-site-planner
+          scopes: [asset:plan]
         request:
           type: get
           recordCapture: renamed-asset

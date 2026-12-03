@@ -51,7 +51,7 @@ fn acceptance_action() -> CompiledAction {
             "plan":{"type":"scripted","actionPlan":"register-plan","inputs":["identifier","given-name","family-name"],
                 "refusals":[{"code":"blank-name","label":"At least one name part is required."}],
                 "writes":[{"id":"person","target":{"recordType":"person"},"operation":"create","fields":["identifier","display-name"]}]}}},
-        "accessProfiles":{"writer": {"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{"actions":[
+        "accessProfiles":{"writer": {"principalClaim":"principal","requiredScopes":["records:write"],"permissions":{"actions":[
             {"action":"register-person","operations":["invoke"],"targets":[{"recordType":"person","rowBoundaries":"unrestricted"}],"results":["person"]}]}}}
     });
     let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
@@ -105,7 +105,7 @@ fn characterization_action(script: &str) -> CompiledAction {
             "refusals":[{"code":"blank-label","label":"A label is required."}],
             "writes":[{"id":"record","target":{"recordType":"record"},"operation":"create","fields":["label","count","amount"]}]
         }}},
-        "accessProfiles":{"writer": {"default":true,"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{
+        "accessProfiles":{"writer": {"default":true,"principalClaim":"principal","requiredScopes":["records:write"],"permissions":{
             "actions":[
                 {"action":"register-record","operations":["invoke"],"targets":[{"recordType":"record","rowBoundaries":"unrestricted"}],"results":["record"]}
             ]
