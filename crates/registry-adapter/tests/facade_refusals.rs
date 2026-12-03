@@ -340,7 +340,11 @@ async fn every_refusal_keeps_its_answer_and_is_counted_and_logged_under_its_chec
         expected.values().sum::<u64>(),
         "no other check was counted: {counted:?}"
     );
-    assert_eq!(counted.len(), 46, "every check is declared at zero");
+    assert_eq!(counted.len(), 45, "every shared check is declared");
+    assert!(
+        !counted.contains_key("membership"),
+        "membership is a BReg-only check"
+    );
 
     let stderr = served.wait_for_stderr("\"request refused\"", STDERR_WAIT);
     std::thread::sleep(Duration::from_millis(300));
