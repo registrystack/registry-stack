@@ -17,9 +17,9 @@ use registry_breg::contract::{
     parse_module_json, parse_module_yaml, parse_project_json, parse_project_yaml,
     ActionExecutionSource, ActionSource, BatchSource, Classification, ComparisonOperator,
     ConstraintSource, DerivedFieldSource, DerivedSource, DisplaySource, FieldTypeSource,
-    ModelDisplaySource, ModuleAssetSource, ModuleLockSource, Operation, PackageIdentitySource,
-    ReferenceDelete, RegistryModule, ReviewAuthoritySource, UniqueWhenPredicate,
-    MODULE_API_VERSION, MODULE_KIND,
+    ManifestProjectionEntitySource, ModelDisplaySource, ModuleAssetSource, ModuleLockSource,
+    Operation, PackageIdentitySource, ReferenceDelete, RegistryModule, ReviewAuthoritySource,
+    UniqueWhenPredicate, MODULE_API_VERSION, MODULE_KIND,
 };
 use registry_breg::diagnostics::{CompileFailure, DiagnosticSeverity};
 use registry_breg::generated_ddl::DdlStatementKind;
@@ -1416,6 +1416,59 @@ fn manifest_projection_excludes_every_protected_resource_from_public_bytes() {
 }
 
 #[test]
+fn projection_refuses_record_type_metadata_id_collisions() {
+    let mut source = multi_dataset_value();
+    source["manifestProjection"]["entities"] = json!([
+        {"id": "person-record"},
+        {"id": "person_record"}
+    ]);
+    let failure = parse_project_json(&serde_json::to_vec(&source).unwrap())
+        .expect_err("lookalike Record type metadata ids are refused");
+    assert!(
+        failure.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code == "breg.manifest.record-type-id-collision"
+                && diagnostic.path == "project.manifestProjection.entities[1].id"
+        }),
+        "{failure:?}"
+    );
+}
+
+#[test]
+fn projection_refuses_duplicate_record_type_metadata() {
+    let mut project = multi_dataset_project();
+    let metadata: ManifestProjectionEntitySource =
+        serde_json::from_value(json!({"id": "person"})).expect("valid projection metadata");
+    // This typed input bypasses the document reader's identifier collision check.
+    project.manifest_projection.as_mut().unwrap().entities = vec![metadata.clone(), metadata];
+    assert_compile_diagnostic(project, "breg.manifest-projection.record-type-duplicate");
+}
+
+#[test]
+fn projection_refuses_record_types_in_an_unpublished_dataset() {
+    let mut project = multi_dataset_project();
+    project
+        .manifest_projection
+        .as_mut()
+        .unwrap()
+        .datasets
+        .remove(0);
+    assert_compile_diagnostic(
+        project,
+        "breg.manifest-projection.record-type-dataset-dangling",
+    );
+}
+
+#[test]
+fn projection_refuses_datasets_without_record_types() {
+    let mut empty_dataset = multi_dataset_project();
+    empty_dataset.entities[1].primary_dataset = "people".to_owned();
+    assert_compile_diagnostic(
+        empty_dataset,
+        "breg.manifest-projection.dataset-record-types-empty",
+    );
+}
+
+#[test]
 fn plural_projection_refuses_duplicate_and_dangling_membership() {
     let mut missing_canonical_iri = multi_dataset_project();
     missing_canonical_iri.project.canonical_base_iri.clear();
@@ -1452,14 +1505,7 @@ fn plural_projection_refuses_duplicate_and_dangling_membership() {
     missing.entities[0].primary_dataset.clear();
     assert_compile_diagnostic(
         missing,
-        "breg.manifest-projection.entity-primary-dataset-required",
-    );
-
-    let mut empty_dataset = multi_dataset_project();
-    empty_dataset.entities[1].primary_dataset = "people".to_owned();
-    assert_compile_diagnostic(
-        empty_dataset,
-        "breg.manifest-projection.dataset-entities-empty",
+        "breg.manifest-projection.record-type-primary-dataset-required",
     );
 
     let mut duplicate_service = multi_dataset_project();
@@ -1601,7 +1647,7 @@ fn missing_resource_identity_members_have_actionable_authoring_diagnostics() {
         "project.project.canonicalBaseIri"
     )));
     assert!(project_codes.contains(&(
-        "breg.manifest-projection.entity-primary-dataset-required",
+        "breg.manifest-projection.record-type-primary-dataset-required",
         "recordTypes[id=record].primaryDataset"
     )));
 
@@ -1621,7 +1667,7 @@ fn missing_resource_identity_members_have_actionable_authoring_diagnostics() {
     let module = compile_project(&project, &[module], CompileProfile::Authoring)
         .expect_err("module entity membership is required for compilation");
     assert!(module.diagnostics().iter().any(|diagnostic| {
-        diagnostic.code == "breg.manifest-projection.entity-primary-dataset-required"
+        diagnostic.code == "breg.manifest-projection.record-type-primary-dataset-required"
             && diagnostic.path == "recordTypes[id=record].primaryDataset"
     }));
 }
@@ -3674,7 +3720,7 @@ fn manifest_projection_metadata_cannot_describe_hidden_entities_or_fields() {
 
     assert!(codes.contains("breg.manifest-projection.field-not-visible"));
     assert!(codes.contains("breg.manifest-projection.field-not-representable"));
-    assert!(codes.contains("breg.manifest-projection.entity-not-visible"));
+    assert!(codes.contains("breg.manifest-projection.record-type-not-visible"));
 }
 
 #[test]

@@ -901,7 +901,7 @@ fn duplicate_presentation_text_warns_in_each_breg_namespace() {
             "/manifestProjection/distributions/1/title",
         ),
         (
-            "breg.manifest-entity.duplicate-title",
+            "breg.manifest-record-type.duplicate-title",
             "/manifestProjection/entities/1/title",
         ),
         (
