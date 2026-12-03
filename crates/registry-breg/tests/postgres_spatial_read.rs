@@ -502,7 +502,7 @@ async fn real_postgres_spatial_bbox_reads_preserve_authority_and_geojson_audit()
     let app = harness.router_with_query_plan(None, cursor_codec(), Arc::clone(&query_plan));
     let json_bbox = send(
         &app,
-        "/v1/records/service-sites?bbox=100,13,101,14&$select=code,label,location&$top=20",
+        "/v1/records/service-sites?bbox=100,13,101,14&$select=code,label,location&limit=20",
         Some(claims(["zone-a"])),
         None,
     )
@@ -544,7 +544,7 @@ async fn real_postgres_spatial_bbox_reads_preserve_authority_and_geojson_audit()
 
     let derived_filtered_and_ordered = send(
         &app,
-        "/v1/records/service-sites?bbox=100,13,101,14&$select=code,mapLabel,location&$filter=startswith(mapLabel,'page-')&$orderby=mapLabel&$top=5",
+        "/v1/records/service-sites?bbox=100,13,101,14&$select=code,mapLabel,location&$filter=startswith(mapLabel,'page-')&$orderby=mapLabel&limit=5",
         Some(claims(["zone-a"])),
         None,
     )
@@ -736,7 +736,7 @@ async fn real_postgres_spatial_bbox_reads_preserve_authority_and_geojson_audit()
         "/v1/records/service-sites?bbox=100,13,NaN,14",
         "/v1/records/service-sites?bbox=-181,13,101,14",
         "/v1/records/service-sites?bbox=170,13,-170,14",
-        "/v1/records/service-sites?bbox=100,13,101,14&$top=1001",
+        "/v1/records/service-sites?bbox=100,13,101,14&limit=1001",
         "/v1/gis/collections/service-site.map-reader/items?bbox=100,13,101,14&limit=10001&f=json",
     ] {
         let before = audit_count(&harness.database).await;
@@ -838,7 +838,7 @@ async fn real_postgres_spatial_bbox_reads_preserve_authority_and_geojson_audit()
     let faulting = harness.router(Some(ReadFaultPoint::BeforeTerminalAudit), cursor_codec());
     let faulted = send(
         &faulting,
-        "/v1/records/service-sites?bbox=100,13,101,14&$select=code,label,location&$top=1",
+        "/v1/records/service-sites?bbox=100,13,101,14&$select=code,label,location&limit=1",
         Some(claims(["zone-a"])),
         Some("application/geo+json"),
     )
@@ -974,7 +974,7 @@ async fn real_postgres_spatial_response_budget_refuses_oversized_payloads_atomic
     let app = harness.router(None, cursor_codec());
     let small_selection = send(
         &app,
-        "/v1/records/service-sites?accessProfile=notes-reader&bbox=102,20,102.1,20.1&$select=code,location&$top=2",
+        "/v1/records/service-sites?accessProfile=notes-reader&bbox=102,20,102.1,20.1&$select=code,location&limit=2",
         Some(claims(["zone-a"])),
         None,
     )
@@ -986,7 +986,7 @@ async fn real_postgres_spatial_response_budget_refuses_oversized_payloads_atomic
 
     let smaller_page = send(
         &app,
-        "/v1/records/service-sites?accessProfile=notes-reader&bbox=102,20,102.1,20.1&$select=code,notes,location&$top=1",
+        "/v1/records/service-sites?accessProfile=notes-reader&bbox=102,20,102.1,20.1&$select=code,notes,location&limit=1",
         Some(claims(["zone-a"])),
         None,
     )
@@ -1010,14 +1010,14 @@ async fn real_postgres_spatial_response_budget_refuses_oversized_payloads_atomic
     assert_spatial_budget_refusal(
         &harness,
         &app,
-        "/v1/records/service-sites?accessProfile=notes-reader&bbox=102,20,102.1,20.1&$select=code,notes,location&$top=2",
+        "/v1/records/service-sites?accessProfile=notes-reader&bbox=102,20,102.1,20.1&$select=code,notes,location&limit=2",
         None,
     )
     .await;
     assert_spatial_budget_refusal(
         &harness,
         &app,
-        "/v1/records/service-sites?accessProfile=notes-reader&bbox=102,20,102.1,20.1&$select=code,notes,location&$top=2",
+        "/v1/records/service-sites?accessProfile=notes-reader&bbox=102,20,102.1,20.1&$select=code,notes,location&limit=2",
         Some("application/geo+json"),
     )
     .await;
@@ -1034,6 +1034,37 @@ async fn real_postgres_spatial_response_budget_refuses_oversized_payloads_atomic
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn retired_geojson_and_gis_paging_has_a_fixed_location_after_admission() {
+    let harness = SpatialHarness::create(compiled_spatial_registry()).await;
+    seed_spatial_rows(&harness).await;
+    let app = harness.router(None, cursor_codec());
+    for (route, accept) in [
+        ("/v1/gis/collections/service-site.map-reader/items", None),
+        ("/v1/records/service-sites", Some("application/geo+json")),
+    ] {
+        let uri = format!("{route}?%24top=private-canary");
+        let refused = send(&app, &uri, Some(claims_without_row_boundary()), accept).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{route}");
+        assert_eq!(body_json(refused).await["code"], "profile.not-authorized");
+        for query in ["%24top=private-canary&limit=1", "$skiptoken=x&$skiptoken=y"] {
+            let response = send(
+                &app,
+                &format!("{route}?{query}"),
+                Some(claims(["zone-a"])),
+                accept,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{route}");
+            let problem = body_json(response).await;
+            assert_eq!(problem["code"], "query.invalid");
+            assert_eq!(problem["fieldPath"], "query");
+            assert!(!problem.to_string().contains("private-canary"));
+        }
+    }
+    harness.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn real_postgres_spatial_paging_cursor_replay_and_pool_reset_are_bounded() {
     let harness = SpatialHarness::create(compiled_spatial_registry()).await;
     seed_spatial_rows(&harness).await;
@@ -1041,7 +1072,7 @@ async fn real_postgres_spatial_paging_cursor_replay_and_pool_reset_are_bounded()
     let app = harness.router(None, cursor_codec());
     let first = send(
         &app,
-        "/v1/records/service-sites?bbox=100,13,101,14&$select=code,label,location&$top=2",
+        "/v1/records/service-sites?bbox=100,13,101,14&$select=code,label,location&limit=2",
         Some(claims(["zone-a"])),
         Some("application/geo+json"),
     )
@@ -1057,7 +1088,7 @@ async fn real_postgres_spatial_paging_cursor_replay_and_pool_reset_are_bounded()
     for _ in 0..8 {
         let page = send(
             &app,
-            &format!("/v1/records/service-sites?$skiptoken={cursor}"),
+            &format!("/v1/records/service-sites?cursor={cursor}"),
             Some(claims(["zone-a"])),
             Some("application/geo+json"),
         )
@@ -1094,52 +1125,50 @@ async fn real_postgres_spatial_paging_cursor_replay_and_pool_reset_are_bounded()
 
     let replay_cursor = next_cursor(
         &app,
-        "/v1/records/service-sites?bbox=100,13,101,14&$select=code,label,location&$top=2",
+        "/v1/records/service-sites?bbox=100,13,101,14&$select=code,label,location&limit=2",
         Some(claims(["zone-a"])),
         Some("application/geo+json"),
     )
     .await;
     for (uri, claims, accept, expected_code) in [
         (
-            format!("/v1/records/service-sites?$skiptoken={replay_cursor}"),
+            format!("/v1/records/service-sites?cursor={replay_cursor}"),
             claims(["zone-a"]),
             None,
             "query.cursor-invalid",
         ),
         (
-            format!(
-                "/v1/records/service-sites?accessProfile=count-reader&$skiptoken={replay_cursor}"
-            ),
+            format!("/v1/records/service-sites?accessProfile=count-reader&cursor={replay_cursor}"),
             claims(["zone-a"]),
             Some("application/geo+json"),
             "query.cursor-invalid",
         ),
         (
-            format!("/v1/records/service-sites?$skiptoken={replay_cursor}"),
+            format!("/v1/records/service-sites?cursor={replay_cursor}"),
             claims_with(PRINCIPAL_CANARY, "case-management", ["zone-b"]),
             Some("application/geo+json"),
             "query.cursor-invalid",
         ),
         (
-            format!("/v1/records/service-sites?$skiptoken={replay_cursor}"),
+            format!("/v1/records/service-sites?cursor={replay_cursor}"),
             claims_with("other-principal", "case-management", ["zone-a"]),
             Some("application/geo+json"),
             "query.cursor-invalid",
         ),
         (
-            format!("/v1/records/service-sites?$skiptoken={replay_cursor}&bbox=100,13,101,14"),
+            format!("/v1/records/service-sites?cursor={replay_cursor}&bbox=100,13,101,14"),
             claims(["zone-a"]),
             Some("application/geo+json"),
             "query.invalid",
         ),
         (
-            format!("/v1/records/service-sites?$skiptoken={replay_cursor}&$top=5"),
+            format!("/v1/records/service-sites?cursor={replay_cursor}&limit=5"),
             claims(["zone-a"]),
             Some("application/geo+json"),
             "query.invalid",
         ),
         (
-            format!("/v1/records/service-sites?$skiptoken={replay_cursor}&$select=code"),
+            format!("/v1/records/service-sites?cursor={replay_cursor}&$select=code"),
             claims(["zone-a"]),
             Some("application/geo+json"),
             "query.invalid",
@@ -1166,7 +1195,7 @@ async fn real_postgres_spatial_paging_cursor_replay_and_pool_reset_are_bounded()
         .expect("GIS first page overfetches");
     let native_replay = send(
         &app,
-        &format!("/v1/records/service-sites?$skiptoken={gis_cursor}"),
+        &format!("/v1/records/service-sites?cursor={gis_cursor}"),
         Some(claims(["zone-a"])),
         Some("application/geo+json"),
     )
@@ -1187,7 +1216,7 @@ async fn real_postgres_spatial_paging_cursor_replay_and_pool_reset_are_bounded()
     );
     let package_replay = send(
         &package_changed,
-        &format!("/v1/records/service-sites?$skiptoken={replay_cursor}"),
+        &format!("/v1/records/service-sites?cursor={replay_cursor}"),
         Some(claims(["zone-a"])),
         Some("application/geo+json"),
     )
@@ -1201,14 +1230,14 @@ async fn real_postgres_spatial_paging_cursor_replay_and_pool_reset_are_bounded()
     let expiring = harness.router(None, immediately_expiring_cursor_codec());
     let expired = next_cursor(
         &expiring,
-        "/v1/records/service-sites?bbox=100,13,101,14&$select=code,location&$top=1",
+        "/v1/records/service-sites?bbox=100,13,101,14&$select=code,location&limit=1",
         Some(claims(["zone-a"])),
         Some("application/geo+json"),
     )
     .await;
     let expired_replay = send(
         &expiring,
-        &format!("/v1/records/service-sites?$skiptoken={expired}"),
+        &format!("/v1/records/service-sites?cursor={expired}"),
         Some(claims(["zone-a"])),
         Some("application/geo+json"),
     )
@@ -1234,7 +1263,7 @@ async fn malformed_acquired_geojson_fails_atomically_and_records_terminal_audit(
     let before = audit_count(&harness.database).await;
     let response = send(
         &app,
-        "/v1/records/service-sites?bbox=100,13,101,14&$select=code,label,location&$top=20",
+        "/v1/records/service-sites?bbox=100,13,101,14&$select=code,label,location&limit=20",
         Some(claims(["zone-a"])),
         Some("application/geo+json"),
     )

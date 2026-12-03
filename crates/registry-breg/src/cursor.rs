@@ -707,7 +707,7 @@ mod tests {
         assert_eq!(token.len(), MAX_TOKEN_BYTES);
         assert_eq!(token.len(), crate::query::MAX_CURSOR_TOKEN_BYTES);
         assert!(codec.decode(&token, 1_001).is_ok());
-        assert!(crate::query::parse_read_query([("$skiptoken", token.as_str())]).is_ok());
+        assert!(crate::query::parse_read_query([("cursor", token.as_str())]).is_ok());
         assert!(registry_breg_client::BRegContinuation::try_from_projection(
             registry_breg_client::BRegContinuationProjection {
                 route: "assets".to_owned(),
@@ -909,6 +909,13 @@ mod tests {
             let wire = URL_SAFE_NO_PAD.decode(token).expect("golden is base64url");
             assert_eq!(wire[0], WIRE_VERSION);
             assert_eq!(wire[1..=NONCE_BYTES], [nonce; NONCE_BYTES]);
+            let query = crate::query::parse_read_query([("cursor", token)])
+                .expect("preexisting cursor can be carried by the canonical parameter");
+            assert!(matches!(
+                query.mode,
+                crate::query::ParsedReadQueryMode::SkipToken { token: parsed } if parsed == token
+            ));
+            assert!(crate::query::parse_read_query([("$skiptoken", token)]).is_err());
             assert_eq!(codec.decode(token, 1_001).expect("golden opens"), payload());
         }
     }

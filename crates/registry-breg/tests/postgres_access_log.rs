@@ -494,7 +494,7 @@ async fn subject_access_log_requires_current_record_ownership_and_records_each_r
             &app,
             &agency,
             Method::GET,
-            "/v1/records/entries?$top=1",
+            "/v1/records/entries?limit=1",
             None,
             None
         )
@@ -551,7 +551,7 @@ async fn subject_access_log_requires_current_record_ownership_and_records_each_r
             &app,
             &agency,
             Method::GET,
-            "/v1/records/entries?$top=2",
+            "/v1/records/entries?limit=2",
             None,
             None
         )
@@ -1265,7 +1265,7 @@ async fn head_on_record_reads_is_refused_without_a_journaled_read() {
     let agency = token(&idp, "agency", "officer");
     for uri in [
         format!("/v1/records/entries/{RECORD_A}"),
-        "/v1/records/entries?$top=1".to_owned(),
+        "/v1/records/entries?limit=1".to_owned(),
     ] {
         assert_head_is_refused_like_an_unaccepted_method(&db, &app, &agency, &uri).await;
     }
@@ -1405,7 +1405,7 @@ async fn a_request_without_its_required_access_reason_is_refused_before_any_reco
         &app,
         &agency,
         Method::GET,
-        "/v1/records/entries?accessProfile=reasoned&$top=1",
+        "/v1/records/entries?accessProfile=reasoned&limit=1",
         None,
         None,
     )
@@ -1423,6 +1423,46 @@ async fn a_request_without_its_required_access_reason_is_refused_before_any_reco
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
     assert_eq!(problem["code"], "request.access-reason-required");
+    assert_eq!(access_log_rows(&db).await, 0);
+    drop(app);
+    drop(idp);
+    db.cleanup().await;
+}
+
+#[tokio::test]
+async fn retired_exact_and_lookup_paging_waits_for_required_attribution() {
+    let (db, app, idp) = setup_registry(compiled_with_access_reason()).await;
+    let agency = token(&idp, "agency", "officer");
+    let reason = reason_header("Review the synthetic record");
+    for (method, route, body) in [
+        (Method::GET, format!("/v1/records/entries/{RECORD_A}"), None),
+        (
+            Method::POST,
+            "/v1/records/entries:lookup".to_owned(),
+            Some(json!({"selector":"by-subject","values":{"subject":SUBJECT}})),
+        ),
+    ] {
+        for (header, code) in [
+            (None, "request.access-reason-required"),
+            (Some("not base64url!"), "request.access-reason-required"),
+            (Some(reason.as_str()), "query.invalid"),
+        ] {
+            let (status, problem) = send_reasoned(
+                &app,
+                &agency,
+                method.clone(),
+                &format!("{route}?accessProfile=reasoned&%24skiptoken=private-canary"),
+                body.clone(),
+                header,
+            )
+            .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(problem["code"], code);
+            if code == "query.invalid" {
+                assert_eq!(problem["fieldPath"], "query");
+            }
+        }
+    }
     assert_eq!(access_log_rows(&db).await, 0);
     drop(app);
     drop(idp);
@@ -1621,7 +1661,7 @@ async fn a_read_under_an_alerting_profile_emits_one_event_per_access_log_entry()
         &app,
         &agency,
         Method::GET,
-        "/v1/records/entries?accessProfile=reasoned&$top=2",
+        "/v1/records/entries?accessProfile=reasoned&limit=2",
         None,
         Some(&reason_header(reason)),
     )
@@ -1674,7 +1714,7 @@ async fn a_read_under_a_profile_the_hook_does_not_name_emits_none() {
     let agency = token(&idp, "agency", "officer");
     for uri in [
         format!("/v1/records/entries/{RECORD_A}"),
-        "/v1/records/entries?$top=2".to_owned(),
+        "/v1/records/entries?limit=2".to_owned(),
     ] {
         let (status, _) = send_reasoned(&app, &agency, Method::GET, &uri, None, None).await;
         assert_eq!(status, StatusCode::OK);

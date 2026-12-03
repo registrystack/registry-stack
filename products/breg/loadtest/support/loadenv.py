@@ -63,7 +63,7 @@ journeys:
         product: breg
         as: loadtest-driver
         method: GET
-        path: /v1/records/establishments?$top=1
+        path: /v1/records/establishments?limit=1
         expect: {status: 200}
 """
 

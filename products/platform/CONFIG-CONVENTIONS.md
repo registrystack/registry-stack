@@ -1101,7 +1101,6 @@ refuses them. Do not add them to the table.
 | `timeoutMilliseconds` | A CFG-NAME-5 refused key only outside its recorded Adapter pack exception, and a member of client and pack contracts. |
 | `attemptTimeoutSeconds` | A member of client contracts: the Coordinator operations catalog `limits`, the `registry-platform-httputil` exchange configuration, and `attempt_timeout_seconds` in the BReg, Casework, Scheduling, Coordinator, Evidence, Messaging and Discovery Python clients. Messaging still refuses it under `providers`. |
 | `development-loopback` | A live `tlsTermination` value in Casework, Documents, Messaging, the Adapter job host and Session, distinct from `loopback-plaintext`. |
-| `$skiptoken` | A live BReg collection read parameter (OData), with `$top`. |
 | `publicService` | The single member of the service preview `service.yaml`, a different format from the Manifest's `publicServices`. |
 
 **CFG-CHANGE-3 (MUST). Before 1.0, an alpha format may change in place.**

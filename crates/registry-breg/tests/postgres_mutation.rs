@@ -3743,8 +3743,8 @@ async fn record_and_query_refusals_name_only_fixed_members_and_admitted_fields()
     assert_identical_problems(&filter_unknown, &filter_withheld);
     let filter_syntax = problem(query("/v1/records/widgets?$filter=label%20eq").await).await;
     assert_query_invalid_at(&filter_syntax, Some("$filter"));
-    let top = problem(query("/v1/records/widgets?$top=0").await).await;
-    assert_query_invalid_at(&top, Some("$top"));
+    let limit = problem(query("/v1/records/widgets?limit=0").await).await;
+    assert_query_invalid_at(&limit, Some("limit"));
     let orderby = problem(query("/v1/records/widgets?$orderby=secret").await).await;
     assert_query_invalid_at(&orderby, Some("$orderby"));
     let invented = problem(query("/v1/records/widgets?noSuchParameter=1").await).await;

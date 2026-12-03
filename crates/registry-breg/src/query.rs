@@ -623,13 +623,11 @@ where
 }
 
 /// The fixed query parameter names a refusal may name as its location.
-pub const QUERY_PARAMETERS: [&str; 13] = [
+pub const QUERY_PARAMETERS: [&str; 11] = [
     "$select",
     "$filter",
     "$orderby",
-    "$top",
     "$count",
-    "$skiptoken",
     "bbox",
     "accessProfile",
     "asOf",
@@ -741,7 +739,7 @@ struct QueryBuilder {
     top: Option<u32>,
     count: Option<bool>,
     bbox: Option<BboxClause>,
-    skiptoken: Option<(String, &'static str)>,
+    skiptoken: Option<String>,
 }
 
 impl QueryBuilder {
@@ -770,7 +768,7 @@ impl QueryBuilder {
                 ensure_absent(self.orderby.is_none())?;
                 self.orderby = Some(parse_orderby(value)?);
             }
-            "limit" | "$top" => {
+            "limit" => {
                 ensure_absent(self.top.is_none())?;
                 self.top = Some(parse_top(value)?);
             }
@@ -782,14 +780,9 @@ impl QueryBuilder {
                 ensure_absent(self.bbox.is_none())?;
                 self.bbox = Some(parse_bbox(value)?);
             }
-            "cursor" | "$skiptoken" => {
+            "cursor" => {
                 ensure_absent(self.skiptoken.is_none())?;
-                let name = if key == "cursor" {
-                    "cursor"
-                } else {
-                    "$skiptoken"
-                };
-                self.skiptoken = Some((parse_opaque_value(value, MAX_CURSOR_TOKEN_BYTES)?, name));
+                self.skiptoken = Some(parse_opaque_value(value, MAX_CURSOR_TOKEN_BYTES)?);
             }
             "fields" | "filter" | "sort" | "pageSize" | "$skip" | "$apply" | "$expand"
             | "$batch" => {
@@ -804,7 +797,7 @@ impl QueryBuilder {
     }
 
     fn cursor_parameter(&self) -> Option<&'static str> {
-        self.skiptoken.as_ref().map(|(_, parameter)| *parameter)
+        self.skiptoken.as_ref().map(|_| "cursor")
     }
 
     /// A continuation carries its whole query, so a conflict names the
@@ -824,7 +817,7 @@ impl QueryBuilder {
             bbox: self.bbox,
         };
         let mode = match self.skiptoken {
-            Some((token, _)) => {
+            Some(token) => {
                 if self.as_of.is_some() || options.has_any_option() {
                     return Err(QueryParseError::ConflictingOptions);
                 }
@@ -1825,7 +1818,7 @@ mod tests {
             ("$select", "case-code,status"),
             ("$filter", "status eq 'open'"),
             ("$orderby", "opened-on desc"),
-            ("$top", "50"),
+            ("limit", "50"),
             ("$count", "false"),
         ])
         .expect("query parses");
@@ -1901,27 +1894,36 @@ mod tests {
             );
         }
         assert_eq!(
-            parse([("$top", "10"), ("$top", "11")]),
+            parse([("limit", "10"), ("limit", "11")]),
             Err(QueryParseError::DuplicateOption)
         );
     }
 
     #[test]
-    fn pagination_names_share_query_and_cursor_rules() {
-        assert_eq!(parse([("limit", "10")]), parse([("$top", "10")]));
-        assert_eq!(
-            parse([("accessProfile", "reader"), ("cursor", "opaque-token")]),
-            parse([("accessProfile", "reader"), ("$skiptoken", "opaque-token"),])
-        );
-        for (parameters, duplicate) in [
-            ([("$top", "10"), ("limit", "10")], "limit"),
-            ([("limit", "10"), ("$top", "10")], "$top"),
-            ([("$skiptoken", "same"), ("cursor", "same")], "cursor"),
-            ([("cursor", "same"), ("$skiptoken", "same")], "$skiptoken"),
+    fn retired_page_names_have_no_public_parameter_location() {
+        for (alias, value) in [("$top", "10"), ("$skiptoken", "opaque")] {
+            assert_eq!(
+                parse_read_query_located([(alias, value)]).unwrap_err().1,
+                None
+            );
+            assert_eq!(
+                parse_snapshot_query_located([(alias, value)])
+                    .unwrap_err()
+                    .1,
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn canonical_page_names_keep_their_fault_locations() {
+        for (parameters, member) in [
+            ([("limit", "10"), ("limit", "11")], "limit"),
+            ([("cursor", "same"), ("cursor", "same")], "cursor"),
         ] {
             assert_eq!(
                 parse_read_query_located(parameters),
-                Err((QueryParseError::DuplicateOption, Some(duplicate)))
+                Err((QueryParseError::DuplicateOption, Some(member)))
             );
         }
         assert_eq!(
@@ -1932,18 +1934,16 @@ mod tests {
             parse_read_query_located([("cursor", "opaque-token"), ("limit", "10")]),
             Err((QueryParseError::ConflictingOptions, Some("cursor")))
         );
-        for key in ["cursor", "$skiptoken"] {
-            assert_eq!(
-                parse_snapshot_query_located([(key, "opaque-token"), ("validAt", "later")]),
-                Err((QueryParseError::ConflictingOptions, Some(key)))
-            );
-        }
+        assert_eq!(
+            parse_snapshot_query_located([("cursor", "opaque-token"), ("validAt", "later")]),
+            Err((QueryParseError::ConflictingOptions, Some("cursor")))
+        );
     }
 
     #[test]
-    fn skiptoken_only_allows_access_profile() {
-        let query = parse([("accessProfile", "reader"), ("$skiptoken", "opaque-token")])
-            .expect("skiptoken query parses");
+    fn cursor_only_allows_access_profile() {
+        let query = parse([("accessProfile", "reader"), ("cursor", "opaque-token")])
+            .expect("cursor query parses");
         assert!(matches!(query.mode, ParsedReadQueryMode::SkipToken { .. }));
 
         for pair in [
@@ -1951,11 +1951,11 @@ mod tests {
             ("$select", "field"),
             ("$filter", "field eq 'value'"),
             ("$orderby", "field"),
-            ("$top", "10"),
+            ("limit", "10"),
             ("$count", "true"),
         ] {
             assert_eq!(
-                parse([("$skiptoken", "opaque-token"), pair]),
+                parse([("cursor", "opaque-token"), pair]),
                 Err(QueryParseError::ConflictingOptions)
             );
         }
@@ -1963,16 +1963,19 @@ mod tests {
 
     #[test]
     fn top_and_count_are_strict() {
-        assert!(parse([("$top", "1")])
+        assert!(parse([("limit", "1")])
             .unwrap()
             .canonical()
             .contains("top=1"));
-        assert!(parse([("$top", "100")])
+        assert!(parse([("limit", "100")])
             .unwrap()
             .canonical()
             .contains("top=100"));
         for value in ["", "0", "101", "-1", "1.0", "+1", "true"] {
-            assert_eq!(parse([("$top", value)]), Err(QueryParseError::InvalidValue));
+            assert_eq!(
+                parse([("limit", value)]),
+                Err(QueryParseError::InvalidValue)
+            );
         }
         assert!(parse([("$count", "true")])
             .unwrap()
@@ -2162,8 +2165,8 @@ mod tests {
         );
 
         let token = "a".repeat(MAX_CURSOR_TOKEN_BYTES);
-        assert!(parse_read_query([("$skiptoken", token.as_str())]).is_ok());
-        assert!(parse_snapshot_query([("$skiptoken", token.as_str())]).is_ok());
+        assert!(parse_read_query([("cursor", token.as_str())]).is_ok());
+        assert!(parse_snapshot_query([("cursor", token.as_str())]).is_ok());
         assert!(parse_snapshot_query([("snapshot", "a".repeat(MAX_OPAQUE_VALUE_BYTES))]).is_ok());
         assert_eq!(
             parse_snapshot_query([("snapshot", token.as_str())]),
@@ -2171,7 +2174,7 @@ mod tests {
         );
         let large_token = "a".repeat(MAX_CURSOR_TOKEN_BYTES + 1);
         assert_eq!(
-            parse_read_query([("$skiptoken", large_token.as_str())]),
+            parse_read_query([("cursor", large_token.as_str())]),
             Err(QueryParseError::InvalidValue)
         );
     }
@@ -2233,7 +2236,7 @@ mod tests {
     #[test]
     fn bbox_conflicts_with_skiptoken_and_is_value_free_in_debug() {
         assert_eq!(
-            parse([("$skiptoken", "cursor-canary"), ("bbox", "0,0,1,1")]),
+            parse([("cursor", "cursor-canary"), ("bbox", "0,0,1,1")]),
             Err(QueryParseError::ConflictingOptions)
         );
         let parsed = parse([("bbox", "100.1,10.2,100.3,10.4")]).expect("bbox parses");
@@ -2315,7 +2318,7 @@ mod tests {
             ("$select", "household_id,valid_from"),
             ("$filter", "status eq 'active'"),
             ("$orderby", "valid_from"),
-            ("$top", "20"),
+            ("limit", "20"),
             ("$count", "true"),
         ])
         .expect("snapshot query syntax");
@@ -2344,20 +2347,20 @@ mod tests {
     fn snapshot_continuations_cannot_override_the_bound_query() {
         assert!(parse_snapshot_query([
             ("accessProfile", "caseworker"),
-            ("$skiptoken", "cursor-canary"),
+            ("cursor", "cursor-canary"),
         ])
         .is_ok());
         for key in [
-            "snapshot", "validAt", "$select", "$filter", "$orderby", "$top", "$count",
+            "snapshot", "validAt", "$select", "$filter", "$orderby", "limit", "$count",
         ] {
             let value = match key {
                 "$filter" => "field eq 'value'",
-                "$top" => "10",
+                "limit" => "10",
                 "$count" => "true",
                 _ => "value",
             };
             assert_eq!(
-                parse_snapshot_query([("$skiptoken", "cursor-canary"), (key, value)]),
+                parse_snapshot_query([("cursor", "cursor-canary"), (key, value)]),
                 Err(QueryParseError::ConflictingOptions)
             );
         }
@@ -2411,7 +2414,7 @@ mod tests {
         assert!(!debug.contains("secret"));
         assert!(!debug.contains("literal-canary"));
 
-        let cursor = parse([("$skiptoken", "cursor-canary")]).expect("cursor query parses");
+        let cursor = parse([("cursor", "cursor-canary")]).expect("cursor query parses");
         assert!(!format!("{cursor:?}").contains("cursor-canary"));
     }
 

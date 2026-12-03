@@ -124,7 +124,7 @@ async fn snapshot_http_reconstructs_before_filters_and_keeps_pages_pinned() {
     let vocabulary_search = send(
         &app,
         &format!(
-            "/v1/records/memberships:snapshot?snapshot={}&validAt=2026-06-05&$select=jurisdiction&$filter=contains(jurisdiction,'ONE-A')&$top=1",
+            "/v1/records/memberships:snapshot?snapshot={}&validAt=2026-06-05&$select=jurisdiction&$filter=contains(jurisdiction,'ONE-A')&limit=1",
             snapshot_ref(OLD_REFERENCE_UUID)
         ),
         Some(history_claims(["zone-a"])),
@@ -207,7 +207,7 @@ async fn snapshot_http_reconstructs_before_filters_and_keeps_pages_pinned() {
 
     let first_page = send(
         &app,
-        "/v1/records/memberships:snapshot?validAt=2026-06-05&$select=householdCode&$orderby=householdCode&$top=1&$count=true",
+        "/v1/records/memberships:snapshot?validAt=2026-06-05&$select=householdCode&$orderby=householdCode&limit=1&$count=true",
         Some(history_claims(["zone-a"])),
     )
     .await;
@@ -225,7 +225,7 @@ async fn snapshot_http_reconstructs_before_filters_and_keeps_pages_pinned() {
 
     let second_page = send(
         &app,
-        &format!("/v1/records/memberships:snapshot?$skiptoken={cursor}"),
+        &format!("/v1/records/memberships:snapshot?cursor={cursor}"),
         Some(history_claims(["zone-a"])),
     )
     .await;
@@ -483,7 +483,7 @@ async fn snapshot_count_filter_probe_stays_bounded_and_pinned() {
     let started = Instant::now();
     let first_page = send(
         &app,
-        "/v1/records/memberships:snapshot?$select=householdCode&$filter=householdCode%20eq%20'probe-even'&$orderby=householdCode&$top=100&$count=true",
+        "/v1/records/memberships:snapshot?$select=householdCode&$filter=householdCode%20eq%20'probe-even'&$orderby=householdCode&limit=100&$count=true",
         Some(history_claims(["zone-a"])),
     )
     .await;
@@ -504,7 +504,7 @@ async fn snapshot_count_filter_probe_stays_bounded_and_pinned() {
 
     let second_page = send(
         &app,
-        &format!("/v1/records/memberships:snapshot?$skiptoken={cursor}"),
+        &format!("/v1/records/memberships:snapshot?cursor={cursor}"),
         Some(history_claims(["zone-a"])),
     )
     .await;
