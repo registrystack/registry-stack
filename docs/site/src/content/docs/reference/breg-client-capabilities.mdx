@@ -369,6 +369,7 @@ attribute the failure does not carry is absent in Node and `None` in Python.
 | `invalid-request` | An input was refused before any exchange | none |
 | `token` | The token provider could not supply a bearer | `tokenKind`, and `transportKind`, `code`, or `status` depending on the failure |
 | `transport` | The exchange failed below HTTP | `transportKind` |
+| `development-peer` | The peer advertised development posture and the client policy refused it | none |
 | `not-found` | The server answered `resource.not-found` | `status`, `code`, `traceId` |
 | `problem` | The server answered with any other valid Problem | `status` and `traceId`. A registered code adds `code` and any `fieldPath`, `constraint`, `refusalCode`, `reasonCode`, or `guardReason`. An unfamiliar code adds `code` and `problemType`, except for the historical `request.plan_refused` fallback. |
 | `protocol` | The response broke the contract | `status`, `traceId` when valid, and `code`: `header-bounds`, `trace-context`, `media-type`, `body`, `problem`, `entity-tag`, `profile-link`, `location`, `cache-policy`, `representation-digest`, `status`, or `protocol` |
