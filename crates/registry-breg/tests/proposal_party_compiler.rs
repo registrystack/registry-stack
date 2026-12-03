@@ -3,6 +3,7 @@
 //! A Proposal grant is bound to a party: the owner who filed it or the
 //! subject it is about. The Action names where the subject comes from.
 
+use registry_breg::contract::parse_module_json;
 use registry_breg::model::{CompiledActionExecution, ProposalOperation, ProposalParty};
 use registry_breg::{compile_project, parse_project_json, CompileFailure, CompileProfile};
 use serde_json::{json, Value};
@@ -421,6 +422,50 @@ fn a_bounded_writer_cannot_choose_who_a_subject_field_names() {
         {"field":"holder","claim":"registry_principal","operator":"equals"}
     ])))
     .expect("a writer bounded on the subject field by its own principal compiles");
+}
+
+#[test]
+fn module_writers_can_be_bounded_by_their_own_principal_claim() {
+    for collection in ["recordTypes", "extendRecordTypes"] {
+        let rows = json!([{"field":"holder","claim":"module_principal","operator":"equals"}]);
+        let mut project = field_subject_with_editor(rows.clone());
+        project["accessProfiles"]
+            .as_object_mut()
+            .unwrap()
+            .remove("editor");
+        project["modules"] = json!({"core":{"version":"1"}});
+
+        let mut record = if collection == "recordTypes" {
+            project["recordTypes"]
+                .as_object_mut()
+                .unwrap()
+                .remove("licence")
+                .unwrap()
+        } else {
+            json!({})
+        };
+        record["accessProfiles"] = json!({"module-editor": {
+            "principalClaim":"module_principal", "requiredScopes":["licence:edit"],
+            "actorKind":"human", "operations":["get","patch"],
+            "readableFields":["holder"], "writableFields":["holder"], "rowBoundaries":rows
+        }});
+        let mut module = json!({
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+            "kind":"BRegModule", "id":"core", "version":"1"
+        });
+        module[collection] = json!({"licence":record});
+
+        let project = parse_project_json(&serde_json::to_vec(&project).unwrap()).unwrap();
+        let module = parse_module_json(&serde_json::to_vec(&module).unwrap()).unwrap();
+        let compiled = compile_project(&project, &[module], CompileProfile::Authoring)
+            .unwrap_or_else(|failure| {
+                panic!("a principal-bound module grant in {collection} compiles: {failure:?}")
+            });
+        assert_eq!(
+            compiled.entities()["licence"].access_profiles["module-editor"].principal_claim,
+            "module_principal"
+        );
+    }
 }
 
 #[test]
