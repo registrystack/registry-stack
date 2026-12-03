@@ -113,6 +113,7 @@ evidence_request_refusals_total{check="task-grant-scope"} 0
 evidence_request_refusals_total{check="task-grant-lifetime"} 0
 evidence_request_refusals_total{check="task-grant-status"} 0
 evidence_request_refusals_total{check="row-boundary"} 0
+evidence_request_refusals_total{check="membership"} 0
 evidence_request_refusals_total{check="ownership"} 0
 evidence_request_refusals_total{check="visibility"} 0
 evidence_request_refusals_total{check="action-guard"} 0

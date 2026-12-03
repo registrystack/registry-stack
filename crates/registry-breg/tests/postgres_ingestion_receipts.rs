@@ -1258,7 +1258,7 @@ const FIXTURE_HEAD: &str = r#"{
   }},"#;
 
 const FIXTURE_TAIL: &str = r#"
-  "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+  "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
     "requiredPurposes":["case-management","case-review"],
     "permissions":{"records":[{
       "recordType":"widget","operations":["create","get","patch","batch"],
@@ -1843,7 +1843,7 @@ fn operator_claims(principal: &str, jurisdiction: &str) -> VerifiedRequestClaims
     VerifiedRequestClaims::authenticated(
         "registry_principal",
         principal,
-        BTreeSet::new(),
+        BTreeSet::from(["records:write".to_owned()]),
         Some("case-management".to_owned()),
         BTreeMap::from([(
             "jurisdiction".to_owned(),

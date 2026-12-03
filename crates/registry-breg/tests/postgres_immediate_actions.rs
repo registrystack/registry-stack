@@ -3764,7 +3764,7 @@ const ACTION_PROJECT: &[u8] = br#"{
     },
     "household-seed-writer": {
       "principalClaim": "registry_principal",
-      "requiredScopes": "unrestricted",
+      "requiredScopes": ["records:write"],
       "permissions": {
         "records": [
           {

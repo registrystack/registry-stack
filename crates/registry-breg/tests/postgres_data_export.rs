@@ -74,6 +74,7 @@ async fn real_postgres_export_is_authenticated_projected_audited_and_resumable()
         "aud":AUDIENCE,
         "registry_actor_kind":"service",
         "registry_principal":PRINCIPAL_CANARY,
+        "scope":"records:write",
         "purpose":"data-export",
         "jurisdictions":["north"]
     }));
@@ -81,6 +82,7 @@ async fn real_postgres_export_is_authenticated_projected_audited_and_resumable()
         "aud":AUDIENCE,
         "registry_actor_kind":"service",
         "registry_principal":PRINCIPAL_CANARY,
+        "scope":"records:write",
         "purpose":"other-purpose",
         "jurisdictions":["north"]
     }));
@@ -380,7 +382,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
             "constraints":[{"type":"unique","fields":["code"]}],
             "hooks":[{"phase":"after","id":"entry-created","trigger":"created","projection":["code"]}]
         }},
-        "accessProfiles":{PROFILE: { "principalClaim":"registry_principal","requiredScopes":"unrestricted",
+        "accessProfiles":{PROFILE: { "principalClaim":"registry_principal","requiredScopes":["records:write"],
                 "requiredPurposes":["data-export"],
             "permissions":{"records":[{
                 "recordType":"entry",

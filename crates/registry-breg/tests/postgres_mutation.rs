@@ -1813,7 +1813,7 @@ async fn real_postgres_row_local_constraint_problems_name_only_readable_declarat
               {"id":"valid-to","type":"date","validTimeRole":"valid-to","classification":"public"}
             ]
           }},
-          "accessProfiles":{"writer": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted","requiredPurposes":["case-management"],
+          "accessProfiles":{"writer": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],"requiredPurposes":["case-management"],
             "permissions":{"records":[{
               "recordType":"window","operations":["create","get","patch","batch"],
               "readableFields":["jurisdiction","label","valid-from","valid-to","score","status"],
@@ -1825,7 +1825,7 @@ async fn real_postgres_row_local_constraint_problems_name_only_readable_declarat
               "writableFields":["jurisdiction","scope","valid-from","valid-to"],
               "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
             }]}
-          },"write-only-end": {"principalClaim":"registry_principal","requiredScopes":"unrestricted","requiredPurposes":["case-management"],
+          },"write-only-end": {"principalClaim":"registry_principal","requiredScopes":["records:write"],"requiredPurposes":["case-management"],
             "permissions":{"records":[{
               "recordType":"window","operations":["create"],
               "readableFields":["jurisdiction","label","valid-from","score","status"],
@@ -2230,7 +2230,10 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
         BREG_SEC_13_PRINCIPAL_CANARY,
         "case-management",
         Some(BREG_SEC_13_ZONE_CANARY),
-        BTreeSet::from(["breg-sec-13-scope-canary".to_owned()]),
+        BTreeSet::from([
+            "records:write".to_owned(),
+            "breg-sec-13-scope-canary".to_owned(),
+        ]),
     );
 
     let operator_openapi = body_json(
@@ -3888,7 +3891,7 @@ fn row_boundary_batch_registry() -> registry_breg::CompiledRegistry {
               {"id":"quantity","type":"int64","required":true,"classification":"public"}
             ]
           }},
-          "accessProfiles":{"writer": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+          "accessProfiles":{"writer": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "requiredPurposes":["case-management"],
             "permissions":{"records":[{
               "recordType":"widget","operations":["create","get","list","patch","batch"],
@@ -3920,7 +3923,7 @@ fn located_refusal_registry() -> registry_breg::CompiledRegistry {
               {"id":"secret","type":"string","maximumLength":128,"required":false,"classification":"public"}
             ]
           }},
-          "accessProfiles":{"writer": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+          "accessProfiles":{"writer": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "requiredPurposes":["case-management"],
             "permissions":{"records":[{
               "recordType":"widget","operations":["create","get","list","patch","batch"],
@@ -3930,7 +3933,7 @@ fn located_refusal_registry() -> registry_breg::CompiledRegistry {
               "sortableFields":["label"],
               "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
             }]}
-          },"keeper": {"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+          },"keeper": {"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "requiredPurposes":["case-review"],
             "permissions":{"records":[{
               "recordType":"widget","operations":["get","list","patch"],
@@ -3940,7 +3943,7 @@ fn located_refusal_registry() -> registry_breg::CompiledRegistry {
               "sortableFields":["secret"],
               "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
             }]}
-          },"drafter": {"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+          },"drafter": {"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "requiredPurposes":["case-drafting"],
             "permissions":{"records":[{
               "recordType":"widget","operations":["create","get"],
@@ -4726,7 +4729,12 @@ fn header_string(headers: &axum::http::HeaderMap, name: &str) -> String {
 }
 
 fn api_claims(purpose: &str, zone: Option<&str>) -> VerifiedRequestClaims {
-    api_claims_with_principal_and_scopes(PRINCIPAL_CANARY, purpose, zone, BTreeSet::new())
+    api_claims_with_principal_and_scopes(
+        PRINCIPAL_CANARY,
+        purpose,
+        zone,
+        BTreeSet::from(["records:write".to_owned()]),
+    )
 }
 
 fn api_claims_with_principal_and_scopes(
@@ -4782,7 +4790,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
               {"id":"name","type":"string","maximumLength":128,"required":true,"classification":"public"}
             ]
           }},
-          "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+          "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "requiredPurposes":["case-management","case-review"],
             "permissions":{"records":[{
               "recordType":"widget","operations":["create","get","list","patch","tombstone"],
@@ -4790,7 +4798,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
               "writableFields":["jurisdiction","label","note","quantity"],
               "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
             }]}
-          },"review-operator": {"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+          },"review-operator": {"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "requiredPurposes":["case-management"],
             "permissions":{"records":[{
               "recordType":"widget","operations":["create","get","list","patch","tombstone"],
@@ -4804,7 +4812,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
               "readableFields":["label"],
               "rowBoundaries": "unrestricted"
             }]}
-          },"label-editor": {"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+          },"label-editor": {"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "requiredPurposes":["case-management"],
             "permissions":{"records":[{
               "recordType":"widget","operations":["get","patch"],
@@ -4812,7 +4820,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
               "writableFields":["label"],
               "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
             }]}
-          },"case-operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+          },"case-operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "requiredPurposes":["case-management"],
             "permissions":{"records":[{
               "recordType":"log","operations":["create","get","list"],
@@ -6167,7 +6175,7 @@ fn linked_registry() -> registry_breg::CompiledRegistry {
           "externalViews":{"local-with-subject": {"recordType":"local-record",
             "links":[{"id":"subject","projection":"approved-subjects","fromField":"subjectkey"}]
           }},
-          "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+          "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "requiredPurposes":["local-consultation"],
             "permissions":{"records":[{
               "recordType":"local-record","operations":["create","get","list","patch"],

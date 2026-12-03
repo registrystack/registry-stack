@@ -217,7 +217,7 @@
     "asset-operator": {
       "default": true,
       "principalClaim": "registry_principal",
-      "requiredScopes": "unrestricted",
+      "requiredScopes": ["asset:manage"],
       "requiredPurposes": [
         "asset-management"
       ],
@@ -308,7 +308,7 @@
     },
     "site-planner": {
       "principalClaim": "registry_principal",
-      "requiredScopes": "unrestricted",
+      "requiredScopes": ["asset:plan"],
       "requiredPurposes": [
         "site-planning"
       ],

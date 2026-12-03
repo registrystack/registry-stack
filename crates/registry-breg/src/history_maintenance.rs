@@ -65,6 +65,7 @@ impl From<PostgresKernelError> for HistoryMaintenanceError {
             | PostgresKernelError::DatabaseTransport(_)
             | PostgresKernelError::FieldPatternSyntax { .. }
             | PostgresKernelError::FieldPatternExistingRows { .. }
+            | PostgresKernelError::MembershipDuplicateLiveRows { .. }
             | PostgresKernelError::FieldEncryptionBlindCollision { .. }
             | PostgresKernelError::FieldEncryptionRetainedProposalSnapshots { .. }
             | PostgresKernelError::BlindIndexReindexRowLimit { .. } => Self::InvalidInput,

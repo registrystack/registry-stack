@@ -212,6 +212,8 @@ impl PilotHarness {
         }
     }
 
+    // Individual suites use only the token helpers their callers need.
+    #[allow(dead_code)]
     pub fn token(&self, purpose: &str, row_boundary_claims: &[(&str, Value)]) -> String {
         self.token_with_scopes(purpose, row_boundary_claims, &[])
     }

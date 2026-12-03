@@ -26,6 +26,8 @@ pub(crate) struct ResolvedProposalTargets {
     pub records: BTreeMap<(String, Uuid), Operation>,
 }
 
+pub(crate) type ProposalPatchBases = BTreeMap<(String, Uuid), (i64, Map<String, Value>)>;
+
 type ProposalCreateFields = BTreeMap<(String, Uuid), Map<String, Value>>;
 
 #[derive(Clone, Debug)]
@@ -226,6 +228,77 @@ pub(crate) fn materialize_create_fields(
     Ok(creates)
 }
 
+/// Check candidate boundaries before reserving generated identifiers.
+pub(crate) async fn authorize_candidates_before_allocation(
+    tx: &tokio_postgres::Transaction<'_>,
+    registry: &CompiledRegistry,
+    authority: &crate::postgres::ProposalAuthority,
+    input: &Map<String, Value>,
+    resolved: &ResolvedProposalTargets,
+    creates: &ProposalCreateFields,
+    bases: &ProposalPatchBases,
+) -> Result<(), MutationError> {
+    use crate::mutation::probe_action_memberships;
+
+    let profile = authority.common.access_profile();
+    for ((entity, id), snapshot) in creates {
+        let compiled = &registry.entities()[entity];
+        if !authority
+            .authorizes_create_before_allocation(compiled, *id, snapshot)
+            .map_err(|_| MutationError::PreconditionFailed)?
+        {
+            return Err(MutationError::PreconditionFailed);
+        }
+        probe_action_memberships(
+            tx,
+            profile,
+            authority.target_membership(entity),
+            Some(*id),
+            snapshot,
+        )
+        .await?;
+    }
+    let mut patches = BTreeMap::new();
+    for effect in resolved
+        .effects
+        .iter()
+        .filter(|effect| effect.operation == Operation::Patch)
+    {
+        let entity = &effect.target.entity_id;
+        let key = (entity.clone(), resolved.effect_records[&effect.id]);
+        let after = patches
+            .entry(key.clone())
+            .or_insert_with(|| bases[&key].1.clone());
+        for mutation in &effect.mutations {
+            match mutation {
+                CompiledPlanMutation::Set { field, value } => {
+                    after.insert(field.clone(), resolve_plan_value(input, resolved, value)?);
+                }
+                CompiledPlanMutation::Clear { field } => {
+                    after.insert(field.clone(), Value::Null);
+                }
+            }
+        }
+    }
+    for ((entity, id), snapshot) in patches {
+        if !authority
+            .authorizes_snapshot(&registry.entities()[&entity], id, &snapshot)
+            .map_err(|_| MutationError::PreconditionFailed)?
+        {
+            return Err(MutationError::PreconditionFailed);
+        }
+        probe_action_memberships(
+            tx,
+            profile,
+            authority.target_membership(&entity),
+            Some(id),
+            &snapshot,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 fn resolve_plan_value(
     input: &Map<String, Value>,
     resolved: &ResolvedProposalTargets,
@@ -269,7 +342,7 @@ pub(crate) fn prepare(
     input_revision: i64,
     package_fingerprint: &str,
     resolved: &ResolvedProposalTargets,
-    bases: BTreeMap<(String, Uuid), (i64, Map<String, Value>)>,
+    bases: ProposalPatchBases,
     guard_bases: BTreeMap<String, (Uuid, i64, Map<String, Value>)>,
 ) -> Result<PreparedProposalPlan, MutationError> {
     let create_fields = materialize_create_fields(registry, input, resolved)?;
@@ -295,7 +368,7 @@ pub(crate) fn prepare_with_reserved_create_fields(
     package_fingerprint: &str,
     resolved: &ResolvedProposalTargets,
     reserved_create_fields: BTreeMap<(String, Uuid), Map<String, Value>>,
-    bases: BTreeMap<(String, Uuid), (i64, Map<String, Value>)>,
+    bases: ProposalPatchBases,
     guard_bases: BTreeMap<String, (Uuid, i64, Map<String, Value>)>,
 ) -> Result<PreparedProposalPlan, MutationError> {
     let CompiledActionExecution::Proposal { proposal: policy } = &action.execution else {

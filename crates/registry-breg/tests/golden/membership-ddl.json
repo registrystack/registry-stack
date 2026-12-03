@@ -1,0 +1,334 @@
+{
+  "requiresBtreeGist": false,
+  "statements": [
+    {
+      "id": "schema.registry_data",
+      "kind": "schema",
+      "sql": "CREATE SCHEMA IF NOT EXISTS registry_data"
+    },
+    {
+      "id": "schema.registry_source",
+      "kind": "schema",
+      "sql": "CREATE SCHEMA IF NOT EXISTS registry_source"
+    },
+    {
+      "id": "schema.registry_derived",
+      "kind": "schema",
+      "sql": "CREATE SCHEMA IF NOT EXISTS registry_derived"
+    },
+    {
+      "id": "schema.registry_context",
+      "kind": "schema",
+      "sql": "CREATE SCHEMA IF NOT EXISTS registry_context"
+    },
+    {
+      "id": "function.registry_context.evaluation_date",
+      "kind": "function",
+      "sql": "CREATE OR REPLACE FUNCTION registry_context.evaluation_date()\n              RETURNS date\n              LANGUAGE sql\n              STABLE\n              SECURITY INVOKER\n              AS $breg_function$\n                  SELECT NULLIF(current_setting('registry.evaluation_date', true), '')::date\n              $breg_function$"
+    },
+    {
+      "id": "entity.facility.table",
+      "kind": "table",
+      "sql": "CREATE TABLE registry_data.\"breg_e_facility_675cdbdae206c49c\" (record_id uuid NOT NULL, record_revision bigint NOT NULL DEFAULT 1 CHECK (record_revision > 0), record_lifecycle text COLLATE pg_catalog.pg_c_utf8 NOT NULL DEFAULT 'active' CHECK (record_lifecycle IN ('active', 'tombstoned')), created_at timestamptz NOT NULL DEFAULT transaction_timestamp(), updated_at timestamptz NOT NULL DEFAULT transaction_timestamp(), active_package_revision text COLLATE pg_catalog.pg_c_utf8 NOT NULL DEFAULT NULLIF(current_setting('registry.active_package_revision', true), '') CHECK (active_package_revision <> ''), PRIMARY KEY (record_id), \"breg_f_facility_label_49700f8f0b0d4a57\" varchar(80) COLLATE pg_catalog.pg_c_utf8 NOT NULL, \"breg_f_facility_organization_c72e96e6196479cc\" uuid NOT NULL)"
+    },
+    {
+      "id": "entity.membership.table",
+      "kind": "table",
+      "sql": "CREATE TABLE registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" (record_id uuid NOT NULL, record_revision bigint NOT NULL DEFAULT 1 CHECK (record_revision > 0), record_lifecycle text COLLATE pg_catalog.pg_c_utf8 NOT NULL DEFAULT 'active' CHECK (record_lifecycle IN ('active', 'tombstoned')), created_at timestamptz NOT NULL DEFAULT transaction_timestamp(), updated_at timestamptz NOT NULL DEFAULT transaction_timestamp(), active_package_revision text COLLATE pg_catalog.pg_c_utf8 NOT NULL DEFAULT NULLIF(current_setting('registry.active_package_revision', true), '') CHECK (active_package_revision <> ''), PRIMARY KEY (record_id), \"breg_f_membership_active_6e662651da1918d2\" boolean NOT NULL, \"breg_f_membership_organization_bfa076d486640343\" uuid NOT NULL, \"breg_f_membership_principal_dbfb37e169be4783\" varchar(80) COLLATE pg_catalog.pg_c_utf8 NOT NULL, \"breg_f_membership_private_note_5a8d02ceb53dd0bd\" varchar(80) COLLATE pg_catalog.pg_c_utf8)"
+    },
+    {
+      "id": "entity.organization.table",
+      "kind": "table",
+      "sql": "CREATE TABLE registry_data.\"breg_e_organization_6ccb51e3b2202a71\" (record_id uuid NOT NULL, record_revision bigint NOT NULL DEFAULT 1 CHECK (record_revision > 0), record_lifecycle text COLLATE pg_catalog.pg_c_utf8 NOT NULL DEFAULT 'active' CHECK (record_lifecycle IN ('active', 'tombstoned')), created_at timestamptz NOT NULL DEFAULT transaction_timestamp(), updated_at timestamptz NOT NULL DEFAULT transaction_timestamp(), active_package_revision text COLLATE pg_catalog.pg_c_utf8 NOT NULL DEFAULT NULLIF(current_setting('registry.active_package_revision', true), '') CHECK (active_package_revision <> ''), PRIMARY KEY (record_id), \"breg_f_organization_name_39e5047e3f964468\" varchar(80) COLLATE pg_catalog.pg_c_utf8)"
+    },
+    {
+      "id": "entity.facility.reference-lifecycle.column",
+      "kind": "column",
+      "sql": "ALTER TABLE registry_data.\"breg_e_facility_675cdbdae206c49c\" ADD COLUMN record_reference_lifecycle text COLLATE pg_catalog.pg_c_utf8\n                     GENERATED ALWAYS AS (CASE WHEN record_lifecycle = 'active' THEN 'active'::text ELSE NULL::text END) STORED"
+    },
+    {
+      "id": "entity.membership.reference-lifecycle.column",
+      "kind": "column",
+      "sql": "ALTER TABLE registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" ADD COLUMN record_reference_lifecycle text COLLATE pg_catalog.pg_c_utf8\n                     GENERATED ALWAYS AS (CASE WHEN record_lifecycle = 'active' THEN 'active'::text ELSE NULL::text END) STORED"
+    },
+    {
+      "id": "entity.organization.reference-lifecycle.key",
+      "kind": "constraint",
+      "sql": "ALTER TABLE registry_data.\"breg_e_organization_6ccb51e3b2202a71\" ADD CONSTRAINT \"breg_rk_organization_1a9958900e5456b0\" UNIQUE (record_id, record_lifecycle)"
+    },
+    {
+      "id": "entity.facility.field.organization.reference",
+      "kind": "reference",
+      "sql": "ALTER TABLE registry_data.\"breg_e_facility_675cdbdae206c49c\" ADD CONSTRAINT \"breg_r_facility_organization_d6e2e76fcb68e418\" FOREIGN KEY (\"breg_f_facility_organization_c72e96e6196479cc\") REFERENCES registry_data.\"breg_e_organization_6ccb51e3b2202a71\" (record_id) ON DELETE RESTRICT"
+    },
+    {
+      "id": "entity.facility.field.organization.active-reference",
+      "kind": "reference",
+      "sql": "ALTER TABLE registry_data.\"breg_e_facility_675cdbdae206c49c\" NO FORCE ROW LEVEL SECURITY;\nALTER TABLE registry_data.\"breg_e_organization_6ccb51e3b2202a71\" NO FORCE ROW LEVEL SECURITY;\nALTER TABLE registry_data.\"breg_e_facility_675cdbdae206c49c\" ADD CONSTRAINT \"breg_ar_facility_organization_c2ee3822a6f70011\" FOREIGN KEY (\"breg_f_facility_organization_c72e96e6196479cc\", record_reference_lifecycle) REFERENCES registry_data.\"breg_e_organization_6ccb51e3b2202a71\" (record_id, record_lifecycle) MATCH SIMPLE ON UPDATE NO ACTION ON DELETE RESTRICT;\nALTER TABLE registry_data.\"breg_e_facility_675cdbdae206c49c\" FORCE ROW LEVEL SECURITY;\nALTER TABLE registry_data.\"breg_e_organization_6ccb51e3b2202a71\" FORCE ROW LEVEL SECURITY"
+    },
+    {
+      "id": "entity.facility.index.reference:organization",
+      "kind": "index",
+      "sql": "CREATE INDEX \"breg_ri_facility_organization_a21122438500a54c\" ON registry_data.\"breg_e_facility_675cdbdae206c49c\" (\"breg_f_facility_organization_c72e96e6196479cc\")"
+    },
+    {
+      "id": "entity.membership.field.organization.reference",
+      "kind": "reference",
+      "sql": "ALTER TABLE registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" ADD CONSTRAINT \"breg_r_membership_organization_faa70a2468df1cb1\" FOREIGN KEY (\"breg_f_membership_organization_bfa076d486640343\") REFERENCES registry_data.\"breg_e_organization_6ccb51e3b2202a71\" (record_id) ON DELETE RESTRICT"
+    },
+    {
+      "id": "entity.membership.field.organization.active-reference",
+      "kind": "reference",
+      "sql": "ALTER TABLE registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" NO FORCE ROW LEVEL SECURITY;\nALTER TABLE registry_data.\"breg_e_organization_6ccb51e3b2202a71\" NO FORCE ROW LEVEL SECURITY;\nALTER TABLE registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" ADD CONSTRAINT \"breg_ar_membership_organization_09291f896d3ebb10\" FOREIGN KEY (\"breg_f_membership_organization_bfa076d486640343\", record_reference_lifecycle) REFERENCES registry_data.\"breg_e_organization_6ccb51e3b2202a71\" (record_id, record_lifecycle) MATCH SIMPLE ON UPDATE NO ACTION ON DELETE RESTRICT;\nALTER TABLE registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" FORCE ROW LEVEL SECURITY;\nALTER TABLE registry_data.\"breg_e_organization_6ccb51e3b2202a71\" FORCE ROW LEVEL SECURITY"
+    },
+    {
+      "id": "entity.membership.index.membership-principal-key",
+      "kind": "index",
+      "sql": "CREATE INDEX \"breg_i_membership_membership_principal_key_71354dc018b3a225\" ON registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" (\"breg_f_membership_principal_dbfb37e169be4783\", \"breg_f_membership_organization_bfa076d486640343\", \"breg_f_membership_active_6e662651da1918d2\", record_id)"
+    },
+    {
+      "id": "entity.membership.index.reference:organization",
+      "kind": "index",
+      "sql": "CREATE INDEX \"breg_ri_membership_organization_d0fbd830aaf560b4\" ON registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" (\"breg_f_membership_organization_bfa076d486640343\")"
+    },
+    {
+      "id": "entity.membership.membership.key-index",
+      "kind": "index",
+      "sql": "CREATE UNIQUE INDEX \"breg_membership_key_b9ee6c3037\" ON registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" (\"breg_f_membership_organization_bfa076d486640343\", \"breg_f_membership_principal_dbfb37e169be4783\") WHERE \"breg_f_membership_active_6e662651da1918d2\" IS TRUE AND record_lifecycle = 'active'"
+    },
+    {
+      "id": "registry_context.membership_7b967b5ec89a5c63ab8056cd",
+      "kind": "function",
+      "sql": "CREATE FUNCTION registry_context.\"membership_7b967b5ec89a5c63ab8056cd\"(uuid) RETURNS boolean LANGUAGE plpgsql STABLE STRICT SECURITY INVOKER SET search_path = pg_catalog AS 'DECLARE prior_marker text := current_setting(''registry.membership_probe'', true); authorized boolean; BEGIN PERFORM set_config(''registry.membership_probe'', ''membership_7b967b5ec89a5c63ab8056cd'', true); SELECT EXISTS (SELECT 1 FROM registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" AS membership WHERE membership.record_lifecycle = ''active'' AND membership.\"breg_f_membership_principal_dbfb37e169be4783\" = NULLIF(current_setting(''registry.principal'', true), '''') AND membership.\"breg_f_membership_active_6e662651da1918d2\" IS TRUE AND membership.\"breg_f_membership_organization_bfa076d486640343\" = $1) INTO authorized; PERFORM set_config(''registry.membership_probe'', COALESCE(prior_marker, ''''), true); RETURN authorized; EXCEPTION WHEN OTHERS THEN RAISE; END'"
+    },
+    {
+      "id": "entity.facility.rls.enable",
+      "kind": "row_security",
+      "sql": "ALTER TABLE registry_data.\"breg_e_facility_675cdbdae206c49c\" ENABLE ROW LEVEL SECURITY"
+    },
+    {
+      "id": "entity.facility.rls.force",
+      "kind": "row_security",
+      "sql": "ALTER TABLE registry_data.\"breg_e_facility_675cdbdae206c49c\" FORCE ROW LEVEL SECURITY"
+    },
+    {
+      "id": "entity.facility.policy.registry_rls_select_b56c984fa34e60b58e32e7d3",
+      "kind": "policy",
+      "sql": "CREATE POLICY \"registry_rls_select_b56c984fa34e60b58e32e7d3\" ON registry_data.\"breg_e_facility_675cdbdae206c49c\" FOR SELECT USING ((NULLIF(current_setting('registry.access_profile', true), '') = 'member' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0 AND registry_context.\"membership_7b967b5ec89a5c63ab8056cd\"(\"breg_f_facility_organization_c72e96e6196479cc\")) AND (record_lifecycle = 'active'));\nCOMMENT ON POLICY \"registry_rls_select_b56c984fa34e60b58e32e7d3\" ON registry_data.\"breg_e_facility_675cdbdae206c49c\" IS 'breg/policy/v1/1ff0fa085876122e11f4c5a802c2e8e4e900a21cbc448d1624bf307fe49fae5f'"
+    },
+    {
+      "id": "entity.facility.policy.registry_rls_select_bd688fd36cf3a53a01382a56",
+      "kind": "policy",
+      "sql": "CREATE POLICY \"registry_rls_select_bd688fd36cf3a53a01382a56\" ON registry_data.\"breg_e_facility_675cdbdae206c49c\" FOR SELECT USING ((NULLIF(current_setting('registry.access_profile', true), '') = 'steward' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0) AND (record_lifecycle = 'active'));\nCOMMENT ON POLICY \"registry_rls_select_bd688fd36cf3a53a01382a56\" ON registry_data.\"breg_e_facility_675cdbdae206c49c\" IS 'breg/policy/v1/c63db1bfd0fa09289779ea867bf5407db8ce9ae4d09bc56efa120a2aab40c367'"
+    },
+    {
+      "id": "entity.facility.policy.registry_rls_insert_77687d5ac1f8badf901ee933",
+      "kind": "policy",
+      "sql": "CREATE POLICY \"registry_rls_insert_77687d5ac1f8badf901ee933\" ON registry_data.\"breg_e_facility_675cdbdae206c49c\" FOR INSERT WITH CHECK ((NULLIF(current_setting('registry.access_profile', true), '') = 'steward' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0) AND record_lifecycle = 'active');\nCOMMENT ON POLICY \"registry_rls_insert_77687d5ac1f8badf901ee933\" ON registry_data.\"breg_e_facility_675cdbdae206c49c\" IS 'breg/policy/v1/e16b1d51effd9575d791229c843740a5bdbbb37c5697398cafa369f021e6539e'"
+    },
+    {
+      "id": "entity.facility.policy.registry_rls_update_f6e327e7ea9457483f3eabeb",
+      "kind": "policy",
+      "sql": "CREATE POLICY \"registry_rls_update_f6e327e7ea9457483f3eabeb\" ON registry_data.\"breg_e_facility_675cdbdae206c49c\" FOR UPDATE USING ((NULLIF(current_setting('registry.access_profile', true), '') = 'steward' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0) AND record_lifecycle = 'active') WITH CHECK ((NULLIF(current_setting('registry.access_profile', true), '') = 'steward' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0) AND record_lifecycle = 'active');\nCOMMENT ON POLICY \"registry_rls_update_f6e327e7ea9457483f3eabeb\" ON registry_data.\"breg_e_facility_675cdbdae206c49c\" IS 'breg/policy/v1/6202ed55d51b18cee0233559fbbab14f840ad223c4986048cb2e213d8c851643'"
+    },
+    {
+      "id": "entity.membership.rls.enable",
+      "kind": "row_security",
+      "sql": "ALTER TABLE registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" ENABLE ROW LEVEL SECURITY"
+    },
+    {
+      "id": "entity.membership.rls.force",
+      "kind": "row_security",
+      "sql": "ALTER TABLE registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" FORCE ROW LEVEL SECURITY"
+    },
+    {
+      "id": "entity.membership.policy.registry_rls_select_2c193a25886b5ebec5bba2e5",
+      "kind": "policy",
+      "sql": "CREATE POLICY \"registry_rls_select_2c193a25886b5ebec5bba2e5\" ON registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" FOR SELECT USING ((NULLIF(current_setting('registry.access_profile', true), '') = 'steward' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0) AND (record_lifecycle = 'active'));\nCOMMENT ON POLICY \"registry_rls_select_2c193a25886b5ebec5bba2e5\" ON registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" IS 'breg/policy/v1/97e2451b6e98fd3dbebea85516fc4ad69ffcacddd4fe013feb4ca0f4afbe6e39'"
+    },
+    {
+      "id": "entity.membership.policy.registry_rls_insert_edd73113291f3d42ac72c32f",
+      "kind": "policy",
+      "sql": "CREATE POLICY \"registry_rls_insert_edd73113291f3d42ac72c32f\" ON registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" FOR INSERT WITH CHECK ((NULLIF(current_setting('registry.access_profile', true), '') = 'steward' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0) AND record_lifecycle = 'active');\nCOMMENT ON POLICY \"registry_rls_insert_edd73113291f3d42ac72c32f\" ON registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" IS 'breg/policy/v1/8a1b6e5748d1e2d6fb068e08a6a3bf0d3d2d00be5f52c15c632e11ae6067410c'"
+    },
+    {
+      "id": "entity.membership.policy.registry_rls_update_f37197225c94dab6ad410cc1",
+      "kind": "policy",
+      "sql": "CREATE POLICY \"registry_rls_update_f37197225c94dab6ad410cc1\" ON registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" FOR UPDATE USING ((NULLIF(current_setting('registry.access_profile', true), '') = 'steward' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0) AND record_lifecycle = 'active') WITH CHECK ((NULLIF(current_setting('registry.access_profile', true), '') = 'steward' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0) AND record_lifecycle = 'active');\nCOMMENT ON POLICY \"registry_rls_update_f37197225c94dab6ad410cc1\" ON registry_data.\"breg_e_membership_a36e7273b8ef4eb1\" IS 'breg/policy/v1/82cba119d6cb474654f121cd266efc52f8c8f1d75d40721fc25f8ca0876108ca'"
+    },
+    {
+      "id": "entity.organization.rls.enable",
+      "kind": "row_security",
+      "sql": "ALTER TABLE registry_data.\"breg_e_organization_6ccb51e3b2202a71\" ENABLE ROW LEVEL SECURITY"
+    },
+    {
+      "id": "entity.organization.rls.force",
+      "kind": "row_security",
+      "sql": "ALTER TABLE registry_data.\"breg_e_organization_6ccb51e3b2202a71\" FORCE ROW LEVEL SECURITY"
+    },
+    {
+      "id": "entity.organization.policy.registry_rls_select_fc68ada80db4374538d917df",
+      "kind": "policy",
+      "sql": "CREATE POLICY \"registry_rls_select_fc68ada80db4374538d917df\" ON registry_data.\"breg_e_organization_6ccb51e3b2202a71\" FOR SELECT USING ((NULLIF(current_setting('registry.access_profile', true), '') = 'steward' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0) AND (record_lifecycle = 'active'));\nCOMMENT ON POLICY \"registry_rls_select_fc68ada80db4374538d917df\" ON registry_data.\"breg_e_organization_6ccb51e3b2202a71\" IS 'breg/policy/v1/ab8ebf2e79f6bd405b4c210d480892f7895ccf717411fb87bec5c0fd031a6e53'"
+    },
+    {
+      "id": "entity.organization.policy.registry_rls_insert_de59d694cebbb215bd3f6b9b",
+      "kind": "policy",
+      "sql": "CREATE POLICY \"registry_rls_insert_de59d694cebbb215bd3f6b9b\" ON registry_data.\"breg_e_organization_6ccb51e3b2202a71\" FOR INSERT WITH CHECK ((NULLIF(current_setting('registry.access_profile', true), '') = 'steward' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0) AND record_lifecycle = 'active');\nCOMMENT ON POLICY \"registry_rls_insert_de59d694cebbb215bd3f6b9b\" ON registry_data.\"breg_e_organization_6ccb51e3b2202a71\" IS 'breg/policy/v1/62a79ddf5f7342a15d6ac20c38128d9ca52aae7bc7f215733a964bd0f3b7c9be'"
+    },
+    {
+      "id": "entity.facility.source-view",
+      "kind": "view",
+      "sql": "CREATE VIEW registry_source.\"facility\"\n                 WITH (security_invoker=true)\n                 AS SELECT record_id AS \"id\", \"breg_f_facility_organization_c72e96e6196479cc\" AS \"organization\", \"breg_f_facility_label_49700f8f0b0d4a57\" AS \"label\"\n                    FROM registry_data.\"breg_e_facility_675cdbdae206c49c\"\n                   WHERE record_lifecycle = 'active'"
+    },
+    {
+      "id": "entity.membership.source-view",
+      "kind": "view",
+      "sql": "CREATE VIEW registry_source.\"membership\"\n                 WITH (security_invoker=true)\n                 AS SELECT record_id AS \"id\", \"breg_f_membership_organization_bfa076d486640343\" AS \"organization\", \"breg_f_membership_principal_dbfb37e169be4783\" AS \"principal\", \"breg_f_membership_active_6e662651da1918d2\" AS \"active\", \"breg_f_membership_private_note_5a8d02ceb53dd0bd\" AS \"private_note\"\n                    FROM registry_data.\"breg_e_membership_a36e7273b8ef4eb1\"\n                   WHERE record_lifecycle = 'active'"
+    },
+    {
+      "id": "entity.organization.source-view",
+      "kind": "view",
+      "sql": "CREATE VIEW registry_source.\"organization\"\n                 WITH (security_invoker=true)\n                 AS SELECT record_id AS \"id\", \"breg_f_organization_name_39e5047e3f964468\" AS \"name\"\n                    FROM registry_data.\"breg_e_organization_6ccb51e3b2202a71\"\n                   WHERE record_lifecycle = 'active'"
+    }
+  ],
+  "tables": [
+    {
+      "entityId": "facility",
+      "physicalName": "breg_e_facility_675cdbdae206c49c",
+      "runtimePrivileges": [
+        "select",
+        "insert",
+        "update"
+      ],
+      "policies": [
+        {
+          "name": "registry_rls_select_b56c984fa34e60b58e32e7d3",
+          "command": "select",
+          "accessProfile": "member",
+          "usingExpression": "(NULLIF(current_setting('registry.access_profile', true), '') = 'member' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0 AND registry_context.\"membership_7b967b5ec89a5c63ab8056cd\"(\"breg_f_facility_organization_c72e96e6196479cc\")) AND (record_lifecycle = 'active')"
+        },
+        {
+          "name": "registry_rls_select_bd688fd36cf3a53a01382a56",
+          "command": "select",
+          "accessProfile": "steward",
+          "usingExpression": "(NULLIF(current_setting('registry.access_profile', true), '') = 'steward' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0) AND (record_lifecycle = 'active')"
+        },
+        {
+          "name": "registry_rls_insert_77687d5ac1f8badf901ee933",
+          "command": "insert",
+          "accessProfile": "steward",
+          "checkExpression": "(NULLIF(current_setting('registry.access_profile', true), '') = 'steward' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0) AND record_lifecycle = 'active'"
+        },
+        {
+          "name": "registry_rls_update_f6e327e7ea9457483f3eabeb",
+          "command": "update",
+          "accessProfile": "steward",
+          "usingExpression": "(NULLIF(current_setting('registry.access_profile', true), '') = 'steward' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0) AND record_lifecycle = 'active'",
+          "checkExpression": "(NULLIF(current_setting('registry.access_profile', true), '') = 'steward' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0) AND record_lifecycle = 'active'"
+        }
+      ]
+    },
+    {
+      "entityId": "membership",
+      "physicalName": "breg_e_membership_a36e7273b8ef4eb1",
+      "runtimePrivileges": [
+        "select",
+        "insert",
+        "update"
+      ],
+      "policies": [
+        {
+          "name": "registry_rls_select_2c193a25886b5ebec5bba2e5",
+          "command": "select",
+          "accessProfile": "steward",
+          "usingExpression": "(NULLIF(current_setting('registry.access_profile', true), '') = 'steward' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0) AND (record_lifecycle = 'active')"
+        },
+        {
+          "name": "registry_rls_insert_edd73113291f3d42ac72c32f",
+          "command": "insert",
+          "accessProfile": "steward",
+          "checkExpression": "(NULLIF(current_setting('registry.access_profile', true), '') = 'steward' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0) AND record_lifecycle = 'active'"
+        },
+        {
+          "name": "registry_rls_update_f37197225c94dab6ad410cc1",
+          "command": "update",
+          "accessProfile": "steward",
+          "usingExpression": "(NULLIF(current_setting('registry.access_profile', true), '') = 'steward' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0) AND record_lifecycle = 'active'",
+          "checkExpression": "(NULLIF(current_setting('registry.access_profile', true), '') = 'steward' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0) AND record_lifecycle = 'active'"
+        },
+        {
+          "name": "registry_membership_7b967b5ec89a5c63ab8056cd",
+          "command": "select",
+          "accessProfile": "member",
+          "appliesTo": "runtime",
+          "usingExpression": "(NULLIF(current_setting('registry.membership_probe', true), '') = 'membership_7b967b5ec89a5c63ab8056cd' AND NULLIF(current_setting('registry.access_profile', true), '') = 'member') AND (\"breg_e_membership_a36e7273b8ef4eb1\".record_lifecycle = 'active' AND \"breg_e_membership_a36e7273b8ef4eb1\".\"breg_f_membership_principal_dbfb37e169be4783\" = NULLIF(current_setting('registry.principal', true), '') AND \"breg_e_membership_a36e7273b8ef4eb1\".\"breg_f_membership_active_6e662651da1918d2\" IS TRUE)"
+        }
+      ]
+    },
+    {
+      "entityId": "organization",
+      "physicalName": "breg_e_organization_6ccb51e3b2202a71",
+      "runtimePrivileges": [
+        "select",
+        "insert"
+      ],
+      "policies": [
+        {
+          "name": "registry_rls_select_fc68ada80db4374538d917df",
+          "command": "select",
+          "accessProfile": "steward",
+          "usingExpression": "(NULLIF(current_setting('registry.access_profile', true), '') = 'steward' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0) AND (record_lifecycle = 'active')"
+        },
+        {
+          "name": "registry_rls_insert_de59d694cebbb215bd3f6b9b",
+          "command": "insert",
+          "accessProfile": "steward",
+          "checkExpression": "(NULLIF(current_setting('registry.access_profile', true), '') = 'steward' AND NULLIF(current_setting('registry.principal', true), '') IS NOT NULL AND jsonb_typeof(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 'array' AND jsonb_array_length(NULLIF(current_setting('registry.row_boundaries', true), '')::jsonb) = 0) AND record_lifecycle = 'active'"
+        }
+      ]
+    }
+  ],
+  "views": [
+    {
+      "id": "entity.facility.source",
+      "schema": "registry_source",
+      "name": "facility",
+      "runtimePrivileges": [
+        "select"
+      ]
+    },
+    {
+      "id": "entity.membership.source",
+      "schema": "registry_source",
+      "name": "membership",
+      "runtimePrivileges": [
+        "select"
+      ]
+    },
+    {
+      "id": "entity.organization.source",
+      "schema": "registry_source",
+      "name": "organization",
+      "runtimePrivileges": [
+        "select"
+      ]
+    }
+  ],
+  "functions": [
+    {
+      "id": "registry_context.evaluation_date",
+      "schema": "registry_context",
+      "name": "evaluation_date",
+      "arguments": "",
+      "runtimeExecute": true
+    },
+    {
+      "id": "registry_context.membership_7b967b5ec89a5c63ab8056cd",
+      "schema": "registry_context",
+      "name": "membership_7b967b5ec89a5c63ab8056cd",
+      "arguments": "uuid",
+      "runtimeExecute": true
+    }
+  ]
+}

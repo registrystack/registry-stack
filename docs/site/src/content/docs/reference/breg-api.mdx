@@ -852,9 +852,18 @@ An absent member means an immediate Action or a server that predates these membe
 Rust keeps a value this client version does not recognise as `Unknown`, and Node and Python return it as served.
 A member that is not a lowercase identifier string fails the whole metadata document as a protocol error.
 
-`proposals.actions` is a read-only inventory of each visible `actionId` and `accessProfile` pair, its `operations`, and its `readableInputs`.
+`proposals.actions` is a read-only inventory of each visible Proposal grant: its `actionId`, `accessProfile`, `party` when the grant is bound to one, `operations`, `readableInputs` and `writableInputs`.
+A profile with an owner and a subject entry for one Action appears twice, once for each `party`.
+`writableInputs` lists the inputs the grant may set through Start, Edit, Revise or Rebase.
+It is the grant's own list, or every declared input when the grant names none, or an empty list for a grant that writes nothing.
+A form built from it never offers an input the server will refuse.
 Rust exposes `proposal_actions()`, Node exposes `proposalActions`, and Python exposes `proposal_actions`, all from one validated client model.
 Profiles are never unioned.
+
+A Proposal Action's description carries `subject: {"input": ...}` when the Action declares a subject, so a form can label that field, and `writableInputs` for the selected profile.
+A profile that can read a Proposal but not start its Action receives a description without routes and with no writable inputs.
+Its `resultEffects` list the effects on Record types that profile can see in the same metadata document.
+An effect on any other Record type is omitted.
 Start does not imply Get, and List or Apply can be advertised without a Start route.
 Hosts can use the exact inventory to choose their UI, while per-Proposal links still determine currently available lifecycle operations.
 

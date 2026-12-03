@@ -1,0 +1,113 @@
+{
+  "entries": [
+    {
+      "routeId": "records.facility.create",
+      "recordType": "facility",
+      "operation": "create",
+      "profileIds": [
+        "steward"
+      ],
+      "defaultProfileId": "steward"
+    },
+    {
+      "routeId": "records.facility.get",
+      "recordType": "facility",
+      "operation": "get",
+      "profileIds": [
+        "member",
+        "steward"
+      ],
+      "defaultProfileId": "member"
+    },
+    {
+      "routeId": "records.facility.lookup",
+      "recordType": "facility",
+      "operation": "lookup",
+      "profileIds": [
+        "member"
+      ],
+      "defaultProfileId": "member"
+    },
+    {
+      "routeId": "records.facility.list",
+      "recordType": "facility",
+      "operation": "list",
+      "profileIds": [
+        "member"
+      ],
+      "defaultProfileId": "member"
+    },
+    {
+      "routeId": "records.facility.patch",
+      "recordType": "facility",
+      "operation": "patch",
+      "profileIds": [
+        "steward"
+      ],
+      "defaultProfileId": "steward"
+    },
+    {
+      "routeId": "records.facility.revisions",
+      "recordType": "facility",
+      "operation": "revisions",
+      "profileIds": [
+        "member"
+      ],
+      "defaultProfileId": "member"
+    },
+    {
+      "routeId": "records.facility.snapshot",
+      "recordType": "facility",
+      "operation": "snapshot",
+      "profileIds": [
+        "member"
+      ],
+      "defaultProfileId": "member"
+    },
+    {
+      "routeId": "records.membership.create",
+      "recordType": "membership",
+      "operation": "create",
+      "profileIds": [
+        "steward"
+      ],
+      "defaultProfileId": "steward"
+    },
+    {
+      "routeId": "records.membership.get",
+      "recordType": "membership",
+      "operation": "get",
+      "profileIds": [
+        "steward"
+      ],
+      "defaultProfileId": "steward"
+    },
+    {
+      "routeId": "records.membership.patch",
+      "recordType": "membership",
+      "operation": "patch",
+      "profileIds": [
+        "steward"
+      ],
+      "defaultProfileId": "steward"
+    },
+    {
+      "routeId": "records.organization.create",
+      "recordType": "organization",
+      "operation": "create",
+      "profileIds": [
+        "steward"
+      ],
+      "defaultProfileId": "steward"
+    },
+    {
+      "routeId": "records.organization.get",
+      "recordType": "organization",
+      "operation": "get",
+      "profileIds": [
+        "steward"
+      ],
+      "defaultProfileId": "steward"
+    }
+  ]
+}

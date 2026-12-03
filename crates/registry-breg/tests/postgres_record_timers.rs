@@ -7518,7 +7518,7 @@ fn timer_project_source() -> Value {
                 "id":"activated","target":{"fromInput":"service"},"operation":"patch","set":{"status":{"value":"active"}}
             }]}
         }},
-        "accessProfiles":{"service-editor": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+        "accessProfiles":{"service-editor": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "requiredPurposes":["service-administration"],
             "permissions":{"records":[{
                 "recordType":"service","operations":["create","get","patch"],

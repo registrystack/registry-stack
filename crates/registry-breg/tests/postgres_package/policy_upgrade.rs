@@ -19,7 +19,7 @@ async fn ordinary_profile_removal_applies_and_matches_fresh_catalog() {
 async fn ordinary_profile_operation_narrowing_applies_and_matches_fresh_catalog() {
     assert_profile_successor(
         Some(json!({
-            "principalClaim": "principal", "requiredScopes":"unrestricted","rowBoundaries":"unrestricted",
+            "principalClaim": "principal", "requiredScopes":["records:write"],"rowBoundaries":"unrestricted",
             "operations": ["create"], "writableFields": ["code", "note"]
         })),
         ProfileSuccessor::Compiler,
@@ -31,7 +31,7 @@ async fn ordinary_profile_operation_narrowing_applies_and_matches_fresh_catalog(
 async fn ordinary_profile_create_revocation_applies_and_matches_fresh_catalog() {
     assert_profile_successor(
         Some(json!({
-            "principalClaim": "principal", "requiredScopes":"unrestricted","rowBoundaries":"unrestricted",
+            "principalClaim": "principal", "requiredScopes":["records:write"],"rowBoundaries":"unrestricted",
             "operations": ["get", "list"], "readableFields": ["code", "note"]
         })),
         ProfileSuccessor::Compiler,
@@ -43,7 +43,7 @@ async fn ordinary_profile_create_revocation_applies_and_matches_fresh_catalog() 
 async fn ordinary_profile_field_narrowing_applies_and_matches_fresh_catalog() {
     assert_profile_successor(
         Some(json!({
-            "principalClaim": "principal", "requiredScopes":"unrestricted","rowBoundaries":"unrestricted",
+            "principalClaim": "principal", "requiredScopes":["records:write"],"rowBoundaries":"unrestricted",
             "operations": ["create", "get", "list"],
             "writableFields": ["code", "note"], "readableFields": ["code"]
         })),
@@ -294,14 +294,14 @@ fn proposal_policy_sources(add_submitter: bool, add_optional_field: bool) -> (Ve
         json!({"casework-main": {"protocol": "id.registrystack.org/protocols/review/v1"}});
     let profile = |id: &str, default: bool| {
         json!({
-            id: {"default": default, "principalClaim": "principal", "requiredScopes": "unrestricted",
+            id: {"default": default, "principalClaim": "principal", "requiredScopes": ["proposals:write"],
             "permissions": {
                 "records": [{"recordType": "asset", "operations": ["get", "list"],
                     "readableFields": ["label"], "rowBoundaries": "unrestricted"}],
                 "actions": [{"action": "correct-label", "operations": ["start"],
                     "targets": [{"recordType": "asset", "rowBoundaries": "unrestricted"}]}],
                 "proposals": [{"action": "correct-label", "operations": ["get", "list", "submit"],
-                    "readableInputs": ["asset", "label"], "ownership": "caller",
+                    "readableInputs": ["asset", "label"], "party": "owner",
                     "targets": [{"recordType": "asset", "rowBoundaries": "unrestricted"}]}]
             }}
         })
@@ -391,7 +391,7 @@ pub(super) async fn fresh_fingerprint(registry: &registry_breg::model::CompiledR
 
 async fn assert_profile_successor(auditor: Option<Value>, kind: ProfileSuccessor) {
     let baseline_bytes = profile_module(Some(json!({
-        "principalClaim": "principal", "requiredScopes":"unrestricted","rowBoundaries":"unrestricted",
+        "principalClaim": "principal", "requiredScopes":["records:write"],"rowBoundaries":"unrestricted",
         "operations": ["create", "get", "list"],
         "writableFields": ["code", "note"], "readableFields": ["code", "note"]
     })));

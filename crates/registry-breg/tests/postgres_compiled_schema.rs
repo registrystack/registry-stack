@@ -2213,7 +2213,7 @@ fn additive_catalog_registry(variant: AdditiveCatalogVariant) -> registry_breg::
         "accessProfiles": {"writer": {
             "default": true,
             "principalClaim": "registry_principal",
-            "requiredScopes": "unrestricted",
+            "requiredScopes": ["records:write"],
             "permissions": {"records": [{
                 "recordType": "entry",
                 "operations": ["create", "get", "list", "patch"],
@@ -2253,7 +2253,7 @@ fn length_catalog_registry(max_length: u32) -> registry_breg::CompiledRegistry {
         "accessProfiles": {"writer": {
             "default": true,
             "principalClaim": "registry_principal",
-            "requiredScopes": "unrestricted",
+            "requiredScopes": ["records:write"],
             "permissions": {"records": [{
                 "recordType": "entry",
                 "operations": ["create", "get", "list", "patch"],
@@ -2290,7 +2290,7 @@ fn string_length_catalog_registry(min_length: u32) -> registry_breg::CompiledReg
         "accessProfiles": {"writer": {
             "default": true,
             "principalClaim": "registry_principal",
-            "requiredScopes": "unrestricted",
+            "requiredScopes": ["records:write"],
             "permissions": {"records": [{
                 "recordType": "entry",
                 "operations": ["create", "get", "list", "patch"],
@@ -2339,7 +2339,7 @@ fn vocabulary_catalog_registry_with_constraints(
         "accessProfiles": {"writer": {
             "default": true,
             "principalClaim": "registry_principal",
-            "requiredScopes": "unrestricted",
+            "requiredScopes": ["records:write"],
             "permissions": {"records": [{
                 "recordType": "entry",
                 "operations": ["create", "get", "list", "patch"],
@@ -2377,7 +2377,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
             }
           },
           "accessProfiles":{
-            "writer": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+            "writer": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
               "requiredPurposes":["operations"],
               "permissions":{
                 "records":[
@@ -2471,7 +2471,7 @@ fn compiled_action_registry() -> registry_breg::CompiledRegistry {
         "accessProfiles": {"operator": {
             "default": true,
             "principalClaim": "registry_principal",
-            "requiredScopes": "unrestricted",
+            "requiredScopes": ["records:write"],
             "permissions": {
                 "actions": [{
                     "action": "relabel-entry",
@@ -2507,7 +2507,7 @@ fn derived_registry() -> registry_breg::CompiledRegistry {
               ]
             }]
           }},
-          "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted","permissions":{"records":[{
+          "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],"permissions":{"records":[{
               "recordType":"household","operations":["create","get","list"],
               "readableFields":["tenant","size","child-count","observed-on"],
               "writableFields":["tenant","size"],

@@ -3229,7 +3229,7 @@ const WEBHOOK_PROJECT: &[u8] = br#"{"datasets":{"test-dataset": {}},
               }
             }]
           }},
-          "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+          "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "requiredPurposes":["case-management"],
             "permissions":{"records":[{
               "recordType":"case","operations":["create","get","list"],
@@ -3264,7 +3264,7 @@ fn local_hook_compiled_registry() -> registry_breg::CompiledRegistry {
               }
             }]
           }},
-          "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+          "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "requiredPurposes":["case-management"],
             "permissions":{"records":[{
               "recordType":"case","operations":["create","get","list"],

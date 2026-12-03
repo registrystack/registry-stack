@@ -44,7 +44,7 @@ manifestProjection:
 modules:
   "consent-person":
     version: "0.1.0"
-    digest: "sha256:3ece798eaae6ee97f7e2d946cbf17fb8b7c1dc23bb8382d7aecb423dce755c24"
+    digest: "sha256:dfeb0408b8a3a5c4959e63377787cd01c558bb33943b6c9d822522950cb8a879"
   "consent-person-registry-core":
     version: "0.1.0"
     digest: "sha256:853a419af5b6fdd4e336a5f334accc754dde3a47eb81fd67c89b7fdfcfc6c7fe"
@@ -109,9 +109,8 @@ accessProfiles:
     permissions:
       records:
       - recordType: person-consent-decision
-        rowBoundaries: unrestricted
-        membershipBoundaries:
-        - {field: subject, membershipRecordType: person-consent-link, membershipKeyField: subject, principalField: principal, activeField: active}
+        rowBoundaries:
+        - {field: subject, membership: person-consent-link}
         operations: [get, list]
         readableFields: [subject, notice, clause, recipient, purpose, scope, decision, effective-at, expires-at, channel]
       - recordType: person-consent-link

@@ -956,6 +956,53 @@ fn scalar_api_names_and_query_field_identities_remain_strict() {
 }
 
 #[test]
+fn proposal_inventory_keeps_one_entry_per_party_and_its_writable_inputs() {
+    let mut source = proposal_action_metadata();
+    source["proposals"]["actions"] = json!([
+        {"actionId":"correct-address","accessProfile":"citizen","party":"owner","operations":["get","edit"],
+            "readableInputs":["address"],"writableInputs":["address"],"readableContextFields":[]},
+        {"actionId":"correct-address","accessProfile":"citizen","party":"subject","operations":["get"],
+            "readableInputs":["address"],"writableInputs":[],"readableContextFields":[]}
+    ]);
+    let metadata = parse(&source);
+    let entries = metadata.proposal_actions();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(
+        entries[0].party(),
+        Some(crate::BRegProposalPartyRole::Owner)
+    );
+    assert_eq!(
+        entries[0].writable_inputs(),
+        Some(&["address".to_owned()][..])
+    );
+    assert_eq!(
+        entries[1].party(),
+        Some(crate::BRegProposalPartyRole::Subject)
+    );
+    assert_eq!(entries[1].writable_inputs(), Some(&[][..]));
+    assert_eq!(
+        serde_json::to_value(entries).unwrap(),
+        source["proposals"]["actions"]
+    );
+    let mut duplicate = source.clone();
+    duplicate["proposals"]["actions"][1]["party"] = json!("owner");
+    assert_eq!(
+        BRegMetadata::from_slice(&serde_json::to_vec(&duplicate).unwrap())
+            .unwrap_err()
+            .kind(),
+        BRegMetadataErrorKind::DuplicateIdentifier
+    );
+    let mut unknown = source;
+    unknown["proposals"]["actions"][1]["party"] = json!("representative");
+    assert_eq!(
+        BRegMetadata::from_slice(&serde_json::to_vec(&unknown).unwrap())
+            .unwrap_err()
+            .kind(),
+        BRegMetadataErrorKind::Shape
+    );
+}
+
+#[test]
 fn proposal_inventory_preserves_exact_profile_operations_and_readable_inputs() {
     let mut source = proposal_action_metadata();
     source["proposals"]["actions"] = json!([

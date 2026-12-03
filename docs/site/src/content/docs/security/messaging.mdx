@@ -58,7 +58,7 @@ fetched, read or used, is `503 service.unavailable` with `Retry-After: 5`; the c
 is wrong, so a caller should retry rather than rotate it.
 Messaging counts every refused request by the check that refused it, in
 `messaging_request_refusals_total{check}` on the private metrics listener. The `check` label is a
-closed set of 45 names such as `token-signature`, `scope`, `actor-kind`, `access-profile`,
+closed set of 46 names such as `token-signature`, `scope`, `actor-kind`, `access-profile`,
 `delivery-signature` and `visibility`, every one published at zero, and no caller value becomes a
 label. A verifier that cannot reach its key source counts under `key-source-unavailable`. Each
 refusal also writes one `request refused` log line with `failed_check` and the request's trace id

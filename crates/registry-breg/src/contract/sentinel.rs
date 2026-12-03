@@ -19,9 +19,10 @@ use registry_platform_yaml::{shape_union, Invalid, LocalId};
 use serde::{de::IgnoredAny, Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{
-    AccessProfileSource, AccessRequirementsSource, ActorKindSource, CompiledTaskGrantSource,
-    ConsentRequirementSource, EntityPermissionSource, LookupPermissionSource,
-    MembershipBoundarySource, Operation, PermissionsSource, ProvenanceFieldSource,
+    AccessProfileSource, AccessRequirementsSource, ActionTargetPermissionSource, ActorKindSource,
+    CompiledTaskGrantSource, ConsentRequirementSource, EntityPermissionSource,
+    LookupPermissionSource, MembershipBoundarySource, MembershipRowBoundarySource, Operation,
+    PermissionsSource, ProposalTargetPermissionSource, ProvenanceFieldSource,
     ReadPathPermissionSource, ReadableFields, RequiredFilterSource, RowBoundarySource,
     SpatialQueryPermissionSource, UniqueSet,
 };
@@ -50,6 +51,12 @@ impl Items for UniqueSet<String> {
 }
 
 impl Items for Vec<RowBoundarySource> {
+    fn holds_nothing(&self) -> bool {
+        self.is_empty()
+    }
+}
+
+impl Items for Vec<RowBoundaryEntry> {
     fn holds_nothing(&self) -> bool {
         self.is_empty()
     }
@@ -167,6 +174,86 @@ pub(super) enum RequiredScopes {
 
 shape_union!(RequiredScopes { scalar => Unrestricted, list => Listed });
 
+/// A row is bounded either by a direct claim or a membership Record type.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+pub(super) enum RowBoundaryEntry {
+    Claim(RowBoundarySource),
+    Membership(MembershipRowBoundarySource),
+}
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for RowBoundaryEntry {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "RowBoundaryEntry".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let local_id = generator.subschema_for::<LocalId>();
+        let operator = generator.subschema_for::<super::BoundaryOperator>();
+        schemars::json_schema!({
+            "type": "object",
+            "description": "A claim entry {field, claim, operator} or a membership entry {field, membership}.",
+            "additionalProperties": false,
+            "required": ["field"],
+            "properties": {
+                "field": {"type": "string"},
+                "claim": {"type": "string"},
+                "operator": operator,
+                "membership": local_id.clone()
+            },
+            "if": {"required": ["membership"]},
+            "then": {"properties": {"field": local_id, "claim": false, "operator": false}},
+            "else": {"required": ["claim", "operator"]}
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for RowBoundaryEntry {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Entry {
+            #[serde(default, deserialize_with = "present")]
+            field: Option<String>,
+            #[serde(default, deserialize_with = "present")]
+            claim: Option<String>,
+            #[serde(default, deserialize_with = "present")]
+            operator: Option<super::BoundaryOperator>,
+            #[serde(default, deserialize_with = "present")]
+            membership: Option<LocalId>,
+        }
+        fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Option<T>, D::Error> {
+            T::deserialize(deserializer).map(Some)
+        }
+        let entry = Entry::deserialize(deserializer)?;
+        match (entry.field, entry.claim, entry.operator, entry.membership) {
+            (Some(field), Some(claim), Some(operator), None) => {
+                Ok(Self::Claim(RowBoundarySource {
+                    field,
+                    claim,
+                    operator,
+                }))
+            }
+            (Some(field), None, None, Some(membership)) => {
+                Ok(Self::Membership(MembershipRowBoundarySource {
+                    field: LocalId::new(field)
+                        .map_err(Invalid::into_error)?
+                        .into_string(),
+                    membership: membership.into_string(),
+                }))
+            }
+            _ => Err(Invalid::expected(
+                "a claim entry {field, claim, operator} or a membership entry {field, membership}",
+                "Write exactly one of the two rowBoundaries entry shapes.",
+            )
+            .into_error()),
+        }
+    }
+}
+
 /// A reference to a named list of row boundaries the file declares under
 /// `rowBoundarySets`. The reader expands a reference into the set's boundaries
 /// before the typed model is decoded, so the compiler never holds one.
@@ -186,9 +273,9 @@ pub(super) struct RowBoundarySetReference {
 pub(super) enum RowBoundaries {
     /// Reach every row.
     Unrestricted(Unrestricted<Rows>),
-    /// Reach the rows every listed boundary binds to the caller's claims.
-    Listed(Listed<Vec<RowBoundarySource>, Rows>),
-    /// Reach the rows every boundary of a named set binds to the caller's claims.
+    /// Reach the rows bounded by every listed claim or membership entry.
+    Listed(Listed<Vec<RowBoundaryEntry>, Rows>),
+    /// Reach the rows bounded by every entry in a named set.
     // The reader expands the reference before decoding, so the typed model
     // only refuses it and never reads the identifier.
     Reference(#[allow(dead_code)] RowBoundarySetReference),
@@ -222,39 +309,100 @@ pub(super) fn serialize_required_scopes<S: Serializer>(
     }
 }
 
+type SplitRows = (Vec<RowBoundarySource>, Vec<MembershipRowBoundarySource>);
+
 impl RowBoundaries {
-    /// The boundaries the compiler holds, where `unrestricted` is none. An
-    /// unexpanded reference is refused rather than read as none.
-    fn into_boundaries(self) -> Result<Vec<RowBoundarySource>, Invalid> {
-        match self {
-            Self::Unrestricted(_) => Ok(Vec::new()),
-            Self::Listed(Listed(boundaries, _)) => Ok(boundaries),
-            Self::Reference(_) => Err(Invalid::expected(
-                UNRESOLVED_REFERENCE,
-                UNRESOLVED_REFERENCE_ACTION,
-            )),
+    fn into_boundaries(self) -> Result<SplitRows, Invalid> {
+        let entries = match self {
+            Self::Unrestricted(_) => return Ok((Vec::new(), Vec::new())),
+            Self::Listed(Listed(entries, _)) => entries,
+            Self::Reference(_) => {
+                return Err(Invalid::expected(
+                    UNRESOLVED_REFERENCE,
+                    UNRESOLVED_REFERENCE_ACTION,
+                ))
+            }
+        };
+        let mut claims = Vec::new();
+        let mut memberships = Vec::new();
+        for entry in entries {
+            match entry {
+                RowBoundaryEntry::Claim(claim) => claims.push(claim),
+                RowBoundaryEntry::Membership(membership) => memberships.push(membership),
+            }
+        }
+        Ok((claims, memberships))
+    }
+
+    fn from_boundaries(
+        claims: Vec<RowBoundarySource>,
+        memberships: Vec<MembershipRowBoundarySource>,
+    ) -> Self {
+        if claims.is_empty() && memberships.is_empty() {
+            Self::Unrestricted(Unrestricted(PhantomData))
+        } else {
+            Self::Listed(Listed(
+                claims
+                    .into_iter()
+                    .map(RowBoundaryEntry::Claim)
+                    .chain(memberships.into_iter().map(RowBoundaryEntry::Membership))
+                    .collect(),
+                PhantomData,
+            ))
         }
     }
 }
 
-pub(super) fn row_boundaries<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Vec<RowBoundarySource>, D::Error> {
-    RowBoundaries::deserialize(deserializer)?
-        .into_boundaries()
-        .map_err(Invalid::into_error)
-}
-
-pub(super) fn serialize_row_boundaries<S: Serializer>(
-    boundaries: &[RowBoundarySource],
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    if boundaries.is_empty() {
-        serializer.serialize_str(UNRESTRICTED)
-    } else {
-        boundaries.serialize(serializer)
+impl Serialize for RowBoundaries {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Unrestricted(_) => serializer.serialize_str(UNRESTRICTED),
+            Self::Listed(Listed(entries, _)) => entries.serialize(serializer),
+            Self::Reference(_) => Err(serde::ser::Error::custom(UNRESOLVED_REFERENCE)),
+        }
     }
 }
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct AuthoredTargetPermission {
+    record_type: String,
+    row_boundaries: RowBoundaries,
+}
+
+macro_rules! target_permission {
+    ($source:ident, $record_type:ident) => {
+        impl TryFrom<AuthoredTargetPermission> for $source {
+            type Error = Invalid;
+
+            fn try_from(authored: AuthoredTargetPermission) -> Result<Self, Invalid> {
+                let (row_boundaries, membership_row_boundaries) =
+                    authored.row_boundaries.into_boundaries()?;
+                Ok(Self {
+                    $record_type: authored.record_type,
+                    row_boundaries,
+                    membership_row_boundaries,
+                })
+            }
+        }
+
+        impl From<$source> for AuthoredTargetPermission {
+            fn from(source: $source) -> Self {
+                Self {
+                    record_type: source.$record_type,
+                    row_boundaries: RowBoundaries::from_boundaries(
+                        source.row_boundaries,
+                        source.membership_row_boundaries,
+                    ),
+                }
+            }
+        }
+    };
+}
+
+target_permission!(ActionTargetPermissionSource, entity);
+target_permission!(ProposalTargetPermissionSource, record_type);
 
 /// Declares a member that only narrows: a list of at least one item, omitted
 /// when it narrows nothing. A scalar is refused with the same fix as an empty
@@ -343,7 +491,7 @@ narrowing_member!(
     RowBoundarySetRows,
     RowBoundarySetRowsShapes,
     row_boundary_set_rows,
-    Vec<RowBoundarySource>,
+    Vec<RowBoundaryEntry>,
     "a list of at least one row boundary",
     "List the row boundaries the set holds. A set is a reusable list, so it is never empty and never unrestricted: write unrestricted on the grant that reaches every row."
 );
@@ -518,14 +666,7 @@ pub(super) struct AuthoredModuleProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     spatial_queries: Option<SpatialQueryPermissionSource>,
     /// Row reach: `unrestricted`, or a list of at least one row boundary.
-    #[serde(
-        deserialize_with = "row_boundaries",
-        serialize_with = "serialize_row_boundaries"
-    )]
-    #[cfg_attr(feature = "schema", schemars(with = "RowBoundaries"))]
-    row_boundaries: Vec<RowBoundarySource>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    membership_boundaries: Vec<MembershipBoundarySource>,
+    row_boundaries: RowBoundaries,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     require_consent: Vec<ConsentRequirementSource>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -550,10 +691,13 @@ pub(super) struct AuthoredModuleProfile {
     allow_data_export: bool,
 }
 
-impl From<AuthoredModuleProfile> for AccessProfileSource {
-    fn from(authored: AuthoredModuleProfile) -> Self {
+impl TryFrom<AuthoredModuleProfile> for AccessProfileSource {
+    type Error = Invalid;
+
+    fn try_from(authored: AuthoredModuleProfile) -> Result<Self, Invalid> {
+        let (row_boundaries, memberships) = authored.row_boundaries.into_boundaries()?;
         let (readable_fields, readable_fields_ceiling) = authored.readable_fields.into_parts();
-        Self {
+        Ok(Self {
             id: authored.id,
             display: authored.display,
             default: authored.default,
@@ -573,8 +717,11 @@ impl From<AuthoredModuleProfile> for AccessProfileSource {
             required_filters: authored.required_filters,
             sortable_fields: authored.sortable_fields,
             spatial_queries: authored.spatial_queries,
-            row_boundaries: authored.row_boundaries,
-            membership_boundaries: authored.membership_boundaries,
+            row_boundaries,
+            membership_boundaries: memberships
+                .into_iter()
+                .map(MembershipBoundarySource::Declared)
+                .collect(),
             require_consent: authored.require_consent,
             lookups: authored.lookups,
             read_paths: authored.read_paths.into_iter().map(Into::into).collect(),
@@ -582,7 +729,7 @@ impl From<AuthoredModuleProfile> for AccessProfileSource {
             revision_access: authored.revision_access,
             provenance_fields: authored.provenance_fields,
             allow_data_export: authored.allow_data_export,
-        }
+        })
     }
 }
 
@@ -610,8 +757,20 @@ impl From<AccessProfileSource> for AuthoredModuleProfile {
             required_filters: profile.required_filters,
             sortable_fields: profile.sortable_fields,
             spatial_queries: profile.spatial_queries,
-            row_boundaries: profile.row_boundaries,
-            membership_boundaries: profile.membership_boundaries,
+            row_boundaries: RowBoundaries::from_boundaries(
+                profile.row_boundaries,
+                profile
+                    .membership_boundaries
+                    .into_iter()
+                    .map(|entry| match entry {
+                        MembershipBoundarySource::Declared(entry) => entry,
+                        MembershipBoundarySource::Expanded(entry) => MembershipRowBoundarySource {
+                            field: entry.field,
+                            membership: entry.membership_entity,
+                        },
+                    })
+                    .collect(),
+            ),
             require_consent: profile.require_consent,
             lookups: profile.lookups,
             read_paths: profile.read_paths.into_iter().map(Into::into).collect(),
@@ -626,12 +785,10 @@ impl From<AccessProfileSource> for AuthoredModuleProfile {
 pub(super) fn module_access_profiles<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<AccessProfileSource>, D::Error> {
-    Ok(
-        registry_platform_yaml::id_keyed_by_local_id::<D, AuthoredModuleProfile>(deserializer)?
-            .into_iter()
-            .map(AccessProfileSource::from)
-            .collect(),
-    )
+    registry_platform_yaml::id_keyed_by_local_id::<D, AuthoredModuleProfile>(deserializer)?
+        .into_iter()
+        .map(|profile| AccessProfileSource::try_from(profile).map_err(Invalid::into_error))
+        .collect()
 }
 
 pub(super) fn serialize_module_access_profiles<S: Serializer>(
@@ -732,10 +889,6 @@ pub(super) struct AuthoredEntityPermission {
     #[serde(serialize_with = "serialize_entity_rows")]
     #[cfg_attr(feature = "schema", schemars(with = "RowBoundaries"))]
     row_boundaries: Option<RowBoundaries>,
-    /// Current active membership required for each stored reference key.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(feature = "schema", schemars(extend("default" = [])))]
-    membership_boundaries: Vec<MembershipBoundarySource>,
     /// Current subject-issued consent required for each row, ANDed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "schema", schemars(extend("default" = [])))]
@@ -760,6 +913,7 @@ pub(super) struct AuthoredEntityPermission {
         feature = "schema",
         schemars(with = "UniqueSet<ProvenanceFieldSource>", extend("default" = []))
     )]
+    #[cfg_attr(feature = "schema", schemars(extend("default" = [])))]
     provenance_fields: Vec<ProvenanceFieldSource>,
     #[serde(default)]
     allow_data_export: bool,
@@ -788,6 +942,7 @@ impl TryFrom<AuthoredEntityPermission> for EntityPermissionSource {
             ));
         };
         let (readable_fields, readable_fields_ceiling) = authored.readable_fields.into_parts();
+        let (row_boundaries, membership_row_boundaries) = row_boundaries.into_boundaries()?;
         Ok(Self {
             entity: authored.entity,
             operations: authored.operations,
@@ -799,8 +954,8 @@ impl TryFrom<AuthoredEntityPermission> for EntityPermissionSource {
             required_filters: authored.required_filters,
             sortable_fields: authored.sortable_fields,
             spatial_queries: authored.spatial_queries,
-            row_boundaries: row_boundaries.into_boundaries()?,
-            membership_boundaries: authored.membership_boundaries,
+            row_boundaries,
+            membership_row_boundaries,
             require_consent: authored.require_consent,
             lookups: authored.lookups,
             read_paths: authored.read_paths.into_iter().map(Into::into).collect(),
@@ -814,11 +969,6 @@ impl TryFrom<AuthoredEntityPermission> for EntityPermissionSource {
 
 impl From<EntityPermissionSource> for AuthoredEntityPermission {
     fn from(source: EntityPermissionSource) -> Self {
-        let rows = if source.row_boundaries.is_empty() {
-            RowBoundaries::Unrestricted(Unrestricted(PhantomData))
-        } else {
-            RowBoundaries::Listed(Listed(source.row_boundaries, PhantomData))
-        };
         Self {
             entity: source.entity,
             operations: source.operations,
@@ -832,8 +982,10 @@ impl From<EntityPermissionSource> for AuthoredEntityPermission {
             required_filters: source.required_filters,
             sortable_fields: source.sortable_fields,
             spatial_queries: source.spatial_queries,
-            row_boundaries: Some(rows),
-            membership_boundaries: source.membership_boundaries,
+            row_boundaries: Some(RowBoundaries::from_boundaries(
+                source.row_boundaries,
+                source.membership_row_boundaries,
+            )),
             require_consent: source.require_consent,
             lookups: source.lookups,
             read_paths: source.read_paths.into_iter().map(Into::into).collect(),

@@ -105,7 +105,7 @@ accessProfiles:
       proposals:
         - action: register-household
           operations: [get, submit]
-          ownership: caller
+          party: owner
           targets:
             - recordType: household
               rowBoundaries:

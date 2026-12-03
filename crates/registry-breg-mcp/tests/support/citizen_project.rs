@@ -37,7 +37,7 @@ pub fn project() -> Value {
             "permissions":{"records":[{"recordType":"person-address","operations":["get","list"],
                 "readableFields":["address-line","locality","postal-code"],"rowBoundaries":boundary}],
                 "actions":[{"action":"correct-address","operations":["start"],"targets":targets}],
-                "proposals":[{"action":"correct-address","operations":operations,"ownership":"caller",
+                "proposals":[{"action":"correct-address","operations":operations,"party":"owner",
                     "readableInputs":inputs,"targets":targets}]}});
         if actor == "agent" {
             profile["requiredPurposes"] = json!(["address-correction"]);

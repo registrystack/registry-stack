@@ -748,7 +748,7 @@ struct ClaimsSource {
 }
 
 impl ClaimsSource {
-    /// The authored scopes as a set, for comparison with a profile's.
+    /// The full authored scope set, for exact credential binding.
     fn scope_set(&self) -> BTreeSet<String> {
         self.scopes.iter().cloned().collect()
     }
@@ -1815,12 +1815,22 @@ fn validate_claims(
     profile: &AccessProfileSource,
     outcome: ExpectedOutcome,
 ) -> Result<(), FixtureError> {
+    // Exact bearer binding includes every authored scope. For the profile
+    // comparison, set aside only OIDC scopes the profile does not require.
+    let profile_scopes = claims
+        .scopes
+        .iter()
+        .filter(|scope| {
+            profile.required_scopes.contains(*scope)
+                || !registry_platform_oidc::OPENID_CONNECT_SCOPES.contains(&scope.as_str())
+        })
+        .cloned()
+        .collect::<BTreeSet<_>>();
     if claims
         .principal
         .as_deref()
         .is_none_or(|value| value.is_empty() || value.len() > MAX_BINDING_BYTES)
-        || !claims
-            .scopes
+        || !profile_scopes
             .iter()
             .all(|scope| profile.required_scopes.contains(scope))
     {
@@ -1870,7 +1880,7 @@ fn validate_claims(
     }
     if outcome == ExpectedOutcome::Success
         && (claims.principal.is_none()
-            || claims.scope_set() != *profile.required_scopes
+            || profile_scopes != *profile.required_scopes
             || (!profile.required_purposes.is_empty() && claims.purpose.is_none())
             || missing_direct_claim)
     {
@@ -2088,15 +2098,11 @@ fn fixture_action_input_value_is_valid(
     }
 }
 
+/// The condition inputs the Action's own HTTP contract requires, so a journey
+/// sends exactly the preconditions a caller would. A current-revision Action
+/// requires none.
 fn condition_input_api_names(action: &CompiledAction) -> BTreeSet<String> {
-    let logical_ids = action
-        .effects
-        .iter()
-        .filter_map(|effect| match &effect.target.binding {
-            crate::model::CompiledPlanTargetBinding::Existing { input } => Some(input.as_str()),
-            crate::model::CompiledPlanTargetBinding::Create => None,
-        })
-        .collect::<BTreeSet<_>>();
+    let logical_ids = crate::plan::condition_inputs(action);
     action
         .inputs
         .iter()
@@ -6922,12 +6928,14 @@ mod tests {
             assert_exact_claims(&undeclared, &profile, &exact, &claims.scope_set()),
             Err(FixtureError::AuthorityWideningRefused)
         );
-        let widened_scopes =
-            BTreeSet::from(["registry:read".to_owned(), "registry:write".to_owned()]);
-        assert_eq!(
-            assert_exact_claims(&claims, &profile, &exact, &widened_scopes),
-            Err(FixtureError::AuthorityWideningRefused)
-        );
+        for scope in ["registry:write", "openid"] {
+            let mut widened_scopes = claims.scope_set();
+            widened_scopes.insert(scope.to_owned());
+            assert_eq!(
+                assert_exact_claims(&claims, &profile, &exact, &widened_scopes),
+                Err(FixtureError::AuthorityWideningRefused)
+            );
+        }
     }
 
     #[test]
@@ -6974,6 +6982,58 @@ mod tests {
                     "a delegated actor on a {kind} profile was admitted"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn fixture_profile_scope_comparison_sets_aside_openid_scopes() {
+        for (required, scopes, expected) in [
+            (json!([]), json!(["openid", "profile"]), Ok(())),
+            (
+                json!(["fixture:write", "openid"]),
+                json!(["openid", "profile", "fixture:write"]),
+                Ok(()),
+            ),
+            (
+                json!(["fixture:write", "openid"]),
+                json!(["profile", "fixture:write"]),
+                Err(FixtureError::AuthorityWideningRefused),
+            ),
+            (
+                json!(["fixture:write"]),
+                json!(["openid", "fixture:write"]),
+                Ok(()),
+            ),
+            (
+                json!(["fixture:write"]),
+                json!(["openid", "fixture:write", "fixture:extra"]),
+                Err(FixtureError::AuthorityWideningRefused),
+            ),
+            (
+                json!(["fixture:write"]),
+                json!(["openid"]),
+                Err(FixtureError::AuthorityWideningRefused),
+            ),
+        ] {
+            let profile = serde_json::from_value(json!({
+                "id": "fixture",
+                "principalClaim": "sub",
+                "actorKind": "human",
+                "operations": ["get"],
+                "rowBoundaries": [],
+                "requiredScopes": required
+            }))
+            .unwrap();
+            let claims = serde_json::from_value(json!({
+                "principal": "fixture-person",
+                "actorKind": "human",
+                "scopes": scopes
+            }))
+            .unwrap();
+            assert_eq!(
+                validate_claims(&claims, &profile, ExpectedOutcome::Success),
+                expected
+            );
         }
     }
 
@@ -7061,7 +7121,7 @@ journeys:
       - id: list-people
         recordType: person
         accessProfile: person-operator
-        claims: {principal: fixture-operator, purpose: person-maintenance}
+        claims: {principal: fixture-operator, purpose: person-maintenance, scopes: [people:write]}
         request: {type: list}
         expect: {outcome: success, status: 200, count: 0}
 "#;
@@ -7388,7 +7448,7 @@ journeys:
                     {"id":"name","type":"string","maximumLength":80,"required":true,"classification":"internal"}],
                 "plan":{"type":"scripted","actionPlan":"person-plan","inputs":["person","name"],
                     "writes":[{"id":"person","target":{"fromInput":"person"},"operation":"patch","fields":["name"]}]}}},
-            "accessProfiles":{"person-operator": {"principalClaim":"principal","requiredScopes":"unrestricted","requiredPurposes":["person-maintenance"],
+            "accessProfiles":{"person-operator": {"principalClaim":"principal","requiredScopes":["people:write"],"requiredPurposes":["person-maintenance"],
                 "permissions":{"records":[{"recordType":"person","operations":["get","list"],"readableFields":["name"],"rowBoundaries":"unrestricted"}],
                     "actions":[{"action":"rename-person","operations":["invoke"],"targets":[{"recordType":"person","rowBoundaries":"unrestricted"}],"results":["person"]}]}}}
         })).unwrap()
@@ -8777,7 +8837,7 @@ journeys:
                 .expect("constraint project compiles");
         let step = |id: &str, request: &str| {
             format!(
-                "      - id: {id}\n        recordType: widget\n        accessProfile: operator\n        claims:\n          principal: fixture-operator\n          purpose: case-management\n          directClaims: {{jurisdiction: zone-a}}\n        request: {request}\n        expect: {{outcome: refusal, status: 409, problemCode: mutation.conflict}}\n"
+                "      - id: {id}\n        recordType: widget\n        accessProfile: operator\n        claims:\n          principal: fixture-operator\n          scopes: [fixture:write]\n          purpose: case-management\n          directClaims: {{jurisdiction: zone-a}}\n        request: {request}\n        expect: {{outcome: refusal, status: 409, problemCode: mutation.conflict}}\n"
             )
         };
         let journeys = format!(

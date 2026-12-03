@@ -44,7 +44,7 @@ fn registry() -> registry_breg::CompiledRegistry {
         "temporal":{"startField":"valid-from","endField":"valid-to"},
         "constraints":[{"type":"temporal-non-overlap","scopeFields":["code"],"startField":"valid-from","endField":"valid-to"}]
       }},
-      "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+      "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
         "requiredPurposes":["case-management"],
         "permissions":{"records":[{"recordType":"entry","operations":["create","get","list","patch","batch","tombstone","revisions","snapshot"],
           "readableFields":["code","label","valid-from","valid-to"],"writableFields":["code","label","valid-from","valid-to"],
@@ -61,7 +61,7 @@ fn claims() -> VerifiedRequestClaims {
     VerifiedRequestClaims::authenticated(
         "registry_principal",
         "sdk-fixture-operator",
-        BTreeSet::new(),
+        BTreeSet::from(["records:write".to_owned()]),
         Some("case-management".into()),
         BTreeMap::new(),
     )

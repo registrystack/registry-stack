@@ -52,6 +52,8 @@ pub enum ProblemCode {
     ProfileNotAuthorized,
     ProposalRejected,
     ProposalReviewResultMismatch,
+    ProposalSubjectChanged,
+    ProposalSubjectNotCaller,
     ProposalSubmissionExpired,
     QueryCursorInvalid,
     QueryFilterRequired,
@@ -105,6 +107,8 @@ impl ProblemCode {
         Self::ProfileNotAuthorized,
         Self::ProposalRejected,
         Self::ProposalReviewResultMismatch,
+        Self::ProposalSubjectChanged,
+        Self::ProposalSubjectNotCaller,
         Self::ProposalSubmissionExpired,
         Self::QueryCursorInvalid,
         Self::QueryFilterRequired,
@@ -161,6 +165,8 @@ impl ProblemCode {
         Self::ProfileNotAuthorized,
         Self::ProposalRejected,
         Self::ProposalReviewResultMismatch,
+        Self::ProposalSubjectChanged,
+        Self::ProposalSubjectNotCaller,
         Self::ProposalSubmissionExpired,
         Self::QueryCursorInvalid,
         Self::QueryFilterRequired,
@@ -213,6 +219,8 @@ impl ProblemCode {
             Self::ProfileNotAuthorized => "profile.not-authorized",
             Self::ProposalRejected => "proposal.rejected",
             Self::ProposalReviewResultMismatch => "proposal.review-result-mismatch",
+            Self::ProposalSubjectChanged => "proposal.subject-changed",
+            Self::ProposalSubjectNotCaller => "proposal.subject-not-caller",
             Self::ProposalSubmissionExpired => "proposal.submission-expired",
             Self::QueryCursorInvalid => "query.cursor-invalid",
             Self::QueryFilterRequired => "query.filter-required",
@@ -247,6 +255,7 @@ impl ProblemCode {
             Self::AuthenticationRefused | Self::DevelopmentTaskAssertion => 401,
             Self::IngestionProfileMismatch
             | Self::ProfileNotAuthorized
+            | Self::ProposalSubjectNotCaller
             | Self::WriteOutsideBoundary => 403,
             Self::LookupUnresolved | Self::ResourceNotFound => 404,
             Self::AttachmentSlotWriteOnce
@@ -258,6 +267,7 @@ impl ProblemCode {
             | Self::IngestionRunNotOpen
             | Self::MutationConflict
             | Self::ProposalRejected
+            | Self::ProposalSubjectChanged
             | Self::StatisticalDatasetVersionConflict => 409,
             Self::IdempotencyExpired
             | Self::IngestionReceiptErased
@@ -360,6 +370,8 @@ impl ProblemCode {
             }
             Self::PreconditionFailed => "The mutation precondition failed.",
             Self::ProposalReviewResultMismatch => "The current review result does not match the retained approval.",
+            Self::ProposalSubjectChanged => "The person this Proposal is about changed since it was first submitted. Cancel it and file a new Proposal.",
+            Self::ProposalSubjectNotCaller => "This Proposal names someone other than you as the person it is about, and your access profile files only for yourself.",
             Self::PreconditionRequired => "The mutation precondition is required.",
             Self::ProfileNotAuthorized => "No access profile admits this caller for this request.",
             Self::ProposalRejected => {

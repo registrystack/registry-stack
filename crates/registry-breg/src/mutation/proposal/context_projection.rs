@@ -27,24 +27,30 @@ pub(super) async fn fields(
         .iter()
         .find(|permission| {
             permission.profile_id == authority.common.access_profile()
+                && permission.party == authority.party
                 && permission.operations.contains(&match authority.operation {
                     ProposalAuthorityOperation::Lifecycle(operation) => operation,
                     ProposalAuthorityOperation::Start => return false,
                 })
         })
         .ok_or(MutationError::PreconditionFailed)?;
-    let document_contract = if mapping
+    let fields = mapping
         .fields
         .iter()
-        .filter(|(field, _)| selected_fields.is_none_or(|selected| selected.contains(*field)))
-        .map(|(_, source)| source)
-        .any(|source| {
-            matches!(
-                source,
-                ProposalContextValueSource::Document { .. }
-                    | ProposalContextValueSource::Additions { .. }
-            )
-        }) {
+        .filter(|(field, _)| selected_fields.is_none_or(|selected| selected.contains(*field)));
+    if fields
+        .clone()
+        .any(|(field, _)| !permission.readable_context_fields.contains(field))
+    {
+        return Err(MutationError::PreconditionFailed);
+    }
+    let document_contract = if fields.clone().any(|(_, source)| {
+        matches!(
+            source,
+            ProposalContextValueSource::Document { .. }
+                | ProposalContextValueSource::Additions { .. }
+        )
+    }) {
         Some(
             crate::compiler::review_context::compile_schema(registry, action)
                 .map_err(|_| MutationError::Unavailable)?
@@ -64,12 +70,9 @@ pub(super) async fn fields(
     {
         return Err(MutationError::PreconditionFailed);
     }
-    let targets = if mapping
-        .fields
-        .iter()
-        .filter(|(field, _)| selected_fields.is_none_or(|selected| selected.contains(*field)))
-        .map(|(_, source)| source)
-        .any(|source| matches!(source, ProposalContextValueSource::Changes { .. }))
+    let targets = if fields
+        .clone()
+        .any(|(_, source)| matches!(source, ProposalContextValueSource::Changes { .. }))
     {
         frozen
             .verify_digest(&crate::proposal_workflow::ProposalKey::new(
@@ -89,14 +92,20 @@ pub(super) async fn fields(
     } else {
         Vec::new()
     };
-    let mut projected = Map::new();
-    for (field, source) in &mapping.fields {
-        if selected_fields.is_some_and(|selected| !selected.contains(field)) {
-            continue;
-        }
-        if !permission.readable_context_fields.contains(field) {
-            return Err(MutationError::PreconditionFailed);
-        }
+    // Resolve the selected Record scopes before acquiring document metadata.
+    // Keep the canonical field order independently of acquisition order.
+    let record_source = |source: &ProposalContextValueSource| {
+        matches!(
+            source,
+            ProposalContextValueSource::Record { .. } | ProposalContextValueSource::Changes { .. }
+        )
+    };
+    let mut projected = BTreeMap::new();
+    for (field, source) in fields
+        .clone()
+        .filter(|(_, source)| record_source(source))
+        .chain(fields.filter(|(_, source)| !record_source(source)))
+    {
         let resolved = match source {
             ProposalContextValueSource::Additions { slot } => {
                 let schema = document_contract
@@ -192,12 +201,7 @@ pub(super) async fn fields(
                             .and_then(|id| Uuid::parse_str(id).ok())
                             .ok_or(MutationError::PreconditionFailed)?;
                         let row = load_proposal_row(tx, entity, id, false).await?;
-                        if !authority
-                            .authorizes_snapshot(entity, id, &row.data)
-                            .map_err(|_| MutationError::PreconditionFailed)?
-                        {
-                            return Err(MutationError::PreconditionFailed);
-                        }
+                        require_snapshot(tx, entity, record, authority, id, &row.data).await?;
                         let optional = !entity
                             .fields
                             .get(field)
@@ -293,7 +297,7 @@ pub(super) async fn fields(
         };
         projected.insert(field.clone(), resolved);
     }
-    Ok(projected)
+    Ok(projected.into_iter().collect())
 }
 
 /// Prepare refuses a submission that omits a required input, so the frozen
@@ -345,13 +349,10 @@ async fn require_snapshot(
     id: Uuid,
     snapshot: &Map<String, Value>,
 ) -> Result<(), MutationError> {
-    if !authority
-        .authorizes_snapshot(entity, id, snapshot)
+    if !record
+        .context
+        .authorizes_record_snapshot(entity, snapshot, id)
         .map_err(|_| MutationError::PreconditionFailed)?
-        || !record
-            .context
-            .authorizes_record_snapshot(entity, snapshot, id)
-            .map_err(|_| MutationError::PreconditionFailed)?
     {
         return Err(MutationError::PreconditionFailed);
     }
@@ -379,7 +380,7 @@ async fn require_snapshot(
             return Err(MutationError::PreconditionFailed);
         }
     }
-    Ok(())
+    require_proposal_target_snapshot(tx, authority, entity, id, snapshot).await
 }
 
 /// The members the profile may not see on `state`. A record the profile
