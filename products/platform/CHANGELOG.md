@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.52.0
+
 - In `dev.yaml`, `preview.coordinatorFunctions` selects functions callable only by Coordinator.
   The generated `defineFunction` binding passes the authenticated caller kind as its third
   argument. Coordinator calls receive a request without the `Authorization` header and a
