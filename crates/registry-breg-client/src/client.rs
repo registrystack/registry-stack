@@ -3158,8 +3158,7 @@ enum BRegProblemPath {
     ActionInputField,
     ActionRequest,
     StatisticalDimension,
-    /// A record write body member: `/data`, `/data/<apiName>`, a JSON Patch
-    /// operation member, or a batch item member.
+    /// A Record write or ingestion body member.
     RecordRequest,
     /// The lookup body's `values` member, refused when the selector takes its
     /// values from a verified claim.
@@ -3431,13 +3430,29 @@ fn valid_statistical_dimension_problem_path(path: &str) -> bool {
 }
 
 /// A record write location: a create body's `/data` member or one of its API
-/// names, a JSON Patch operation or one of its members, or a batch body's
-/// `items`, `changeContext`, an item, or an item member.
+/// names, a JSON Patch operation or one of its members, a batch item or
+/// member, or a fixed ingestion run or chunk member.
 fn valid_record_request_problem_path(path: &str) -> bool {
     if path.len() > 256 {
         return false;
     }
-    if matches!(path, "/items" | "/changeContext") {
+    if matches!(
+        path,
+        "/items"
+            | "/changeContext"
+            | "/operation"
+            | "/profileId"
+            | "/packageRevision"
+            | "/schemaFingerprint"
+            | "/inputDigest"
+            | "/inputLength"
+            | "/itemCount"
+            | "/chunkCount"
+            | "/chunkAlgorithmVersion"
+            | "/chunkIndex"
+            | "/digest"
+            | "/prefixDigest"
+    ) {
         return true;
     }
     let Some(remainder) = path.strip_prefix('/') else {
@@ -3503,7 +3518,7 @@ fn valid_action_input_problem_path(path: &str) -> bool {
 fn valid_action_request_problem_path(path: &str) -> bool {
     if matches!(
         path,
-        "" | "/input" | "/preconditions" | "/text" | "/additions"
+        "" | "/input" | "/preconditions" | "/text" | "/through" | "/additions" | "/formEntries"
     ) {
         return true;
     }
