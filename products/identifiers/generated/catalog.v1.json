@@ -34,7 +34,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/event-schemas/proposal-lifecycle.schema.json",
-        "sha256": "0b68b183c193cd634e7e704051dbd87a4454fa8cc369177303b5faaae994b58e",
+        "sha256": "05a417817cfe9dda870c20fb9b0eb8392c1d3b3e7d1f4895d0520d3bac14f85a",
         "mediaType": "application/schema+json"
       }
     },
