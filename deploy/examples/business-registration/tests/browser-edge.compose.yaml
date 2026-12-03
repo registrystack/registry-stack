@@ -1,0 +1,6 @@
+# Automated proof only. The reviewed edge and gateway inputs stay unchanged.
+services:
+  edge:
+    ports: !override
+      - "127.0.0.1:0:8080"
+      - "127.0.0.1:0:9443"

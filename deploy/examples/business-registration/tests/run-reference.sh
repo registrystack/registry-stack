@@ -124,6 +124,8 @@ if "$candidate"; then
     compose_files+=("$repo/release/scripts/candidate-host-casework.compose.yaml")
   fi
 fi
+# The automated proof observes HTTPS before forwarding to the exact reviewed edge.
+compose_files+=("$recipe/tests/browser-edge.compose.yaml")
 compose=(docker compose --env-file /dev/null --project-name "$project")
 for path in "${compose_files[@]}"; do
   compose+=(--file "$path")
@@ -139,9 +141,26 @@ else
 fi
 
 proof_path="$scratch/browser-receipt.json"
+browser_edge_pid=
+stop_browser_edge() {
+  local status=0 pid=$browser_edge_pid
+  [[ -n "$pid" ]] || return 0
+  browser_edge_pid=
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -TERM "$pid" 2>/dev/null || status=1
+  else
+    status=1
+  fi
+  wait "$pid" || status=1
+  if ((status != 0)); then
+    printf 'Browser edge supervision failed.\n' >&2
+  fi
+  return "$status"
+}
 cleanup() {
   local status=$? containers volumes networks proof
   trap - EXIT
+  stop_browser_edge || status=1
   phase 'clean up preview resources'
   bash "$recipe/tests/cleanup-preview.sh" "$RSTACK_DEV_STATE_DIR" || status=1
   phase 'tear down Compose project'
@@ -389,11 +408,15 @@ if "$candidate"; then
 fi
 cmp "$REFERENCE_CONFIG/gateway/envoy.json" "$REFERENCE_CONFIG/gateway-checked/envoy.json"
 
+app_mapping=$("${compose[@]}" port edge 8080) || refuse 'Missing app edge mapping.'
+issuer_mapping=$("${compose[@]}" port edge 9443) || refuse 'Missing issuer edge mapping.'
+
 # TLS requests through the published gateway reach both Session listeners.
 # The application shares the private loopback used by BReg and Casework.
 serving_ready() {
   local status
   local -a https=(curl --disable --silent --noproxy '*' --cacert "$REFERENCE_CONFIG/trust/https-ca.pem"
+    --connect-to "127.0.0.1:8443:$app_mapping"
     --max-time 2 --output /dev/null --write-out '%{http_code}')
   status=$("${https[@]}" https://127.0.0.1:8443/session/me) && [[ "$status" == 401 ]] || return 1
   status=$("${https[@]}" https://127.0.0.1:8443/apply/) && [[ "$status" == 302 ]] || return 1
@@ -429,7 +452,25 @@ wait_for_serving() {
 }
 wait_for_serving || refuse "The $profile reference host did not become ready."
 
+phase 'start test-only browser edge'
+edge_ready="$scratch/browser-edge-ready"
+node "$recipe/tests/browser-edge.mjs" "$REFERENCE_CONFIG" "$app_mapping" "$issuer_mapping" "$edge_ready" &
+browser_edge_pid=$!
+edge_deadline=$((SECONDS + 10))
+while [[ ! -f "$edge_ready" ]]; do
+  kill -0 "$browser_edge_pid" 2>/dev/null || refuse 'The browser edge failed to start.'
+  ((SECONDS < edge_deadline)) || refuse 'The browser edge did not become ready.'
+  sleep 0.1
+done
+
 bash "$recipe/tests/smoke.sh" "$REFERENCE_CONFIG/trust/https-ca.pem"
+kill -0 "$browser_edge_pid" 2>/dev/null || refuse 'The browser edge failed during smoke.'
+# Only browser traffic belongs to the proof, never the synthetic smoke header.
+node --input-type=module - "$REFERENCE_CONFIG" <<'JS'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+writeFileSync(join(process.argv[2], 'browser-authorization.jsonl'), '', { flag: 'wx', mode: 0o600 })
+JS
 phase 'run browser proof'
 browser_command=(node "$recipe/tests/browser.mjs" "$playwright" "$REFERENCE_CONFIG" "$REFERENCE_CONFIG/browser-passwords"
   "$BUSINESS_BUNDLE" "$profile" "${compose[@]:1}")
@@ -444,7 +485,8 @@ else
   printf 'Reference browser command failed (exit %d).\n' "$status" >&2
   exit "$status"
 fi
-node "$recipe/tests/receipt.mjs" "$profile" "$scratch/browser-receipt.json"
+stop_browser_edge || refuse 'The browser edge did not finish cleanly.'
+node "$recipe/tests/receipt.mjs" "$profile" "$scratch/browser-receipt.json" "$REFERENCE_CONFIG/browser-authorization.jsonl"
 phase 'browser receipt validated'
 if "$candidate"; then
   phase 'assemble candidate receipt'

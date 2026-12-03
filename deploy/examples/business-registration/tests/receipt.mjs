@@ -2,11 +2,14 @@ import assert from 'node:assert/strict'
 import { realpathSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
+import { assertBrowserAuthorizationEvidence, BrowserAuthorizationError, readBrowserAuthorizationRecords } from './browser-authorization.mjs'
+import { maxBrowserEvidenceRows } from './browser-edge.mjs'
 
 const refusal = { status: 403, code: 'profile.not-authorized' }
 
 export function assertReceipt(profile, receipt) {
   assert.equal(receipt.noBrowserAuthorizationHeader, true)
+  assertBrowserAuthorizationEvidence(receipt.browserAuthorization)
   if (profile === 'casework') {
     assert.equal(receipt.reviewerSignIns, 1)
     assert.deepEqual(receipt.authorizedAudiences, [
@@ -35,6 +38,16 @@ export function assertReceipt(profile, receipt) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  const [profile, path] = process.argv.slice(2)
-  assertReceipt(profile, JSON.parse(await readFile(path, 'utf8')))
+  const [profile, path, edgePath] = process.argv.slice(2)
+  const receipt = JSON.parse(await readFile(path, 'utf8'))
+  assertReceipt(profile, receipt)
+  if (edgePath) {
+    const recordedRequests = await readBrowserAuthorizationRecords(edgePath, maxBrowserEvidenceRows)
+    const evidence = receipt.browserAuthorization
+    assertBrowserAuthorizationEvidence({ ...evidence, recordedRequests })
+    if (recordedRequests.length !== evidence.recordedRequests.length
+      || recordedRequests.some((row, index) => row.id !== evidence.recordedRequests[index].id)) {
+      throw new BrowserAuthorizationError('Browser edge records changed after browser finalization.')
+    }
+  }
 }
