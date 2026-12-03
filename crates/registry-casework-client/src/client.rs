@@ -837,7 +837,7 @@ impl CaseworkClient {
 
     /// Ask the applicant for more. The holder names the task revision it read.
     /// The response is checked to be the same task, one revision later and
-    /// waiting, with an open ask of the same request.
+    /// waiting, with an open ask of the same request and the submitted wants.
     pub async fn ask_applicant(
         &self,
         auth: CaseworkAuth<'_>,
@@ -867,6 +867,7 @@ impl CaseworkClient {
             || asked.task.marker != Some(ReviewTaskMarker::Waiting)
             || asked.ask.request_id != asked.task.request_id
             || asked.ask.state != ReviewAskState::Open
+            || asked.ask.wants != ask.wants
             || asked.ask.check().is_err()
         {
             return Err(protocol(
@@ -1983,6 +1984,14 @@ fn require_review_task_context(
         || snapshot.identity.version != complete.value.policy.version
         || snapshot.identity.digest != complete.value.policy.digest
         || !review_task_context_matches_policy(&complete.value)
+        || complete.value.asks.iter().any(|ask| {
+            ask.answer.as_ref().is_some_and(|answer| {
+                answer.form_entries.len() > 32
+                    || answer.form_entries.iter().any(|entry| {
+                        entry.id.is_nil() || entry.contract_changed == entry.input.is_some()
+                    })
+            })
+        })
     {
         return Err(protocol(
             StatusCode::OK,
