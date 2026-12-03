@@ -92,6 +92,7 @@ impl ReviewContextProvider for ReviewSource {
         Ok(HumanDisplayObservation {
             additional_forms: Default::default(),
             messages: None,
+            office_unread_messages: None,
             answers: Default::default(),
             identity: request.identity.clone(),
             reviewable: *self.state.lock().unwrap(),

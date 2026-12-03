@@ -82,6 +82,10 @@ impl InboxLogs {
     }
 }
 
+/// Thread summary and reader authority by subject ID. Each test uses its own
+/// subject IDs, so parallel tests do not share entries.
+static SOURCE_THREADS: Mutex<BTreeMap<String, (u32, bool)>> = Mutex::new(BTreeMap::new());
+
 #[derive(Clone)]
 struct ReviewSource {
     revoked: Arc<AtomicBool>,
@@ -129,13 +133,23 @@ impl ReviewContextProvider for ReviewSource {
         if self.changed.load(Ordering::SeqCst) {
             identity.subject.version = "2".into();
         }
+        let thread = SOURCE_THREADS
+            .lock()
+            .unwrap()
+            .get(&request.identity.subject.id)
+            .copied();
         Ok(HumanDisplayObservation {
             additional_forms: if request.identity.subject.id == "form-ask" {
                 BTreeMap::from([("household-details".into(), "Household details".into())])
             } else {
                 BTreeMap::new()
             },
-            messages: None,
+            messages: thread.map(|(unread, _)| {
+                json!({"count": 4, "unread": unread, "lastSentAt": "2026-12-01T09:00:00Z"})
+            }),
+            office_unread_messages: thread
+                .filter(|(_, office)| *office)
+                .and_then(|(unread, _)| std::num::NonZeroU32::new(unread)),
             answers: self
                 .delegated_barrier
                 .as_ref()
@@ -2968,6 +2982,121 @@ async fn mixed_context_inbox_lists_submitted_and_source_tasks_together() {
         answer_created.request_id
     );
 
+    idp.stop().await;
+}
+
+async fn list_inbox(app: &axum::Router, idp: &MockIdp) -> Vec<Value> {
+    let listed = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(with_profile("/v1/review-tasks", "staff"))
+                .header("authorization", format!("Bearer {}", reviewer_token(idp)))
+                .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                .header(
+                    SOURCE_AUTHORIZATION_HEADER,
+                    format!("Bearer {}", source_token_value(idp)),
+                )
+                .body(Body::empty())
+                .expect("inbox task page request"),
+        )
+        .await
+        .expect("inbox task page response");
+    assert_eq!(listed.status(), StatusCode::OK);
+    let page: Value = serde_json::from_slice(
+        &to_bytes(listed.into_body(), 64 * 1024)
+            .await
+            .expect("bounded inbox task page"),
+    )
+    .expect("inbox task page JSON");
+    page["items"].as_array().expect("inbox items").clone()
+}
+
+#[tokio::test]
+async fn the_inbox_marks_a_task_whose_source_thread_has_unread_party_messages() {
+    let idp = MockIdp::start().await;
+    let (app, _, _, _, _, _) = app(&idp).await;
+    let suffix = Uuid::new_v4().simple().to_string();
+    let unread = format!("thread-unread-{suffix}");
+    let read = format!("thread-read-{suffix}");
+    let without = format!("no-thread-{suffix}");
+    let owner = format!("owner-thread-{suffix}");
+    {
+        let mut threads = SOURCE_THREADS.lock().unwrap();
+        threads.insert(unread.clone(), (2, true));
+        threads.insert(read.clone(), (0, true));
+        // This count is the owner's unread office messages.
+        threads.insert(owner.clone(), (3, false));
+    }
+    let mut requests = BTreeMap::new();
+    for subject in [&unread, &read, &without, &owner] {
+        let mut request = create_http_request(
+            &review_request_for_subject(subject, &format!("ref-{subject}"), &idp.issuer()),
+            Some(&token(&idp)),
+        );
+        request.headers_mut().insert(
+            "idempotency-key",
+            format!("create-{subject}")
+                .parse()
+                .expect("idempotency key"),
+        );
+        let created = app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("create a source-context review");
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created: ReviewRequestAccepted = serde_json::from_slice(
+            &to_bytes(created.into_body(), 32 * 1024)
+                .await
+                .expect("bounded create response"),
+        )
+        .expect("create JSON");
+        requests.insert(created.request_id.to_string(), subject.clone());
+    }
+    let unread_markers = |items: &[Value]| {
+        items
+            .iter()
+            .filter_map(|item| {
+                let subject = requests.get(item["requestId"].as_str()?)?;
+                Some((subject.clone(), item.get("unreadMessages").cloned()))
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+
+    let items = list_inbox(&app, &idp).await;
+    assert_eq!(
+        unread_markers(&items),
+        BTreeMap::from([
+            (unread.clone(), Some(json!(2))),
+            (read.clone(), None),
+            (without.clone(), None),
+            (owner.clone(), None),
+        ]),
+        "only the task whose thread has unread party messages carries the count"
+    );
+    // The marker is the count alone: nothing of the thread's text, author or
+    // timing reaches the inbox item.
+    for item in &items {
+        for member in ["messages", "lastSentAt", "text", "from", "sentBy"] {
+            assert!(item.get(member).is_none(), "{member} in {item}");
+        }
+    }
+
+    // Reading the thread in the source moves the office's read position.
+    SOURCE_THREADS
+        .lock()
+        .unwrap()
+        .insert(unread.clone(), (0, true));
+    let items = list_inbox(&app, &idp).await;
+    assert_eq!(unread_markers(&items)[&unread], None);
+
+    {
+        let mut threads = SOURCE_THREADS.lock().unwrap();
+        threads.remove(&unread);
+        threads.remove(&read);
+        threads.remove(&owner);
+    }
     idp.stop().await;
 }
 
@@ -6182,6 +6311,7 @@ impl ReviewContextProvider for SeparateHumanSource {
         Ok(HumanDisplayObservation {
             additional_forms: Default::default(),
             messages: None,
+            office_unread_messages: None,
             answers: Default::default(),
             identity: request.identity.clone(),
             reviewable: true,
@@ -7707,8 +7837,13 @@ async fn delegated_institutional_reads_carry_neither_asks_nor_markers() {
     let (app, _, _, _, _, _, database) =
         app_with_project_options(&idp, project, Some(barrier.clone()), true, None, None).await;
     let (client, server) = native_review_client(app.clone()).await;
-    let created_request =
-        review_request_for_subject("ask-delegated", "ask-delegated-ref", &idp.issuer());
+    // The subject has a source thread with unread party messages.
+    let subject = format!("ask-delegated-{}", Uuid::new_v4().simple());
+    SOURCE_THREADS
+        .lock()
+        .unwrap()
+        .insert(subject.clone(), (3, true));
+    let created_request = review_request_for_subject(&subject, "ask-delegated-ref", &idp.issuer());
     let (_, task_id) = create_task(&app, &database, &idp, &created_request).await;
     let reviewer = human_token(&idp, "reviewer", "staff");
     let reviewer_source = source_token(&idp);
@@ -7759,6 +7894,14 @@ async fn delegated_institutional_reads_carry_neither_asks_nor_markers() {
         .value;
     assert_eq!(own.asks.len(), 1);
     assert!(own.asks[0].answer.is_some());
+    // The reviewer's own list carries the thread's unread count.
+    let own_list = client
+        .review_tasks(reviewer_auth(), &ReviewStaffingQuery::default())
+        .await
+        .expect("reviewer list")
+        .value;
+    assert_eq!(own_list.items.len(), 1);
+    assert_eq!(own_list.items[0].unread_messages, Some(3));
     barrier.release.notify_one();
 
     let delegated = delegated_staff_read_token(&idp, "reviewer");
@@ -7788,6 +7931,10 @@ async fn delegated_institutional_reads_carry_neither_asks_nor_markers() {
         .value;
     assert_eq!(list.items.len(), 1);
     assert_eq!(list.items[0].marker, None);
+    // The delegated context carries no thread, so the delegated list carries
+    // no count of it either.
+    assert_eq!(list.items[0].unread_messages, None);
+    SOURCE_THREADS.lock().unwrap().remove(&subject);
     server.abort();
     idp.stop().await;
 }
@@ -7926,6 +8073,7 @@ impl ReviewContextProvider for RecordingSourceProvider {
         Ok(HumanDisplayObservation {
             additional_forms: Default::default(),
             messages: None,
+            office_unread_messages: None,
             answers: if request.include_answers {
                 self.answers.lock().unwrap().clone()
             } else {

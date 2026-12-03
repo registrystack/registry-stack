@@ -32,6 +32,9 @@ pub struct BRegProposalMessage {
 pub struct BRegProposalMessages {
     pub count: u16,
     pub unread: u16,
+    /// The read position that produced `unread`, supplied by review-context batches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reader_side: Option<BRegProposalMessageSide>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_sent_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

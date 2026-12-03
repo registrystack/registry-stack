@@ -193,10 +193,36 @@ fn message_openapi_describes_the_three_routes_and_their_preconditions() {
     let mut source = with_messages(model::source(json!([])), json!({}));
     source.pointer_mut(CLERK_GRANT).unwrap()["operations"] =
         json!(["get", "edit", "submit", "cancel", "apply", "message"]);
+    let mut reviewer = source["accessProfiles"]["clerk"].clone();
+    reviewer["default"] = json!(false);
+    reviewer["permissions"]["actions"] = json!([]);
+    reviewer["permissions"]["records"] = json!([]);
+    reviewer["permissions"]["proposals"] = json!([{
+        "operations": ["get-review-context", "message"],
+        "readableContextFields": ["value"]
+    }]);
+    // Keep the Action and its target grants from the compiler fixture.
+    let grant = source.pointer(CLERK_GRANT).unwrap();
+    reviewer["permissions"]["proposals"][0]["action"] = grant["action"].clone();
+    if let Some(targets) = grant.get("targets") {
+        reviewer["permissions"]["proposals"][0]["targets"] = targets.clone();
+    }
+    source["accessProfiles"]["reviewer"] = reviewer;
     let registry = compiled(&source);
     let api: Value =
         serde_json::from_slice(&registry.artifacts().entries()["generated/openapi.json"].bytes)
             .unwrap();
+    let paths = &api["paths"];
+    let batch = &paths["/v1/proposals/review-context"]["get"]["responses"]["200"]["content"]
+        ["application/json"]["schema"]["properties"]["items"]["items"]["oneOf"][0]["properties"]
+        ["context"]["properties"]["context"]["properties"]["messages"];
+    assert_eq!(
+        batch["properties"]["readerSide"]["enum"],
+        json!(["party", "official"])
+    );
+    assert_eq!(batch["required"], json!(["count", "unread"]));
+    assert!(batch["properties"].get("items").is_none());
+    assert!(batch["properties"].get("links").is_none());
     let thread = &api["paths"]["/v1/proposals/{proposal_id}/messages"];
     let send = &thread["post"];
     assert_eq!(thread["get"]["operationId"], "proposals.list-messages");
