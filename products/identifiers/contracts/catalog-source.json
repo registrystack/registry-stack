@@ -217,6 +217,72 @@
       "reason": "The unknown BReg request.plan_refused Problem is a synthetic client decoding fixture, not a current runtime Problem inventory entry."
     },
     {
+      "path": "crates/registry-breg-client/src/error.rs",
+      "uri": "https://id.registrystack.org/problems/registry-breg/future/refused",
+      "classification": "fixture",
+      "reason": "The error unit test constructs this unknown Problem to verify that outcome and resend behavior depend only on HTTP status."
+    },
+    {
+      "path": "crates/registry-breg-client/tests/fixtures/proposal-response-tolerance.json",
+      "uri": "https://id.registrystack.org/problems/registry-breg/1future/refused",
+      "classification": "fixture",
+      "reason": "The futureFirstDigit HTTP case rejects an unknown Problem whose first code segment starts with a digit."
+    },
+    {
+      "path": "crates/registry-breg-client/tests/fixtures/proposal-response-tolerance.json",
+      "uri": "https://id.registrystack.org/problems/registry-breg/future/-refused",
+      "classification": "fixture",
+      "reason": "The futureLeadingHyphen HTTP case rejects an unknown Problem whose second code segment starts with a hyphen."
+    },
+    {
+      "path": "crates/registry-breg-client/tests/fixtures/proposal-response-tolerance.json",
+      "uri": "https://id.registrystack.org/problems/registry-breg/future//refused",
+      "classification": "fixture",
+      "reason": "The badCode HTTP case rejects an unknown Problem with an empty code segment."
+    },
+    {
+      "path": "crates/registry-breg-client/tests/fixtures/proposal-response-tolerance.json",
+      "uri": "https://id.registrystack.org/problems/registry-breg/future/2refused",
+      "classification": "fixture",
+      "reason": "The futureSecondDigit HTTP case rejects an unknown Problem whose second code segment starts with a digit."
+    },
+    {
+      "path": "crates/registry-breg-client/tests/fixtures/proposal-response-tolerance.json",
+      "uri": "https://id.registrystack.org/problems/registry-breg/future/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "classification": "fixture",
+      "reason": "The overlongCode HTTP case rejects an unknown Problem whose code exceeds the length bound."
+    },
+    {
+      "path": "crates/registry-breg-client/tests/fixtures/proposal-response-tolerance.json",
+      "uri": "https://id.registrystack.org/problems/registry-breg/future/other",
+      "classification": "fixture",
+      "reason": "The mismatchedType HTTP case rejects an unknown Problem whose type does not match its code."
+    },
+    {
+      "path": "crates/registry-breg-client/tests/fixtures/proposal-response-tolerance.json",
+      "uri": "https://id.registrystack.org/problems/registry-breg/future/refused",
+      "classification": "fixture",
+      "reason": "The unknown and unknownServerError HTTP cases preserve this type at 422 and 503, and duplicateProblem rejects it when the body has a duplicate member."
+    },
+    {
+      "path": "crates/registry-breg-client/tests/fixtures/proposal-response-tolerance.json",
+      "uri": "https://id.registrystack.org/problems/registry-breg/future1/refused-2",
+      "classification": "fixture",
+      "reason": "The futureSuffixRefused HTTP case preserves this unknown Problem with a numeric and hyphenated suffix at 422."
+    },
+    {
+      "path": "crates/registry-breg-client/tests/fixtures/proposal-response-tolerance.json",
+      "uri": "https://id.registrystack.org/problems/registry-breg/future2/refused--2-",
+      "classification": "fixture",
+      "reason": "The futureSuffixServerError HTTP case preserves this unknown Problem with repeated and trailing hyphens at 503."
+    },
+    {
+      "path": "crates/registry-breg-client/tests/fixtures/proposal-response-tolerance.json",
+      "uri": "https://id.registrystack.org/problems/registry-breg/request/plan_refused",
+      "classification": "fixture",
+      "reason": "The legacyPlanRefusal HTTP case treats the historical response as a 400 refusal while withholding its code and type."
+    },
+    {
       "path": "crates/registry-casework-client/tests/fixtures/direct-response-additions.json",
       "uri": "https://id.registrystack.org/problems/registry-casework/review/future-safe",
       "classification": "fixture",
