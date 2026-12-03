@@ -10,6 +10,7 @@
 use std::{collections::BTreeMap, marker::PhantomData};
 
 use registry_casework_core::ReviewPolicyClosure;
+use registry_review_client::ReviewAskWantsWire;
 use serde::{
     de::{DeserializeOwned, IntoDeserializer},
     Deserialize, Deserializer, Serialize, Serializer,
@@ -787,21 +788,13 @@ response_wire!(ReviewTaskWire => registry_casework_core::ReviewTask {
 });
 
 #[derive(Deserialize, Serialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-enum ReviewAskWantWire {
-    Answer {},
-    Document {},
-    Form { form: String },
-}
-
-#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReviewAskWire {
     ask_id: uuid::Uuid,
     request_id: uuid::Uuid,
     subject: ResponseObject<SubjectBindingWire>,
     text: String,
-    wants: Vec<ResponseObject<ReviewAskWantWire>>,
+    wants: ReviewAskWantsWire,
     asked_at: chrono::DateTime<chrono::Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     due_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -857,17 +850,6 @@ struct ReviewAnswerDocumentWire {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ReviewAnswerFormEntryWire {
-    id: uuid::Uuid,
-    added_at: chrono::DateTime<chrono::Utc>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    input: Option<serde_json::Map<String, Value>>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    contract_changed: bool,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
 struct ReviewContextAnswerWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     text: Option<String>,
@@ -879,11 +861,22 @@ struct ReviewContextAnswerWire {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ReviewAnswerFormEntryWire {
+    id: uuid::Uuid,
+    added_at: chrono::DateTime<chrono::Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    input: Option<serde_json::Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    contract_changed: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ReviewContextAskWire {
     ask_id: uuid::Uuid,
     task_id: uuid::Uuid,
     text: String,
-    wants: Vec<ResponseObject<ReviewAskWantWire>>,
+    wants: ReviewAskWantsWire,
     asked_at: chrono::DateTime<chrono::Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     due_at: Option<chrono::DateTime<chrono::Utc>>,
