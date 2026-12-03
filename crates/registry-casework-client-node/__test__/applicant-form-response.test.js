@@ -12,12 +12,16 @@ const traceparent = '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01';
 
 test('Form responses survive the public ask and reviewer context operations', async (context) => {
   let wants = fixture.validWants;
+  let formEntries;
   const observed = [];
   const server = http.createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     observed.push([request.method, request.url, Buffer.concat(chunks).toString()]);
-    const template = request.method === 'POST' ? fixture.askResponse : fixture.contextResponse;
+    const template = request.method === 'POST' ? fixture.askResponse : structuredClone(fixture.contextResponse);
+    if (request.method === 'GET' && formEntries !== undefined) {
+      template.asks[0].answer.formEntries = formEntries;
+    }
     response.writeHead(200, { 'content-type': 'application/json', traceparent });
     response.end(JSON.stringify(template).replace('"__WANTS__"', () => wants));
   });
@@ -54,15 +58,30 @@ test('Form responses survive the public ask and reviewer context operations', as
   assert.deepEqual(JSON.parse(observed[0][2]), fixture.askRequest);
   assert.deepEqual(observed[1].slice(0, 2), ['GET', `${taskPath}/context?accessProfile=staff`]);
 
+  const expectBodyRefusal = operation => assert.rejects(operation(), error => {
+    assert.ok(error instanceof CaseworkClientError);
+    assert.equal(error.kind, 'protocol');
+    assert.equal(error.protocolFailure, 'body');
+    return true;
+  });
   for (const [name, rawWants] of Object.entries(fixture.invalidWants)) {
     wants = rawWants;
     for (const operation of [ask, readContext]) {
-      await assert.rejects(operation(), error => {
-        assert.ok(error instanceof CaseworkClientError, name);
-        assert.equal(error.kind, 'protocol', name);
-        assert.equal(error.protocolFailure, 'body', name);
-        return true;
-      });
+      await context.test(`invalid want ${name} via ${operation.name}`, () => expectBodyRefusal(operation));
     }
+  }
+  for (const [name, rawWants] of Object.entries(fixture.mismatchedWants)) {
+    wants = rawWants;
+    await context.test(`mismatched wants ${name}`, () => expectBodyRefusal(ask));
+  }
+  wants = fixture.validWants;
+  const entries = Array.from({ length: 33 }, (_, index) => ({
+    ...expected.formEntries[0], id: `00000000-0000-0000-0000-${(100 + index).toString(16).padStart(12, '0')}`,
+  }));
+  formEntries = entries.slice(0, 32);
+  assert.equal((await readContext()).value.asks[0].answer.formEntries.length, 32);
+  for (const [name, invalid] of Object.entries({ ...fixture.invalidFormEntries, 'over-limit': entries })) {
+    formEntries = invalid;
+    await context.test(`invalid form entries ${name}`, () => expectBodyRefusal(readContext));
   }
 });
