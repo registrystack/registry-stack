@@ -259,7 +259,7 @@ async fn exercise_read_dependencies(case: &str, invalid_population: bool, active
     // still reach their derived relation, including its cardinality guard.
     for query in [
         "/v1/records/entries?$select=code&$filter=not%20(population%20lt%2032%20or%20population%20gt%2032)&$count=true",
-        "/v1/records/entries?$select=code&$orderby=population&$top=1",
+        "/v1/records/entries?$select=code&$orderby=population&limit=1",
     ] {
         let (status, body) = send(&app, query, false, "visible").await;
         if invalid_population {
@@ -279,7 +279,7 @@ async fn exercise_combined_dependencies(app: &axum::Router, plans: &Mutex<Vec<Va
     // The projection, filter, and order each reach a different derived view.
     // The filter's left branch is stored-only, so only its nested right branch
     // discovers population. Priority is hidden and reverses canonical-id order.
-    let mut uri = "/v1/records/entries?$select=code,active&$filter=code%20eq%20'code-01'%20or%20(not%20(population%20lt%2032)%20and%20amount%20gt%2028)&$orderby=priority&$top=2&$count=true".to_owned();
+    let mut uri = "/v1/records/entries?$select=code,active&$filter=code%20eq%20'code-01'%20or%20(not%20(population%20lt%2032)%20and%20amount%20gt%2028)&$orderby=priority&limit=2&$count=true".to_owned();
     for expected_indices in [&[32, 31][..], &[30, 29][..], &[1][..]] {
         let (status, body) = send(app, &uri, false, "visible").await;
         assert_eq!(status, StatusCode::OK, "combined dependencies: {body}");
@@ -320,7 +320,7 @@ async fn exercise_combined_dependencies(app: &axum::Router, plans: &Mutex<Vec<Va
             let cursor = body["pageInfo"]["nextCursor"]
                 .as_str()
                 .expect("bounded page continuation");
-            uri = format!("/v1/records/entries?$skiptoken={cursor}");
+            uri = format!("/v1/records/entries?cursor={cursor}");
         }
     }
 }
