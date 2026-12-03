@@ -2391,6 +2391,17 @@ fn bregctl(arguments: &[&str]) -> Output {
         .expect("bregctl starts")
 }
 
+#[cfg(unix)]
+fn bregctl_with_umask(mask: &str, arguments: &[&str]) -> Output {
+    Command::new("/bin/sh")
+        .args(["-c", r#"umask "$1"; shift; exec "$@""#, "bregctl", mask])
+        .arg(env!("CARGO_BIN_EXE_bregctl"))
+        .args(arguments)
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .output()
+        .expect("bregctl starts")
+}
+
 #[test]
 fn examples_review_is_not_a_command() {
     let output = bregctl(&["examples", "review", "--help"]);
@@ -8305,7 +8316,7 @@ fn package_bytes_do_not_depend_on_the_declared_posture() {
     .unwrap();
 
     let package = |posture, output: &Path| {
-        let result = bregctl(&[
+        let arguments = [
             "--format",
             "json",
             "package",
@@ -8316,7 +8327,13 @@ fn package_bytes_do_not_depend_on_the_declared_posture() {
             path(output),
             "--posture",
             posture,
-        ]);
+            "--revision",
+            "fixture-revision",
+        ];
+        #[cfg(unix)]
+        let result = bregctl_with_umask("0077", &arguments);
+        #[cfg(not(unix))]
+        let result = bregctl(&arguments);
         assert!(result.status.success(), "{result:?}");
         json_stdout(&result)
     };
@@ -8329,6 +8346,8 @@ fn package_bytes_do_not_depend_on_the_declared_posture() {
         production_report["packageDigest"]
     );
     assert_eq!(tree(&development), tree(&production));
+    #[cfg(unix)]
+    assert_artifact_modes(&production.join("package"), 0o755, 0o644);
     assert_eq!(
         development_report["posture"],
         json!({"source": "flag", "value": "development"})
@@ -8337,6 +8356,97 @@ fn package_bytes_do_not_depend_on_the_declared_posture() {
         production_report["posture"],
         json!({"source": "flag", "value": "production"})
     );
+}
+
+#[cfg(unix)]
+fn assert_artifact_modes(path: &Path, directory_mode: u32, file_mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let metadata = fs::symlink_metadata(path).expect("artifact metadata reads");
+    let mode = metadata.permissions().mode() & 0o777;
+    if metadata.is_dir() {
+        assert_eq!(mode, directory_mode, "{path:?}");
+        for entry in fs::read_dir(path).expect("artifact directory reads") {
+            assert_artifact_modes(
+                &entry.expect("entry reads").path(),
+                directory_mode,
+                file_mode,
+            );
+        }
+    } else {
+        assert!(metadata.is_file(), "{path:?}");
+        assert_eq!(mode, file_mode, "{path:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn development_package_verifies_under_group_writable_umask() {
+    let project = packaging_project();
+    let fingerprint = format!("sha256:{}", "2".repeat(64));
+    let candidate = prepare_packaging_candidate(&project, &fingerprint);
+    let receipt = project.path().join("schema-test-receipt.json");
+    fs::write(
+        &receipt,
+        schema_test_receipt_bytes(&candidate, &["package-record-list"]),
+    )
+    .unwrap();
+    let build = project.path().join("build");
+    let published = bregctl_with_umask(
+        "0002",
+        &[
+            "--format",
+            "json",
+            "package",
+            path(project.path()),
+            "--test-receipt",
+            path(&receipt),
+            "--output",
+            path(&build),
+            "--revision",
+            "development-revision",
+            "--posture",
+            "development",
+        ],
+    );
+    let package_report = json_stdout(&published);
+    assert!(
+        published.status.success(),
+        "packaging failed with {:?}",
+        package_report["diagnostics"][0]["code"]
+    );
+    assert!(published.stderr.is_empty());
+
+    let runtime = write_runtime_config(
+        project.path(),
+        &build.join("package"),
+        "127.0.0.1:1".parse().unwrap(),
+    );
+    let verified = bregctl_with_umask(
+        "0002",
+        &[
+            "--format",
+            "json",
+            "verify",
+            "--runtime-config",
+            path(&runtime),
+            "--posture",
+            "development",
+        ],
+    );
+    let report = json_stdout(&verified);
+    assert!(
+        verified.status.success(),
+        "package verification failed with {:?}",
+        report["diagnostics"][0]["code"]
+    );
+    assert!(verified.stderr.is_empty());
+    assert_eq!(report["packageDigest"], package_report["packageDigest"]);
+    assert_eq!(
+        fs::read(build.join("package/REVISION")).unwrap(),
+        b"development-revision\n"
+    );
+    assert_artifact_modes(&build, 0o700, 0o600);
 }
 
 #[test]

@@ -90,6 +90,7 @@ pub(crate) struct SchemaMeasurement {
 #[derive(Debug)]
 pub(crate) struct OutputTarget {
     destination: SafeEntry,
+    file_mode: u32,
 }
 
 #[derive(Debug)]
@@ -177,7 +178,10 @@ enum CredentialDocumentMode {
 }
 tagged_union!(CredentialDocumentMode);
 
-pub(crate) fn preflight_output(path: &Path) -> Result<OutputTarget, TestLifecycleError> {
+pub(crate) fn preflight_output(
+    path: &Path,
+    file_mode: u32,
+) -> Result<OutputTarget, TestLifecycleError> {
     let refused = || TestLifecycleError::OutputPreflight {
         message: "the schema-test receipt output was refused".to_owned(),
     };
@@ -212,7 +216,7 @@ pub(crate) fn preflight_output(path: &Path) -> Result<OutputTarget, TestLifecycl
 
     // Prove the destination can be created and removed before a long schema
     // test runs, rather than discovering an unwritable output afterwards.
-    let file = destination.create_new(0o666).map_err(|_| refused())?;
+    let file = destination.create_new(file_mode).map_err(|_| refused())?;
     let opened = match preflight_metadata(&file) {
         Ok(metadata) => metadata,
         Err(_) => {
@@ -232,7 +236,10 @@ pub(crate) fn preflight_output(path: &Path) -> Result<OutputTarget, TestLifecycl
     }
     remove_exact_file(&destination, &opened).map_err(|_| refused())?;
     destination.parent().sync().map_err(|_| refused())?;
-    Ok(OutputTarget { destination })
+    Ok(OutputTarget {
+        destination,
+        file_mode,
+    })
 }
 
 pub(crate) fn run(
@@ -672,7 +679,7 @@ fn execution_error(error: FixtureError) -> TestLifecycleError {
 
 fn publish_receipt(target: &OutputTarget, bytes: &[u8]) -> Result<(), TestLifecycleError> {
     let parent = target.destination.parent();
-    let (temporary, mut file) = create_temporary_file(parent)?;
+    let (temporary, mut file) = create_temporary_file(parent, target.file_mode)?;
     let result = (|| {
         file.write_all(bytes)
             .map_err(|_| TestLifecycleError::OutputCommit)?;
@@ -705,14 +712,17 @@ fn publish_receipt(target: &OutputTarget, bytes: &[u8]) -> Result<(), TestLifecy
     result
 }
 
-fn create_temporary_file(parent: &SafeDir) -> Result<(OsString, File), TestLifecycleError> {
+fn create_temporary_file(
+    parent: &SafeDir,
+    mode: u32,
+) -> Result<(OsString, File), TestLifecycleError> {
     for _ in 0..64 {
         let counter = TEST_OUTPUT_COUNTER.fetch_add(1, Ordering::Relaxed);
         let temporary = OsString::from(format!(
             ".bregctl-test-receipt-{}-{counter}.tmp",
             std::process::id()
         ));
-        match parent.create_new(&temporary, 0o666) {
+        match parent.create_new(&temporary, mode) {
             Ok(file) => return Ok((temporary, file)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(_) => return Err(TestLifecycleError::OutputCommit),
@@ -911,7 +921,7 @@ mod tests {
             registry_breg::package::PackageError::UnsafePath
         );
         let output_path = root.join("receipt.json");
-        let output = preflight_output(&output_path).unwrap();
+        let output = preflight_output(&output_path, crate::OutputModes::INHERITED.file).unwrap();
         let errors = [
             (
                 "prevalidate",
@@ -1123,7 +1133,8 @@ bindings:
     fn output_publish_refuses_a_target_created_after_preflight_without_replacement() {
         let directory = TestDirectory::create();
         let output = directory.path.join("receipt.json");
-        let target = preflight_output(&output).expect("output preflights");
+        let target = preflight_output(&output, crate::OutputModes::INHERITED.file)
+            .expect("output preflights");
         assert!(!output.exists());
 
         fs::write(&output, b"operator-owned").expect("racing output writes");
@@ -1178,7 +1189,8 @@ bindings:
         let output = directory.path.join("receipt.json");
 
         let _fault = install_preflight_metadata_fault();
-        let error = preflight_output(&output).expect_err("an unidentifiable receipt is refused");
+        let error = preflight_output(&output, crate::OutputModes::INHERITED.file)
+            .expect_err("an unidentifiable receipt is refused");
 
         assert!(matches!(error, TestLifecycleError::OutputPreflight { .. }));
         assert!(
@@ -1195,7 +1207,8 @@ bindings:
         let linked = directory.path.join("linked");
         fs::create_dir(&real).unwrap();
         std::os::unix::fs::symlink(&real, &linked).unwrap();
-        let message = |path: &Path| match preflight_output(path) {
+        let message = |path: &Path| match preflight_output(path, crate::OutputModes::INHERITED.file)
+        {
             Err(TestLifecycleError::OutputPreflight { message }) => message,
             _ => panic!("the output is refused"),
         };
@@ -1608,7 +1621,11 @@ journeys:
             let tree = race_tree();
 
             let guard = tree.arm();
-            let target = preflight_output(&tree.named("receipt.json")).unwrap();
+            let target = preflight_output(
+                &tree.named("receipt.json"),
+                crate::OutputModes::INHERITED.file,
+            )
+            .unwrap();
             publish_receipt(&target, b"receipt").unwrap();
             drop(guard);
 

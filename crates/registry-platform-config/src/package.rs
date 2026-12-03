@@ -158,6 +158,30 @@ pub fn write_sum_file(
     limits: &PackageLimits,
     fix: &str,
 ) -> Result<VerifiedPackage, PackageError> {
+    finish_package(root, revision, limits, fix, None)
+}
+
+/// Finish a package with the given Unix mode for both envelope files.
+/// Each file is created owner-only, then set to the exact mode through its
+/// open descriptor before syncing. Other platforms use their standard file
+/// creation permissions.
+pub fn write_sum_file_with_mode(
+    root: &Path,
+    revision: Option<&str>,
+    limits: &PackageLimits,
+    fix: &str,
+    mode: u32,
+) -> Result<VerifiedPackage, PackageError> {
+    finish_package(root, revision, limits, fix, Some(mode))
+}
+
+fn finish_package(
+    root: &Path,
+    revision: Option<&str>,
+    limits: &PackageLimits,
+    fix: &str,
+    mode: Option<u32>,
+) -> Result<VerifiedPackage, PackageError> {
     let refuse = |kind| PackageError::new(root, fix, kind);
     check_root(root).map_err(refuse)?;
     for reserved in [SUM_FILE, REVISION_FILE] {
@@ -182,7 +206,13 @@ pub fn write_sum_file(
         return Err(refuse(PackageErrorKind::Empty));
     }
     if let Some(revision) = revision {
-        write_new(root, REVISION_FILE, format!("{revision}\n").as_bytes()).map_err(refuse)?;
+        write_new(
+            root,
+            REVISION_FILE,
+            format!("{revision}\n").as_bytes(),
+            mode,
+        )
+        .map_err(refuse)?;
         walked.files.insert(REVISION_FILE.to_owned());
     }
     check_file_count(walked.files.len(), limits).map_err(refuse)?;
@@ -193,7 +223,7 @@ pub fn write_sum_file(
         total = add_bytes(total, length, limits).map_err(refuse)?;
         push_sum_line(&mut sums, &hex, path);
     }
-    write_new(root, SUM_FILE, sums.as_bytes()).map_err(refuse)?;
+    write_new(root, SUM_FILE, sums.as_bytes(), mode).map_err(refuse)?;
     verify_package(root, limits, fix)
 }
 
@@ -248,7 +278,7 @@ pub fn write_package(
                     })
                 })?;
             }
-            write_new(output, relative, bytes).map_err(refuse)?;
+            write_new(output, relative, bytes, None).map_err(refuse)?;
         }
         write_sum_file(output, revision, limits, fix)
     })();
@@ -948,16 +978,32 @@ fn same_file(left: &fs::Metadata, right: &fs::Metadata) -> bool {
     left.len() == right.len() && left.modified().ok() == right.modified().ok()
 }
 
-fn write_new(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), PackageErrorKind> {
+fn write_new(
+    root: &Path,
+    relative: &str,
+    bytes: &[u8],
+    #[cfg_attr(not(unix), allow(unused_variables))] mode: Option<u32>,
+) -> Result<(), PackageErrorKind> {
     let io = || PackageErrorKind::Io {
         path: relative.to_owned(),
     };
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(root.join(relative))
-        .map_err(|_| io())?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if mode.is_some() {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        options.mode(0o600);
+    }
+    let mut file = options.open(root.join(relative)).map_err(|_| io())?;
     file.write_all(bytes).map_err(|_| io())?;
+    #[cfg(unix)]
+    if let Some(mode) = mode {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        file.set_permissions(fs::Permissions::from_mode(mode))
+            .map_err(|_| io())?;
+    }
     file.sync_all().map_err(|_| io())
 }
 
