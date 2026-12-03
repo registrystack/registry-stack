@@ -1799,6 +1799,20 @@ async fn record_and_query_problem_paths_are_closed_bounded_and_retained_without_
         "/127/value",
         "/items",
         "/changeContext",
+        "/operation",
+        "/profileId",
+        "/packageRevision",
+        "/schemaFingerprint",
+        "/inputDigest",
+        "/inputLength",
+        "/itemCount",
+        "/chunkCount",
+        "/chunkAlgorithmVersion",
+        "/chunkIndex",
+        "/digest",
+        "/prefixDigest",
+        "/through",
+        "/formEntries",
         "/items/3",
         "/items/3/operation",
         "/items/3/recordId",
@@ -1820,6 +1834,7 @@ async fn record_and_query_problem_paths_are_closed_bounded_and_retained_without_
         )
     })
     .collect::<Vec<_>>();
+    let request_path_count = accepted.len();
     for parameter in [
         "$select",
         "$filter",
@@ -1867,6 +1882,10 @@ async fn record_and_query_problem_paths_are_closed_bounded_and_retained_without_
         json!("/items/3/patch/x"),
         json!("/values/householdCode"),
         json!("/value"),
+        json!("/otherIngestionMember"),
+        json!("/prefixDigest/extra"),
+        json!("/through/extra"),
+        json!("/formEntries/0"),
         json!("values"),
         json!("idempotency-key"),
         json!("if-match"),
@@ -1886,6 +1905,11 @@ async fn record_and_query_problem_paths_are_closed_bounded_and_retained_without_
         "/0/path",
         "/items/3",
         "/values",
+        "/prefixDigest",
+        "/chunkIndex",
+        "/inputDigest",
+        "/through",
+        "/formEntries",
         "Idempotency-Key",
         "If-Match",
         "$top",
@@ -1937,10 +1961,17 @@ async fn record_and_query_problem_paths_are_closed_bounded_and_retained_without_
             .await
             .expect_err("problem or malformed problem is returned");
         if index < accepted_count {
-            assert!(matches!(
+            let expected_code = if index < request_path_count {
+                BRegProblemCode::RequestInvalid
+            } else {
+                BRegProblemCode::QueryInvalid
+            };
+            assert_eq!(
                 error.problem_code(),
-                Some(BRegProblemCode::RequestInvalid | BRegProblemCode::QueryInvalid)
-            ));
+                Some(expected_code),
+                "{}",
+                accepted_paths[index]
+            );
             assert_eq!(error.status(), Some(400));
             assert_eq!(error.trace_id().unwrap().as_str(), TRACE_ID);
             assert_eq!(
