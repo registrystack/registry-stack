@@ -266,7 +266,7 @@ async fn partial_vocabulary_population_matches_the_authorized_list_count() {
             &app,
             Method::GET,
             &format!(
-                "/v1/records/permits?accessProfile=facility-operator&$count=true&$top=1&$filter={encoded_filter}"
+                "/v1/records/permits?accessProfile=facility-operator&$count=true&limit=1&$filter={encoded_filter}"
             ),
             claims.clone(),
         )
@@ -983,7 +983,7 @@ async fn assert_count_twins(
         }
         let encoded_filter: String = filter.bytes().map(|byte| format!("%{byte:02X}")).collect();
         let mut query =
-            format!("accessProfile=facility-operator&$count=true&$top=1&$filter={encoded_filter}");
+            format!("accessProfile=facility-operator&$count=true&limit=1&$filter={encoded_filter}");
         if collection.ends_with(":as-of") {
             query.push_str(&format!(
                 "&asOf={}",

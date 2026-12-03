@@ -70,7 +70,7 @@ def directory(root: Path, action: str, name=None, email=None, record_id=None):
                       201, idem=f'quickstart-{uuid.uuid4()}')
         print(doc['data']['recordId'])
     elif action == 'list':
-        print(json.dumps(request(root, 'GET', f'{collection}?{profile}&$top=10'), indent=2, sort_keys=True))
+        print(json.dumps(request(root, 'GET', f'{collection}?{profile}&limit=10'), indent=2, sort_keys=True))
     else:
         if not record_id:
             raise QuickstartError('get and refusal require --record-id')
@@ -87,7 +87,7 @@ def spatial_smoke(root: Path, seed: Path):
     if len(rows)<200: raise QuickstartError('spatial seed is incomplete')
     for i,data in enumerate(rows,1): request(root,'POST','/v1/records/service-sites?accessProfile=service-site-admin',{'data':data},201,client='operator',idem=f'quickstart-spatial-{i:03d}')
     bbox='100.45,13.60,100.60,13.80'
-    doc=request(root,'GET',f'/v1/records/service-sites?accessProfile=installation-map-reader&bbox={bbox}&$top=25',client='installation-map-reader')
+    doc=request(root,'GET',f'/v1/records/service-sites?accessProfile=installation-map-reader&bbox={bbox}&limit=25',client='installation-map-reader')
     if not doc.get('items'): raise QuickstartError('spatial reader returned no rows')
     geo=request(root,'GET',f'/v1/gis/collections/service-site.installation-map-reader/items?bbox={bbox}&limit=25&f=json',client='installation-map-reader',accept='application/geo+json')
     if geo.get('type')!='FeatureCollection': raise QuickstartError('spatial endpoint returned invalid GeoJSON')

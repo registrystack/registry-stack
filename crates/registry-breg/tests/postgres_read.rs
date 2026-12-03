@@ -135,7 +135,7 @@ async fn benchmark_audited_record_read(workload: ReadBenchmark) {
         ReadBenchmark::ListCountContinuation => {
             let first = send(
                 &app,
-                "/v1/records/widgets?$select=label&$filter=jurisdiction%20in%20('zone-b','zone-a')&$orderby=ordinal&$top=100&$count=true",
+                "/v1/records/widgets?$select=label&$filter=jurisdiction%20in%20('zone-b','zone-a')&$orderby=ordinal&limit=100&$count=true",
                 Some(read_claims(["zone-a"])),
             )
             .await;
@@ -177,7 +177,7 @@ async fn benchmark_audited_record_read(workload: ReadBenchmark) {
             });
             (
                 "audited_record_list_count_continuation",
-                format!("/v1/records/widgets?$skiptoken={cursor}"),
+                format!("/v1/records/widgets?cursor={cursor}"),
                 serde_json::to_vec(&expected).expect("expected list response serializes"),
             )
         }
@@ -429,7 +429,7 @@ async fn real_postgres_read_is_authorized_bounded_minimized_and_audit_gated() {
 
     let repeated_in = send(
         &app,
-        "/v1/records/widgets?$select=label&$filter=jurisdiction%20in%20('zone-b','zone-a')&$top=2",
+        "/v1/records/widgets?$select=label&$filter=jurisdiction%20in%20('zone-b','zone-a')&limit=2",
         Some(read_claims(["zone-a"])),
     )
     .await;
@@ -483,7 +483,7 @@ async fn real_postgres_read_is_authorized_bounded_minimized_and_audit_gated() {
     }
     let vocabulary_search = send(
         &app,
-        "/v1/records/widgets?$select=jurisdiction&$filter=contains(jurisdiction,'ONE-A')&$top=1",
+        "/v1/records/widgets?$select=jurisdiction&$filter=contains(jurisdiction,'ONE-A')&limit=1",
         Some(read_claims(["zone-a"])),
     )
     .await;
@@ -522,7 +522,7 @@ async fn real_postgres_read_is_authorized_bounded_minimized_and_audit_gated() {
 
     let continuation = send(
         &app,
-        &format!("/v1/records/widgets?$skiptoken={next_cursor}"),
+        &format!("/v1/records/widgets?cursor={next_cursor}"),
         Some(read_claims(["zone-a"])),
     )
     .await;
@@ -550,7 +550,7 @@ async fn real_postgres_read_is_authorized_bounded_minimized_and_audit_gated() {
     let tampered = String::from_utf8(tampered).expect("cursor remains UTF-8");
     let refused_cursor = send(
         &app,
-        &format!("/v1/records/widgets?$skiptoken={tampered}"),
+        &format!("/v1/records/widgets?cursor={tampered}"),
         Some(read_claims(["zone-a"])),
     )
     .await;
@@ -793,9 +793,48 @@ async fn real_postgres_temporal_keyset_and_cursor_binding_edges_are_enforced() {
     assert!(current["items"][0]["domainData"].get("valid-to").is_none());
     assert!(!current.to_string().contains(TEMPORAL_OTHER_BOUNDARY_RECORD));
 
+    let as_of_route = "/v1/records/assignments:as-of";
+    let at = "2020-05-31T23:59:59Z";
+    let claims = Some(read_claims(["zone-a", "zone-b"]));
+    let first = send(
+        &app,
+        &format!(
+            "{as_of_route}?accessProfile=operator&asOf={at}&$select=label&$orderby=label&limit=1"
+        ),
+        claims.clone(),
+    )
+    .await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let first = body_json(first).await;
+    assert_eq!(first["meta"]["asOf"], at);
+    let cursor = first["pageInfo"]["nextCursor"].as_str().unwrap();
+    let continuation = format!("{as_of_route}?accessProfile=operator&cursor={cursor}");
+    let second = send(&app, &continuation, claims.clone()).await;
+    assert_eq!(second.status(), StatusCode::OK);
+    let second = body_json(second).await;
+    assert_eq!(second["meta"]["asOf"], at);
+    assert!(second["pageInfo"]["nextCursor"].is_null());
+    assert_eq!(
+        second["items"][0]["domainData"],
+        json!({"label": "lease-b"})
+    );
+    assert_ids(first, &[TEMPORAL_OLD_RECORD]);
+    assert_ids(second, &[TEMPORAL_OTHER_BOUNDARY_RECORD]);
+
+    let override_time = send(
+        &app,
+        &format!("{continuation}&asOf=2020-06-01T00:00:00Z"),
+        claims,
+    )
+    .await;
+    assert_eq!(override_time.status(), StatusCode::BAD_REQUEST);
+    let problem = body_json(override_time).await;
+    assert_eq!(problem["code"], "query.invalid");
+    assert_eq!(problem["fieldPath"], "cursor");
+
     let sorted_first = send(
         &app,
-        "/v1/records/widgets?$select=label,rank&$filter=startswith(label,'sort-key-')&$orderby=rank&$top=2",
+        "/v1/records/widgets?$select=label,rank&$filter=startswith(label,'sort-key-')&$orderby=rank&limit=2",
         Some(read_claims(["zone-a"])),
     )
     .await;
@@ -811,7 +850,7 @@ async fn real_postgres_temporal_keyset_and_cursor_binding_edges_are_enforced() {
         .to_owned();
     let sorted_second = send(
         &app,
-        &format!("/v1/records/widgets?$skiptoken={sorted_second_cursor}"),
+        &format!("/v1/records/widgets?cursor={sorted_second_cursor}"),
         Some(read_claims(["zone-a"])),
     )
     .await;
@@ -828,7 +867,7 @@ async fn real_postgres_temporal_keyset_and_cursor_binding_edges_are_enforced() {
         .to_owned();
     let sorted_third = send(
         &app,
-        &format!("/v1/records/widgets?$skiptoken={sorted_third_cursor}"),
+        &format!("/v1/records/widgets?cursor={sorted_third_cursor}"),
         Some(read_claims(["zone-a"])),
     )
     .await;
@@ -839,7 +878,7 @@ async fn real_postgres_temporal_keyset_and_cursor_binding_edges_are_enforced() {
 
     let counted_first = send(
         &app,
-        "/v1/records/widgets?$select=label,rank&$filter=startswith(label,'sort-key-')&$orderby=rank&$top=2&$count=true",
+        "/v1/records/widgets?$select=label,rank&$filter=startswith(label,'sort-key-')&$orderby=rank&limit=2&$count=true",
         Some(read_claims(["zone-a"])),
     )
     .await;
@@ -859,7 +898,7 @@ async fn real_postgres_temporal_keyset_and_cursor_binding_edges_are_enforced() {
         .to_owned();
     let counted_second = send(
         &app,
-        &format!("/v1/records/widgets?$skiptoken={counted_cursor}"),
+        &format!("/v1/records/widgets?cursor={counted_cursor}"),
         Some(read_claims(["zone-a"])),
     )
     .await;
@@ -883,29 +922,29 @@ async fn real_postgres_temporal_keyset_and_cursor_binding_edges_are_enforced() {
 
     let replay_cursor = next_cursor(
         &app,
-        "/v1/records/widgets?$select=label,rank&$filter=startswith(label,'sort-key-')&$orderby=rank&$top=2",
+        "/v1/records/widgets?$select=label,rank&$filter=startswith(label,'sort-key-')&$orderby=rank&limit=2",
         Some(read_claims(["zone-a"])),
     )
     .await;
     for (uri, claims) in [
         (
-            format!("/v1/records/widgets?$skiptoken={replay_cursor}"),
+            format!("/v1/records/widgets?cursor={replay_cursor}"),
             read_claims_with(PRINCIPAL_CANARY, "audit-review", ["zone-a"]),
         ),
         (
-            format!("/v1/records/widgets?$skiptoken={replay_cursor}"),
+            format!("/v1/records/widgets?cursor={replay_cursor}"),
             read_claims_with("other-principal-value", "case-management", ["zone-a"]),
         ),
         (
-            format!("/v1/records/widgets?$skiptoken={replay_cursor}"),
+            format!("/v1/records/widgets?cursor={replay_cursor}"),
             read_claims_with(PRINCIPAL_CANARY, "case-management", ["zone-b"]),
         ),
         (
-            format!("/v1/records/widgets?accessProfile=auditor&$skiptoken={replay_cursor}"),
+            format!("/v1/records/widgets?accessProfile=auditor&cursor={replay_cursor}"),
             read_claims(["zone-a"]),
         ),
         (
-            format!("/v1/records/assignments?$skiptoken={replay_cursor}"),
+            format!("/v1/records/assignments?cursor={replay_cursor}"),
             read_claims(["zone-a"]),
         ),
     ] {
@@ -928,14 +967,14 @@ async fn real_postgres_temporal_keyset_and_cursor_binding_edges_are_enforced() {
     );
     assert_cursor_invalid(
         &package_changed_app,
-        &format!("/v1/records/widgets?$skiptoken={replay_cursor}"),
+        &format!("/v1/records/widgets?cursor={replay_cursor}"),
         Some(read_claims(["zone-a"])),
     )
     .await;
 
     let projection_cursor = next_cursor(
         &app,
-        "/v1/records/widgets?$select=label,amount&$filter=startswith(label,'label-')&$orderby=ordinal&$top=2",
+        "/v1/records/widgets?$select=label,amount&$filter=startswith(label,'label-')&$orderby=ordinal&limit=2",
         Some(read_claims(["zone-a"])),
     )
     .await;
@@ -952,7 +991,7 @@ async fn real_postgres_temporal_keyset_and_cursor_binding_edges_are_enforced() {
     );
     assert_cursor_invalid(
         &projection_changed_app,
-        &format!("/v1/records/widgets?$skiptoken={projection_cursor}"),
+        &format!("/v1/records/widgets?cursor={projection_cursor}"),
         Some(read_claims(["zone-a"])),
     )
     .await;
@@ -974,7 +1013,7 @@ async fn real_postgres_temporal_keyset_and_cursor_binding_edges_are_enforced() {
         );
         assert_cursor_invalid(
             &changed_app,
-            &format!("/v1/records/widgets?$skiptoken={replay_cursor}"),
+            &format!("/v1/records/widgets?cursor={replay_cursor}"),
             Some(read_claims(["zone-a"])),
         )
         .await;
@@ -993,13 +1032,13 @@ async fn real_postgres_temporal_keyset_and_cursor_binding_edges_are_enforced() {
     );
     let expired_cursor = next_cursor(
         &expiring_app,
-        "/v1/records/widgets?$select=label&$orderby=ordinal&$top=1",
+        "/v1/records/widgets?$select=label&$orderby=ordinal&limit=1",
         Some(read_claims(["zone-a"])),
     )
     .await;
     assert_cursor_invalid(
         &expiring_app,
-        &format!("/v1/records/widgets?$skiptoken={expired_cursor}"),
+        &format!("/v1/records/widgets?cursor={expired_cursor}"),
         Some(read_claims(["zone-a"])),
     )
     .await;
@@ -1506,6 +1545,19 @@ async fn seed_records(
                 ] {
                     insert_assignment_row(transaction.transaction_for_test(), registry, row).await;
                 }
+            } else {
+                insert_assignment_row(
+                    transaction.transaction_for_test(),
+                    registry,
+                    AssignmentRow {
+                        record_id: TEMPORAL_OTHER_BOUNDARY_RECORD,
+                        jurisdiction,
+                        label: "lease-b",
+                        valid_from: "2020-01-01T00:00:00Z",
+                        valid_to: None,
+                    },
+                )
+                .await;
             }
             transaction
                 .commit()

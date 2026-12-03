@@ -469,7 +469,7 @@ async fn real_postgres_consent_gates_every_read_operation_on_id_and_on_reference
         assert_eq!(ids(&page), expected, "{route}");
         let first = h
             .get(
-                &format!("/v1/records/{route}?accessProfile={SCOPE}&$top=1&$count=true"),
+                &format!("/v1/records/{route}?accessProfile={SCOPE}&limit=1&$count=true"),
                 &wfp,
             )
             .await;
@@ -629,7 +629,7 @@ async fn real_postgres_consent_gates_every_read_operation_on_id_and_on_reference
     for (route, cursor) in &cursors {
         let page = h
             .get(
-                &format!("/v1/records/{route}?accessProfile={SCOPE}&$skiptoken={cursor}"),
+                &format!("/v1/records/{route}?accessProfile={SCOPE}&cursor={cursor}"),
                 &wfp,
             )
             .await;
@@ -950,7 +950,7 @@ async fn real_postgres_consent_matches_recipient_sets_purpose_and_scope_exactly(
     let alpha_give = h.decide(decision(&alpha_only, "ngo-alpha", "given")).await;
     let feed = h
         .get(
-            "/v1/records/consent-decisions?accessProfile=recipient-feed&$top=100",
+            "/v1/records/consent-decisions?accessProfile=recipient-feed&limit=100",
             &h.feed(WFP_CLIENT),
         )
         .await;
@@ -998,7 +998,7 @@ async fn real_postgres_consent_matches_recipient_sets_purpose_and_scope_exactly(
     );
     let alpha_feed = h
         .get(
-            "/v1/records/consent-decisions?accessProfile=recipient-feed&$top=100",
+            "/v1/records/consent-decisions?accessProfile=recipient-feed&limit=100",
             &h.feed(ALPHA_CLIENT),
         )
         .await;
@@ -1019,7 +1019,7 @@ async fn real_postgres_consent_matches_recipient_sets_purpose_and_scope_exactly(
     let (status, body) = send(
         &h.app,
         Method::GET,
-        "/v1/records/consent-decisions?accessProfile=recipient-feed&$top=100",
+        "/v1/records/consent-decisions?accessProfile=recipient-feed&limit=100",
         Value::Null,
         None,
         &forged_feed,
@@ -1105,7 +1105,7 @@ async fn real_postgres_consent_refusals_reach_no_recipient_through_an_authored_s
     let beta = h.feed(BETA_CLIENT);
     let feed = h
         .get(
-            "/v1/records/consent-decisions?accessProfile=recipient-feed&$top=100",
+            "/v1/records/consent-decisions?accessProfile=recipient-feed&limit=100",
             &beta,
         )
         .await;
@@ -1360,7 +1360,7 @@ async fn real_postgres_consent_probe_runs_once_per_list_and_count() {
     let wfp = h.reader(WFP_CLIENT, PURPOSE);
     let page = h
         .get(
-            &format!("/v1/records/persons?accessProfile={SCOPE}&$top=100&$count=true"),
+            &format!("/v1/records/persons?accessProfile={SCOPE}&limit=100&$count=true"),
             &wfp,
         )
         .await;
@@ -1585,7 +1585,7 @@ async fn real_postgres_consent_gated_list_latency_budget() {
     admin_task.abort();
 
     let token = h.reader(WFP_CLIENT, PURPOSE);
-    let uri = format!("/v1/records/persons?accessProfile={SCOPE}&$top=100&$count=true");
+    let uri = format!("/v1/records/persons?accessProfile={SCOPE}&limit=100&$count=true");
     h.get(&uri, &token).await;
     let mut samples = Vec::with_capacity(SAMPLES);
     for _ in 0..SAMPLES {

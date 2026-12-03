@@ -306,7 +306,7 @@ impl History {
 
     async fn snapshot(&self, route: &str, profile: &str) -> Reply {
         self.get(
-            &format!("/v1/records/{route}:snapshot?$count=true&$top=100"),
+            &format!("/v1/records/{route}:snapshot?$count=true&limit=100"),
             profile,
         )
         .await
@@ -866,7 +866,7 @@ async fn an_old_snapshot_reference_does_not_read_a_record_marked_since() {
             history
                 .get(
                     &format!(
-                        "/v1/records/{route}:snapshot?$count=true&$top=100&snapshot={reference}"
+                        "/v1/records/{route}:snapshot?$count=true&limit=100&snapshot={reference}"
                     ),
                     REGISTRAR,
                 )

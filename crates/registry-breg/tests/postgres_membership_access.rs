@@ -221,7 +221,7 @@ async fn real_postgres_membership_reads_recheck_live_membership_and_hide_process
         let (_, _, page) = send(
             &app,
             Method::GET,
-            &format!("/v1/records/{route}?accessProfile=member&$top=1&$count=true"),
+            &format!("/v1/records/{route}?accessProfile=member&limit=1&$count=true"),
             Value::Null,
             None,
             &member,
@@ -232,7 +232,7 @@ async fn real_postgres_membership_reads_recheck_live_membership_and_hide_process
         let (_, _, snapshot) = send(
             &app,
             Method::GET,
-            &format!("/v1/records/{route}:snapshot?accessProfile=member&$count=true&$top=1"),
+            &format!("/v1/records/{route}:snapshot?accessProfile=member&$count=true&limit=1"),
             Value::Null,
             None,
             &member,
@@ -353,11 +353,9 @@ async fn real_postgres_membership_reads_recheck_live_membership_and_hide_process
         );
         for uri in [
             format!("/v1/records/{route}?accessProfile=member&$count=true"),
-            format!("/v1/records/{route}?accessProfile=member&$skiptoken={cursor}"),
+            format!("/v1/records/{route}?accessProfile=member&cursor={cursor}"),
             format!("/v1/records/{route}:snapshot?accessProfile=member&$count=true"),
-            format!(
-                "/v1/records/{route}:snapshot?accessProfile=member&$skiptoken={snapshot_cursor}"
-            ),
+            format!("/v1/records/{route}:snapshot?accessProfile=member&cursor={snapshot_cursor}"),
         ] {
             let (status, _, body) = send(&app, Method::GET, &uri, Value::Null, None, &member).await;
             assert_eq!(status, StatusCode::OK, "{body}");

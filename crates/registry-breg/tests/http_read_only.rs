@@ -725,7 +725,7 @@ async fn snapshot_route_requires_its_own_current_authority_and_never_calls_live_
     }
     assert!(snapshots.requests.lock().unwrap().is_empty());
     let response = send_to(&app, Method::GET,
-        "/v1/records/assignments:snapshot?validAt=2026-06-05&$select=label&$filter=label%20eq%20'A'&$top=3&$count=true",
+        "/v1/records/assignments:snapshot?validAt=2026-06-05&$select=label&$filter=label%20eq%20'A'&limit=3&$count=true",
         Some(caseworker_claims("case-management"))).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["cache-control"], "no-store");
@@ -914,6 +914,179 @@ async fn snapshot_validity_is_typed_optional_and_has_no_clock_default() {
 }
 
 #[tokio::test]
+async fn retired_snapshot_paging_is_disclosed_only_to_the_selected_profile() {
+    let (app, records, snapshots) = snapshot_harness(SNAPSHOT_PROJECT, &[]);
+    for query in [
+        "$top=1",
+        "%24top=private-canary&limit=1",
+        "cursor=opaque&%24skiptoken=private-canary",
+        "$top=1&$top=2",
+    ] {
+        for (profile, claims, expected) in [
+            ("history", public_claims(), StatusCode::FORBIDDEN),
+            (
+                "live-only",
+                caseworker_claims("case-management"),
+                StatusCode::FORBIDDEN,
+            ),
+        ] {
+            let response = send_to(
+                &app,
+                Method::GET,
+                &format!("/v1/records/assignments:snapshot?accessProfile={profile}&{query}"),
+                Some(claims),
+            )
+            .await;
+            assert_eq!(response.status(), expected, "{query}");
+            assert_ne!(body_json(response).await["code"], "query.invalid");
+        }
+        let response = send_to(
+            &app,
+            Method::GET,
+            &format!("/v1/records/assignments:snapshot?{query}"),
+            Some(caseworker_claims("case-management")),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+        let problem = body_json(response).await;
+        assert_eq!(problem["code"], "query.invalid");
+        assert_eq!(problem["fieldPath"], "query");
+        assert!(!problem.to_string().contains("private-canary"));
+    }
+    assert!(snapshots.requests.lock().unwrap().is_empty());
+    assert_eq!(records.calls(), 0);
+}
+
+#[tokio::test]
+async fn retired_get_paging_waits_for_admission_and_audit() {
+    assert_retired_exact_paging(
+        Method::GET,
+        "/v1/records/households/00000000-0000-4000-8000-000000000001",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn retired_lookup_paging_waits_for_admission_and_audit() {
+    assert_retired_exact_paging(Method::POST, "/v1/records/households:lookup").await;
+}
+
+async fn assert_retired_exact_paging(method: Method, route: &str) {
+    let harness = Harness::from_project(LOOKUP_PATH_PROJECT, true);
+    for (profile, claims, status, code) in [
+        (
+            "accessProfile=unknown&",
+            caseworker_claims("case-management"),
+            StatusCode::FORBIDDEN,
+            "profile.not-authorized",
+        ),
+        (
+            "accessProfile=operator&",
+            caseworker_claims("wrong-purpose"),
+            StatusCode::FORBIDDEN,
+            "profile.not-authorized",
+        ),
+        (
+            "",
+            caseworker_claims("case-management"),
+            StatusCode::BAD_REQUEST,
+            "query.invalid",
+        ),
+        (
+            "%61ccessProfile=operator&",
+            caseworker_claims("case-management"),
+            StatusCode::BAD_REQUEST,
+            "query.invalid",
+        ),
+    ] {
+        let before = harness.records.refusal_calls();
+        let response = harness
+            .send_json(
+                method.clone(),
+                &format!("{route}?{profile}%24top=private-canary"),
+                Some(claims),
+                json!({"selector": "by-household-code", "values": {"householdCode": "example"}}),
+            )
+            .await;
+        assert_eq!(response.status(), status, "{route} {profile}");
+        let problem = body_json(response).await;
+        assert_eq!(problem["code"], code);
+        if code == "query.invalid" {
+            assert_eq!(problem["fieldPath"], "query");
+        }
+        assert!(!problem.to_string().contains("private-canary"));
+        assert_eq!(harness.records.refusal_calls(), before + 1);
+    }
+    assert_eq!(harness.records.calls(), 0);
+}
+
+#[tokio::test]
+async fn retired_paging_refuses_malformed_explicit_profile_selection() {
+    let harness = Harness::from_project(LOOKUP_PATH_PROJECT, true);
+    let (snapshots_app, snapshot_records, snapshots) = snapshot_harness(SNAPSHOT_PROJECT, &[]);
+    for selector in [
+        "accessProfile",
+        "%61ccessProfile=%ff",
+        "accessProfile=",
+        "accessProfile=badProfile",
+        "accessProfile=operator&%61ccessProfile=operator",
+        "accessProfile=history&%61ccessProfile=history",
+    ] {
+        let claims = Some(caseworker_claims("case-management"));
+        let response = harness
+            .send(
+                Method::GET,
+                &format!("/v1/records/households?$top=1&{selector}"),
+                claims.clone(),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{selector}");
+        assert_eq!(body_json(response).await["code"], "profile.not-authorized");
+
+        let response = send_to(
+            &snapshots_app,
+            Method::GET,
+            &format!("/v1/records/assignments:snapshot?$top=1&{selector}"),
+            claims,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{selector}");
+        assert_eq!(body_json(response).await["code"], "resource.not-found");
+    }
+    assert_eq!(harness.records.calls(), 0);
+    assert_eq!(snapshot_records.calls(), 0);
+    assert!(snapshots.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn retired_record_paging_has_a_fixed_location_after_admission() {
+    let harness = Harness::new(true);
+    for accept in [Some("application/json"), Some("application/ld+json")] {
+        for query in [
+            "$top=1",
+            "limit=1&%24top=private-canary",
+            "%24skiptoken=private-canary&cursor=opaque",
+            "$skiptoken=one&$skiptoken=two",
+        ] {
+            let response = harness
+                .send_with_accept(
+                    Method::GET,
+                    &format!("/v1/records/cases?{query}"),
+                    Some(public_claims()),
+                    accept,
+                )
+                .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+            let problem = body_json(response).await;
+            assert_eq!(problem["code"], "query.invalid");
+            assert_eq!(problem["fieldPath"], "query");
+            assert!(!problem.to_string().contains("private-canary"));
+        }
+    }
+    assert_eq!(harness.records.calls(), 0);
+}
+
+#[tokio::test]
 async fn snapshot_rejects_ambiguous_time_and_cursor_overrides_before_history_io() {
     let (app, records, snapshots) = snapshot_harness(SNAPSHOT_PROJECT, &[]);
     for query in [
@@ -922,11 +1095,11 @@ async fn snapshot_rejects_ambiguous_time_and_cursor_overrides_before_history_io(
         "snapshot=forged-canary",
         "snapshot=a&snapshot=b",
         "validAt=2026-06-05&validAt=2026-07-05",
-        "$skiptoken=canary&validAt=2026-06-05",
-        "$skiptoken=canary&snapshot=canary",
+        "cursor=canary&validAt=2026-06-05",
+        "cursor=canary&snapshot=canary",
         "$expand=household",
         "$select=hidden",
-        "$top=101",
+        "limit=101",
     ] {
         let response = send_to(
             &app,
@@ -1047,7 +1220,7 @@ async fn closed_query_grammar_reaches_record_service_as_compiled_query() {
     let accepted = harness
         .send(
             Method::GET,
-            "/v1/records/cases?$select=label&$filter=startswith(label,'Visible')&$orderby=label&$top=25",
+            "/v1/records/cases?$select=label&$filter=startswith(label,'Visible')&$orderby=label&limit=25",
             Some(public_claims()),
         )
         .await;
@@ -1115,7 +1288,7 @@ async fn bbox_reaches_record_service_only_with_declared_spatial_grant() {
     let accepted = harness
         .send_with_accept(
             Method::GET,
-            "/v1/records/sites?bbox=100,10,101,11&$filter=code%20eq%20'SITE-A'&$top=25",
+            "/v1/records/sites?bbox=100,10,101,11&$filter=code%20eq%20'SITE-A'&limit=25",
             Some(public_claims()),
             Some("application/geo+json"),
         )
@@ -1690,7 +1863,7 @@ async fn relationship_route_uses_path_grant_not_direct_target_rights() {
         .send(
             Method::GET,
             &format!(
-                "/v1/records/households/{root}/people?accessProfile=operator&$select=personCode&$filter=startswith(personCode,'P-')&$orderby=personCode&$top=5&$count=true"
+                "/v1/records/households/{root}/people?accessProfile=operator&$select=personCode&$filter=startswith(personCode,'P-')&$orderby=personCode&limit=5&$count=true"
             ),
             Some(caseworker_claims("case-management")),
         )
@@ -2047,7 +2220,7 @@ async fn derived_fields_are_discoverable_as_read_only_response_properties() {
 async fn continuation_requests_refuse_query_overrides_before_record_io() {
     let harness = Harness::new(true);
     let before = harness.records.calls();
-    for parameter in ["cursor", "$skiptoken"] {
+    for parameter in ["cursor", "%63ursor"] {
         let response = harness
             .send(
                 Method::GET,
@@ -2058,7 +2231,7 @@ async fn continuation_requests_refuse_query_overrides_before_record_io() {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let problem = body_json(response).await;
         assert_eq!(problem["code"], "query.invalid");
-        assert_eq!(problem["fieldPath"], parameter);
+        assert_eq!(problem["fieldPath"], "cursor");
     }
     assert_eq!(harness.records.calls(), before);
 }
@@ -2118,9 +2291,9 @@ fn retired_proposal_history_query_name_is_not_advertised() {
 }
 
 #[tokio::test]
-async fn record_list_accepts_limit_and_top_and_refuses_ambiguous_sizes() {
+async fn record_list_accepts_limit_and_refuses_ambiguous_sizes() {
     let harness = Harness::new(true);
-    for query in ["limit=0", "$top=1&limit=1"] {
+    for query in ["limit=0", "limit=1&%6cimit=1"] {
         let response = harness
             .send(
                 Method::GET,
@@ -2135,7 +2308,7 @@ async fn record_list_accepts_limit_and_top_and_refuses_ambiguous_sizes() {
     }
     assert_eq!(harness.records.calls(), 0);
 
-    for query in ["limit=1", "$top=1"] {
+    for query in ["limit=1", "%6cimit=1"] {
         let accepted = harness
             .send(
                 Method::GET,
@@ -2149,7 +2322,7 @@ async fn record_list_accepts_limit_and_top_and_refuses_ambiguous_sizes() {
 }
 
 #[tokio::test]
-async fn count_requires_compiled_permission_and_top_is_bounded() {
+async fn count_requires_compiled_permission_and_limit_is_bounded() {
     let harness = Harness::new(true);
     let public_count = harness
         .send(
@@ -2164,7 +2337,7 @@ async fn count_requires_compiled_permission_and_top_is_bounded() {
     let caseworker_count = harness
         .send(
             Method::GET,
-            "/v1/records/cases?accessProfile=caseworker&$count=true&$top=1",
+            "/v1/records/cases?accessProfile=caseworker&$count=true&limit=1",
             Some(caseworker_claims("case-management")),
         )
         .await;
@@ -2315,7 +2488,7 @@ async fn a_list_that_satisfies_an_alternative_runs() {
 async fn a_list_that_pins_no_alternative_is_refused_before_any_query() {
     for query in [
         "",
-        "&$top=5",
+        "&limit=5",
         "&$filter=startswith(label,'Vis')",
         "&$filter=label%20ne%20'x'",
         "&$filter=label%20eq%20null",
@@ -2450,7 +2623,7 @@ async fn continuation_keeps_the_criteria_and_cannot_drop_them() {
     let first_query = request_query(&first_request);
     let token = required_filters_cursor(first_query);
 
-    for parameter in ["cursor", "$skiptoken"] {
+    for parameter in ["cursor", "%63ursor"] {
         let next = required_filters_list(&harness, &format!("&{parameter}={token}")).await;
         assert_eq!(next.status(), StatusCode::OK, "{parameter}");
         let next_request = harness.records.last_request();
@@ -2458,6 +2631,14 @@ async fn continuation_keeps_the_criteria_and_cannot_drop_them() {
         assert!(next_query.continuation.is_some());
         assert_eq!(single_filter_predicate(next_query).field_id, "label");
     }
+
+    let calls = harness.records.calls();
+    let retired = required_filters_list(&harness, &format!("&%24skiptoken={token}")).await;
+    assert_eq!(retired.status(), StatusCode::BAD_REQUEST);
+    let problem = body_json(retired).await;
+    assert_eq!(problem["code"], "query.invalid");
+    assert_eq!(problem["fieldPath"], "query");
+    assert_eq!(harness.records.calls(), calls);
 
     // The same cursor without its filter no longer matches its own binding.
     let mut stripped = serde_json::to_value(&first_query.cursor_query).expect("query serializes");
@@ -2478,7 +2659,7 @@ async fn continuation_keeps_the_criteria_and_cannot_drop_them() {
     let _ = &mut payload;
     let forged = codec.encode(&payload).expect("cursor encodes");
     let calls = harness.records.calls();
-    let refused = required_filters_list(&harness, &format!("&$skiptoken={forged}")).await;
+    let refused = required_filters_list(&harness, &format!("&cursor={forged}")).await;
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
     assert_eq!(body_json(refused).await["code"], "query.cursor-invalid");
     assert_eq!(harness.records.calls(), calls);
@@ -2572,8 +2753,8 @@ fn strict_query_debug_output_redacts_identifiers_literals_and_tokens() {
     assert!(!rendered.contains("secret"));
     assert!(!rendered.contains("literal-canary"));
 
-    let token_query = strict_query::parse_read_query([("$skiptoken", "cursor-canary")])
-        .expect("cursor query parses");
+    let token_query =
+        strict_query::parse_read_query([("cursor", "cursor-canary")]).expect("cursor query parses");
     assert!(!format!("{token_query:?}").contains("cursor-canary"));
 }
 
@@ -3293,7 +3474,7 @@ async fn projection_can_only_reduce_the_authorized_profile() {
     let caller_limit = harness
         .send(
             Method::GET,
-            "/v1/records/cases?$top=101",
+            "/v1/records/cases?limit=101",
             Some(public_claims()),
         )
         .await;
@@ -3917,7 +4098,7 @@ async fn real_router_serves_only_authorized_explicit_revision_routes() {
     let malformed_query = send_to(
         &app,
         Method::GET,
-        &format!("{list_path}?accessProfile=caseworker&$top"),
+        &format!("{list_path}?accessProfile=caseworker&limit"),
         Some(caseworker_claims("case-management")),
     )
     .await;
@@ -4007,7 +4188,7 @@ async fn real_router_serves_only_authorized_explicit_revision_routes() {
     let audit_failure = send_to(
         &app,
         Method::GET,
-        &format!("{list_path}?$top=2"),
+        &format!("{list_path}?limit=2"),
         Some(caseworker_claims("case-management")),
     )
     .await;
@@ -4754,7 +4935,7 @@ async fn workspace_temporal_capabilities_and_no_store_cover_success_and_refusal(
         "/v1/records/public-records/00000000-0000-4000-8000-000000000001",
         "/v1/registry?accessProfile=unknown",
         "/v1/schemas/protected-ledger",
-        "/v1/records/public-records?$top=0",
+        "/v1/records/public-records?limit=0",
         "/missing",
     ] {
         let response = harness.send(Method::GET, uri, Some(public_claims())).await;
@@ -4844,6 +5025,70 @@ async fn missing_row_boundary_claim_refuses_list_current_and_as_of_reads() {
         assert!(problem.get("items").is_none(), "{uri}");
         assert_eq!(harness.records.calls(), before, "{uri} reached the store");
     }
+}
+
+#[tokio::test]
+async fn retired_temporal_page_names_do_not_bypass_row_boundary_admission() {
+    let harness = Harness::from_project(TEMPORAL_ROW_BOUNDARY_PROJECT, true);
+    for uri in [
+        "/v1/records/licences:current?%24top=1",
+        "/v1/records/licences:as-of?asOf=2026-06-05&%24skiptoken=opaque",
+    ] {
+        let response = harness
+            .send(Method::GET, uri, Some(claims_without_jurisdictions()))
+            .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{uri}");
+        assert_eq!(body_json(response).await["code"], "profile.not-authorized");
+        let response = harness
+            .send(
+                Method::GET,
+                uri,
+                Some(caseworker_claims_with_direct("case-management", [])),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+        let problem = body_json(response).await;
+        assert_eq!(problem["code"], "query.invalid");
+        assert_eq!(problem["fieldPath"], "query");
+    }
+    assert_eq!(harness.records.calls(), 0);
+}
+
+#[tokio::test]
+async fn retired_related_page_names_follow_path_admission_and_root_format_checks() {
+    let harness = Harness::from_project(LOOKUP_PATH_PROJECT, true);
+    let root = "00000000-0000-4000-8000-000000000001";
+    for (root_id, path, profile, expected) in [
+        (root, "people", "operator", StatusCode::BAD_REQUEST),
+        (root, "people", "viewer", StatusCode::FORBIDDEN),
+        (root, "unknown-path", "operator", StatusCode::NOT_FOUND),
+        ("bad-root", "people", "operator", StatusCode::NOT_FOUND),
+    ] {
+        let response = harness
+            .send(
+                Method::GET,
+                &format!(
+                    "/v1/records/households/{root_id}/{path}?accessProfile={profile}&%24top=1"
+                ),
+                Some(caseworker_claims_with_direct(
+                    "case-management",
+                    [(
+                        "household_id",
+                        VerifiedClaimValue::direct_string(root).unwrap(),
+                    )],
+                )),
+            )
+            .await;
+        assert_eq!(response.status(), expected, "{root_id}/{path} {profile}");
+        let problem = body_json(response).await;
+        if expected == StatusCode::BAD_REQUEST {
+            assert_eq!(problem["code"], "query.invalid");
+            assert_eq!(problem["fieldPath"], "query");
+        } else {
+            assert_ne!(problem["code"], "query.invalid");
+        }
+    }
+    assert_eq!(harness.records.calls(), 0);
 }
 
 /// Every public refusal names a problem type on the shared Registry Stack

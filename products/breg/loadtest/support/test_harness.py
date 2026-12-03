@@ -61,7 +61,7 @@ class BaseRegistryEngineHarnessTests(unittest.TestCase):
             self.assertNotIn("sleep(", profile)
 
     @unittest.skipUnless(shutil.which("k6"), "k6 is not installed")
-    def test_cursor_smoke_follows_page_info_with_skiptoken(self) -> None:
+    def test_cursor_smoke_follows_page_info_with_cursor(self) -> None:
         requests: list[dict[str, list[str]]] = []
 
         class Handler(BaseHTTPRequestHandler):

@@ -23,7 +23,7 @@ class CapabilityInventoryTests(unittest.TestCase):
         self.assertEqual(["unaccounted server operation: NewlyServed"], CHECK.require_accounted(actual, {"Get"}, "server operation"))
 
     def test_query_or_representation_addition_is_not_silently_covered(self):
-        self.assertEqual(["unaccounted query: bbox"], CHECK.require_accounted({"$top", "bbox"}, {"$top"}, "query"))
+        self.assertEqual(["unaccounted query: bbox"], CHECK.require_accounted({"limit", "bbox"}, {"limit"}, "query"))
         self.assertEqual(["unaccounted representation: application/geo+json"], CHECK.require_accounted({"application/geo+json"}, {"application/json"}, "representation"))
 
     def test_missing_owning_enum_fails_instead_of_accepting_an_empty_inventory(self):

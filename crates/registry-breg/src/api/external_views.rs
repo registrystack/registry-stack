@@ -564,7 +564,15 @@ async fn handle(
     } else {
         Operation::List
     };
-    let profile_selection = admission_profile(raw.as_deref());
+    let retired_paging = has_retired_page_parameter(raw.as_deref());
+    let profile_selection = if retired_paging {
+        match retired_page_admission_profile(raw.as_deref()) {
+            Ok(selection) => selection,
+            Err(_) => return concealed(FailedCheck::AccessProfile),
+        }
+    } else {
+        admission_profile(raw.as_deref())
+    };
     let context = match root_context(
         service,
         view,
@@ -612,6 +620,9 @@ async fn handle(
         },
         None => None,
     };
+    if retired_paging {
+        return invalid_query_at("query");
+    }
     let options = match QueryOptions::parse(raw.as_deref(), true) {
         Ok(value) => value,
         Err(error) => return error.problem(),

@@ -270,7 +270,7 @@ async fn statistical_http_full_journey_preserves_visibility_release_and_withdraw
     let count = send(
         &app,
         Method::GET,
-        "/v1/records/records?accessProfile=analyst&$filter=active%20eq%20true&$count=true&$top=1",
+        "/v1/records/records?accessProfile=analyst&$filter=active%20eq%20true&$count=true&limit=1",
         Some(analyst.clone()),
         &[],
         Vec::new(),
