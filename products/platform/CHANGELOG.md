@@ -38,7 +38,7 @@
 - `createHolderActionHandler` takes an optional `{ onOutcome }` hook that receives one outcome per answer: its class, its checked attempt key and its HTTP status, never a submitted or prepared value or the credential. The hook may be async; a throw or rejection is logged and leaves the answer unchanged.
 
 - BREAKING: every provision tool reads `caBundleRef` (`/database/caBundleRef`,
-  or `/store/caBundleRef` for `adapterctl job-provision`) with the one CA
+  or `/store/caBundleRef` for `adapterctl job provision`) with the one CA
   bundle reader the runtimes and `rstack dev` use, `pem_roots` in
   `registry-platform-postgres`, when it reads the runtime file. A bundle that
   holds no usable certificate is refused at the member in both modes, with
@@ -68,12 +68,12 @@
   secret provider refusal carries the same code at `/secretProviders`, except
   in `bregctl`, which reports it as a refused runtime file. Migration: scripts that match these refusals by code
   replace `config.refused` (`bregctl`, `documentsctl`, `messagingctl`,
-  `schedulingctl`, `adapterctl provision` and `adapterctl job-provision`),
+  `schedulingctl`, `adapterctl provision` and `adapterctl job provision`),
   `coordinator.runtime-config.refused` (`coordinatorctl`),
   `casework.runtime.secret-unavailable` (`caseworkctl`), and
   `evidence.store-provision.secret-unavailable`,
   `evidence.store-provision.url-invalid` and
-  `evidence.store-provision.secret-provider` (`evidencectl store-provision`)
+  `evidence.store-provision.secret-provider` (`evidencectl provision`)
   with the new codes. `bregctl provision` reports an unreadable database URL
   or CA bundle at its member rather than as `breg.runtime.secret` with an
   empty path, and `caseworkctl provision` writes the plain member pointer
