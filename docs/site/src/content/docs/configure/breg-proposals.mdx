@@ -1098,8 +1098,12 @@ context read with `include=messages`:
   The last page omits `nextCursor`.
 - `POST /v1/proposals/{proposal_id}/messages/read` with `{"through":"<message-id>"}`.
 
-A write and a mark-read each advance the Proposal revision and ETag, so refetch before the next
-command.
+A message write advances the Proposal revision and ETag.
+Mark Read moves your side's read position only if `through` points to a message beyond that position.
+Repeating Mark Read for the same or an earlier message leaves the read position as it was.
+Mark Read advances the Proposal revision and ETag only when the position moves and the Proposal is
+open (`draft` or `submitted`).
+After writing a message or marking it read, refetch the Proposal ETag before your next conditional command.
 A reviewer whose profile holds `message` without `get` receives the review context when it is readable and fits the 3 MiB receipt limit.
 BReg returns the thread alone if the Proposal has no current frozen submission, the Action has
 changed, or the complete response exceeds that limit.
@@ -1111,11 +1115,11 @@ Writes emit `proposal.messaged` with `messageFrom` and no text; marking read emi
 Messages follow the Proposal's retention, and erasing a submission clears its message text.
 
 {/* Evidence: crates/registry-breg/src/contract.rs ProposalMessagesSource;
-    crates/registry-breg/src/proposal_messages.rs valid_text;
+    crates/registry-breg/src/proposal_messages.rs valid_text, mark_read();
     crates/registry-breg/src/api/proposals/messages.rs page_inputs(), mark_read();
     crates/registry-breg/src/postgres/proposal_messages.rs proposal_messages_page();
     crates/registry-breg/tests/proposal_messages_compiler.rs message_openapi_describes_the_three_routes_and_their_preconditions();
-    crates/registry-breg/src/mutation/proposal/messages.rs hold_proposal_response, replay_proposal_disclosure;
+    crates/registry-breg/src/mutation/proposal/messages.rs hold_proposal_response, replay_proposal_disclosure, record_messages_read();
     crates/registry-breg/tests/postgres_proposal_messages.rs. */}
 
 ## Keep a supporting document on the record

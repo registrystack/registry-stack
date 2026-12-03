@@ -746,14 +746,20 @@ Use the promoted links in `messages` on a Proposal or
 - `GET /v1/proposals/{proposal_id}/messages` pages newest first. Pass the
   previous response's `nextCursor` as `cursor` to continue.
 - `POST /v1/proposals/{proposal_id}/messages/read` sends
-  `{"through":"<message-id>"}`. This advances the caller's side of the
-  thread and takes neither command header.
+  `{"through":"<message-id>"}` without `If-Match` or `Idempotency-Key`.
+  The caller's read position moves only when `through` points to a later message.
+  Repeating Mark Read for the same or an earlier message leaves the position as it was.
+  A move advances the Proposal revision and ETag only while the Proposal is open
+  (`draft` or `submitted`).
+
+After writing a message or marking it read, refetch the Proposal ETag before your next conditional command.
 
 A reviewer with `get-review-context` can request `include=messages`.
 A full thread gets `409 proposal.message-limit-reached`.
 
 {/* Evidence: crates/registry-breg/src/api/proposals/messages.rs;
-    crates/registry-breg/src/proposal_messages.rs;
+    crates/registry-breg/src/proposal_messages.rs mark_read();
+    crates/registry-breg/src/mutation/proposal/messages.rs record_messages_read();
     crates/registry-breg/tests/postgres_proposal_messages.rs. */}
 
 ## Immediate actions
