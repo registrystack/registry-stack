@@ -12,7 +12,8 @@
     "Revisions",
     "Snapshot",
     "Invoke",
-    "Start"
+    "Start",
+    "Reference"
   ],
   "queryKinds": [
     "List",
