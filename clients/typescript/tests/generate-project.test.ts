@@ -147,9 +147,6 @@ assert.equal(typeof client.documents.upload, 'function')
       assert.deepEqual(new Set(registerImports.map(line => line.split(' from ')[1])),
         new Set([JSON.stringify(name + '/core'), JSON.stringify(name + '/schema')]))
       assert.ok(service.includes('from ' + JSON.stringify(name + '/products/casework')))
-      if (scenario === 'renamed writable registry') {
-        assert.match(register, /"records\.contact\.patch": \{ input: .*"value"\?: JsonValue/u)
-      }
       if (scenario === 'renamed writable registry' || scenario === 'two registers') {
         const tsc = join(root, 'node_modules/typescript/bin/tsc')
         const installed = join(dir, 'node_modules', name)
@@ -161,13 +158,37 @@ assert.equal(typeof client.documents.upload, 'function')
         assert.equal(build.status, 0, build.stdout + build.stderr)
         const config = join(dir, 'tsconfig.json')
         writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module' }))
+        const files = ['app/service.ts']
+        if (scenario === 'renamed writable registry') {
+          files.push('app/contact-patch.ts')
+          writeFileSync(join(dir, 'app', 'contact-patch.ts'), `
+import type { Operations } from './service.licences.js'
+
+type ContactPatch = Operations['records.contact.patch']['input']['body']
+
+export const patch: ContactPatch = [
+  { op: 'add', path: '/data/email', value: 'contact@example.org' },
+  { op: 'replace', path: '/data/jurisdiction', value: { code: 'north' } },
+  { op: 'test', path: '/data/name', value: null },
+]
+
+// @ts-expect-error Every Contact Patch operation requires a value.
+export const missingValue: ContactPatch = [{ op: 'replace', path: '/data/name' }]
+// @ts-expect-error Contact Patch accepts only declared data paths.
+export const unknownPath: ContactPatch = [{ op: 'add', path: '/data/unknown', value: 'x' }]
+// @ts-expect-error Contact Patch supports add, replace and test.
+export const unsupportedOperation: ContactPatch = [{ op: 'remove', path: '/data/name', value: null }]
+// @ts-expect-error Contact Patch values must be JSON.
+export const nonJsonValue: ContactPatch = [{ op: 'test', path: '/data/name', value: () => 'x' }]
+`)
+        }
         for (const moduleResolution of ['NodeNext', 'Bundler']) {
           writeFileSync(config, JSON.stringify({
             compilerOptions: {
               target: 'ES2023', module: moduleResolution === 'NodeNext' ? 'NodeNext' : 'ESNext',
               moduleResolution, strict: true, types: [],
             },
-            files: ['app/service.ts'],
+            files,
           }))
           const check = spawnSync(process.execPath, [tsc, '--noEmit', '-p', config], { encoding: 'utf8' })
           assert.equal(check.status, 0, moduleResolution + '\n' + check.stdout + check.stderr)
