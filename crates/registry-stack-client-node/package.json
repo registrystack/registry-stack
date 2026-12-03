@@ -1,6 +1,6 @@
 {
   "name": "@registrystack/client-node",
-  "version": "0.51.0",
+  "version": "0.52.0",
   "description": "Unified Node.js client for Registry Stack products.",
   "license": "Apache-2.0",
   "homepage": "https://docs.registrystack.org/reference/client-api/",
