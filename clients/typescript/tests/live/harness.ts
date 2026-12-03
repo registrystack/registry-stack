@@ -1406,6 +1406,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
       'personAudience: urn:example:local-directory',
       'modules:',
       '  - id: breg',
+      '    product: breg',
       '    prefix: /api/breg/',
       '    audience: person',
       '    signIns: [staff]',
