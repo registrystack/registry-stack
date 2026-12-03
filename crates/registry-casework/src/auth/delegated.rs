@@ -78,9 +78,11 @@ impl crate::CaseworkService {
             )
             .await
             .map(|mut page| {
-                // A delegated institutional read carries no ask state.
+                // A delegated institutional read carries no ask state, and
+                // no thread state, as its task context carries no thread.
                 for task in &mut page.items {
                     task.marker = None;
+                    task.unread_messages = None;
                 }
                 page
             });

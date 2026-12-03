@@ -79,8 +79,16 @@ grants in [Registry Casework task grants](../../reference/casework-task-grants/)
 - Proposal messages: the BReg provider requests the live thread for the
   reviewer's task display. Claim, ask and decision preflight omit the
   thread. Casework stores no message text.
+  The inbox's `unreadMessages` count shows only what the reviewer's own BReg
+  review-context read already returns for that list, computed live and never
+  stored. It is not a new disclosure. Delegated institutional reads carry no
+  thread and no count.
   {/* Evidence: crates/registry-casework-breg/tests/context_provider.rs;
-      crates/registry-casework/src/review.rs. */}
+      crates/registry-casework/src/review.rs;
+      crates/registry-casework/src/review/inbox.rs, unread_messages;
+      crates/registry-casework/tests/review_http.rs,
+      the_inbox_marks_a_task_whose_source_thread_has_unread_party_messages,
+      delegated_institutional_reads_carry_neither_asks_nor_markers. */}
 - Private reason versus public reason: every decision names an outcome declared by the pinned
   policy and offered at the current stage.
   The reviewer's private reason stays in the accountability record.

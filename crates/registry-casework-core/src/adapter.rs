@@ -122,6 +122,11 @@ pub struct HumanDisplayObservation {
     /// through unchanged, links included. Casework stores none of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub messages: Option<Value>,
+    /// Live party messages past the shared office read position. A provider
+    /// supplies this only when the caller's display read establishes office
+    /// thread authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub office_unread_messages: Option<std::num::NonZeroU32>,
 }
 
 /// Status deliberately contains no business fields or display reference.

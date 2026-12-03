@@ -4243,10 +4243,14 @@ impl MutationTransaction {
                         self.check_proposal_document(tx, registry, document, thread, false)
                             .await,
                     )? {
-                        if let Some(messages) = self
+                        if let Some(mut messages) = self
                             .proposal_messages_member(tx, action, document, thread, *text)
                             .await?
                         {
+                            if !*text {
+                                let side = crate::proposal_messages::Side::of(thread.party);
+                                messages["readerSide"] = json!(side.as_str());
+                            }
                             value["context"]["messages"] = messages;
                         }
                     }

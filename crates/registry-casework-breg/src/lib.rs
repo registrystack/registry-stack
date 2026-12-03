@@ -453,8 +453,17 @@ impl BregContextProvider {
             }
         }
         let display_reference = Some(document.context.reference);
+        let office_unread_messages = document
+            .context
+            .messages
+            .as_ref()
+            .filter(|thread| {
+                thread.reader_side == Some(registry_breg_client::BRegProposalMessageSide::Official)
+            })
+            .and_then(|thread| std::num::NonZeroU32::new(u32::from(thread.unread)));
         Ok(HumanDisplayObservation {
             additional_forms: document.context.additional_forms,
+            office_unread_messages,
             answers,
             messages: document
                 .context
@@ -576,6 +585,7 @@ impl ReviewContextProvider for BregContextProvider {
             .map(|result| {
                 result.map(|mut observation| {
                     observation.answers.clear();
+                    observation.office_unread_messages = None;
                     observation
                 })
             })
