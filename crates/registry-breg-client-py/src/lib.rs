@@ -519,13 +519,14 @@ fn review_message_result<'py>(
 
 fn proposal_message_result(
     py: Python<'_>,
-    result: breg_client_sdk::BRegComplete<breg_client_sdk::BRegProposalMessageOutcome>,
+    outcome: breg_client_sdk::BRegProposalMessageOutcome,
+    etag: Option<&BRegEtag>,
 ) -> PyResult<Proposal> {
-    let breg_client_sdk::BRegProposalMessageOutcome::Proposal(inner) = result.value else {
+    let breg_client_sdk::BRegProposalMessageOutcome::Proposal(inner) = outcome else {
         return Err(invalid(py, "Expected a Proposal message response"));
     };
     Ok(Proposal {
-        response_etag: result.metadata.etag().map(|etag| etag.as_str().to_owned()),
+        response_etag: etag.map(|etag| etag.as_str().to_owned()),
         inner: *inner,
     })
 }
@@ -3155,7 +3156,7 @@ impl BaseRegistryClient {
                 ))
             })
             .map_err(|error| sdk_error(py, error))?;
-        proposal_message_result(py, result)
+        proposal_message_result(py, result.value, result.metadata.etag())
     }
 
     #[pyo3(signature = (proposal, cursor=None, limit=20))]
@@ -3201,7 +3202,7 @@ impl BaseRegistryClient {
         ) {
             return Ok(None);
         }
-        proposal_message_result(py, result).map(Some)
+        proposal_message_result(py, result.value, result.metadata.etag()).map(Some)
     }
 
     fn send_proposal_message_from_review<'py>(
@@ -3956,4 +3957,25 @@ fn registry_breg_client(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(pyo3::wrap_pyfunction!(event_record_view, module)?)?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unexpected_proposal_message_outcome_is_a_protocol_error() {
+        Python::attach(|py| {
+            let Err(error) = proposal_message_result(
+                py,
+                breg_client_sdk::BRegProposalMessageOutcome::NoContent,
+                None,
+            ) else {
+                panic!("a Proposal-only conversion must reject NoContent");
+            };
+            assert!(error.is_instance_of::<BaseRegistryClientError>(py));
+            let kind: String = error.value(py).getattr("kind").unwrap().extract().unwrap();
+            assert_eq!(kind, "protocol");
+        });
+    }
 }
