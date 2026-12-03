@@ -840,7 +840,7 @@ async function mintRstackTokens(
   return tokens
 }
 
-function stageMainPlan(root: string, dhis2Origin: string): string {
+export function stageMainPlan(root: string, dhis2Origin: string): string {
   const planDir = join(root, 'plan-main')
   mkdirSync(planDir, { recursive: true })
 
@@ -883,11 +883,22 @@ function stageMainPlan(root: string, dhis2Origin: string): string {
     '',
   ].join('\n'))
 
-  // People name roles, and the sibling service.yaml declares each role once.
+  // The service declares the project inventory and each role once.
   // The run derives scopes and purposes from the selected profiles.
-  const serviceRoles = {
+  const service = {
     apiVersion: 'id.registrystack.org/formats/rstack/service/v1alpha1',
     kind: 'RStackService',
+    products: {
+      breg: { projects: { breg: { path: 'breg' } } },
+      casework: { path: 'casework' },
+      coordinator: { projects: { coordinator: { path: 'coordinator' } } },
+      documents: { path: 'documents' },
+      messaging: { path: 'messaging' },
+      scheduling: { path: 'scheduling' },
+      render: { path: 'render' },
+      discovery: { path: 'discovery' },
+      adapter: { path: 'adapter' },
+    },
     roles: {
       'directory-editor': { actorKind: 'human', claims: ['jurisdiction'], accessProfiles: { breg: ['directory-editor'] } },
       'casework-administrator': { actorKind: 'human', accessProfiles: { casework: ['administrator'] } },
@@ -911,17 +922,17 @@ function stageMainPlan(root: string, dhis2Origin: string): string {
     apiVersion: 'id.registrystack.org/formats/rstack/dev/v1alpha1',
     kind: 'RStackDev',
     issuer: 'https://identity.standalone.example.test',
-    products: [
-      { product: 'breg', project: 'breg', audience: 'urn:example:local-directory' },
-      { product: 'casework', project: 'casework', audience: 'urn:example:standalone-decision' },
-      { product: 'coordinator', project: 'coordinator', audience: 'urn:example:coordinator' },
-      { product: 'documents', project: 'documents', audience: 'urn:example:documents' },
-      { product: 'messaging', project: 'messaging', audience: 'urn:example:messaging' },
-      { product: 'scheduling', project: 'scheduling', audience: 'urn:example:scheduling' },
-      { product: 'render', project: 'render', audience: 'urn:example:render' },
-      { product: 'discovery', project: 'discovery', audience: 'urn:example:discovery' },
-      { product: 'adapter', project: 'adapter', audience: 'urn:example:adapter' },
-    ],
+    audiences: {
+      breg: 'urn:example:local-directory',
+      casework: 'urn:example:standalone-decision',
+      coordinator: 'urn:example:coordinator',
+      documents: 'urn:example:documents',
+      messaging: 'urn:example:messaging',
+      scheduling: 'urn:example:scheduling',
+      render: 'urn:example:render',
+      discovery: 'urn:example:discovery',
+      adapter: 'urn:example:adapter',
+    },
     people: {
       editor: {
         subject: 'synthetic-directory-editor',
@@ -1024,7 +1035,7 @@ function stageMainPlan(root: string, dhis2Origin: string): string {
   }
 
   writeFileSync(join(planDir, 'dev.yaml'), JSON.stringify(devPlan, null, 2) + '\n')
-  writeFileSync(join(planDir, 'service.yaml'), JSON.stringify(serviceRoles, null, 2) + '\n')
+  writeFileSync(join(planDir, 'service.yaml'), JSON.stringify(service, null, 2) + '\n')
   writeFileSync(join(planDir, 'dev-journeys.yaml'), JSON.stringify({
     apiVersion: 'id.registrystack.org/formats/rstack/journeys/v1alpha1',
     kind: 'RStackJourneys',
