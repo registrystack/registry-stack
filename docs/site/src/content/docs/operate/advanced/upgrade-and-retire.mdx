@@ -409,10 +409,87 @@ so a binary that cannot run leaves the installed toolset selected.
     release/scripts/rehearse-upgrade.py, FORWARD_PATH_FLOOR (rehearses each product alone, not
     this composition). */}
 
+## Read HTTP responses in v0.52.0
+
+Run v0.52.0 clients with matching v0.52.0 runtimes. The BReg, Casework, Evidence, and Discovery
+SDKs accept additional members in ordinary successful HTTP response objects. Required fields
+must be present, and every known field must satisfy its current type and value constraints.
+In these response objects, the Rust, Node.js, and Python clients refuse duplicate members at
+any depth, including unfamiliar ones. Clients allow changes to Problem wording and check
+known combinations of type, code, and HTTP status. Structured errors retain unfamiliar
+identifiers that satisfy the product's format. Each client defines how HTTP status informs
+classification and recovery.
+
+Read validated identifiers from explicit error fields in application code. The BReg, Casework,
+Evidence, and Discovery native clients omit unfamiliar identifiers from default Rust, Node.js,
+and Python diagnostics. See the [client API reference](../../../reference/client-api/) for the
+exact fields.
+
+The shared Review client accepts additive members in ordinary provider response objects. Review
+creation and other request bodies keep their exact contracts. Persist the accepted request
+binding and its submission digest, and use that exact binding for subsequent reads. A BReg
+Proposal Review context response requires the producer contract and its fields, and checks
+their bindings. The context may leave `requestId`, `result`, `handoff`, and `progressCode` absent
+or null. A value in any of those fields fails the context read. Review form identifiers and
+request, subject, policy and digest correlation remain exact.
+
+Evidence's `fetch_jwks` (`fetchJwks` in Node.js) reads the published key set as discovery data.
+The response must be an object with a `keys` array of JSON objects. The reader ignores extra
+top-level members, preserves each JWK's members, and refuses duplicate members at any depth.
+Fetching this document grants no verification trust. Keep using the exact pinned v1 key document
+and its pinned-file loader for pinned-key deployments. Configuration, caller-held prepared
+requests, governed packages, the unsigned Evidence envelope, signed Evidence v1 formats and hooks
+keep their existing validation rules.
+
+Discovery accepts additive members in search and Evidence Type resolution responses. A Problem
+requires a string `title` and a body status matching the HTTP status. Legacy Problems can omit
+`code`. The structured error retains a valid future type or code when supplied. TypeScript can
+include those identifiers when serialising the structured error. Rust, Node.js, and Python
+classify Problems even when trace data is missing or invalid. They retain a correlated
+trace ID on an unrecognised Problem when available. TypeScript requires correlation for a known
+type and whenever a Problem with an unfamiliar type supplies either trace field. Its explicit
+`raw` accessor exposes the original response bytes.
+In Rust, match `DiscoveryClientError::UnrecognizedProblem { status, .. }` if you only use the
+status. Persisted selections keep their closed shape, including supported legacy Evidence
+selections. Explicitly accept a selection locally before using it. See
+[Discovery and Render errors](../../../reference/errors/#discovery-and-render).
+
+Before 1.0, a breaking change still requires a minor release, a `BREAKING:` note, and concrete
+migration steps. See [API stability and versioning](../../../reference/api-stability/#versioning).
+
+{/* Evidence: crates/registry-breg-client/tests/http_boundary.rs,
+    unknown_problem_fallback_preserves_envelope_and_known_code_validation;
+    crates/registry-breg-client/tests/proposal_response_http_boundary.rs, proposal_get_classifies_shared_raw_problems;
+    crates/registry-breg-client/tests/fixtures/proposal-response-tolerance.json;
+    crates/registry-breg-client/tests/action_recovery_registry_revision.rs, action_responses_admit_additions_with_exact_bindings;
+    crates/registry-casework-client/tests/fixtures/problem-responses.json;
+    products/platform/fixtures/client-response-tolerance/evidence.json;
+    crates/registry-evidence-client/src/client.rs, shared_ordinary_response_fixtures_use_the_public_decoders;
+    crates/registry-stack-client/compatibility.json;
+    crates/registry-discovery-client/src/client.rs, shared_raw_http_responses_preserve_the_reader_contract;
+    crates/registry-casework-client/tests/http_boundary.rs,
+    staffing_operation_rows_ignore_additive_response_members and
+    unknown_future_problem_code_remains_a_safe_typed_problem;
+    crates/registry-breg-client/src/proposal.rs, BRegProposalReviewDocument and
+    valid_review_projection() and review_context_exchange_requires_a_closed_producer_contract_binding;
+    crates/registry-review-client/README.md;
+    crates/registry-evidence-client/src/client.rs, fetch_jwks();
+    crates/registry-evidence-client-node/index.d.ts, fetchJwks();
+    crates/registry-evidence-client/src/profile.rs, load_pinned_jwks();
+    crates/registry-evidence-verifier/src/model.rs, JwksDocument and UnsignedEvidenceEnvelope;
+    crates/registry-evidence-verifier/src/lib.rs, module docs;
+    crates/registry-breg/src/package.rs, verify_shared_package();
+    crates/registry-discovery-client/src/wire.rs, ServiceSearchWire and EvidenceTypeResolveWire;
+    crates/registry-discovery-client/src/client.rs, problem_from_response();
+    clients/typescript/core.ts, RegistryError and decodeJson();
+    products/discovery/fixtures/compatibility/pre-retirement-evidence-selection.json;
+    docs/site/src/content/docs/reference/api-stability.mdx, "Versioning". */}
+
 ## Upgrade the Evidence definitions response
 
-Evidence keeps the `registry.evidence-definitions/v1` identity while its closed response evolves
-before v1.0.
+When crossing the earlier configuration conventions release, upgrade the definitions readers
+with the runtime. Evidence keeps the `registry.evidence-definitions/v1` identity as the response
+evolves before 1.0.
 The current shape adds the effective audience, a stable complete-definition handle, effective
 response formats, stable concept handles, required-output status and bounded-list form metadata.
 It also makes `maximumHolderBoundBatchSize` explicit.
@@ -427,21 +504,17 @@ maximumItems: 8
 unique: true
 ```
 
-This is a breaking change for strict readers.
-A client or validator built against an older schema rejects the added members, because that schema
-refuses unknown members.
+Readers that enforce the older closed schema reject the added members.
 
 Upgrade Evidence and every Evidence client or protocol adapter that reads its definitions response
 together:
 
 - **The batch ceiling has one spelling.** It was published as `holderBoundBatchMaxSize` before the
   configuration conventions release and is `maximumHolderBoundBatchSize` from it on, with no alias
-  on either side. The current client refuses a response carrying the old member as it refuses any
-  unknown member, and an older strict client refuses the new one the same way. There is no
-  interoperation window across the rename.
+  on either side. The client explicitly rejects the retired spelling, and an older strict client
+  rejects the replacement. Upgrade both sides together across this rename.
 - **A missing ceiling reads as 1.** The current client reads a response with no ceiling member as
-  `1`, the only safe inference for a deployment that predates batch-ceiling discovery. That default
-  does not make a client able to read a response written for the other spelling.
+  `1`, the only safe inference for a deployment that predates batch-ceiling discovery.
 - **`bounded-identifier` needs a matching version.** The governed `bounded-identifier` concept form
   gives exact, source-owned JSON string outputs with an immutable prefix and byte bounds. Discovery
   and the client contract describe it as `string`, so a relying party that compares a request field
@@ -454,12 +527,12 @@ together:
   inline `forwardAccessAttribution` Source member is not a configuration alias for that protocol.
 
 {/* Evidence: crates/registry-evidence-client/src/definitions.rs EVIDENCE_DEFINITIONS_SCHEMA_V1,
-    default_maximum_holder_bound_batch_size, deserialize_maximum_holder_bound_batch_size;
+    a_missing_holder_bound_batch_maximum_defaults_to_one, and
+    the_retired_holder_bound_batch_member_is_refused_as_an_unknown_member;
     products/evidence/contracts/definitions.schema.yaml registry.evidence-definitions/v1;
     products/evidence/contracts/bundle.schema.yaml bounded-identifier;
-    crates/registry-breg/src/evidence_source.rs forwardAccessAttribution. */}
-{/* TODO[evidence]: no test shows the current client refusing the retired holderBoundBatchMaxSize
-    member by name; the refusal is stated from the closed-response rule. */}
+    crates/registry-breg/src/evidence_source.rs, export_evidence_source() and
+    forwardAccessAttribution. */}
 
 ## Roll back
 
