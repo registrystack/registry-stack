@@ -37,10 +37,12 @@ fn batch_input() -> Value {
 
 fn batch_receipt() -> Value {
     json!({"snapshot": format!("breg1_{RUN_ID}"), "results": [
-        {"operation": "create", "recordId": RECORD_ID, "revisionIdentifier": "1",
-         "etag": SERVER_ETAG, "domainData": {"legalName": "Batch Ltd"}},
-        {"operation": "patch", "recordId": RECORD_ID, "revisionIdentifier": "2",
-         "etag": SERVER_ETAG, "domainData": {"legalName": "Batched Ltd"}}
+        {"operation": "create", "etag": SERVER_ETAG, "record": {
+            "recordId": RECORD_ID, "revisionId": "1", "domainData": {"legalName": "Batch Ltd"}
+        }},
+        {"operation": "patch", "etag": SERVER_ETAG, "record": {
+            "recordId": RECORD_ID, "revisionId": "2", "domainData": {"legalName": "Batched Ltd"}
+        }}
     ]})
 }
 

@@ -2896,10 +2896,12 @@ mod tests {
                 .map(|(position, item)| {
                     json!({
                         "operation": "create",
-                        "recordId": format!("00000000-0000-4000-8000-{:012x}", position + 1),
-                        "revisionIdentifier": "1",
                         "etag": "\"breg-record-v1-abcdef012345\"",
-                        "domainData": item["data"]
+                        "record": {
+                            "recordId": format!("00000000-0000-4000-8000-{:012x}", position + 1),
+                            "revisionId": "1",
+                            "domainData": item["data"]
+                        }
                     })
                 })
                 .collect::<Vec<_>>();
