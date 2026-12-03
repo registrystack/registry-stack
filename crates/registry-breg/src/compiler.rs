@@ -7040,11 +7040,16 @@ fn validate_hooks(
                 None
             }
             None => {
-                if profile == CompileProfile::Production {
+                if hook.principal.is_some() || profile == CompileProfile::Production {
+                    let message = if hook.principal.is_some() {
+                        "a proposing event requires a supported delivery"
+                    } else {
+                        "a production event requires a supported delivery"
+                    };
                     errors.push(Diagnostic::error(
                         "breg.event.delivery-required",
                         format!("{hook_path}.handler"),
-                        "a production event requires a supported delivery",
+                        message,
                     ));
                 }
                 continue;

@@ -141,6 +141,9 @@ pub(crate) enum ProviderAddFailure {
         action_id: String,
         record_type: String,
     },
+    AmbiguousHumanPrincipalClaim {
+        action_id: String,
+    },
     ExistingMismatch {
         path: String,
         remedy: &'static str,
@@ -220,6 +223,12 @@ impl ProviderAddFailure {
                 ),
                 "the Action's alternative profiles have different row boundary sets, so an explicit reviewer grant is required",
                 "Author the reviewer's Proposal context and records.get permissions with the intended row boundaries, then run provider add again.",
+            ),
+            Self::AmbiguousHumanPrincipalClaim { action_id } => (
+                "casework.provider-add.human-principal-claim-ambiguous",
+                format!("actions[id={action_id}].execution.proposal.permissions"),
+                "the BReg explanation does not identify one principal claim for human reviewers",
+                "Set principalClaim on the human BReg access profile that grants get-review-context, or use one principalClaim across the BReg access profiles. Run provider add again.",
             ),
             Self::ExistingMismatch { path, remedy } => (
                 "casework.provider-add.existing-project-mismatch",
@@ -1198,12 +1207,19 @@ fn plan(
                 .is_some_and(|profile| record_grants_ready(access, profile, &required_reads))
     });
     let human_permission = complete_human_permission.or_else(|| human_permissions.first().copied());
-    let human_principal_claim = access["claimContract"]["principalClaims"]
+    let explicit_human_claim = human_permission
+        .and_then(|permission| permission["principalClaim"].as_str())
+        .filter(|claim| !claim.is_empty());
+    let sole_claim = access["claimContract"]["principalClaims"]
         .as_array()
         .filter(|claims| claims.len() == 1)
         .and_then(|claims| claims[0].as_str())
-        .or_else(|| human_permission.and_then(|permission| permission["principalClaim"].as_str()))
-        .unwrap_or("registry_principal")
+        .filter(|claim| !claim.is_empty());
+    let human_principal_claim = explicit_human_claim
+        .or(sole_claim)
+        .ok_or_else(|| ProviderAddFailure::AmbiguousHumanPrincipalClaim {
+            action_id: action_id.into(),
+        })?
         .to_owned();
     let human_profile = human_permission
         .and_then(|permission| permission["profileId"].as_str())
@@ -2274,7 +2290,10 @@ exit 1
     fn explanations(action: Value, authorities: Value) -> (Value, Value, Value) {
         let proposals = json!({"actions":[action.clone()]});
         let actions = json!({"registryId":"facility-registry","reviewAuthorities":authorities,"actions":[action],"recordTypes":[{"id":"facility","fields":[{"id":"address-line","encrypted":false}]}]});
-        let access = json!({"recordTypes":[{"recordType":"facility","mutationPolicy":{},"profiles":[{"id":"direct-editor","operations":["patch"],"writableFields":["address-line","name"]}]}]});
+        let access = json!({
+            "claimContract":{"principalClaims":["registry_principal"]},
+            "recordTypes":[{"recordType":"facility","mutationPolicy":{},"profiles":[{"id":"direct-editor","operations":["patch"],"writableFields":["address-line","name"]}]}]
+        });
         (proposals, actions, access)
     }
 
@@ -3106,6 +3125,35 @@ exit 1
     }
 
     #[test]
+    fn selected_human_permission_claim_wins_when_the_claim_contract_is_ambiguous() {
+        let (mut proposals, actions, mut access) = facility_explanations();
+        access["claimContract"]["principalClaims"] = json!(["registry_principal", "reviewer_id"]);
+        let permission = proposals["actions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|action| action["id"] == "correct-address")
+            .unwrap()["execution"]["proposal"]["permissions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|permission| permission["actorKind"] == "human")
+            .unwrap();
+        permission["principalClaim"] = json!("reviewer_id");
+
+        let planned = plan(
+            "correct-address",
+            "single-reviewer-approval",
+            &proposals,
+            &actions,
+            &access,
+        )
+        .unwrap();
+
+        assert_eq!(planned.human_principal_claim, "reviewer_id");
+    }
+
+    #[test]
     fn readiness_requires_one_human_profile_to_hold_context_and_record_grants() {
         let context = json!({"id":"address-context","fields":{"facilityId":{"type":"input","input":"facility"},"changes":{"type":"changes","recordType":"facility","fields":["address-line"]}}});
         let review = json!({"type":"required","authority":"casework","source":"facility-registry","policy":{"id":"facility-address-review"}});
@@ -3697,6 +3745,14 @@ exit 1
         assert_eq!(
             authored["trustedProducers"]["correct-address-review-producer"]["sourceNamespaces"],
             json!(["facility-registry"])
+        );
+        assert_eq!(
+            authored["accessProfiles"]["requester"]["principalClaim"], "sub",
+            "the generated requester service credential keeps its subject claim"
+        );
+        assert_eq!(
+            authored["accessProfiles"]["staff"]["principalClaim"], "registry_principal",
+            "human profiles use the BReg human claim"
         );
         assert!(
             authored["trustedProducers"]["correct-address-review-producer"]["issuer"]
@@ -4306,6 +4362,60 @@ exit 1
             Some(ProviderAddFailure::BregctlRefused { .. })
         ));
         assert!(!failed_project.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ambiguous_human_claim_refuses_before_writing_a_project() {
+        let temporary = crate::canonical_tempdir();
+        let breg_project = temporary.path().join("breg-project");
+        fs::create_dir(&breg_project).unwrap();
+        let (mut proposals, actions, mut access) = facility_explanations();
+        access["claimContract"]["principalClaims"] = json!(["sub", "registry_principal"]);
+        let permission = proposals["actions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|action| action["id"] == "correct-address")
+            .unwrap()["execution"]["proposal"]["permissions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|permission| permission["actorKind"] == "human")
+            .unwrap();
+        permission.as_object_mut().unwrap().remove("principalClaim");
+        let fake_root = temporary.path().join("ambiguous-claim-fake");
+        fs::create_dir(&fake_root).unwrap();
+        let bregctl = fake_bregctl(&fake_root, &proposals, &actions, &access, true, None);
+        let project = temporary.path().join("ambiguous-claim-review");
+
+        let error = add(
+            &project,
+            &breg_project,
+            "correct-address",
+            "single-reviewer-approval",
+            None,
+            None,
+            &bregctl,
+            DEVELOPMENT_POSTURE,
+        )
+        .unwrap_err();
+
+        let failure = error.downcast_ref::<ProviderAddFailure>().unwrap();
+        assert!(matches!(
+            failure,
+            ProviderAddFailure::AmbiguousHumanPrincipalClaim { .. }
+        ));
+        assert_eq!(
+            failure.diagnostic(),
+            (
+                "casework.provider-add.human-principal-claim-ambiguous",
+                "actions[id=correct-address].execution.proposal.permissions".into(),
+                "the BReg explanation does not identify one principal claim for human reviewers",
+                "Set principalClaim on the human BReg access profile that grants get-review-context, or use one principalClaim across the BReg access profiles. Run provider add again.",
+            )
+        );
+        assert!(!project.exists());
     }
 
     #[cfg(unix)]

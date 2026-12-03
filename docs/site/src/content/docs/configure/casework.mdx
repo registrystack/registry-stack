@@ -129,8 +129,9 @@ must see the source's current record sets `mode: current-source` and names a
 `trustedProducers` names each calling system: its access profile, issuer, subject, source
 namespaces, and the policies it may request. When one of those policies excludes its initiator,
 the producer also sets `trustedInitiatorIssuer` and `trustedInitiatorPrincipalClaim`. The latter
-must equal the `principalClaim` on every human Casework profile. A producer such as BReg sends
-that claim name with the initiator's value, and Casework refuses the request if either pin differs.
+must equal the `principalClaim` on every human Casework profile.
+Base Registry Engine (BReg) sends that claim name with the initiator's value.
+Casework refuses the request if either pin differs.
 
 The digest covers the policy's behaviour and everything it depends on: stages, context, outcomes,
 access profiles, queues, teams, producers, and the clocks and calendars it uses. A producer that
@@ -304,7 +305,7 @@ needs an admitted source profile and `delegatedDisplayExchange` on its provider;
 Casework exchanges to the source resource rather than forwarding its own bearer.
 The institution must approve the source agent profile's disclosure ceiling.
 That service profile does not automatically inherit the staff member's human
-Base Registry Engine (BReg) permissions.
+BReg permissions.
 
 Follow [the staff configuration example](https://github.com/registrystack/registry-stack/blob/main/products/platform/examples/mcp-runtime/README.md)
 for settings that must match and issuer requirements. `registry-mcp` is currently

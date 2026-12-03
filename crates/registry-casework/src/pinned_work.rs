@@ -18,7 +18,7 @@ pub struct StrandedWork {
 impl StrandedWork {
     pub fn describe(&self) -> String {
         format!(
-            "{} open review(s) of policy {} version {}: {}",
+            "{} review(s) of policy {} version {}: {}",
             self.reviews, self.policy, self.version, self.reason
         )
     }
@@ -43,7 +43,10 @@ pub fn pinned_work_verdict(items: &[StrandedWork], _digest: &str) -> PinnedWorkV
     }
 }
 pub fn stranded_work_refusal(items: &[StrandedWork], _digest: &str) -> String {
-    format!("the package would orphan pinned reviews: {}. Keep the prior package until these reviews finish, or cancel them through their bound producer before activation",describe_stranded_work(items))
+    format!(
+        "the package would orphan pinned reviews: {}. Keep the previous compatible release and package running. Finish active reviews or have their bound producer cancel them. Let settled reviews reach the end of accountability retention, or start this release with a fresh database",
+        describe_stranded_work(items)
+    )
 }
 #[derive(Clone, Debug)]
 pub(crate) struct PinnedReviewGroup {
@@ -263,5 +266,25 @@ fn profile_preserved(project: &CaseworkProject, policy: &ReviewPolicyClosure, id
                     == pinned.required_scopes.iter().collect::<BTreeSet<_>>()
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retained_work_refusal_names_active_and_settled_recovery_paths() {
+        let items = vec![StrandedWork {
+            policy: "licence-review".into(),
+            version: "2".into(),
+            reviews: 3,
+            reason: "the retained initiator principal claim changed".into(),
+        }];
+
+        assert_eq!(
+            stranded_work_refusal(&items, "unused-package-digest"),
+            "the package would orphan pinned reviews: 3 review(s) of policy licence-review version 2: the retained initiator principal claim changed. Keep the previous compatible release and package running. Finish active reviews or have their bound producer cancel them. Let settled reviews reach the end of accountability retention, or start this release with a fresh database"
+        );
     }
 }

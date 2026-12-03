@@ -88,6 +88,7 @@ An event has at most one handler.
 If you need fanout, put an external event gateway behind one destination.
 Production compilation refuses an event without a handler (`breg.event.delivery-required`), because
 there is no supported outbox consumer API.
+A Record hook that declares `principal` also needs a handler during authoring.
 A Proposal lifecycle hook is declared on the Action under `execution.proposal.hooks`, selects native
 transitions, and uses its own value-free event schema; it is separate from Record field
 projections.
@@ -104,6 +105,7 @@ owns.
 
 {/* Evidence: crates/registry-breg/tests/compiler_webhook.rs
     outbox_only_event_is_authoring_only_and_production_requires_delivery,
+    proposal_hook_authority_requires_a_handler_in_authoring,
     additive_modules_add_nonconflicting_subscriptions_deterministically_and_refuse_conflicts;
     crates/registry-breg/src/compiler.rs breg.event.delivery-required. */}
 

@@ -915,6 +915,51 @@ impl CompiledActionPermission {
     }
 }
 
+#[cfg(all(test, feature = "runtime"))]
+mod hook_authority_tests {
+    use super::*;
+
+    fn caller_independent_grant() -> CompiledActionPermission {
+        CompiledActionPermission {
+            profile_id: "hook-worker".to_owned(),
+            default: false,
+            actor_kind: None,
+            task_grant: None,
+            requester_clients: BTreeSet::new(),
+            principal_claim: Some("registry_principal".to_owned()),
+            required_scopes: BTreeSet::new(),
+            required_purposes: BTreeSet::new(),
+            operations: BTreeSet::from([Operation::Invoke]),
+            targets: Vec::new(),
+            results: BTreeSet::from(["followup".to_owned()]),
+        }
+    }
+
+    #[test]
+    fn hook_apply_predicate_refuses_actor_purpose_and_requester_context() {
+        let grant = caller_independent_grant();
+        assert!(grant.is_caller_independent_hook_authority());
+
+        let mut actor = grant.clone();
+        actor.actor_kind = Some(crate::contract::ActorKindSource::Service);
+        let mut purpose = grant.clone();
+        purpose.required_purposes.insert("hook-response".to_owned());
+        let mut requester = grant;
+        requester.requester_clients.insert("hook-client".to_owned());
+
+        for (case, grant) in [
+            ("actor kind", actor),
+            ("purpose", purpose),
+            ("requester client", requester),
+        ] {
+            assert!(
+                !grant.is_caller_independent_hook_authority(),
+                "{case} requires caller context"
+            );
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledActionTargetUse {

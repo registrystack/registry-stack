@@ -148,6 +148,24 @@ fn proposal_hook_authority_requires_a_caller_independent_profile() {
 }
 
 #[test]
+fn proposal_hook_authority_refuses_task_grant_approval() {
+    let mut source = proposal_hook_project_value();
+    source["accessProfiles"]["case-hook"]["taskGrant"] =
+        json!({"sourceIssuer": "https://task-authority.example.test"});
+    assert_compile_code(&source, "breg.event.hook-authority-unsupported");
+}
+
+#[test]
+fn proposal_hook_authority_requires_a_handler_in_authoring() {
+    let mut source = proposal_hook_project_value();
+    source["recordTypes"]["case"]["hooks"][0]
+        .as_object_mut()
+        .expect("hook object")
+        .remove("handler");
+    assert_compile_code(&source, "breg.event.delivery-required");
+}
+
+#[test]
 fn proposal_hook_authority_must_bind_an_existing_profile() {
     let mut source = proposal_hook_project_value();
     source["recordTypes"]["case"]["hooks"][0]["principal"] = json!("missing-profile");
