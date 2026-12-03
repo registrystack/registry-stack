@@ -936,7 +936,7 @@ async fn a_commit_context_shared_with_a_marked_record_is_withheld() {
                 .as_array()
                 .expect("a batch lists its results")
                 .iter()
-                .map(|item| item["recordId"].as_str().unwrap().to_owned())
+                .map(|item| item["record"]["recordId"].as_str().unwrap().to_owned())
                 .collect::<Vec<_>>()
         }
     };
