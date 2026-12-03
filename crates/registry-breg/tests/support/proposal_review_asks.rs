@@ -818,7 +818,7 @@ async fn ask_feed_skips_a_form_want_missing_its_form_and_mirrors_an_additive_ans
         let mut asks = authority.state.asks.lock().unwrap();
         asks.replies.get_mut(&missing_form).unwrap().1["wants"] = json!([{"kind":"form"}]);
         asks.replies.get_mut(&additive_answer).unwrap().1["wants"] =
-            json!([{"kind":"answer","formId":"extra-details"}]);
+            json!([{"kind":"answer","futureWantMember":"extra-details"}]);
     }
 
     assert!(worker(&fixture, &authority).await.unwrap());
