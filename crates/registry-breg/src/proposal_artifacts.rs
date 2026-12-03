@@ -568,7 +568,7 @@ fn append_message_openapi(
     let path = "/v1/proposals/{proposal_id}/messages";
     let mut list = operation_document("proposals.list-messages", "get", profiles, false, additions);
     list["parameters"].as_array_mut().expect("query parameters").extend([
-        json!({"name":"after","in":"query","schema":{"type":"string","pattern":"^[1-9][0-9]*$"}}),
+        json!({"name":"cursor","in":"query","schema":{"type":"string","pattern":"^[1-9][0-9]*$"}}),
         json!({"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":50,"default":20}}),
     ]);
     list["responses"]["200"]["content"]["application/json"]["schema"] = json!({
@@ -962,7 +962,11 @@ pub(super) fn append_operation_problems(operation: &mut Value, method: &str) {
         codes.push(ProblemCode::ProposalMessageLimitReached);
     }
     if id == "proposals.list-messages" {
-        codes.extend([ProblemCode::QueryCursorInvalid, ProblemCode::RequestInvalid]);
+        codes.extend([
+            ProblemCode::QueryCursorInvalid,
+            ProblemCode::QueryInvalid,
+            ProblemCode::RequestInvalid,
+        ]);
     }
     if id == "proposals.list" {
         codes.push(ProblemCode::QueryInvalid);

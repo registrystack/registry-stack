@@ -2215,7 +2215,8 @@ async fn proposal_list_query_refusals_follow_authority_and_audit_concealment() {
         ("limit=0", "limit"),
         ("cursor=not-a-uuid", "cursor"),
         ("owner=another", "owner"),
-        ("top=1", "top"),
+        ("top=1", "query"),
+        ("limit=1&%74op=2", "query"),
     ] {
         let response = reqwest::get(format!(
             "{}/v1/proposals?accessProfile=clerk&{query}",

@@ -1015,13 +1015,44 @@ async fn adding_a_form_entry_preserves_the_submission_and_fences_replay_and_limi
     for (input, field) in [
         (json!({}), "/input/householdSize"),
         (json!({"householdSize":"four"}), "/input/householdSize"),
-        (json!({"householdSize":4,"unknown":true}), "/input/unknown"),
+        (json!({"householdSize":4,"unknownCanary":true}), "/input"),
+        (json!({"householdSize":4,"unknown/canary":true}), "/input"),
+        (json!(["malformed-canary"]), "/input"),
     ] {
         let response = add(Some(etag), "invalid-form", input).await.unwrap();
         assert_eq!(response.status(), 400);
         let problem: Value = response.json().await.unwrap();
         assert_eq!(problem["code"], "request.invalid", "{problem}");
         assert_eq!(problem["fieldPath"], field, "{problem}");
+    }
+    for (body, location) in [
+        (json!({}), Some("/input")),
+        (json!({"input":null}), Some("/input")),
+        (
+            json!({"input":{"householdSize":4},"extraCanary":true}),
+            None,
+        ),
+    ] {
+        let response = http
+            .post(&url)
+            .header("if-match", etag)
+            .header("idempotency-key", "malformed-form-envelope")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400);
+        let problem: Value = response.json().await.unwrap();
+        assert_eq!(problem["code"], "request.invalid", "{problem}");
+        assert_eq!(
+            problem.get("fieldPath").and_then(Value::as_str),
+            location,
+            "{problem}"
+        );
+        if location.is_none() {
+            assert!(problem.get("fieldPath").is_none(), "{problem}");
+            assert!(!problem.to_string().contains("extraCanary"), "{problem}");
+        }
     }
     let input = json!({"householdSize":4});
     let missing = add(None, "missing-if-match", input.clone()).await.unwrap();
