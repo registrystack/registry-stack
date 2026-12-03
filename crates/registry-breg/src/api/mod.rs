@@ -1009,8 +1009,26 @@ async fn read_dispatch(
     headers: HeaderMap,
     Path(path): Path<HashMap<String, String>>,
 ) -> Response {
-    let options = match QueryOptions::parse(raw_query.as_deref(), true) {
+    let retired_paging = has_retired_page_parameter(raw_query.as_deref());
+    let parsed = if retired_paging {
+        QueryOptions::for_admission(raw_query.as_deref())
+    } else {
+        QueryOptions::parse(raw_query.as_deref(), true)
+    };
+    let options = match parsed {
         Ok(options) => options,
+        Err(_) if retired_paging => {
+            return audited_read_concealment(
+                &service,
+                &route,
+                &QueryOptions::default(),
+                &claims,
+                path.get("record_id"),
+                &correlation,
+                RouteRefusal::admission_check(FailedCheck::AccessProfile),
+            )
+            .await;
+        }
         Err(error) => {
             return audited_known_read_refusal(
                 &service,
@@ -1129,6 +1147,17 @@ async fn read_dispatch(
                 )
                 .await;
             }
+            if retired_paging {
+                return audited_read_refusal(
+                    &service,
+                    &route,
+                    &surface,
+                    Some(record_id),
+                    invalid_query_at("query"),
+                    &correlation,
+                )
+                .await;
+            }
             let request = RecordReadRequest {
                 entity_id: route.entity_id.clone(),
                 operation_id: route.id.clone(),
@@ -1171,6 +1200,24 @@ async fn read_dispatch(
                     &surface,
                     path.get("record_id"),
                     concealed(FailedCheck::Visibility),
+                    &correlation,
+                )
+                .await;
+            }
+            if retired_paging {
+                let response = if representation == CursorRepresentation::GeoJson
+                    && !geojson_available(&surface)
+                {
+                    profile_not_authorized(FailedCheck::Disclosure)
+                } else {
+                    invalid_query_at("query")
+                };
+                return audited_read_refusal(
+                    &service,
+                    &route,
+                    &surface,
+                    path.get("record_id"),
+                    response,
                     &correlation,
                 )
                 .await;
@@ -1298,8 +1345,26 @@ async fn lookup_dispatch(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    let options = match QueryOptions::parse(raw_query.as_deref(), true) {
+    let retired_paging = has_retired_page_parameter(raw_query.as_deref());
+    let parsed = if retired_paging {
+        QueryOptions::for_admission(raw_query.as_deref())
+    } else {
+        QueryOptions::parse(raw_query.as_deref(), true)
+    };
+    let options = match parsed {
         Ok(options) => options,
+        Err(_) if retired_paging => {
+            return audited_read_concealment(
+                &service,
+                &route,
+                &QueryOptions::default(),
+                &claims,
+                None,
+                &correlation,
+                RouteRefusal::admission_check(FailedCheck::AccessProfile),
+            )
+            .await;
+        }
         Err(error) => {
             return audited_known_read_refusal(
                 &service,
@@ -1346,6 +1411,17 @@ async fn lookup_dispatch(
     }
     if let Some(refusal) = field_encryption_refusal(&service, surface.entity) {
         return refusal;
+    }
+    if retired_paging {
+        return audited_read_refusal(
+            &service,
+            &route,
+            &surface,
+            None,
+            invalid_query_at("query"),
+            &correlation,
+        )
+        .await;
     }
     if surface.read_path.is_some() || options.has_non_projection_query_members() {
         return audited_read_refusal(
@@ -1731,7 +1807,13 @@ async fn snapshot_dispatch(
     let Some(snapshots) = &service.snapshots else {
         return concealed(FailedCheck::Visibility);
     };
-    let options = match QueryOptions::parse_snapshot(raw_query.as_deref()) {
+    let retired_paging = has_retired_page_parameter(raw_query.as_deref());
+    let parsed = if retired_paging {
+        QueryOptions::for_admission(raw_query.as_deref())
+    } else {
+        QueryOptions::parse_snapshot(raw_query.as_deref())
+    };
+    let options = match parsed {
         Ok(options) => options,
         Err(_) => {
             return audited_known_read_refusal(
@@ -1779,6 +1861,17 @@ async fn snapshot_dispatch(
     }
     if let Some(refusal) = field_encryption_refusal(&service, surface.entity) {
         return refusal;
+    }
+    if retired_paging {
+        return audited_read_refusal(
+            &service,
+            &route,
+            &surface,
+            None,
+            invalid_query_at("query"),
+            &correlation,
+        )
+        .await;
     }
     let query = match read_query(
         &service,
@@ -5267,6 +5360,12 @@ struct HistoricalQueryOptions {
 }
 
 impl QueryOptions {
+    fn for_admission(raw: Option<&str>) -> Result<Self, QueryParseError> {
+        let mut options = Self::default();
+        options.parsed.access_profile = retired_page_admission_profile(raw)?;
+        Ok(options)
+    }
+
     fn parse(raw: Option<&str>, allow_read_query: bool) -> Result<Self, QueryParseError> {
         let Some(raw) = raw else {
             return Ok(Self::default());
@@ -5476,6 +5575,44 @@ impl ReadQueryError {
             Self::CursorInvalid => cursor_invalid(),
         }
     }
+}
+
+/// Detect retired page names independently of other query faults. Ignore
+/// values here so aliases remain identifiable alongside malformed input.
+fn has_retired_page_parameter(raw: Option<&str>) -> bool {
+    raw.filter(|raw| raw.len() <= MAX_RAW_QUERY_BYTES)
+        .is_some_and(|raw| {
+            raw.split('&').any(|pair| {
+                let name = pair.split_once('=').map_or(pair, |(name, _)| name);
+                matches!(
+                    percent_decode(name).ok().as_deref(),
+                    Some("$top" | "$skiptoken")
+                )
+            })
+        })
+}
+
+/// Read the explicit selector without allowing a malformed or repeated
+/// selector to fall back to default profile selection.
+fn retired_page_admission_profile(raw: Option<&str>) -> Result<Option<String>, QueryParseError> {
+    let Some(raw) = raw else { return Ok(None) };
+    if raw.len() > MAX_RAW_QUERY_BYTES {
+        return Err(QueryParseError::Invalid);
+    }
+    let mut selected = None;
+    for pair in raw.split('&') {
+        let (name, value) = pair
+            .split_once('=')
+            .map_or((pair, None), |(name, value)| (name, Some(value)));
+        if percent_decode(name).ok().as_deref() != Some("accessProfile") {
+            continue;
+        }
+        let value = percent_decode(value.ok_or(QueryParseError::Invalid)?)?;
+        if !strict_query::valid_config_identifier(&value) || selected.replace(value).is_some() {
+            return Err(QueryParseError::Invalid);
+        }
+    }
+    Ok(selected)
 }
 
 /// Extract only the selector needed for admission. Full validation follows

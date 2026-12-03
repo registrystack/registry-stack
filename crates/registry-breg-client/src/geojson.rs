@@ -227,7 +227,6 @@ pub struct BRegGeoJsonPage {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct BRegGeoJsonContinuationProjection {
     pub route: String,
-    #[serde(alias = "skiptoken")]
     pub cursor: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access_profile: Option<String>,
@@ -580,6 +579,20 @@ fn positive_or_zero_u32(value: Value) -> Result<u32, ()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn retired_saved_geojson_cursor_name_is_refused() {
+        let saved = json!({"route": "assets", "cursor": "opaque", "accessProfile": "reader"});
+        let continuation =
+            serde_json::from_value::<BRegGeoJsonContinuation>(saved.clone()).unwrap();
+        assert_eq!(serde_json::to_value(continuation).unwrap(), saved);
+        for retired in [
+            json!({"route": "assets", "skiptoken": "opaque"}),
+            json!({"route": "assets", "cursor": "opaque", "skiptoken": "opaque"}),
+        ] {
+            assert!(serde_json::from_value::<BRegGeoJsonContinuation>(retired).is_err());
+        }
+    }
 
     #[test]
     fn feature_preserves_null_geometry_and_has_no_mutation_metadata() {

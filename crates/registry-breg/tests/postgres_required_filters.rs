@@ -198,7 +198,7 @@ async fn a_list_with_the_required_filter_returns_only_the_matching_rows() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_continuation_cursor_keeps_the_filter_and_cannot_drop_or_swap_it() {
     let (database, app, idp) = setup().await;
-    let (status, first) = list(&app, &idp, "?$filter=label%20eq%20'visible'&$top=1").await;
+    let (status, first) = list(&app, &idp, "?$filter=label%20eq%20'visible'&limit=1").await;
     assert_eq!(status, StatusCode::OK, "{first}");
     assert_eq!(labels(&first), ["visible"]);
     let cursor = first["pageInfo"]["nextCursor"]
@@ -208,7 +208,7 @@ async fn a_continuation_cursor_keeps_the_filter_and_cannot_drop_or_swap_it() {
 
     // The cursor alone carries the filter, so the next page holds only the
     // other matching row and never the row the filter excludes.
-    let (status, second) = list(&app, &idp, &format!("?$skiptoken={cursor}")).await;
+    let (status, second) = list(&app, &idp, &format!("?cursor={cursor}")).await;
     assert_eq!(status, StatusCode::OK, "{second}");
     assert_eq!(labels(&second), ["visible"]);
     assert!(second["pageInfo"]["nextCursor"].is_null(), "{second}");
@@ -218,7 +218,7 @@ async fn a_continuation_cursor_keeps_the_filter_and_cannot_drop_or_swap_it() {
     let (status, swapped) = list(
         &app,
         &idp,
-        &format!("?$skiptoken={cursor}&$filter=label%20eq%20'other'"),
+        &format!("?cursor={cursor}&$filter=label%20eq%20'other'"),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{swapped}");

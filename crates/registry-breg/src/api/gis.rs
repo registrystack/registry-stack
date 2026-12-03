@@ -19,10 +19,10 @@ use serde_json::{json, Map, Value};
 
 use super::{
     audited_read_concealment, audited_read_refusal, authorize_route_with_reason, concealed,
-    data_field_type, exact_non_record_no_store, invalid_query, percent_decode,
-    profile_not_authorized, read_query, unavailable, Authenticated, AuthorizedSurface, HttpService,
-    QueryOptions, QueryParseError, ReadQueryError, RecordReadKind, RecordReadRequest,
-    VerifiedRequestClaims, MAX_RAW_QUERY_BYTES,
+    data_field_type, exact_non_record_no_store, has_retired_page_parameter, invalid_query,
+    percent_decode, profile_not_authorized, read_query, unavailable, Authenticated,
+    AuthorizedSurface, HttpService, QueryOptions, QueryParseError, ReadQueryError, RecordReadKind,
+    RecordReadRequest, VerifiedRequestClaims, MAX_RAW_QUERY_BYTES,
 };
 use crate::audit::ReadRefusalReason;
 use crate::contract::{FieldTypeSource, Operation};
@@ -304,17 +304,16 @@ async fn items(
         )
         .await;
     }
-    // The feature surface speaks its own parameter names, so a refusal here
-    // stays unlocated rather than naming a native query parameter.
+    // GIS query errors use the feature surface's parameter contract.
     let query = match parse_items_query(raw_query.as_deref()) {
         Ok(query) => query,
-        Err(QueryParseError::Invalid | QueryParseError::InvalidAt(_)) => {
+        Err(error) => {
             return audited_read_refusal(
                 &service,
                 authorized.route,
                 &authorized.surface,
                 None,
-                invalid_query(),
+                error.problem(),
                 &correlation,
             )
             .await;
@@ -760,6 +759,9 @@ fn parse_items_query(raw: Option<&str>) -> Result<GisItemsQuery, QueryParseError
     if raw.is_empty() || raw.len() > MAX_RAW_QUERY_BYTES {
         return Err(QueryParseError::Invalid);
     }
+    if has_retired_page_parameter(Some(raw)) {
+        return Err(QueryParseError::InvalidAt("query"));
+    }
     let pairs = decode_query_pairs(raw)?;
     let mut seen = BTreeSet::new();
     let mut query = GisItemsQuery::default();
@@ -947,9 +949,16 @@ mod tests {
         assert_eq!(query.limit, Some(1000));
         assert_eq!(query.cursor, None);
 
-        for raw in ["%24top=2", "%24skiptoken=opaque", "limit=2&limit=2"] {
-            assert_eq!(parse_items_query(Some(raw)), Err(QueryParseError::Invalid));
+        for raw in ["%24top=2", "%24skiptoken=opaque"] {
+            assert_eq!(
+                parse_items_query(Some(raw)),
+                Err(QueryParseError::InvalidAt("query"))
+            );
         }
+        assert_eq!(
+            parse_items_query(Some("limit=2&limit=2")),
+            Err(QueryParseError::Invalid)
+        );
         assert_eq!(
             parse_items_query(Some("cursor=opaque&bbox=100,13,101,14")),
             Err(QueryParseError::Invalid)

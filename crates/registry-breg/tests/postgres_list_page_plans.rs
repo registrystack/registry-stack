@@ -200,7 +200,7 @@ impl Fixture {
         let (status, mut body) = send(
             &self.app,
             &format!(
-                "/v1/records/assets?accessProfile=reader&$filter=kind%20eq%20'kind-1'{order}&$top={PAGE}"
+                "/v1/records/assets?accessProfile=reader&$filter=kind%20eq%20'kind-1'{order}&limit={PAGE}"
             ),
         )
         .await;
@@ -217,7 +217,7 @@ impl Fixture {
             self.take_plan();
             let (status, next) = send(
                 &self.app,
-                &format!("/v1/records/assets?accessProfile=reader&$skiptoken={cursor}"),
+                &format!("/v1/records/assets?accessProfile=reader&cursor={cursor}"),
             )
             .await;
             assert_eq!(status, StatusCode::OK, "{next}");
@@ -230,7 +230,7 @@ impl Fixture {
         while let Some(cursor) = body["pageInfo"]["nextCursor"].as_str().map(str::to_owned) {
             let (status, next) = send(
                 &self.app,
-                &format!("/v1/records/assets?accessProfile=reader&$skiptoken={cursor}"),
+                &format!("/v1/records/assets?accessProfile=reader&cursor={cursor}"),
             )
             .await;
             assert_eq!(status, StatusCode::OK, "{next}");
