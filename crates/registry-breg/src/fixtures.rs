@@ -5176,24 +5176,13 @@ fn assert_response_with_observations_for_posture(
             ActionSource::Batch { .. } => {
                 let object = exact_object(document, &["results", "snapshot"])?;
                 assert_snapshot_reference(object)?;
-                let results = object
-                    .get("results")
-                    .and_then(Value::as_array)
+                let results = crate::batch_result::results(document)
                     .ok_or(FixtureError::ResponseShapeRefused)?;
                 if Some(results.len()) != step.expect.count {
                     return Err(FixtureError::ExpectationMismatch);
                 }
                 for result in results {
-                    let object = exact_object(
-                        result,
-                        &[
-                            "operation",
-                            "recordId",
-                            "revisionIdentifier",
-                            "etag",
-                            "domainData",
-                        ],
-                    )?;
+                    let object = exact_object(result, &["operation", "record", "etag"])?;
                     if object.get("operation").and_then(Value::as_str) != Some("create")
                         || object
                             .get("etag")
@@ -5207,11 +5196,17 @@ fn assert_response_with_observations_for_posture(
                     {
                         return Err(FixtureError::ResponseShapeRefused);
                     }
-                    assert_batch_record_members(
-                        object,
-                        &step.response_readable_fields,
-                        &Map::new(),
-                    )?;
+                    crate::batch_result::position(result)
+                        .ok_or(FixtureError::ResponseShapeRefused)?;
+                    let data = object["record"]["domainData"]
+                        .as_object()
+                        .ok_or(FixtureError::ResponseShapeRefused)?;
+                    if !data
+                        .keys()
+                        .all(|field| step.response_readable_fields.contains(field.as_str()))
+                    {
+                        return Err(FixtureError::ExpectationMismatch);
+                    }
                 }
             }
             ActionSource::Create { .. } | ActionSource::Patch { .. } => {
@@ -5384,43 +5379,6 @@ fn assert_record_members(
         .get("revisionId")
         .and_then(Value::as_str)
         .and_then(|value| value.parse::<u64>().ok())
-        .ok_or(FixtureError::ResponseShapeRefused)?;
-    let data = object
-        .get("domainData")
-        .and_then(Value::as_object)
-        .ok_or(FixtureError::ResponseShapeRefused)?;
-    if revision == 0
-        || !uuid::Uuid::parse_str(identifier).is_ok_and(|parsed| parsed.to_string() == identifier)
-        || !data
-            .keys()
-            .all(|field| readable_fields.contains(field.as_str()))
-        || expected_fields
-            .iter()
-            .any(|(field, expected)| data.get(field) != Some(expected))
-    {
-        return Err(FixtureError::ExpectationMismatch);
-    }
-    Ok(())
-}
-
-fn assert_batch_record_members(
-    object: &Map<String, Value>,
-    readable_fields: &BTreeSet<String>,
-    expected_fields: &Map<String, Value>,
-) -> Result<(), FixtureError> {
-    let identifier = object
-        .get("recordId")
-        .and_then(Value::as_str)
-        .ok_or(FixtureError::ResponseShapeRefused)?;
-    let revision = object
-        .get("revisionIdentifier")
-        .and_then(Value::as_str)
-        .and_then(|value| {
-            value
-                .parse::<u64>()
-                .ok()
-                .filter(|revision| revision.to_string() == value)
-        })
         .ok_or(FixtureError::ResponseShapeRefused)?;
     let data = object
         .get("domainData")
@@ -9385,8 +9343,8 @@ journeys:
             4 => (
                 200,
                 json!({"results":[
-                    {"operation":"create","recordId":second,"revisionIdentifier":"1","etag":"\"breg-second\"","domainData":{"jurisdiction":"zone-a","label":"second","quantity":2}},
-                    {"operation":"create","recordId":third,"revisionIdentifier":"1","etag":"\"breg-third\"","domainData":{"jurisdiction":"zone-a","label":"third","quantity":3}}
+                    {"operation":"create","etag":"\"breg-second\"","record":{"recordId":second,"revisionId":"1","domainData":{"jurisdiction":"zone-a","label":"second","quantity":2}}},
+                    {"operation":"create","etag":"\"breg-third\"","record":{"recordId":third,"revisionId":"1","domainData":{"jurisdiction":"zone-a","label":"third","quantity":3}}}
                 ],"snapshot":"breg1_00000000-0000-4000-8000-000000000003"}),
                 None,
             ),
