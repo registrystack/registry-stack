@@ -188,8 +188,7 @@ fn the_message_operation_needs_a_thread_and_a_human_profile() {
     }
 }
 
-#[test]
-fn message_openapi_describes_the_three_routes_and_their_preconditions() {
+fn message_openapi_project() -> Value {
     let mut source = with_messages(model::source(json!([])), json!({}));
     source.pointer_mut(CLERK_GRANT).unwrap()["operations"] =
         json!(["get", "edit", "submit", "cancel", "apply", "message"]);
@@ -208,6 +207,12 @@ fn message_openapi_describes_the_three_routes_and_their_preconditions() {
         reviewer["permissions"]["proposals"][0]["targets"] = targets.clone();
     }
     source["accessProfiles"]["reviewer"] = reviewer;
+    source
+}
+
+#[test]
+fn message_openapi_describes_the_three_routes_and_their_preconditions() {
+    let source = message_openapi_project();
     let registry = compiled(&source);
     let api: Value =
         serde_json::from_slice(&registry.artifacts().entries()["generated/openapi.json"].bytes)
@@ -262,4 +267,100 @@ fn message_openapi_describes_the_three_routes_and_their_preconditions() {
     }
     let list = thread["get"].pointer(response_schema).unwrap();
     assert_eq!(list["properties"]["items"]["maxItems"], 50);
+}
+
+#[test]
+fn review_response_openapi_distinguishes_policy_selections_from_task_pins() {
+    use registry_review_protocol::{ContentDigest, PolicyBinding, PolicySelection};
+
+    let mut source = required_review(message_openapi_project());
+    source.pointer_mut(CLERK_GRANT).unwrap()["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("get-review-status"));
+    let mut service = source["accessProfiles"]["clerk"].clone();
+    service["default"] = json!(false);
+    service["actorKind"] = json!("service");
+    service["requesterClients"] = json!(["review-provider"]);
+    let grant = &mut service["permissions"]["proposals"][0];
+    grant["operations"] = json!(["get", "get-task-grant-context"]);
+    grant["readableContextFields"] = json!(["value"]);
+    grant["writableAttachments"] = json!([]);
+    source["accessProfiles"]["review-service"] = service;
+
+    let registry = compiled(&source);
+    let api: Value =
+        serde_json::from_slice(&registry.artifacts().entries()["generated/openapi.json"].bytes)
+            .unwrap();
+    let paths = &api["paths"];
+    let success = |path: &str, method: &str| {
+        &paths[path][method]["responses"]["200"]["content"]["application/json"]["schema"]
+    };
+    let status = success("/v1/proposals/{proposal_id}/review-status", "get");
+    let context = success("/v1/proposals/{proposal_id}/review-context", "get");
+    let batch = &success("/v1/proposals/review-context", "get")["properties"]["items"]["items"]
+        ["oneOf"][0]["properties"]["context"];
+    let sent = &success("/v1/proposals/{proposal_id}/messages", "post")["oneOf"][1];
+    let marked = &success("/v1/proposals/{proposal_id}/messages/read", "post")["oneOf"][1];
+    let task_path = "/v1/proposals/{proposal_id}/task-grant-context";
+    let task = &success(task_path, "post")["properties"];
+
+    let current = serde_json::to_value(PolicySelection::current("name-correction")).unwrap();
+    let pin = PolicyBinding {
+        id: "name-correction".to_owned(),
+        version: "1".to_owned(),
+        digest: ContentDigest::for_bytes(b"synthetic review policy"),
+    };
+    let exact = serde_json::to_value(PolicySelection::from(pin.clone())).unwrap();
+    assert_eq!(exact, serde_json::to_value(pin).unwrap());
+    let refused = [
+        json!({"id": current["id"], "version": exact["version"]}),
+        json!({"id": current["id"], "digest": exact["digest"]}),
+        json!({"id": current["id"], "version": null, "digest": null}),
+        json!({"id": current["id"], "extra": true}),
+        json!({
+            "id": current["id"], "version": exact["version"], "digest": exact["digest"],
+            "extra": true,
+        }),
+    ];
+    let validate = |label: &str, schema: &Value, accepts_current: bool| {
+        let validator = jsonschema::JSONSchema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .compile(schema)
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        assert!(validator.is_valid(&exact), "{label}: concrete pin");
+        for value in &refused {
+            assert!(
+                !validator.is_valid(value),
+                "{label}: invalid selection {value}"
+            );
+        }
+        assert_eq!(
+            validator.is_valid(&current),
+            accepts_current,
+            "{label}: ID-only selection"
+        );
+    };
+    for (label, document) in [
+        ("Review status", status),
+        ("Review context", context),
+        ("Review batch context", batch),
+        ("Send Message Review alternative", sent),
+        ("Mark Read Review alternative", marked),
+    ] {
+        validate(label, &document["properties"]["policy"], true);
+    }
+    validate(
+        "Task response",
+        &task["proposal"]["properties"]["policy"],
+        false,
+    );
+    let request = &paths[task_path]["post"]["requestBody"]["content"]["application/json"]["schema"];
+    assert_eq!(&task["request"], request, "the concrete request echo");
+    validate("Task request", &request["properties"]["policy"], false);
+    for compact in [batch, &task["proposal"]] {
+        assert!(compact["properties"]["context"]["properties"]
+            .get("asks")
+            .is_none());
+    }
 }
