@@ -3392,13 +3392,11 @@ fn breg_problem_path(path: &str) -> Option<BRegProblemPath> {
 }
 
 /// The fixed query parameters a `query.invalid` refusal may name.
-const BREG_QUERY_PARAMETERS: [&str; 26] = [
+const BREG_QUERY_PARAMETERS: [&str; 22] = [
     "$select",
     "$filter",
     "$orderby",
-    "$top",
     "$count",
-    "$skiptoken",
     "bbox",
     "accessProfile",
     "asOf",
@@ -3415,9 +3413,7 @@ const BREG_QUERY_PARAMETERS: [&str; 26] = [
     "pendingManualApplication",
     "target",
     "cursor",
-    "top",
     "inputDigest",
-    "after",
     "query",
 ];
 
