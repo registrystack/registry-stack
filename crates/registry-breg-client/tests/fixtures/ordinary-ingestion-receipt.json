@@ -1,0 +1,19 @@
+{
+  "chunkIndex": 0,
+  "digest": "afd0c674539faef83a50823a16f6d14567ba387026fc7decfd70959d0f8d4655",
+  "replayed": true,
+  "erased": false,
+  "batch": {
+    "snapshot": "breg1_00000000-0000-4000-8000-000000000002",
+    "results": [{
+      "operation": "create",
+      "recordId": "00000000-0000-4000-8000-000000000001",
+      "revisionIdentifier": "1",
+      "etag": "\"breg-record-v1-abcdef012345\"",
+      "domainData": {"label": "Example Ltd"},
+      "futureItem": true
+    }],
+    "futureBatch": {"marker": 1}
+  },
+  "futureReceipt": null
+}
