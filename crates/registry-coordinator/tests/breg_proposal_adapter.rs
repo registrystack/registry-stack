@@ -270,7 +270,7 @@ async fn start_sends_one_frozen_start_and_replays_it_under_the_same_key() {
     let fixture = Fixture::start().await;
     Mock::given(method("POST"))
         .and(path(START))
-        .respond_with(response(200, proposal("draft", 1, 1)))
+        .respond_with(response(201, proposal("draft", 1, 1)))
         .expect(2)
         .mount(&fixture.server)
         .await;
@@ -296,7 +296,7 @@ async fn submit_sends_start_then_submit_as_two_frozen_commands_with_stable_keys(
     let fixture = Fixture::start().await;
     Mock::given(method("POST"))
         .and(path(START))
-        .respond_with(response(200, proposal("draft", 1, 1)))
+        .respond_with(response(201, proposal("draft", 1, 1)))
         .expect(2)
         .mount(&fixture.server)
         .await;
