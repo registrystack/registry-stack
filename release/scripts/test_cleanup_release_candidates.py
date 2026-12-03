@@ -79,9 +79,17 @@ class CleanupReleaseCandidatesTest(unittest.TestCase):
         client = FakeClient(
             {
                 "breg-candidate": [version(7, "2026-07-03T00:00:00Z")],
+                "coordinator-candidate": [
+                    version(8, "2026-07-03T00:00:00Z"),
+                    version(9, "2026-07-03T00:00:00Z", ["bootstrap"]),
+                ],
                 "discovery-candidate": [version(6, "2026-07-03T00:00:00Z")],
                 "evidence-candidate": [version(4, "2026-07-03T00:00:00Z")],
                 "mint-candidate": [version(5, "2026-07-03T00:00:00Z")],
+                "registry-session-candidate": [
+                    version(10, "2026-07-03T00:00:00Z"),
+                    version(11, "2026-07-03T00:00:00Z", ["bootstrap"]),
+                ],
                 "scheduling-candidate": [version(3, "2026-07-03T00:00:00Z")],
             }
         )
@@ -94,9 +102,11 @@ class CleanupReleaseCandidatesTest(unittest.TestCase):
         self.assertEqual(
             [
                 ("breg-candidate", 7),
+                ("coordinator-candidate", 8),
                 ("discovery-candidate", 6),
                 ("evidence-candidate", 4),
                 ("mint-candidate", 5),
+                ("registry-session-candidate", 10),
                 ("scheduling-candidate", 3),
             ],
             client.deleted,
@@ -294,6 +304,7 @@ class CleanupReleaseCandidatesTest(unittest.TestCase):
             "evidence",
             "evidence-oid4vci",
             "registry-render",
+            "registry-session",
             "mint",
             "breg",
             "breg-mcp",
@@ -345,16 +356,12 @@ class CleanupReleaseCandidatesTest(unittest.TestCase):
                 self.assertIn(f"{name}-candidate", self.module.CANDIDATE_PACKAGES)
                 self.module.assert_candidate_package(f"{name}-candidate")
 
-    def test_host_images_remain_denylisted_until_package_bootstrap(self) -> None:
+    def test_v0_52_candidates_are_allowlisted_after_package_bootstrap(self) -> None:
         for name in ("coordinator", "registry-session"):
             with self.subTest(name=name):
                 self.assertIn(name, self.module.PUBLIC_PACKAGES)
-                self.assertNotIn(f"{name}-candidate", self.module.CANDIDATE_PACKAGES)
-                with self.assertRaisesRegex(
-                    self.module.CleanupError,
-                    "package is not in the exact candidate allowlist",
-                ):
-                    self.module.assert_candidate_package(f"{name}-candidate")
+                self.assertIn(f"{name}-candidate", self.module.CANDIDATE_PACKAGES)
+                self.module.assert_candidate_package(f"{name}-candidate")
 
     def test_malformed_or_future_timestamp_fails_without_deleting(self) -> None:
         for timestamp in ("not-a-date", "2026-07-25T12:00:01Z"):
