@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+use registry_breg::migration_reconcile::{
+    reconcile_failed_migration, v051_predecessor_catalog_for_test, ReconcileActiveCatalog,
+    ReconcileAudit, ReconcileOutcome, ReconcileRequest, ReconcileTimeouts,
+    UNRESOLVABLE_IDENTITY_DIFFERS,
+};
+use registry_breg::postgres::{
+    initialize_registry_state_for_catalog_test, RegistryStateTestIdentity,
+};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconciliation_requires_the_sealed_v051_predecessor_catalog() {
+    let database = TestDatabase::create(1).await;
+    let (migration, task) = database.connect_migration().await;
+    let registry = compile_fixture_registry(PlanChoice::Schema);
+    install_compiled_schema(&migration, &registry, &database.runtime_role)
+        .await
+        .unwrap();
+    // Reconstruct the v0.51 Proposal storage in this disposable database.
+    migration
+        .batch_execute(
+            "DROP TABLE registry_internal.registry_proposal_review_ask_form_entries;
+             DROP TABLE registry_internal.registry_proposal_form_entries;
+             DROP TABLE registry_internal.registry_proposal_messages;
+             ALTER TABLE registry_internal.registry_proposal_state
+                 DROP COLUMN subject_reference,
+                 DROP COLUMN party_read_position,
+                 DROP COLUMN official_read_position;",
+        )
+        .await
+        .unwrap();
+    let legacy = v051_predecessor_catalog_for_test(&registry);
+    let sealed = managed_schema_fingerprint(&migration, &database.runtime_role, &legacy)
+        .await
+        .expect("the reconstructed v0.51 catalog verifies");
+    assert!(matches!(
+        managed_schema_fingerprint(
+            &migration,
+            &database.runtime_role,
+            &ExpectedManagedCatalog::compiled(&registry),
+        )
+        .await,
+        Err(registry_breg::postgres::PostgresKernelError::CatalogInvariant(_)),
+    ));
+
+    let archive = PackageFixture::build(None, sealed.clone(), PlanChoice::Schema);
+    let predecessor = load_predecessor_package(archive.root.path(), &archive.context()).unwrap();
+    let current = initialize_registry_state_for_catalog_test(
+        &migration,
+        &database.runtime_role,
+        &legacy,
+        RegistryStateTestIdentity {
+            package_id: predecessor.package_id(),
+            database_id: DATABASE,
+            label: predecessor.package_digest(),
+        },
+    )
+    .await
+    .unwrap();
+    // A metadata-only successor has the same Registry DDL. Even when it
+    // declares the legacy fingerprint, the target cannot use that inventory.
+    let target_dir = TempRoot::create();
+    let module_bytes = module_bytes(PlanChoice::Schema);
+    let module = parse_module_yaml(&module_bytes).unwrap();
+    let mut project: Value =
+        serde_json::from_slice(&project_bytes(&module_digest(&module))).unwrap();
+    project["recipients"] = json!({
+        "organizations": [{
+            "id": "fixture",
+            "name": "Fixture organization",
+            "contact": "contact@example.test",
+            "clients": ["fixture-portal"]
+        }]
+    });
+    prepare_package(build_request(BuildRequestParts {
+        prior_revision: Some(predecessor.package_digest()),
+        schema_fingerprint: sealed.clone(),
+        project_bytes: serde_json::to_vec(&project).unwrap(),
+        module_bytes,
+        migration_plan: PackageMigrationPlanInput::Successor {
+            prior_registry: Box::new(registry),
+        },
+    }))
+    .unwrap()
+    .publish_to_directory(target_dir.path())
+    .unwrap();
+    let target = load_package(target_dir.path(), &archive.context()).unwrap();
+    assert!(target.manifest().migration_plan.statements.is_empty());
+    assert_eq!(v051_predecessor_catalog_for_test(target.registry()), legacy,);
+    let activation_id = Uuid::new_v4();
+    // Seed a pinned attempt directly so this test isolates reconciliation
+    // from the successor apply transaction and exercises no unfinished DDL.
+    migration
+        .execute(
+            "INSERT INTO registry_internal.registry_migrations (
+                 activation_id, apply_order, package_digest, predecessor_package_digest,
+                 registry_revision, plan_kind, migration_kind, statement_checksums,
+                 artifact_paths, artifact_checksums, outcome, completed_at, role_mode,
+                 runtime_role, posture
+             ) VALUES ($1, 2, $2, $3, $4, 'successor', 'metadata-only', ARRAY[]::text[],
+                       ARRAY[]::text[], ARRAY[]::text[], 'failed', transaction_timestamp(),
+                       'split', $5, 'production')",
+            &[
+                &activation_id,
+                &target.package_digest(),
+                &predecessor.package_digest(),
+                &target.registry().revision(),
+                &database.runtime_role.as_str(),
+            ],
+        )
+        .await
+        .unwrap();
+    migration
+        .execute(
+            "UPDATE registry_internal.registry_state SET maintenance_status = 'failed',
+                 maintenance_target_package_digest = $1",
+            &[&target.package_digest()],
+        )
+        .await
+        .unwrap();
+
+    let audit = database.activation_audit();
+    let reconcile = |current, audit| {
+        reconcile_failed_migration(ReconcileRequest {
+            config: &database.migration_config,
+            target_package: &target,
+            current,
+            current_catalog: ReconcileActiveCatalog::VerifiedPredecessor(&predecessor),
+            migration_role: &database.migration_role,
+            runtime_role: &database.runtime_role,
+            timeouts: ReconcileTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+                .unwrap(),
+            audit,
+            operator_reference: "legacy-assessment",
+            proposal_activation_compatibility_inventory: None,
+        })
+    };
+    let assess = ReconcileAudit::Assess(audit.profile());
+    let intact = reconcile(&current, assess).await.unwrap();
+    assert_eq!(intact.outcome, ReconcileOutcome::Revertible);
+    assert_eq!(
+        intact.target_catalog_finding,
+        Some("managed object ownership differs from the closed catalog"),
+    );
+    assert!(intact.active_catalog_finding.is_none());
+    assert!(!intact.executed);
+
+    let mismatched = ExpectedRegistryIdentity {
+        schema_fingerprint: fingerprint(3),
+        ..current.clone()
+    };
+    set_recorded_fingerprint(&migration, &mismatched.schema_fingerprint).await;
+    let refused = reconcile(&mismatched, assess).await.unwrap();
+    assert_eq!(refused.outcome, ReconcileOutcome::Unresolvable);
+    assert_eq!(
+        refused.unresolvable_reason,
+        Some(UNRESOLVABLE_IDENTITY_DIFFERS)
+    );
+    set_recorded_fingerprint(&migration, &sealed).await;
+
+    let runtime_role = quote_identifier(database.runtime_role.as_str());
+    for (change, restore, finding) in [
+        (
+            format!("GRANT SELECT (application_id) ON registry_internal.registry_proposal_evidence_uses TO {runtime_role}"),
+            format!("REVOKE SELECT (application_id) ON registry_internal.registry_proposal_evidence_uses FROM {runtime_role}"),
+            "managed column privileges differ from the closed catalog",
+        ),
+        (
+            "ALTER TABLE registry_internal.registry_proposal_state ADD COLUMN fixture_drift text".to_owned(),
+            "ALTER TABLE registry_internal.registry_proposal_state DROP COLUMN fixture_drift".to_owned(),
+            "managed schema fingerprint differs from the expected package",
+        ),
+        (
+            format!("GRANT SELECT ON registry_internal.registry_proposal_evidence_uses TO {runtime_role}"),
+            format!("REVOKE SELECT ON registry_internal.registry_proposal_evidence_uses FROM {runtime_role}"),
+            "managed object privileges differ from the closed catalog",
+        ),
+        (
+            "CREATE TABLE registry_internal.registry_proposal_messages (fixture_id bigint)".to_owned(),
+            "DROP TABLE registry_internal.registry_proposal_messages".to_owned(),
+            "managed object ownership differs from the closed catalog",
+        ),
+    ] {
+        migration.batch_execute(&change).await.unwrap();
+        let refused = reconcile(&current, assess).await.unwrap();
+        assert_eq!(refused.outcome, ReconcileOutcome::Unresolvable);
+        assert_eq!(refused.active_catalog_finding, Some(finding));
+        migration.batch_execute(&restore).await.unwrap();
+    }
+
+    let still_pinned = reconcile(&current, assess).await.unwrap();
+    assert_eq!(still_pinned.outcome, ReconcileOutcome::Revertible);
+    assert!(database.activation_audit_entries().is_empty());
+    let reverted = reconcile(&current, ReconcileAudit::Execute(&audit))
+        .await
+        .unwrap();
+    assert!(reverted.executed);
+    assert_eq!(
+        reconcile(&current, assess).await.unwrap().outcome,
+        ReconcileOutcome::Ready
+    );
+    task.abort();
+    database.cleanup().await;
+}
+
+async fn set_recorded_fingerprint(migration: &impl GenericClient, fingerprint: &str) {
+    assert_eq!(
+        migration
+            .execute(
+                "UPDATE registry_internal.registry_state SET schema_fingerprint = $1",
+                &[&fingerprint],
+            )
+            .await
+            .unwrap(),
+        1,
+    );
+}

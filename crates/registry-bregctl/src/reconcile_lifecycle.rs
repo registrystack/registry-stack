@@ -12,8 +12,8 @@ use std::path::Path;
 
 use registry_breg::audit::RegistryAudit;
 use registry_breg::migration_reconcile::{
-    reconcile_failed_migration, ReconcileAudit, ReconcileError, ReconcileOutcome, ReconcileReport,
-    ReconcileRequest, ReconcileTimeouts,
+    reconcile_failed_migration, ReconcileActiveCatalog, ReconcileAudit, ReconcileError,
+    ReconcileOutcome, ReconcileReport, ReconcileRequest, ReconcileTimeouts,
 };
 use registry_breg::package::{load_package, PackageError};
 use registry_breg::runtime_config::{load_runtime_config, RuntimeConfigError};
@@ -83,11 +83,9 @@ pub(crate) fn run(
     let config = load_runtime_config(request.runtime_config, posture)
         .map_err(ReconcileLifecycleError::RuntimeConfig)?;
 
-    // The active package may have been compiled before a generated contract
-    // changed. Verify it as a historical predecessor and combine its retained
-    // schema baseline with the verified current target; its hash-covered
-    // engine feature set separately binds whether the statistical release
-    // store belongs to the historical catalog.
+    // Admit the active package through the historical predecessor verifier.
+    // Reconciliation binds its sealed fingerprint to the locked identity and
+    // uses its retained schema baseline for the active catalog comparison.
     let active = config
         .load_active_predecessor_package()
         .map_err(ReconcileLifecycleError::ActivePackage)?;
@@ -116,11 +114,6 @@ pub(crate) fn run(
         .enable_all()
         .build()
         .map_err(|_| ReconcileLifecycleError::Runtime)?;
-    let active_registry = target
-        .registry()
-        .with_migration_baseline_schema(active.migration_baseline());
-    let active_catalog =
-        registry_breg::postgres::ExpectedManagedCatalog::compiled(&active_registry);
     let reconcile = |current, audit| {
         runtime
             .block_on(reconcile_failed_migration(ReconcileRequest {
@@ -128,7 +121,7 @@ pub(crate) fn run(
                 config: &connection,
                 target_package: &target,
                 current: &current,
-                current_catalog: &active_catalog,
+                current_catalog: ReconcileActiveCatalog::VerifiedPredecessor(&active),
                 migration_role: config.database().roles().migration(),
                 runtime_role: config.database().roles().runtime(),
                 timeouts,

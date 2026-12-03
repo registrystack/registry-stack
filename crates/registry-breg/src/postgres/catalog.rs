@@ -177,9 +177,8 @@ const IMMEDIATE_ACTION_RESULT_TARGET_INDEX: &str =
 
 /// Exact managed PostgreSQL inventory accepted by catalog verification.
 ///
-/// Construction is deliberately closed to one compiler-produced Registry plus
-/// the current product-owned mutation tables. There is no wildcard or
-/// ambient-catalog mode.
+/// Construction is deliberately closed to one compiler-produced Registry and
+/// an explicit product-owned inventory. There is no ambient-catalog mode.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExpectedManagedCatalog {
     objects: BTreeSet<ManagedObject>,
@@ -188,6 +187,8 @@ pub struct ExpectedManagedCatalog {
 }
 
 const MAX_DIAGNOSTIC_CATALOG_OBJECTS: usize = 64;
+pub(crate) const MANAGED_OWNERSHIP_FINDING: &str =
+    "managed object ownership differs from the closed catalog";
 
 /// Names managed catalog objects whose shape differs from the compiled
 /// package. This inventory carries identifiers only and never reads table
@@ -746,6 +747,22 @@ impl ExpectedManagedCatalog {
             );
         }
         catalog
+    }
+
+    /// The v0.51 engine inventory paired with the same archived Registry
+    /// model. The predecessor package's exact fingerprint checks the older
+    /// columns, constraints, and indexes.
+    pub(crate) fn v051_predecessor(mut self) -> Self {
+        self.objects.retain(|object| {
+            !(object.kind == ManagedObjectKind::Table
+                && matches!(
+                    object.name.as_str(),
+                    "registry_internal.registry_proposal_messages"
+                        | "registry_internal.registry_proposal_form_entries"
+                        | "registry_internal.registry_proposal_review_ask_form_entries"
+                ))
+        });
+        self
     }
 
     fn base() -> Self {
@@ -1779,7 +1796,7 @@ async fn verify_managed_owners_for_catalog(
         .collect();
     if actual != expected {
         return Err(PostgresKernelError::CatalogInvariant(
-            "managed object ownership differs from the closed catalog",
+            MANAGED_OWNERSHIP_FINDING,
         ));
     }
     Ok(())

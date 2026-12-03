@@ -36,6 +36,9 @@ use crate::migration::{
     verify_successor_package_binding, ApplyRoles, MigrationError,
 };
 use crate::package::VerifiedPackage;
+#[cfg(feature = "tooling")]
+use crate::package::VerifiedPredecessorPackage;
+use crate::postgres::catalog::MANAGED_OWNERSHIP_FINDING;
 use crate::postgres::{
     ConnectionConfig, ExpectedManagedCatalog, ExpectedRegistryIdentity, MaintenanceSnapshot,
     MaintenanceTransition, MigrationKind, MigrationLedgerEntry, PostgresKernelError,
@@ -88,8 +91,8 @@ pub struct ReconcileRequest<'a> {
     pub target_package: &'a VerifiedPackage,
     /// The durable identity the Registry was active on before that apply.
     pub current: &'a ExpectedRegistryIdentity,
-    /// The exact expected catalog of the verified active predecessor package.
-    pub current_catalog: &'a ExpectedManagedCatalog,
+    /// Evidence used to prove an exact match to the active catalog.
+    pub current_catalog: ReconcileActiveCatalog<'a>,
     pub migration_role: &'a SqlIdentifier,
     pub runtime_role: &'a SqlIdentifier,
     pub timeouts: ReconcileTimeouts,
@@ -99,6 +102,25 @@ pub struct ReconcileRequest<'a> {
     pub operator_reference: &'a str,
     pub proposal_activation_compatibility_inventory:
         Option<&'a crate::proposal_retention::ProposalActivationCompatibilityInventory>,
+}
+
+/// The active catalog evidence available to reconciliation.
+#[derive(Clone, Copy)]
+pub enum ReconcileActiveCatalog<'a> {
+    /// A caller with an exact current compiler inventory.
+    Compiled(&'a ExpectedManagedCatalog),
+    /// The archived model and sealed fingerprint of the active package.
+    #[cfg(feature = "tooling")]
+    VerifiedPredecessor(&'a VerifiedPredecessorPackage),
+}
+
+/// Expected inventory for a disposable database emulating a v0.51 install.
+#[cfg(all(feature = "postgres-test", feature = "tooling"))]
+#[doc(hidden)]
+pub fn v051_predecessor_catalog_for_test(
+    registry: &crate::CompiledRegistry,
+) -> ExpectedManagedCatalog {
+    ExpectedManagedCatalog::compiled(registry).v051_predecessor()
 }
 
 /// What a reconciliation holds of the audit journal, which also decides
@@ -376,6 +398,16 @@ async fn reconcile_under_lock(
         report.unresolvable_reason = Some(UNRESOLVABLE_IDENTITY_DIFFERS);
         return Ok(report);
     }
+    #[cfg(feature = "tooling")]
+    if let ReconcileActiveCatalog::VerifiedPredecessor(predecessor) = request.current_catalog {
+        if predecessor.package_id() != snapshot.identity.package_id
+            || predecessor.package_digest() != snapshot.identity.package_digest
+            || predecessor.schema_fingerprint() != snapshot.identity.schema_fingerprint
+        {
+            report.unresolvable_reason = Some(UNRESOLVABLE_IDENTITY_DIFFERS);
+            return Ok(report);
+        }
+    }
     if snapshot.maintenance_target_package_digest.as_deref() != Some(ledger.package_digest.as_str())
     {
         report.unresolvable_reason = Some(UNRESOLVABLE_TARGET_DIFFERS);
@@ -403,7 +435,17 @@ async fn reconcile_under_lock(
     let target = &target_package_identity(request.target_package, database_id, activation_id);
 
     let target_catalog = ExpectedManagedCatalog::compiled(request.target_package.registry());
-    let active_catalog = request.current_catalog.clone();
+    let (mut active_catalog, verify_v051) = match request.current_catalog {
+        ReconcileActiveCatalog::Compiled(catalog) => (catalog.clone(), false),
+        #[cfg(feature = "tooling")]
+        ReconcileActiveCatalog::VerifiedPredecessor(predecessor) => {
+            let registry = request
+                .target_package
+                .registry()
+                .with_migration_baseline_schema(predecessor.migration_baseline());
+            (ExpectedManagedCatalog::compiled(&registry), true)
+        }
+    };
     report.target_catalog_finding = connection
         .managed_catalog_finding(
             target,
@@ -420,6 +462,20 @@ async fn reconcile_under_lock(
             request.runtime_role,
         )
         .await?;
+    // The closed inventories differ at ownership first. Any other finding
+    // already proved the current ownership inventory, so the v0.51 variant
+    // cannot match it.
+    if verify_v051 && report.active_catalog_finding == Some(MANAGED_OWNERSHIP_FINDING) {
+        active_catalog = active_catalog.v051_predecessor();
+        report.active_catalog_finding = connection
+            .managed_catalog_finding(
+                request.current,
+                &active_catalog,
+                request.migration_role,
+                request.runtime_role,
+            )
+            .await?;
+    }
 
     let progress = if ledger.migration_kind == MigrationKind::Reviewed {
         let progress = connection.reviewed_migration_progress(ledger).await?;
