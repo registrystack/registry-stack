@@ -300,6 +300,28 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                 for name, package in POLICY.RUNTIME_PACKAGES.items()
             },
         )
+        self.assertEqual(
+            {
+                "gcc-14-base": (
+                    "14.2.0-19",
+                    {
+                        "amd64": "5b6825de4263824b78c4c51f6476414f3b4e89c2ab63e81dc8b9b5501e867cf6",
+                        "arm64": "34ee90679b018c0e64234747a4c4c0ae6b7f63541115037465a8627c2dfbc594",
+                    },
+                ),
+                "libgcc-s1": (
+                    "14.2.0-19",
+                    {
+                        "amd64": "3c71917b490d1a17aed43196a2787a256ecf060526cdb20216a74bedc061b150",
+                        "arm64": "1108bc87879833d6d9a145f22a4a15cddb34e065b4b5f4b97bee586adbac2851",
+                    },
+                ),
+            },
+            {
+                name: (package["version"], package["sha256"])
+                for name, package in POLICY.BASE_NOSSL_GCC_PACKAGES.items()
+            },
+        )
         self.assertIn(
             "ADD --checksum=sha256:"
             "ff16bc048bcd7d1b256094450b79c77947d8e76fe2a24bd99b91021d591fa074 "
@@ -320,29 +342,13 @@ class ReleaseImagePolicyTests(unittest.TestCase):
         self.assertEqual([], POLICY.check_repository())
 
     def test_runtime_package_overlay_is_fully_pinned(self) -> None:
-        mutations = [
-            (
-                "install_package libc6 2.41-12+deb13u5",
-                "install_package libc6 2.41-12+deb13u3",
-                "exact fixed runtime libc6 version",
-            ),
-            (
-                "install_package libssl3t64 3.5.7-1~deb13u3",
-                "install_package libssl3t64 3.5.7-1~deb13u2",
-                "exact fixed runtime libssl3t64 version",
-            ),
-            (
-                "install_package zlib1g 1:1.3.dfsg+really1.3.1-1+deb13u1",
-                "install_package zlib1g 1:1.3.dfsg+really1.3.1-1+b1",
-                "exact fixed runtime zlib1g version",
-            ),
-            (
-                "install_package libzstd1 1.5.7+dfsg-1+deb13u1",
-                "install_package libzstd1 1.5.7+dfsg-1",
-                "exact fixed runtime libzstd1 version",
-            ),
-        ]
-        for name, package in POLICY.RUNTIME_PACKAGES.items():
+        mutations = []
+        packages = POLICY.RUNTIME_PACKAGES | POLICY.BASE_NOSSL_GCC_PACKAGES
+        for name, package in packages.items():
+            pinned = f"install_package {name} {package['version']}"
+            mutations.append(
+                (pinned, f"{pinned}+b1", f"exact fixed runtime {name} version")
+            )
             for architecture in ("amd64", "arm64"):
                 mutations.append(
                     (
@@ -461,44 +467,22 @@ class ReleaseImagePolicyTests(unittest.TestCase):
             )
 
     def test_runtime_package_installer_uses_each_exact_overlay(self) -> None:
-        # Debian package file names leave out the version's epoch, while the
-        # Version field the installer checks keeps it. The fake tools answer
-        # for an archive whose first line is its Package and second its Version.
-        archives = {
-            "libc6_2.41-12+deb13u5_amd64.deb": ("libc6", "2.41-12+deb13u5"),
-            "libssl3t64_3.5.7-1~deb13u3_amd64.deb": ("libssl3t64", "3.5.7-1~deb13u3"),
-            "zlib1g_1.3.dfsg+really1.3.1-1+deb13u1_amd64.deb": (
-                "zlib1g",
-                "1:1.3.dfsg+really1.3.1-1+deb13u1",
-            ),
-            "libzstd1_1.5.7+dfsg-1+deb13u1_amd64.deb": ("libzstd1", "1.5.7+dfsg-1+deb13u1"),
-        }
-        self.assertEqual(
-            {name for name, _version in archives.values()},
-            set(POLICY.RUNTIME_PACKAGES),
-        )
-        reduced_archives = {
-            name: identity
-            for name, identity in archives.items()
-            if identity[0] != "libssl3t64"
-        }
-        reduced_archives.update(
-            {
-                "gcc-14-base_14.2.0-19_amd64.deb": ("gcc-14-base", "14.2.0-19"),
-                "libgcc-s1_14.2.0-19_amd64.deb": ("libgcc-s1", "14.2.0-19"),
-            }
-        )
+        cc_packages = {"libc6", "libssl3t64", "zlib1g", "libzstd1"}
+        base_nossl_packages = {"libc6", "gcc-14-base", "libgcc-s1"}
+        packages = POLICY.RUNTIME_PACKAGES | POLICY.BASE_NOSSL_GCC_PACKAGES
+        # Fake archives record the fields and pinned checksum that the tools
+        # report for each architecture.
         fake_tools = {
-            "dpkg": 'test "$1" = --print-architecture\nprintf "amd64\\n"\n',
+            "dpkg": 'test "$1" = --print-architecture\nprintf "%s\\n" "$FAKE_ARCH"\n',
             "dpkg-deb": (
                 'case "$1" in\n'
                 "--field)\n"
                 '\tcase "${3-}" in\n'
                 '\tPackage) sed -n 1p "$2" ;;\n'
                 '\tVersion) sed -n 2p "$2" ;;\n'
-                '\tArchitecture) printf "amd64\\n" ;;\n'
-                '\t"") printf "Package: %s\\nVersion: %s\\n" '
-                '"$(sed -n 1p "$2")" "$(sed -n 2p "$2")" ;;\n'
+                '\tArchitecture) sed -n 3p "$2" ;;\n'
+                '\t"") printf "Package: %s\\nVersion: %s\\nArchitecture: %s\\n" '
+                '"$(sed -n 1p "$2")" "$(sed -n 2p "$2")" "$(sed -n 3p "$2")" ;;\n'
                 "\t*) exit 2 ;;\n"
                 "\tesac\n"
                 "\t;;\n"
@@ -510,7 +494,7 @@ class ReleaseImagePolicyTests(unittest.TestCase):
             "sha256sum": (
                 'test "$*" = "--check --strict"\n'
                 "read -r checksum archive\n"
-                'test -n "$checksum" && test -f "$archive"\n'
+                'test "$checksum" = "$(sed -n 4p "$archive")"\n'
             ),
         }
         with tempfile.TemporaryDirectory() as temporary:
@@ -523,54 +507,58 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                 path.chmod(0o755)
             package_dir = base / "runtime-packages"
             package_dir.mkdir()
-            for filename, (name, version) in (archives | reduced_archives).items():
-                (package_dir / filename).write_text(
-                    f"{name}\n{version}\n", encoding="utf-8"
-                )
-            runtime_root = base / "runtime-root"
-            status = runtime_root / "var/lib/dpkg/status.d"
-            status.mkdir(parents=True)
-            (status / "libzstd1").write_text(
-                "Package: libzstd1\nVersion: 1.5.7+dfsg-1\n", encoding="utf-8"
-            )
             environment = os.environ.copy()
             environment["PATH"] = f"{fake_bin}{os.pathsep}{environment['PATH']}"
             installer = ["sh", str(POLICY.ROOT / POLICY.RUNTIME_PACKAGE_INSTALLER)]
 
-            result = subprocess.run(
-                [*installer, str(runtime_root), str(package_dir)],
-                text=True,
-                capture_output=True,
-                check=False,
-                env=environment,
-            )
-
-            self.assertEqual(0, result.returncode, result.stderr)
-            for name, version in archives.values():
-                self.assertEqual(
-                    f"Package: {name}\nVersion: {version}\n",
-                    (status / name).read_text(encoding="utf-8"),
-                )
-                self.assertTrue((status / f"{name}.md5sums").is_file())
-
-            trial_root = base / "reduced-root"
-            result = subprocess.run(
-                [*installer, str(trial_root), str(package_dir), "base-nossl"],
-                text=True,
-                capture_output=True,
-                check=False,
-                env=environment,
-            )
-            self.assertEqual(0, result.returncode, result.stderr)
-            trial_status = trial_root / "var/lib/dpkg/status.d"
-            self.assertEqual(
-                {name for name, _version in reduced_archives.values()},
-                {path.name for path in trial_status.iterdir() if not path.suffix},
-            )
-            self.assertEqual(
-                {name for name, _version in archives.values()},
-                {path.name for path in status.iterdir() if not path.suffix},
-            )
+            for architecture in ("amd64", "arm64"):
+                environment["FAKE_ARCH"] = architecture
+                for name, package in packages.items():
+                    version = package["version"]
+                    filename = f"{name}_{version.split(':')[-1]}_{architecture}.deb"
+                    checksum = package["sha256"][architecture]
+                    (package_dir / filename).write_text(
+                        f"{name}\n{version}\n{architecture}\n{checksum}\n",
+                        encoding="utf-8",
+                    )
+                for profile, expected in (
+                    (None, cc_packages),
+                    ("cc", cc_packages),
+                    ("base-nossl", base_nossl_packages),
+                ):
+                    with self.subTest(architecture=architecture, profile=profile):
+                        runtime_root = base / f"{architecture}-{profile}"
+                        status = runtime_root / "var/lib/dpkg/status.d"
+                        if profile is None:
+                            status.mkdir(parents=True)
+                            (status / "libzstd1").write_text(
+                                "Package: libzstd1\nVersion: 1.5.7+dfsg-1\n",
+                                encoding="utf-8",
+                            )
+                        result = subprocess.run(
+                            [
+                                *installer,
+                                str(runtime_root),
+                                str(package_dir),
+                                *([profile] if profile else []),
+                            ],
+                            text=True,
+                            capture_output=True,
+                            check=False,
+                            env=environment,
+                        )
+                        self.assertEqual(0, result.returncode, result.stderr)
+                        self.assertEqual(
+                            expected | {f"{name}.md5sums" for name in expected},
+                            {path.name for path in status.iterdir()},
+                        )
+                        for name in expected:
+                            version = packages[name]["version"]
+                            self.assertEqual(
+                                f"Package: {name}\nVersion: {version}\n"
+                                f"Architecture: {architecture}\n",
+                                (status / name).read_text(encoding="utf-8"),
+                            )
             unknown_root = base / "unknown-root"
             result = subprocess.run(
                 [*installer, str(unknown_root), str(package_dir), "typo"],
@@ -583,6 +571,16 @@ class ReleaseImagePolicyTests(unittest.TestCase):
             self.assertIn("unsupported runtime package profile", result.stderr)
             self.assertFalse(unknown_root.exists())
 
+    def test_runtime_package_installer_usage_lists_explicit_profiles(self) -> None:
+        result = subprocess.run(
+            ["sh", str(POLICY.ROOT / POLICY.RUNTIME_PACKAGE_INSTALLER)],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(2, result.returncode)
+        self.assertIn("<runtime-root> <package-dir> [cc|base-nossl]", result.stderr)
+
     def test_base_nossl_is_bound_to_coordinator_and_session(self) -> None:
         for relative in POLICY.DOCKERFILES + POLICY.ADOPTER_DOCKERFILES:
             with self.subTest(relative=relative):
@@ -590,7 +588,8 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                 if relative in BASE_NOSSL_IMAGES:
                     self.assertIn(f"FROM {BASE_NOSSL} AS runtime", text)
                     self.assertIn(f"{POLICY.RUNTIME_PACKAGE_COMMAND} base-nossl", text)
-                    self.assertNotIn("libssl3t64", text)
+                    for name in ("libssl3t64", "zlib1g", "libzstd1"):
+                        self.assertNotIn(f"/{name}_", text)
                     for name in ("gcc-14-base", "libgcc-s1"):
                         for architecture in ("amd64", "arm64"):
                             self.assertIn(f"/{name}_14.2.0-19_{architecture}.deb", text)
@@ -599,8 +598,9 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                     self.assertNotIn(f"{POLICY.RUNTIME_PACKAGE_COMMAND} base-nossl", text)
 
     def test_base_nossl_images_reject_input_and_runtime_drift(self) -> None:
-        ssl_add = next(
-            add for add in POLICY.RUNTIME_PACKAGE_ADDS if "/libssl3t64_" in add
+        cc_only_adds = tuple(
+            next(add for add in POLICY.RUNTIME_PACKAGE_ADDS if f"/{name}_" in add)
+            for name in ("libssl3t64", "zlib1g", "libzstd1")
         )
         for relative in BASE_NOSSL_IMAGES:
             source = (POLICY.ROOT / relative).read_text(encoding="utf-8")
@@ -612,7 +612,10 @@ class ReleaseImagePolicyTests(unittest.TestCase):
             mutations = (
                 (BASE_NOSSL, POLICY.DISTROLESS_RUNTIME, "non-root final runtime"),
                 (f"{gcc_add}\n", "", "fixed runtime package input"),
-                (f"{gcc_add}\n", f"{gcc_add}\n{ssl_add}\n", "fixed runtime package input"),
+                *(
+                    (f"{gcc_add}\n", f"{gcc_add}\n{add}\n", "fixed runtime package input")
+                    for add in cc_only_adds
+                ),
                 (
                     f"{POLICY.RUNTIME_PACKAGE_COMMAND} base-nossl",
                     POLICY.RUNTIME_PACKAGE_COMMAND,
@@ -698,9 +701,9 @@ class ReleaseImagePolicyTests(unittest.TestCase):
             self.assertEqual(2, len(package_adds), marker)
             security_adds += package_adds
         for relative in POLICY.DOCKERFILES + POLICY.ADOPTER_DOCKERFILES:
+            if relative in BASE_NOSSL_IMAGES:
+                continue
             for security_add in security_adds:
-                if relative in BASE_NOSSL_IMAGES and "/libssl3t64_" in security_add:
-                    continue
                 with (
                     self.subTest(relative=relative, security_add=security_add),
                     tempfile.TemporaryDirectory() as temporary,
