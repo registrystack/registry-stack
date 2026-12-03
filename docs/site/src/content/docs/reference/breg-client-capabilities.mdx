@@ -353,6 +353,7 @@ attribute the failure does not carry is absent in Node and `None` in Python.
 | `outcomeUnknown` | `outcome_unknown` | `true` when a write may have committed |
 | `status` | `status` | HTTP status |
 | `code` | `code` | The BReg Problem code, or a bounded code for the kinds that set one |
+| `problemType` | `problem_type` | The validated type URI for an unfamiliar Problem |
 | `traceId` | `trace_id` | Validated trace identifier |
 | `fieldPath` | `field_path` | The field a Problem names |
 | `constraint` | `constraint` | A row-local constraint conflict |
@@ -368,25 +369,27 @@ attribute the failure does not carry is absent in Node and `None` in Python.
 | `token` | The token provider could not supply a bearer | `tokenKind`, and `transportKind`, `code`, or `status` depending on the failure |
 | `transport` | The exchange failed below HTTP | `transportKind` |
 | `not-found` | The server answered `resource.not-found` | `status`, `code`, `traceId` |
-| `problem` | The server answered with any other Problem | `status`, `traceId`; a known code adds `code` and any `fieldPath`, `constraint`, `refusalCode`, or `reasonCode` |
+| `problem` | The server answered with any other valid Problem | `status` and `traceId`. A registered code adds `code` and any `fieldPath`, `constraint`, `refusalCode`, or `reasonCode`. An unfamiliar code adds `code` and `problemType`, except for the historical `request.plan_refused` fallback. |
 | `protocol` | The response broke the contract | `status`, `traceId` when valid, and `code`: `header-bounds`, `trace-context`, `media-type`, `body`, `problem`, `entity-tag`, `profile-link`, `location`, `cache-policy`, `representation-digest`, `status`, or `protocol` |
 | `metadata-selection` | No binding matched | `code`: `not-found`, `unbound-source`, `profile-mismatch`, `unsupported-operation`, `required-capability`, or `contract-mismatch` |
 | `hook-verification` | A hook delivery was refused | `code`: `missing-header`, `duplicate-header`, `invalid-content-type`, `invalid-id`, `invalid-timestamp`, `stale-delivery`, `malformed-signature`, `unsupported-version`, `signature-mismatch`, `body-too-large`, `invalid-key`, `invalid-envelope`, or `id-mismatch` |
 | `client` | Any other client-side failure | none |
 
-A Problem code this client version does not know arrives as kind `problem` with only `status` and
-`traceId`; decide on the status. An unknown `4xx` is a refusal; an unknown `5xx` may have committed.
-The [API reference](../breg-api/) lists every Problem code.
+Use the status to classify an unfamiliar Problem. A `4xx` is a refusal. A write followed by a
+`5xx` may have committed, so follow the [same-key recovery rules](../client-api/#unknown-outcomes-and-the-same-key-retry).
+Read its identifiers from the structured fields. Default error formatting omits those identifiers.
+The [API reference](../breg-api/) lists the registered Problem codes.
 
 {/* Evidence: hand-written table; client-capabilities.json carries no error kinds.
     crates/registry-breg-client-node/src/lib.rs, client_error, protocol_code, selection_error,
     hook_verification_error, token_error_value,
     crates/registry-breg-client-py/src/lib.rs, sdk_error, token_error, MappedError,
     crates/registry-breg-client/src/error.rs, BaseRegistryClientError, BRegConstraintViolation,
+    problem_code_str, problem_type,
     crates/registry-breg-client-node/client.d.ts, BaseRegistryClientError,
     crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi,
     crates/registry-breg-client/tests/http_boundary.rs,
-    unknown_problem_codes_fall_back_to_http_status_without_retaining_service_values */}
+    unknown_problem_fallback_preserves_envelope_and_known_code_validation */}
 
 ## Next
 
