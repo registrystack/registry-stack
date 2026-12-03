@@ -32,11 +32,10 @@ pub const PROPOSAL_LIST_QUERY_PARAMETERS: &[&str] = &[
     "pendingManualApplication",
     "target",
     "cursor",
-    "top",
 ];
 
 /// Fixed query locations unique to the ingestion-run collection surface.
-pub const INGESTION_LIST_QUERY_PARAMETERS: &[&str] = &["inputDigest", "after"];
+pub const INGESTION_LIST_QUERY_PARAMETERS: &[&str] = &["inputDigest"];
 
 /// The fixed container used when an unrecognized query name cannot be echoed.
 pub const QUERY_CONTAINER: &str = "query";
