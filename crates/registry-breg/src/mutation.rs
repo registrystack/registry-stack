@@ -2310,6 +2310,45 @@ impl MutationTransaction {
             &request.response_fields,
             request.claims.access_profile(),
         )?;
+        // The Record profile checks nested contexts in the emitted value.
+        // Validate readable encrypted structured values before commit while
+        // keeping the held Record itself sealed.
+        for field in &request.plan.entity.stored_fields {
+            let field = &field.logical;
+            if field.encryption.is_none()
+                || !matches!(field.field_type, FieldTypeSource::Structured { .. })
+            {
+                continue;
+            }
+            let Some(member) = data.get(&field.api_name).filter(|member| !member.is_null()) else {
+                continue;
+            };
+            let service = self
+                .field_encryption()
+                .ok_or(MutationError::FieldEncryptionUnavailable)?;
+            let opened = crate::field_encryption::open_member_value(
+                service,
+                &request.plan.entity.id,
+                &field.id,
+                &current.record_id,
+                &field.field_type,
+                member,
+            )
+            .map_err(|_| MutationError::FieldEncryptionUnavailable)?;
+            if opened
+                .as_ref()
+                .is_some_and(record_profile::contains_inline_context)
+            {
+                return Err(MutationError::Unavailable);
+            }
+        }
+        let record = record_profile::record_member(
+            current.record_id.clone(),
+            current.record_revision.to_string(),
+            data,
+            Map::new(),
+        )
+        .map_err(|_| MutationError::Unavailable)?;
         let etag = strong_record_etag(
             self.audit.profile(),
             request.claims,
@@ -2323,7 +2362,7 @@ impl MutationTransaction {
                 BatchMutationItem::Create(_) => "create",
                 BatchMutationItem::Patch { .. } => "patch",
             },
-            "record": crate::batch_result::record(&current.record_id, current.record_revision, data),
+            "record": record,
             "etag": etag,
         }))
     }

@@ -92,16 +92,13 @@ pub fn record_member(
 ) -> Result<Value, RecordProfileError> {
     if record_identifier.is_empty()
         || revision_identifier.is_empty()
-        || domain_data
-            .keys()
-            .any(|name| RESERVED_DOMAIN_MEMBERS.contains(&name.as_str()))
+        || !valid_domain_data(&domain_data)
         || extensions.keys().any(|name| {
-            RESERVED_DOMAIN_MEMBERS.contains(&name.as_str())
+            reserved_domain_member(name)
                 || name == "recordId"
                 || name == "revisionId"
                 || name == "domainData"
         })
-        || domain_data.values().any(contains_inline_context)
         || extensions.values().any(contains_inline_context)
     {
         return Err(RecordProfileError::InvalidMember);
@@ -113,6 +110,15 @@ pub fn record_member(
     ]);
     member.extend(extensions);
     Ok(Value::Object(member))
+}
+
+pub(crate) fn reserved_domain_member(name: &str) -> bool {
+    RESERVED_DOMAIN_MEMBERS.contains(&name)
+}
+
+pub(crate) fn valid_domain_data(data: &Map<String, Value>) -> bool {
+    !data.keys().any(|name| reserved_domain_member(name))
+        && !data.values().any(contains_inline_context)
 }
 
 pub fn single_response(
@@ -218,7 +224,7 @@ fn validate_member(value: &Value) -> Result<(), RecordProfileError> {
     Ok(())
 }
 
-fn contains_inline_context(value: &Value) -> bool {
+pub(crate) fn contains_inline_context(value: &Value) -> bool {
     match value {
         Value::Array(values) => values.iter().any(contains_inline_context),
         Value::Object(values) => {

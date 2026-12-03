@@ -2,15 +2,10 @@
 
 //! Canonical Batch Record positions and the retained ingestion receipt reader.
 
+#[cfg(feature = "runtime")]
+use serde_json::json;
 use serde_json::Value;
-#[cfg(feature = "runtime")]
-use serde_json::{json, Map};
 use uuid::Uuid;
-
-#[cfg(feature = "runtime")]
-pub(crate) fn record(id: &str, revision: i64, data: Map<String, Value>) -> Value {
-    json!({"recordId": id, "revisionId": revision.to_string(), "domainData": data})
-}
 
 pub(crate) fn results(batch: &Value) -> Option<&[Value]> {
     let results = batch.get("results")?.as_array()?;
@@ -87,6 +82,7 @@ fn generation(item: &Value) -> Option<Generation> {
 
 /// Normalize one homogeneous retained generation in memory before projection
 /// or decryption. The caller retains the original stored bytes and bindings.
+/// The release validates the projected and opened domain data separately.
 #[cfg(feature = "runtime")]
 pub(crate) fn normalize_receipt(batch: &mut Value) -> Option<()> {
     let object = batch.as_object()?;
@@ -115,7 +111,10 @@ pub(crate) fn normalize_receipt(batch: &mut Value) -> Option<()> {
         let Value::Object(data) = item.remove(data)? else {
             return None;
         };
-        item.insert("record".to_owned(), record(id.as_str()?, revision, data));
+        item.insert(
+            "record".to_owned(),
+            json!({"recordId": id, "revisionId": revision.to_string(), "domainData": data}),
+        );
     }
     Some(())
 }
