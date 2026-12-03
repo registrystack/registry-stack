@@ -11,12 +11,12 @@ use napi_derive::napi;
 use registry_casework_client::{
     AbsenceInput, AbsencesQuery, AssignmentRequest, BootstrapDirectoryRequest, CaseworkAuth,
     CaseworkClient as CoreClient, CaseworkClientConfig as CoreConfig, CaseworkClientError,
-    DelegateRequest, DirectoryTargetsQuery, HolidaySetRevisionInput, OwnReviewDecisionQuery,
-    ReviewCancelRequest, ReviewCaseloadApplyRequest, ReviewCaseloadMoveRequest,
-    ReviewClockRecomputeApplyRequest, ReviewClockRecomputeRequest, ReviewCreateRequest,
-    ReviewNoteRequest, ReviewPageQuery, ReviewRequestAccepted, ReviewResultResponse,
-    ReviewStaffingQuery, ReviewTaskAskRequest, ReviewTaskDecisionRequest, ReviewTaskDraftInput,
-    SubmissionDigest, SupervisoryReviewTaskQuery,
+    CaseworkProblemCode, DelegateRequest, DirectoryTargetsQuery, HolidaySetRevisionInput,
+    OwnReviewDecisionQuery, ReviewCancelRequest, ReviewCaseloadApplyRequest,
+    ReviewCaseloadMoveRequest, ReviewClockRecomputeApplyRequest, ReviewClockRecomputeRequest,
+    ReviewCreateRequest, ReviewNoteRequest, ReviewPageQuery, ReviewRequestAccepted,
+    ReviewResultResponse, ReviewStaffingQuery, ReviewTaskAskRequest, ReviewTaskDecisionRequest,
+    ReviewTaskDraftInput, SubmissionDigest, SupervisoryReviewTaskQuery,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -1574,6 +1574,7 @@ fn client_error(error: CaseworkClientError) -> NapiError {
         CaseworkClientError::Problem {
             status,
             code,
+            problem_type,
             detail,
             trace_id,
             validation,
@@ -1585,6 +1586,8 @@ fn client_error(error: CaseworkClientError) -> NapiError {
                 "kind": "problem",
                 "status": status,
                 "code": code.code(),
+                "problemType": problem_type,
+                "unknownProblemCode": matches!(code, CaseworkProblemCode::Unknown(_)),
                 "traceId": trace_id,
                 "validation": validation.map(|validation| json!({
                     "path": validation.path,

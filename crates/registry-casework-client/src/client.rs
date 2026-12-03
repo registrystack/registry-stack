@@ -1,3 +1,4 @@
+use crate::error::ProblemSource;
 use crate::PeerPolicy;
 use registry_casework_core::DirectoryTeamUpdateRequest;
 use std::fmt;
@@ -16,9 +17,9 @@ use registry_casework_core::{
     ReviewStaffingQuery, ReviewTask, ReviewTaskContext, ReviewTaskContextData, ReviewTaskDraft,
     ReviewTaskDraftInput, ReviewTaskMarker, ReviewTaskPage, ReviewTaskState, ReviewValidationError,
     ReviewValidationReason, SupervisoryReviewTaskPage, ACCESS_PROFILE_QUERY_PARAM,
-    CASEWORK_PROBLEM_TYPE_BASE, DIRECTORY_TARGETS_PATH, IDEMPOTENCY_KEY_HEADER,
-    MAXIMUM_CASEWORK_IDEMPOTENCY_KEY_BYTES, MAXIMUM_CASEWORK_PROFILE_BYTES, SOURCE_PROFILE_HEADER,
-    VALIDATION_ALLOWED_HEADER, VALIDATION_PATH_HEADER, VALIDATION_REASON_HEADER,
+    DIRECTORY_TARGETS_PATH, IDEMPOTENCY_KEY_HEADER, MAXIMUM_CASEWORK_IDEMPOTENCY_KEY_BYTES,
+    MAXIMUM_CASEWORK_PROFILE_BYTES, SOURCE_PROFILE_HEADER, VALIDATION_ALLOWED_HEADER,
+    VALIDATION_PATH_HEADER, VALIDATION_REASON_HEADER,
 };
 use registry_platform_httpsec::{response_trace_id, ProblemDocument};
 use registry_platform_httputil::client::{
@@ -1862,19 +1863,14 @@ impl CaseworkClient {
         {
             return protocol(status, CaseworkProtocolFailure::Problem, trace_id);
         }
-        let code = CaseworkProblemCode::parse(&document.code);
-        let expected_text = code.expected_text();
-        if document.type_uri
-            != format!(
-                "{CASEWORK_PROBLEM_TYPE_BASE}{}",
-                code.code().replace('.', "/")
-            )
-            || code
-                .expected_status()
-                .is_some_and(|expected| expected != status.as_u16())
-        {
+        let Some(code) = CaseworkProblemCode::checked(
+            status.as_u16(),
+            &document.code,
+            &document.type_uri,
+            ProblemSource::Casework,
+        ) else {
             return protocol(status, CaseworkProtocolFailure::Problem, trace_id);
-        }
+        };
         if !original_attempt_values.is_empty() {
             return protocol(status, CaseworkProtocolFailure::Problem, trace_id);
         }
@@ -1903,24 +1899,24 @@ impl CaseworkClient {
                     },
                     _ => return protocol(status, CaseworkProtocolFailure::Problem, trace_id),
                 };
-                Some(ReviewValidationError {
+                Some(Box::new(ReviewValidationError {
                     path: path.to_owned(),
                     reason,
                     allowed: allowed.into_boxed_slice(),
-                })
+                }))
             }
             _ => return protocol(status, CaseworkProtocolFailure::Problem, trace_id),
         };
         if validation.is_none() && !validation_allowed_values.is_empty() {
             return protocol(status, CaseworkProtocolFailure::Problem, trace_id);
         }
-        CaseworkClientError::Problem {
-            status: status.as_u16(),
+        CaseworkClientError::validated_problem(
+            status.as_u16(),
             code,
-            detail: expected_text.map(|(_, detail)| detail.to_owned()),
-            trace_id,
+            document.type_uri,
+            document.trace_id.as_str().to_owned(),
             validation,
-        }
+        )
     }
 }
 

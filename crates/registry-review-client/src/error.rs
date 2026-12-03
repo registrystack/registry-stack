@@ -1,4 +1,5 @@
 use std::fmt;
+use std::hash::{Hash, Hasher};
 
 use registry_platform_httputil::client::TransportKind;
 use thiserror::Error;
@@ -24,17 +25,34 @@ pub enum ReviewMutationErrorClass {
     Ambiguous,
 }
 
-#[derive(Clone, Eq, Hash, PartialEq)]
-pub struct ReviewProblemCode(String);
+#[derive(Clone, Eq)]
+pub struct ReviewProblemCode {
+    value: String,
+    type_uri: String,
+}
 
 impl ReviewProblemCode {
-    pub(crate) fn validated(value: String) -> Self {
-        Self(value)
+    pub(crate) fn validated(value: String, type_uri: String) -> Self {
+        Self { value, type_uri }
     }
 
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.value
+    }
+}
+
+// A provider's type URI is associated metadata. Code comparisons and hashing
+// continue to use the Review code alone.
+impl PartialEq for ReviewProblemCode {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value
+    }
+}
+
+impl Hash for ReviewProblemCode {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.value.hash(state);
     }
 }
 
@@ -42,14 +60,14 @@ impl fmt::Debug for ReviewProblemCode {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_tuple("ReviewProblemCode")
-            .field(&self.0)
+            .field(&self.value)
             .finish()
     }
 }
 
 impl fmt::Display for ReviewProblemCode {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
+        formatter.write_str(&self.value)
     }
 }
 
@@ -107,6 +125,14 @@ pub struct ReviewProblem {
     pub detail: String,
     pub trace_id: String,
     pub validation: Option<ReviewValidationError>,
+}
+
+impl ReviewProblem {
+    /// The provider's validated Problem type URI, for use as an opaque identifier.
+    #[must_use]
+    pub fn problem_type(&self) -> &str {
+        &self.code.type_uri
+    }
 }
 
 impl fmt::Debug for ReviewProblem {

@@ -4,6 +4,7 @@ import json
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from bootstrap import ensure_built
@@ -23,11 +24,21 @@ SUPERVISORY_CURSOR = "00000000-0000-4000-8000-000000000008"
 POLICY_DIGEST = (
     "sha256:38ea436942f78766fc2db332c18e3ed545ec4e907d3386ec41b0c2eeb60e7f6c"
 )
+DIRECT_RESPONSES = json.loads((
+    Path(__file__).resolve().parents[3]
+    / "registry-casework-client/tests/fixtures/direct-response-additions.json"
+).read_text(encoding="utf-8"))
+
+PROBLEM_RESPONSES = json.loads((
+    Path(__file__).resolve().parents[3]
+    / "registry-casework-client/tests/fixtures/problem-responses.json"
+).read_text(encoding="utf-8"))
 
 
 class _Handler(BaseHTTPRequestHandler):
     observations: list[dict[str, str]] = []
     review_feed_responses: list[dict] = []
+    problem_response: dict | None = None
 
     def do_GET(self) -> None:  # noqa: N802
         parts = urlsplit(self.path)
@@ -43,6 +54,8 @@ class _Handler(BaseHTTPRequestHandler):
             "source_profile": self.headers.get("registry-source-profile", ""),
             "source_authorization": self.headers.get("registry-source-authorization", ""),
         })
+        if self.respond_raw_fixture():
+            return
         if f"cursor={EXPIRED_CURSOR}" in self.path:
             self.respond_problem(
                 "cursor.expired",
@@ -132,7 +145,7 @@ class _Handler(BaseHTTPRequestHandler):
                     "version": "1",
                     "digest": f"sha256:{'a' * 64}",
                 },
-                "asks": [{'askId': '00000000-0000-4000-8000-000000000007', 'taskId': '00000000-0000-4000-8000-000000000001', 'text': 'Why?', 'wants': [{'kind': 'answer'}], 'askedAt': '2026-11-27T00:00:00Z', 'state': 'open', 'answer': {'text': 'source answer from BReg', 'documents': [], 'answeredAt': '2026-11-27T01:00:00Z'}}],
+                "asks": [{**ask, "taskId": ITEM_ID} for ask in DIRECT_RESPONSES["asks"]],
                 "requesterReference": "correction-42",
                 "policy": {
                     "id": "registry-correction",
@@ -221,21 +234,35 @@ class _Handler(BaseHTTPRequestHandler):
                 "items": [],
                 "nextCursor": "absence-next",
             })
+        elif parts.path == "/tenant/v1/casework" and query.get("accessProfile") == ["future"]:
+            problem = DIRECT_RESPONSES["problem"]
+            self.respond(
+                problem, status=problem["status"], media_type="application/problem+json",
+                traceparent=f"00-{problem['traceId']}-00f067aa0ba902b7-01",
+            )
         else:
-            self.respond({
-                "projectId": "fixture",
-                "policyVersion": "v1",
-                "queues": [],
-                "reviewPolicies": [],
-                "contextProviders": [],
-                "calendars": [],
-                "clocks": [],
-                "futureMember": {"safeToIgnore": True},
-            })
+            self.respond(DIRECT_RESPONSES["description"])
+
+    def respond_raw_fixture(self) -> bool:
+        if self.problem_response is None:
+            return False
+        fixture = self.problem_response
+        body = fixture["body"].encode("utf-8")
+        self.send_response(fixture["status"])
+        self.send_header("content-type", "application/json" if fixture["status"] == 200 else "application/problem+json")
+        self.send_header("traceparent", "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01")
+        self.send_header("content-length", str(len(body)))
+        for name, value in fixture["headers"].items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+        return True
 
     def do_POST(self) -> None:  # noqa: N802
         length = int(self.headers.get("content-length", "0"))
         body = json.loads(self.rfile.read(length))
+        if self.respond_raw_fixture():
+            return
         parts = urlsplit(self.path)
         query = parse_qs(parts.query)
         self.observations.append({
@@ -333,13 +360,14 @@ class _Handler(BaseHTTPRequestHandler):
         value: object,
         status: int = 200,
         media_type: str = "application/json",
+        traceparent: str = TRACEPARENT,
     ) -> None:
         value = normalized_fixture(value)
         body = json.dumps(value).encode()
         self.send_response(status)
         self.send_header("content-type", media_type)
         self.send_header("cache-control", "no-store")
-        self.send_header("traceparent", TRACEPARENT)
+        self.send_header("traceparent", traceparent)
         self.send_header("content-length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -420,9 +448,97 @@ class NativeRequestTests(unittest.TestCase):
     def test_description_ignores_additive_response_members(self) -> None:
         description = self.client.description("staff-token", "staff")
         self.assertEqual(description["value"]["projectId"], "fixture")
+        self.assertNotIn("futureMember", description["value"])
+        self.assertEqual(
+            description["value"]["reviewPolicies"][0]["stages"][0]["asks"],
+            {"answerWithin": {"hours": 1}, "pauseClocks": True},
+        )
         self.assertEqual(_Handler.observations[0]["access_profile"], "staff")
         self.assertEqual(_Handler.observations[0]["profile"], "")
         self.assertEqual(_Handler.observations[0]["review_profile"], "")
+
+    def test_ask_responses_require_their_contract_shapes(self) -> None:
+        fixtures = json.loads((
+            Path(__file__).resolve().parents[3]
+            / "registry-casework-client/tests/fixtures/ask-response-shapes.json"
+        ).read_text(encoding="utf-8"))
+        self.addCleanup(setattr, _Handler, "problem_response", None)
+        task = "00000000-0000-0000-0000-000000000001"
+        for fixture in fixtures:
+            _Handler.problem_response = fixture
+            route = fixture["route"]
+            with self.subTest(fixture=fixture["name"]):
+                call = {
+                    "policy": lambda: self.client.review_policy("fixture-token", "staff", "review"),
+                    "policies": lambda: self.client.review_policies("fixture-token", "staff"),
+                    "description": lambda: self.client.description("fixture-token", "staff"),
+                    "context": lambda: self.client.review_task_context("fixture-token", "staff", task),
+                    "ask": lambda: self.client.ask_applicant(
+                        "fixture-token", "staff", task, 2, "ask-1",
+                        {"text": "Send the signed form.", "wants": [{"kind": "answer"}]},
+                    ),
+                }[route]
+                if fixture["accepted"]:
+                    call()
+                    continue
+                with self.assertRaises(CaseworkClientError) as raised:
+                    call()
+                error = raised.exception
+                self.assertEqual(error.status, fixture["status"])
+                if fixture["status"] == 400:
+                    self.assertEqual(error.kind, "problem")
+                    self.assertEqual(error.validation["path"], "$.remote-path-canary")
+                    self.assertEqual(error.validation["allowed"], ["remote-value-canary"])
+                    self.assertNotIn("remote-path-canary", repr(error))
+                    self.assertNotIn("remote-value-canary", repr(error))
+                else:
+                    self.assertEqual(error.kind, "protocol")
+                    self.assertEqual(error.protocol_failure, "body")
+                    if route == "ask":
+                        self.assertTrue(error.outcome_unknown)
+
+    def test_direct_and_review_problem_boundaries_share_raw_http_fixtures(self) -> None:
+        self.addCleanup(setattr, _Handler, "problem_response", None)
+        for fixture in PROBLEM_RESPONSES:
+            _Handler.problem_response = fixture
+            for route, call in (
+                ("direct", self.client.description),
+                ("delegated", self.client.review_results),
+            ):
+                with self.subTest(fixture=fixture["name"], route=route):
+                    with self.assertRaises(CaseworkClientError) as raised:
+                        call("fixture-token", "requester")
+                    error = raised.exception
+                    self.assertEqual(error.kind, "problem" if fixture[route] else "protocol")
+                    self.assertEqual(error.status, fixture["status"])
+                    diagnostic = f"{error!s} {error!r}"
+                    self.assertNotIn("Synthetic future", diagnostic)
+                    if fixture[route]:
+                        body = json.loads(fixture["body"])
+                        self.assertEqual(error.code, body["code"])
+                        self.assertEqual(error.problem_type, body["type"])
+                        self.assertEqual(error.trace_id, body["traceId"])
+                        self.assertEqual(error.outcome_unknown, fixture["status"] >= 500)
+                        self.assertIsNone(error.validation)
+                        if body["code"] != "request.invalid":
+                            self.assertIsNone(error.detail)
+                            self.assertNotIn(body["code"], diagnostic)
+                            self.assertNotIn(body["type"], diagnostic)
+
+    def test_description_preserves_unknown_problem_identifiers(self) -> None:
+        with self.assertRaises(CaseworkClientError) as raised:
+            self.client.description("staff-token", "future")
+        error = raised.exception
+        problem = DIRECT_RESPONSES["problem"]
+        self.assertEqual(error.kind, "problem")
+        self.assertEqual(error.problem_type, problem["type"])
+        self.assertEqual(error.code, problem["code"])
+        self.assertEqual(error.status, problem["status"])
+        self.assertEqual(error.trace_id, problem["traceId"])
+        self.assertIsNone(error.detail)
+        self.assertIsNone(error.validation)
+        self.assertFalse(error.outcome_unknown)
+        self.assertEqual(str(error), "Registry Casework refused the request")
 
     def test_omitted_profile_sends_no_access_profile_query_or_header(self) -> None:
         description = self.client.description("staff-token")
@@ -495,7 +611,18 @@ class NativeRequestTests(unittest.TestCase):
             context["value"]["context"]["projection"]["displayReference"],
             "Correction 42",
         )
-        self.assertEqual(context["value"]["asks"][0]["answer"], {'text': 'source answer from BReg', 'documents': [], 'answeredAt': '2026-11-27T01:00:00Z'})
+        ask = context["value"]["asks"][0]
+        self.assertEqual(ask["wants"], [{"kind": "answer"}, {"kind": "document"}])
+        self.assertEqual(ask["answer"]["text"], "Synthetic answer")
+        self.assertNotIn("futureAnswerMember", ask["answer"])
+        document = ask["answer"]["documents"][0]
+        self.assertEqual(document["id"], "document-1")
+        self.assertEqual(document["byteSize"], 42)
+        self.assertNotIn("futureDocumentMember", document)
+        self.assertEqual(document["download"], {
+            "method": "GET", "operation": "read-document", "accessProfile": "reviewer",
+            "path": "/documents/document-1",
+        })
         observation = _Handler.observations[0]
         self.assertEqual(
             observation["route"], f"/tenant/v1/review-tasks/{ITEM_ID}/context"
