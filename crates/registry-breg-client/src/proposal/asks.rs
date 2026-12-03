@@ -205,7 +205,8 @@ impl BaseRegistryClient {
                 Some(response.metadata.trace_id().clone()),
             )
         };
-        let current = BRegProposal::from_slice(response.value.as_bytes()).map_err(|_| invalid())?;
+        let current =
+            BRegProposal::from_response(response.value.as_bytes()).map_err(|_| invalid())?;
         let matches_answer = current.asks.is_empty()
             || current
                 .asks

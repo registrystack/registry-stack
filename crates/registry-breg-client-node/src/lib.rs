@@ -423,7 +423,8 @@ fn client_error(error: BaseRegistryClientError) -> NapiError {
     let outcome_unknown = error.is_outcome_unknown();
     let kind = error.kind();
     let status = error.status();
-    let code = error.problem_code().map(|value| value.code().to_owned());
+    let code = error.problem_code_str().map(str::to_owned);
+    let problem_type = error.problem_type().map(str::to_owned);
     let refusal_code = error.refusal_code().map(|value| value.as_str().to_owned());
     let reason_code = error.reason_code().map(str::to_owned);
     let guard_reason = error.guard_reason().map(str::to_owned);
@@ -460,6 +461,8 @@ fn client_error(error: BaseRegistryClientError) -> NapiError {
         BaseRegistryClientError::UnrecognizedProblem { .. } => json!({
             "kind": kind,
             "status": status,
+            "code": code,
+            "problemType": problem_type,
             "traceId": trace_id,
             "message": "Base Registry Engine refused or failed the request with an unrecognized problem code",
         }),
@@ -1705,6 +1708,9 @@ fn review_message_result(
         }
         registry_breg_client::BRegProposalMessageOutcome::Thread(thread) => {
             complete_value(*thread, result.metadata)
+        }
+        registry_breg_client::BRegProposalMessageOutcome::NoContent => {
+            complete_value(Value::Null, result.metadata)
         }
     }
 }
@@ -3668,14 +3674,14 @@ impl BaseRegistryClient {
     pub async fn list_proposal_messages(
         &self,
         proposal: &Proposal,
-        after: Option<String>,
+        cursor: Option<String>,
         limit: Option<u8>,
     ) -> Result<CompleteOutcome> {
         let result = self
             .inner
             .list_proposal_messages(
                 registry_breg_client::BRegProposalMessageTarget::Proposal(&proposal.inner),
-                after.as_deref(),
+                cursor.as_deref(),
                 limit.unwrap_or(20),
             )
             .await
@@ -3688,7 +3694,7 @@ impl BaseRegistryClient {
         &self,
         proposal: &Proposal,
         through: String,
-    ) -> Result<Proposal> {
+    ) -> Result<Option<Proposal>> {
         let result = self
             .inner
             .mark_proposal_messages_read(
@@ -3697,7 +3703,13 @@ impl BaseRegistryClient {
             )
             .await
             .map_err(client_error)?;
-        proposal_message_result(result)
+        if matches!(
+            result.value,
+            registry_breg_client::BRegProposalMessageOutcome::NoContent
+        ) {
+            return Ok(None);
+        }
+        proposal_message_result(result).map(Some)
     }
 
     #[napi]
@@ -3727,7 +3739,7 @@ impl BaseRegistryClient {
         &self,
         binding: &ProposalReviewBinding,
         context: Value,
-        after: Option<String>,
+        cursor: Option<String>,
         limit: Option<u8>,
     ) -> Result<CompleteOutcome> {
         let document = review_message_document(context)?;
@@ -3737,7 +3749,7 @@ impl BaseRegistryClient {
         };
         let result = self
             .inner
-            .list_proposal_messages(target, after.as_deref(), limit.unwrap_or(20))
+            .list_proposal_messages(target, cursor.as_deref(), limit.unwrap_or(20))
             .await
             .map_err(client_error)?;
         complete_value(result.value, result.metadata)

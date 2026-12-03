@@ -687,8 +687,8 @@ impl BaseRegistryClient {
                 Some(raw.metadata.trace_id().clone()),
             )
         };
-        let proposal =
-            crate::BRegProposal::from_slice(raw.value.as_bytes()).map_err(|_| invalid_receipt())?;
+        let proposal = crate::BRegProposal::from_response(raw.value.as_bytes())
+            .map_err(|_| invalid_receipt())?;
         if proposal.action_id() != action.action_identifier()
             || proposal.action_revision() != action.definition_revision()
             || proposal.state() != crate::BRegProposalState::Draft

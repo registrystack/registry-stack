@@ -17,7 +17,7 @@ class AskTests(unittest.TestCase):
         metadata = {'id': 'asks', 'version': '1', 'revision': digest, 'metadataVersion': '2', 'recordTypes': [], 'operations': [], 'actions': [],
                     'proposals': {'actions': [{'actionId': 'correct', 'accessProfile': 'author', 'operations': ['get', 'answer'], 'readableInputs': [], 'readableContextFields': []}],
                                   'get': {'method': 'GET', 'path': '/v1/proposals/{proposal_id}', 'accessProfiles': ['author']}}}
-        document = {'id': proposal, 'actionId': 'correct', 'actionRevision': digest, 'submissionVersion': 1, 'revision': 2, 'state': 'submitted', 'effectDigest': digest, 'links': {},
+        document = {'id': proposal, 'actionId': 'correct', 'actionRevision': digest, 'submissionVersion': 1, 'revision': 2, 'state': 'submitted', 'turn': 'official', 'effectDigest': digest, 'links': {},
                     'asks': [{'id': ask, 'text': 'Why?', 'wants': [{'kind': 'answer'}], 'askedAt': '2026-11-27T00:00:00Z', 'state': 'open', 'links': {
                         'answer': {'method': 'POST', 'path': f'/v1/proposals/{proposal}/asks/{ask}/answer', 'accessProfile': 'author', 'operation': 'answer', 'ifMatch': '"condition"', 'availability': {'available': True, 'observedRevision': 2}}}}]}
         requests = []

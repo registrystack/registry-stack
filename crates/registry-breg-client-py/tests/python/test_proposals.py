@@ -20,7 +20,7 @@ METADATA = {
 }
 PROPOSAL = {
     'id': ID, 'actionId': 'correct', 'actionRevision': REVISION,
-    'submissionVersion': 1, 'revision': 2, 'state': 'draft',
+    'submissionVersion': 1, 'revision': 2, 'state': 'draft', 'turn': 'party',
     'input': {'addressLine': 'Disclosed address'},
     'links': {'self': {'method': 'GET', 'path': '/v1/proposals/' + ID,
                        'accessProfile': 'reader', 'operation': 'get'}},
@@ -388,7 +388,7 @@ class ProposalStartTests(unittest.TestCase):
                 'invalid supplied Proposal inputs fail before credential acquisition or I/O',
             )
             for state in ['submitted', 'applied', 'cancelled']:
-                value = dict(PROPOSAL, state=state, submissionVersion=1)
+                value = dict(PROPOSAL, state=state, submissionVersion=1, turn='official' if state == 'submitted' else 'nobody')
                 if state == 'submitted':
                     value['effectDigest'] = REVISION
                 self.assertEqual(client.get_proposal(get, ID).document['state'], state)
@@ -496,7 +496,7 @@ class ProposalObservedEtagTests(unittest.TestCase):
                         dict(proposal, revision=3, state='submitted', effectDigest=REVISION)
                         if '/submit?' in self.path else proposal))
                 payload = json.dumps(value).encode()
-                self.send_response(200)
+                self.send_response(201 if self.path.startswith('/v1/actions/') else 200)
                 for key, val in [('content-type', 'application/json'), ('cache-control', 'no-store'),
                                  ('traceparent', '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01'),
                                  ('vary', 'authorization, accept'), ('content-length', str(len(payload)))]:
@@ -572,7 +572,7 @@ class CompleteProposalObservedEtagTests(unittest.TestCase):
                             value['revision'] += 1
                             value['attachments'][slot].pop('value', None)
                         payload = json.dumps(value).encode()
-                        self.send_response(200)
+                        self.send_response(201 if self.path.startswith('/v1/actions/') else 200)
                         for key, val in [('content-type', 'application/json'), ('cache-control', 'no-store'),
                                          ('vary', 'authorization, accept'), ('content-length', str(len(payload))),
                                          ('traceparent', '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01')]:

@@ -67,7 +67,8 @@ class ProposalInputBoundaryTests(unittest.TestCase):
                                      ('rebase', 'draft'), ('rebase', 'submitted')]:
                 with self.subTest(operation=operation, state=state):
                     document = {'id': ID, 'actionId': 'correct', 'actionRevision': REVISION,
-                                'submissionVersion': 1, 'revision': 2, 'state': state, 'links': {
+                                'submissionVersion': 1, 'revision': 2, 'state': state,
+                                'turn': 'party' if state == 'draft' else 'official', 'links': {
                                     'self': {'method': 'GET', 'path': f'/v1/proposals/{ID}',
                                              'accessProfile': 'writer', 'operation': 'get'},
                                     operation: {'method': 'POST', 'path': f'/v1/proposals/{ID}/{operation}',
@@ -92,7 +93,7 @@ class ProposalInputBoundaryTests(unittest.TestCase):
                     with self.assertRaises(BaseRegistryClientError):
                         BRegPreparedProposal.from_bytes(json.dumps(invalid).encode())
                     self.assertEqual(len(requests), before)
-                    document.update(state='draft', revision=3, submissionVersion=2 if state == 'submitted' else 1)
+                    document.update(state='draft', turn='party', revision=3, submissionVersion=2 if state == 'submitted' else 1)
                     document.pop('effectDigest', None)
                     client.execute_proposal(recovered)
                     self.assertEqual(len(requests), before + 1)

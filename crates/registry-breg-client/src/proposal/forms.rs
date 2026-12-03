@@ -116,7 +116,8 @@ impl BaseRegistryClient {
                 Some(response.metadata.trace_id().clone()),
             )
         };
-        let current = BRegProposal::from_slice(response.value.as_bytes()).map_err(|_| invalid())?;
+        let current =
+            BRegProposal::from_response(response.value.as_bytes()).map_err(|_| invalid())?;
         let entry_id = current.form_entry_id().ok_or_else(invalid)?;
         let slot = current.additional_forms.get(form_id).ok_or_else(invalid)?;
         if current.discloses_application_actor()

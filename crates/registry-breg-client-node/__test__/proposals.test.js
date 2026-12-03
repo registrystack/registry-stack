@@ -22,7 +22,7 @@ const metadata = {
       requiresIdempotencyKey: true, inputSchema: 'action-correct-invoke-input', responseSchema: 'action-correct-invoke-response'}},
     bounds: {maximumTargets: 16, maximumFieldMutations: 128, maximumSnapshotBytes: 2097152}}],
 };
-const proposal = {id, actionId: 'correct', actionRevision: revision, submissionVersion: 1, revision: 1, state: 'draft', partyRole: 'owner', links: {
+const proposal = {id, actionId: 'correct', actionRevision: revision, submissionVersion: 1, revision: 1, state: 'draft', turn: 'party', partyRole: 'owner', links: {
   self: {method: 'GET', path: `/v1/proposals/${id}`, accessProfile: 'author', operation: 'get'},
   edit: {method: 'POST', path: `/v1/proposals/${id}/edit`, accessProfile: 'author', operation: 'edit', ifMatch: '"draft-condition"'},
   submit: {method: 'POST', path: `/v1/proposals/${id}/submit`, accessProfile: 'author', operation: 'submit', ifMatch: '"draft-condition"'},
@@ -57,10 +57,10 @@ test('Proposal status is a closed served value and application-pending requires 
     }};
     assert.equal(JSON.parse((await client.getProposal(binding, id)).documentJson).links.revise.availability.reason, 'application-pending');
     document.links.revise.availability.recovery = 'retry';
-    await assert.rejects(client.getProposal(binding, id), error => error.kind === 'invalid-request');
+    await assert.rejects(client.getProposal(binding, id), error => error.kind === 'protocol');
     for (const status of ['unknown', null, false, 1]) {
       document = {...proposal, status};
-      await assert.rejects(client.getProposal(binding, id), error => error.kind === 'invalid-request');
+      await assert.rejects(client.getProposal(binding, id), error => error.kind === 'protocol');
     }
     document = proposal;
     assert.equal(JSON.parse((await client.getProposal(binding, id)).documentJson).status, undefined);
@@ -79,6 +79,7 @@ test('proposal object methods preserve exact bodies and refuse JSON strings befo
     if (request.url.startsWith('/tenant/v1/registry')) return response.end(JSON.stringify(metadata));
     if (request.url.startsWith('/tenant/v1/proposals?')) return response.end(JSON.stringify({items: [proposal]}));
     if (request.url.includes('/submit?')) return response.end(JSON.stringify({...proposal, revision: 2, state: 'submitted', effectDigest: revision}));
+    if (request.url.startsWith('/tenant/v1/actions/')) response.statusCode = 201;
     response.end(JSON.stringify(proposal));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -284,6 +285,7 @@ test('Proposal Start accepts exact Draft replay and refuses otherwise valid term
     assert.deepEqual(requests.at(-1), requests.at(-2));
     for (const state of ['submitted', 'applied', 'cancelled']) {
       value = structuredClone(proposal); value.state = state; value.submissionVersion = 1; value.links = {self: value.links.self};
+      value.turn = state === 'submitted' ? 'official' : 'nobody';
       if (state === 'submitted') value.effectDigest = revision;
       assert.equal(JSON.parse((await client.getProposal(get, id)).documentJson).state, state, 'ordinary reads permit this representation');
       const count = requests.length;
@@ -342,6 +344,7 @@ test('Proposal responseEtag observes only its individual HTTP response and never
     response.setHeader('vary', 'authorization, accept');
     response.setHeader('traceparent', '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01');
     if (request.url.startsWith('/v1/registry')) return response.end(JSON.stringify(metadata));
+    if (request.url.startsWith('/v1/actions/')) response.statusCode = 201;
     if (observed !== null) response.setHeader('etag', observed);
     response.end(JSON.stringify(request.url.startsWith('/v1/proposals?') ? {items: [proposal]} :
       request.url.includes('/submit?') ? {...proposal, revision: 2, state: 'submitted', effectDigest: revision} : proposal));
@@ -392,7 +395,7 @@ for (const operation of ['recovered-start', 'upload', 'delete']) {
         value.revision++;
         Object.assign(value.attachments[slot].value, { sha256: createHash('sha256').update(body).digest('hex'), contentType: request.headers['content-type'], byteSize: body.length });
       } else if (request.method === 'DELETE') { value.revision++; delete value.attachments[slot].value; }
-      response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', vary: 'authorization, accept',
+      response.writeHead(request.url.startsWith('/v1/actions/') ? 201 : 200, { 'content-type': 'application/json', 'cache-control': 'no-store', vary: 'authorization, accept',
         traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
         ...(!request.url.startsWith('/v1/registry') && observed !== null ? { etag: observed } : {}) });
       response.end(JSON.stringify(value));

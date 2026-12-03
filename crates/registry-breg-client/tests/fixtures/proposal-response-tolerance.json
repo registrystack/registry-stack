@@ -1,0 +1,1065 @@
+{
+  "id": "00000000-0000-4000-8000-000000000001",
+  "metadata": {
+    "id": "proposal-lookup",
+    "version": "1",
+    "revision": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "metadataVersion": "2",
+    "recordTypes": [],
+    "operations": [],
+    "actions": [],
+    "proposals": {
+      "method": "GET",
+      "path": "/v1/proposals",
+      "accessProfiles": [
+        "reader"
+      ],
+      "actions": [
+        {
+          "actionId": "correct",
+          "accessProfile": "reader",
+          "party": "subject",
+          "operations": [
+            "get",
+            "get-review-context",
+            "message",
+            "list",
+            "get-review-status"
+          ],
+          "readableInputs": [],
+          "writableInputs": [],
+          "readableContextFields": []
+        }
+      ],
+      "get": {
+        "method": "GET",
+        "path": "/v1/proposals/{proposal_id}",
+        "accessProfiles": [
+          "reader"
+        ]
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "additive",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"draft\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\",\"futureMember\":{\"flag\":true}},\"future-relation\":{\"path\":\"https://canary.invalid\"}},\"futureMember\":{\"flag\":true},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"},\"futureMember\":true}],\"futureMember\":true}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\",\"futureMember\":true}],\"futureMember\":true},\"turn\":\"party\"}"
+    },
+    {
+      "name": "duplicate",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"draft\",\"turn\":\"party\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\",\"futureMember\":{\"flag\":true,\"flag\":false}},\"future-relation\":{\"path\":\"https://canary.invalid\"}},\"futureMember\":{\"flag\":true,\"flag\":false},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"},\"futureMember\":true}],\"futureMember\":true}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\",\"futureMember\":true}],\"futureMember\":true}}"
+    },
+    {
+      "name": "badRequired",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":\"2\",\"state\":\"draft\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\",\"futureMember\":{\"flag\":true}},\"future-relation\":{\"path\":\"https://canary.invalid\"}},\"futureMember\":{\"flag\":true},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"},\"futureMember\":true}],\"futureMember\":true}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\",\"futureMember\":true}],\"futureMember\":true},\"turn\":\"party\"}"
+    },
+    {
+      "name": "objectState",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":{\"draft\":null},\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"turn\":\"party\"}"
+    },
+    {
+      "name": "objectStatus",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"draft\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"status\":{\"draft\":null},\"turn\":\"party\"}"
+    },
+    {
+      "name": "objectTurn",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"draft\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"turn\":{\"party\":null}}"
+    },
+    {
+      "name": "positionalLink",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"draft\",\"links\":{\"self\":[\"GET\",\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"reader\",null,\"get\",null]},\"turn\":\"party\"}"
+    },
+    {
+      "name": "objectMessageSide",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"draft\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":{\"official\":null},\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}]},\"turn\":\"party\"}"
+    },
+    {
+      "name": "unknown",
+      "status": 422,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-breg/future/refused\",\"title\":\"Synthetic refusal\",\"status\":422,\"detail\":\"Synthetic detail\",\"code\":\"future.refused\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"flag\":true}}"
+    },
+    {
+      "name": "unknownServerError",
+      "status": 503,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-breg/future/refused\",\"title\":\"Reworded refusal\",\"status\":503,\"detail\":\"Reworded detail\",\"code\":\"future.refused\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"flag\":true}}"
+    },
+    {
+      "name": "badCode",
+      "status": 422,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-breg/future//refused\",\"title\":\"Synthetic refusal\",\"status\":422,\"detail\":\"Synthetic detail\",\"code\":\"future..refused\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"flag\":true}}"
+    },
+    {
+      "name": "duplicateProblem",
+      "status": 422,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-breg/future/refused\",\"title\":\"Synthetic refusal\",\"status\":422,\"detail\":\"Synthetic detail\",\"code\":\"future.refused\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"flag\":true,\"flag\":false}}"
+    },
+    {
+      "name": "legacyPlanRefusal",
+      "status": 400,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-breg/request/plan_refused\",\"title\":\"Synthetic refusal\",\"status\":400,\"detail\":\"Synthetic detail\",\"code\":\"request.plan_refused\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"flag\":true}}"
+    },
+    {
+      "name": "rewordedKnown",
+      "status": 404,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-breg/resource/not-found\",\"title\":\"Synthetic refusal\",\"status\":404,\"detail\":\"Synthetic detail\",\"code\":\"resource.not-found\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"flag\":true}}"
+    },
+    {
+      "name": "contradictoryKnown",
+      "status": 422,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-breg/resource/not-found\",\"title\":\"Synthetic refusal\",\"status\":422,\"detail\":\"Synthetic detail\",\"code\":\"resource.not-found\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"flag\":true}}"
+    },
+    {
+      "name": "mismatchedType",
+      "status": 422,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-breg/future/other\",\"title\":\"Synthetic refusal\",\"status\":422,\"detail\":\"Synthetic detail\",\"code\":\"future.refused\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"flag\":true}}"
+    },
+    {
+      "name": "overlongCode",
+      "status": 422,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-breg/future/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"title\":\"Synthetic refusal\",\"status\":422,\"detail\":\"Synthetic detail\",\"code\":\"future.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"flag\":true}}"
+    },
+    {
+      "name": "missingTurn",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}},\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+      "route": "get",
+      "accept": false
+    },
+    {
+      "name": "nullTurn",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}},\"turn\":null,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+      "route": "get",
+      "accept": false
+    },
+    {
+      "name": "emptyPageLinks",
+      "status": 200,
+      "body": "{\"items\":[],\"links\":{}}",
+      "route": "page",
+      "accept": true
+    },
+    {
+      "name": "additivePage",
+      "status": 200,
+      "body": "{\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\",\"futureMember\":true}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"future\":[]},\"futureMember\":true}",
+      "route": "page",
+      "accept": true
+    },
+    {
+      "name": "missingPageLinks",
+      "status": 200,
+      "body": "{\"items\":[]}",
+      "route": "page",
+      "accept": false
+    },
+    {
+      "name": "invalidPageMethod",
+      "status": 200,
+      "body": "{\"items\":[],\"links\":{\"list\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}}",
+      "route": "page",
+      "accept": false
+    },
+    {
+      "name": "invalidPagePath",
+      "status": 200,
+      "body": "{\"items\":[],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/other/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}}",
+      "route": "page",
+      "accept": false
+    },
+    {
+      "name": "unkeyedPageCondition",
+      "status": 200,
+      "body": "{\"items\":[],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}}",
+      "route": "page",
+      "accept": false
+    },
+    {
+      "name": "missingPageCondition",
+      "status": 200,
+      "body": "{\"items\":[],\"links\":{\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}}",
+      "route": "page",
+      "accept": false
+    },
+    {
+      "name": "nullContextrequestId",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}}},\"requestId\":null}",
+      "route": "context",
+      "accept": false
+    },
+    {
+      "name": "nullContextresult",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}}},\"result\":null}",
+      "route": "context",
+      "accept": false
+    },
+    {
+      "name": "nullContexthandoff",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}}},\"handoff\":null}",
+      "route": "context",
+      "accept": false
+    },
+    {
+      "name": "nullContextprogressCode",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}}},\"progressCode\":null}",
+      "route": "context",
+      "accept": false
+    },
+    {
+      "name": "validCitedForm",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}},\"asks\":[{\"id\":\"00000000-0000-4000-8000-000000000005\",\"text\":\"Please provide a file.\",\"wants\":[{\"kind\":\"form\",\"form\":\"extra\"}],\"askedAt\":\"2026-11-26T00:00:00Z\",\"state\":\"answered\",\"answer\":{\"documents\":[],\"formEntries\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"},\"futureMember\":true}],\"answeredAt\":\"2026-11-27T00:00:00Z\"}}]},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "route": "context",
+      "accept": true
+    },
+    {
+      "name": "citedChangedContract",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}},\"asks\":[{\"id\":\"00000000-0000-4000-8000-000000000005\",\"text\":\"Please provide a file.\",\"wants\":[{\"kind\":\"form\",\"form\":\"extra\"}],\"askedAt\":\"2026-11-26T00:00:00Z\",\"state\":\"answered\",\"answer\":{\"documents\":[],\"formEntries\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"addedAt\":\"2026-11-27T00:00:00Z\",\"contractChanged\":true}],\"answeredAt\":\"2026-11-27T00:00:00Z\"}}]},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "route": "context",
+      "accept": true
+    },
+    {
+      "name": "emptyCitedForm",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}},\"asks\":[{\"id\":\"00000000-0000-4000-8000-000000000005\",\"text\":\"Please provide a file.\",\"wants\":[{\"kind\":\"form\",\"form\":\"extra\"}],\"askedAt\":\"2026-11-26T00:00:00Z\",\"state\":\"answered\",\"answer\":{\"documents\":[],\"formEntries\":[{}],\"answeredAt\":\"2026-11-27T00:00:00Z\"}}]},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "route": "context",
+      "accept": false
+    },
+    {
+      "name": "invalidCitedInput",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}},\"asks\":[{\"id\":\"00000000-0000-4000-8000-000000000005\",\"text\":\"Please provide a file.\",\"wants\":[{\"kind\":\"form\",\"form\":\"extra\"}],\"askedAt\":\"2026-11-26T00:00:00Z\",\"state\":\"answered\",\"answer\":{\"documents\":[],\"formEntries\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":[]}],\"answeredAt\":\"2026-11-27T00:00:00Z\"}}]},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "route": "context",
+      "accept": false
+    },
+    {
+      "name": "emptyCitedInput",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}},\"asks\":[{\"id\":\"00000000-0000-4000-8000-000000000005\",\"text\":\"Please provide a file.\",\"wants\":[{\"kind\":\"form\",\"form\":\"extra\"}],\"askedAt\":\"2026-11-26T00:00:00Z\",\"state\":\"answered\",\"answer\":{\"documents\":[],\"formEntries\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{}}],\"answeredAt\":\"2026-11-27T00:00:00Z\"}}]},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "route": "context",
+      "accept": false
+    },
+    {
+      "name": "invalidCitedTime",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}},\"asks\":[{\"id\":\"00000000-0000-4000-8000-000000000005\",\"text\":\"Please provide a file.\",\"wants\":[{\"kind\":\"form\",\"form\":\"extra\"}],\"askedAt\":\"2026-11-26T00:00:00Z\",\"state\":\"answered\",\"answer\":{\"documents\":[],\"formEntries\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"addedAt\":\"tomorrow\",\"input\":{\"futureMember\":\"Declared input\"}}],\"answeredAt\":\"2026-11-27T00:00:00Z\"}}]},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "route": "context",
+      "accept": false
+    },
+    {
+      "name": "nullCitedId",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}},\"asks\":[{\"id\":\"00000000-0000-4000-8000-000000000005\",\"text\":\"Please provide a file.\",\"wants\":[{\"kind\":\"form\",\"form\":\"extra\"}],\"askedAt\":\"2026-11-26T00:00:00Z\",\"state\":\"answered\",\"answer\":{\"documents\":[],\"formEntries\":[{\"id\":null,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}],\"answeredAt\":\"2026-11-27T00:00:00Z\"}}]},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "route": "context",
+      "accept": false
+    },
+    {
+      "name": "bothCitedBranches",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}},\"asks\":[{\"id\":\"00000000-0000-4000-8000-000000000005\",\"text\":\"Please provide a file.\",\"wants\":[{\"kind\":\"form\",\"form\":\"extra\"}],\"askedAt\":\"2026-11-26T00:00:00Z\",\"state\":\"answered\",\"answer\":{\"documents\":[],\"formEntries\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"},\"contractChanged\":true}],\"answeredAt\":\"2026-11-27T00:00:00Z\"}}]},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "route": "context",
+      "accept": false
+    },
+    {
+      "name": "falseCitedMarker",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}},\"asks\":[{\"id\":\"00000000-0000-4000-8000-000000000005\",\"text\":\"Please provide a file.\",\"wants\":[{\"kind\":\"form\",\"form\":\"extra\"}],\"askedAt\":\"2026-11-26T00:00:00Z\",\"state\":\"answered\",\"answer\":{\"documents\":[],\"formEntries\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"addedAt\":\"2026-11-27T00:00:00Z\",\"contractChanged\":false}],\"answeredAt\":\"2026-11-27T00:00:00Z\"}}]},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "route": "context",
+      "accept": false
+    },
+    {
+      "name": "correctMessageReceipt",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":3,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}}},\"turn\":\"official\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+      "route": "send",
+      "accept": true
+    },
+    {
+      "name": "wrongMessageActionRevision",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"submissionVersion\":1,\"revision\":3,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}}},\"turn\":\"official\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+      "route": "send",
+      "accept": false
+    },
+    {
+      "name": "wrongMessageEffectDigest",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":3,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}}},\"turn\":\"official\",\"effectDigest\":\"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}",
+      "route": "send",
+      "accept": false
+    },
+    {
+      "name": "wrongMessageSubmission",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":2,\"revision\":3,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":2,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}}},\"turn\":\"official\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+      "route": "send",
+      "accept": false
+    },
+    {
+      "name": "listCurrentTurn",
+      "status": 200,
+      "body": "{\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\"},\"turn\":\"official\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"futureMember\":true}],\"futureMember\":true}",
+      "route": "list",
+      "accept": true
+    },
+    {
+      "name": "listMissingTurn",
+      "status": 200,
+      "body": "{\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\"},\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}],\"futureMember\":true}",
+      "route": "list",
+      "accept": false
+    },
+    {
+      "name": "listNullTurn",
+      "status": 200,
+      "body": "{\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\"},\"turn\":null,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}],\"futureMember\":true}",
+      "route": "list",
+      "accept": false
+    },
+    {
+      "name": "promotedCurrentTurn",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}},\"turn\":\"official\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"futureMember\":true}",
+      "route": "promoted",
+      "accept": true
+    },
+    {
+      "name": "promotedMissingTurn",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}},\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+      "route": "promoted",
+      "accept": false
+    },
+    {
+      "name": "promotedNullTurn",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}},\"turn\":null,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+      "route": "promoted",
+      "accept": false
+    },
+    {
+      "name": "futureSuffixRefused",
+      "status": 422,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-breg/future1/refused-2\",\"title\":\"Synthetic refusal\",\"status\":422,\"detail\":\"Synthetic detail\",\"code\":\"future1.refused-2\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"flag\":true}}",
+      "accept": true
+    },
+    {
+      "name": "futureSuffixServerError",
+      "status": 503,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-breg/future2/refused--2-\",\"title\":\"Synthetic refusal\",\"status\":503,\"detail\":\"Synthetic detail\",\"code\":\"future2.refused--2-\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"flag\":true}}",
+      "accept": true
+    },
+    {
+      "name": "futureFirstDigit",
+      "status": 422,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-breg/1future/refused\",\"title\":\"Synthetic refusal\",\"status\":422,\"detail\":\"Synthetic detail\",\"code\":\"1future.refused\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"flag\":true}}",
+      "accept": false
+    },
+    {
+      "name": "futureSecondDigit",
+      "status": 422,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-breg/future/2refused\",\"title\":\"Synthetic refusal\",\"status\":422,\"detail\":\"Synthetic detail\",\"code\":\"future.2refused\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"flag\":true}}",
+      "accept": false
+    },
+    {
+      "name": "futureLeadingHyphen",
+      "status": 422,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-breg/future/-refused\",\"title\":\"Synthetic refusal\",\"status\":422,\"detail\":\"Synthetic detail\",\"code\":\"future.-refused\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"futureMember\":{\"flag\":true}}",
+      "accept": false
+    },
+    {
+      "name": "unreadGetin-review",
+      "route": "get",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"turn\":\"party\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"status\":\"in-review\"}",
+      "accept": true
+    },
+    {
+      "name": "unreadListin-review",
+      "route": "list",
+      "status": 200,
+      "body": "{\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\"},\"turn\":\"party\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"status\":\"in-review\"}]}",
+      "accept": true
+    },
+    {
+      "name": "unreadGetapproved",
+      "route": "get",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"turn\":\"party\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"status\":\"approved\"}",
+      "accept": true
+    },
+    {
+      "name": "unreadListapproved",
+      "route": "list",
+      "status": 200,
+      "body": "{\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\"},\"turn\":\"party\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"status\":\"approved\"}]}",
+      "accept": true
+    },
+    {
+      "name": "unreadGetprocessing",
+      "route": "get",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"turn\":\"party\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"status\":\"processing\"}",
+      "accept": true
+    },
+    {
+      "name": "unreadListprocessing",
+      "route": "list",
+      "status": 200,
+      "body": "{\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\"},\"turn\":\"party\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"status\":\"processing\"}]}",
+      "accept": true
+    },
+    {
+      "name": "listThreadOverdisclosure",
+      "route": "list",
+      "status": 200,
+      "body": "{\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"turn\":\"official\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]}",
+      "accept": false
+    },
+    {
+      "name": "listWrongFormProfile",
+      "route": "list",
+      "status": 200,
+      "body": "{\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}],\"links\":{\"add\":{\"method\":\"POST\",\"operation\":\"add\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/additional-forms/extra\",\"accessProfile\":\"foreign\",\"ifMatch\":\"\\\"condition\\\"\",\"availability\":{\"available\":true,\"observedRevision\":2}}}}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\"},\"turn\":\"official\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]}",
+      "accept": false
+    },
+    {
+      "name": "listNullCursor",
+      "route": "list",
+      "status": 200,
+      "body": "{\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\"},\"turn\":\"official\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}],\"nextCursor\":null}",
+      "accept": false
+    },
+    {
+      "name": "listValidCursor",
+      "route": "list",
+      "status": 200,
+      "body": "{\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\"},\"turn\":\"official\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}],\"nextCursor\":\"opaque-next\"}",
+      "accept": true
+    },
+    {
+      "name": "threadNullCursor",
+      "route": "page",
+      "status": 200,
+      "body": "{\"items\":[],\"links\":{},\"nextCursor\":null}",
+      "accept": false
+    },
+    {
+      "name": "threadValidCursor",
+      "route": "page",
+      "status": 200,
+      "body": "{\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"},{\"id\":\"00000000-0000-4000-8000-000000000022\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{},\"nextCursor\":\"8\"}",
+      "accept": true
+    },
+    {
+      "name": "markCurrentTurn",
+      "route": "mark",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"turn\":\"official\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+      "accept": true
+    },
+    {
+      "name": "markMissingTurn",
+      "route": "mark",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+      "accept": false
+    },
+    {
+      "name": "markNullTurn",
+      "route": "mark",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"turn\":null,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+      "accept": false
+    },
+    {
+      "name": "applicantWant0",
+      "route": "get",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"turn\":\"official\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"asks\":[{\"id\":\"00000000-0000-4000-8000-000000000003\",\"text\":\"Please add your details\",\"wants\":[{\"kind\":\"form\",\"form\":\"extra\",\"futureMember\":true}],\"askedAt\":\"2026-11-26T00:00:00Z\",\"state\":\"open\",\"links\":{}}]}",
+      "accept": true
+    },
+    {
+      "name": "reviewWant0",
+      "route": "context",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}},\"asks\":[{\"id\":\"00000000-0000-4000-8000-000000000003\",\"text\":\"Please add your details\",\"wants\":[{\"kind\":\"form\",\"form\":\"extra\",\"futureMember\":true}],\"askedAt\":\"2026-11-26T00:00:00Z\",\"state\":\"open\"}]},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "accept": true
+    },
+    {
+      "name": "applicantWant1",
+      "route": "get",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"turn\":\"official\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"asks\":[{\"id\":\"00000000-0000-4000-8000-000000000003\",\"text\":\"Please add your details\",\"wants\":[{\"kind\":\"answer\",\"form\":\"extra\"}],\"askedAt\":\"2026-11-26T00:00:00Z\",\"state\":\"open\",\"links\":{}}]}",
+      "accept": false
+    },
+    {
+      "name": "reviewWant1",
+      "route": "context",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}},\"asks\":[{\"id\":\"00000000-0000-4000-8000-000000000003\",\"text\":\"Please add your details\",\"wants\":[{\"kind\":\"answer\",\"form\":\"extra\"}],\"askedAt\":\"2026-11-26T00:00:00Z\",\"state\":\"open\"}]},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "accept": false
+    },
+    {
+      "name": "applicantWant2",
+      "route": "get",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"turn\":\"official\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"asks\":[{\"id\":\"00000000-0000-4000-8000-000000000003\",\"text\":\"Please add your details\",\"wants\":[{\"kind\":\"document\",\"form\":\"extra\"}],\"askedAt\":\"2026-11-26T00:00:00Z\",\"state\":\"open\",\"links\":{}}]}",
+      "accept": false
+    },
+    {
+      "name": "reviewWant2",
+      "route": "context",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}},\"asks\":[{\"id\":\"00000000-0000-4000-8000-000000000003\",\"text\":\"Please add your details\",\"wants\":[{\"kind\":\"document\",\"form\":\"extra\"}],\"askedAt\":\"2026-11-26T00:00:00Z\",\"state\":\"open\"}]},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "accept": false
+    },
+    {
+      "name": "applicantWant3",
+      "route": "get",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"turn\":\"official\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"asks\":[{\"id\":\"00000000-0000-4000-8000-000000000003\",\"text\":\"Please add your details\",\"wants\":[{\"kind\":\"form\",\"form\":\"extra\",\"formId\":\"other\"}],\"askedAt\":\"2026-11-26T00:00:00Z\",\"state\":\"open\",\"links\":{}}]}",
+      "accept": false
+    },
+    {
+      "name": "reviewWant3",
+      "route": "context",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}},\"asks\":[{\"id\":\"00000000-0000-4000-8000-000000000003\",\"text\":\"Please add your details\",\"wants\":[{\"kind\":\"form\",\"form\":\"extra\",\"formId\":\"other\"}],\"askedAt\":\"2026-11-26T00:00:00Z\",\"state\":\"open\"}]},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "accept": false
+    },
+    {
+      "name": "applicantWant4",
+      "route": "get",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"turn\":\"official\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"asks\":[{\"id\":\"00000000-0000-4000-8000-000000000003\",\"text\":\"Please add your details\",\"wants\":[{\"kind\":\"form\"}],\"askedAt\":\"2026-11-26T00:00:00Z\",\"state\":\"open\",\"links\":{}}]}",
+      "accept": false
+    },
+    {
+      "name": "reviewWant4",
+      "route": "context",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"}}},\"asks\":[{\"id\":\"00000000-0000-4000-8000-000000000003\",\"text\":\"Please add your details\",\"wants\":[{\"kind\":\"form\"}],\"askedAt\":\"2026-11-26T00:00:00Z\",\"state\":\"open\"}]},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "accept": false
+    },
+    {
+      "name": "batchCountsAndForms",
+      "route": "batch",
+      "status": 200,
+      "body": "{\"items\":[{\"status\":\"visible\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"context\":{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\"},\"additionalForms\":{\"extra\":\"extra\"}},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}]}",
+      "accept": true
+    },
+    {
+      "name": "batchAnswersOverdisclosure",
+      "route": "batch",
+      "status": 200,
+      "body": "{\"items\":[{\"status\":\"visible\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"context\":{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\"},\"additionalForms\":{\"extra\":\"extra\"},\"asks\":[{\"id\":\"00000000-0000-4000-8000-000000000003\",\"text\":\"Please add your details\",\"wants\":[{\"kind\":\"answer\"}],\"askedAt\":\"2026-11-26T00:00:00Z\",\"state\":\"open\"}]},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}]}",
+      "accept": false
+    },
+    {
+      "name": "reviewMessageReceipt",
+      "route": "send",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":3,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}}}}}",
+      "accept": true
+    },
+    {
+      "name": "reviewMessageWrongSubject",
+      "route": "send",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":3,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"different-source\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}}}}}",
+      "accept": false
+    },
+    {
+      "name": "contextKeepsForms",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"additionalForms\":{\"extra\":\"extra\"}}}",
+      "route": "context",
+      "accept": true
+    },
+    {
+      "name": "contextForeignProfile-list",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"different-profile\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"additionalForms\":{\"extra\":\"extra\"}}}",
+      "route": "context",
+      "accept": false
+    },
+    {
+      "name": "contextForeignProfile-message",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"different-profile\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"additionalForms\":{\"extra\":\"extra\"}}}",
+      "route": "context",
+      "accept": false
+    },
+    {
+      "name": "contextForeignProfile-markRead",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"different-profile\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"additionalForms\":{\"extra\":\"extra\"}}}",
+      "route": "context",
+      "accept": false
+    },
+    {
+      "name": "promotedContextKeepsForms",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"additionalForms\":{\"extra\":\"extra\"}}}",
+      "route": "promotedContext",
+      "accept": true
+    },
+    {
+      "name": "promotedContextForeignProfile-list",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"different-profile\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"additionalForms\":{\"extra\":\"extra\"}}}",
+      "route": "promotedContext",
+      "accept": false
+    },
+    {
+      "name": "promotedContextForeignProfile-message",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"different-profile\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"additionalForms\":{\"extra\":\"extra\"}}}",
+      "route": "promotedContext",
+      "accept": false
+    },
+    {
+      "name": "promotedContextForeignProfile-markRead",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"different-profile\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"additionalForms\":{\"extra\":\"extra\"}}}",
+      "route": "promotedContext",
+      "accept": false
+    },
+    {
+      "name": "statusWithoutForms",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\"}}",
+      "route": "status",
+      "accept": true
+    },
+    {
+      "name": "statusFormsPopulated",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"additionalForms\":{\"extra\":\"extra\"}}}",
+      "route": "status",
+      "accept": false
+    },
+    {
+      "name": "statusFormsEmpty",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"additionalForms\":{}}}",
+      "route": "status",
+      "accept": false
+    },
+    {
+      "name": "statusFormsNull",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"additionalForms\":null}}",
+      "route": "status",
+      "accept": false
+    },
+    {
+      "name": "promotedStatusWithoutForms",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\"}}",
+      "route": "promotedStatus",
+      "accept": true
+    },
+    {
+      "name": "promotedStatusFormsPopulated",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"additionalForms\":{\"extra\":\"extra\"}}}",
+      "route": "promotedStatus",
+      "accept": false
+    },
+    {
+      "name": "promotedStatusFormsEmpty",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"additionalForms\":{}}}",
+      "route": "promotedStatus",
+      "accept": false
+    },
+    {
+      "name": "promotedStatusFormsNull",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"additionalForms\":null}}",
+      "route": "promotedStatus",
+      "accept": false
+    },
+    {
+      "name": "batchReaderOfficial",
+      "status": 200,
+      "body": "{\"items\":[{\"status\":\"visible\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"context\":{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"readerSide\":\"official\"},\"additionalForms\":{\"extra\":\"extra\"}},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}]}",
+      "route": "batch",
+      "accept": true
+    },
+    {
+      "name": "batchReaderParty",
+      "status": 200,
+      "body": "{\"items\":[{\"status\":\"visible\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"context\":{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"readerSide\":\"party\"},\"additionalForms\":{\"extra\":\"extra\"}},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}]}",
+      "route": "batch",
+      "accept": true
+    },
+    {
+      "name": "batchReaderLegacy",
+      "status": 200,
+      "body": "{\"items\":[{\"status\":\"visible\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"context\":{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\"},\"additionalForms\":{\"extra\":\"extra\"}},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}]}",
+      "route": "batch",
+      "accept": true
+    },
+    {
+      "name": "batchReaderUnknown",
+      "status": 200,
+      "body": "{\"items\":[{\"status\":\"visible\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"context\":{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"readerSide\":\"observer\"},\"additionalForms\":{\"extra\":\"extra\"}},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}]}",
+      "route": "batch",
+      "accept": false
+    },
+    {
+      "name": "batchReaderNull",
+      "status": 200,
+      "body": "{\"items\":[{\"status\":\"visible\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"context\":{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"readerSide\":null},\"additionalForms\":{\"extra\":\"extra\"}},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}]}",
+      "route": "batch",
+      "accept": false
+    },
+    {
+      "name": "batchReaderObject",
+      "status": 200,
+      "body": "{\"items\":[{\"status\":\"visible\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"context\":{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"readerSide\":{\"official\":null}},\"additionalForms\":{\"extra\":\"extra\"}},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}]}",
+      "route": "batch",
+      "accept": false
+    },
+    {
+      "name": "contextForms8",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"additionalForms\":{\"form-1\":\"form-1\",\"form-2\":\"form-2\",\"form-3\":\"form-3\",\"form-4\":\"form-4\",\"form-5\":\"form-5\",\"form-6\":\"form-6\",\"form-7\":\"form-7\",\"form-8\":\"form-8\"}}}",
+      "route": "context",
+      "accept": true
+    },
+    {
+      "name": "contextForms9",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"additionalForms\":{\"form-1\":\"form-1\",\"form-2\":\"form-2\",\"form-3\":\"form-3\",\"form-4\":\"form-4\",\"form-5\":\"form-5\",\"form-6\":\"form-6\",\"form-7\":\"form-7\",\"form-8\":\"form-8\",\"form-9\":\"form-9\"}}}",
+      "route": "context",
+      "accept": false
+    },
+    {
+      "name": "batchForms8",
+      "status": 200,
+      "body": "{\"items\":[{\"status\":\"visible\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"context\":{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\"},\"additionalForms\":{\"form-1\":\"form-1\",\"form-2\":\"form-2\",\"form-3\":\"form-3\",\"form-4\":\"form-4\",\"form-5\":\"form-5\",\"form-6\":\"form-6\",\"form-7\":\"form-7\",\"form-8\":\"form-8\"}},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}]}",
+      "route": "batch",
+      "accept": true
+    },
+    {
+      "name": "batchForms9",
+      "status": 200,
+      "body": "{\"items\":[{\"status\":\"visible\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"context\":{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\"},\"additionalForms\":{\"form-1\":\"form-1\",\"form-2\":\"form-2\",\"form-3\":\"form-3\",\"form-4\":\"form-4\",\"form-5\":\"form-5\",\"form-6\":\"form-6\",\"form-7\":\"form-7\",\"form-8\":\"form-8\",\"form-9\":\"form-9\"}},\"authority\":\"casework\",\"policy\":{\"id\":\"policy\",\"version\":\"one\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}}]}",
+      "route": "batch",
+      "accept": false
+    },
+    {
+      "name": "messageForms8",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":3,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}}},\"additionalForms\":{\"form-1\":\"form-1\",\"form-2\":\"form-2\",\"form-3\":\"form-3\",\"form-4\":\"form-4\",\"form-5\":\"form-5\",\"form-6\":\"form-6\",\"form-7\":\"form-7\",\"form-8\":\"form-8\"}}}",
+      "route": "send",
+      "accept": true
+    },
+    {
+      "name": "messageForms9",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":3,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}}},\"additionalForms\":{\"form-1\":\"form-1\",\"form-2\":\"form-2\",\"form-3\":\"form-3\",\"form-4\":\"form-4\",\"form-5\":\"form-5\",\"form-6\":\"form-6\",\"form-7\":\"form-7\",\"form-8\":\"form-8\",\"form-9\":\"form-9\"}}}",
+      "route": "send",
+      "accept": false
+    },
+    {
+      "name": "contextFormsWrongNinth",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"additionalForms\":{\"form-1\":\"form-1\",\"form-2\":\"form-2\",\"form-3\":\"form-3\",\"form-4\":\"form-4\",\"form-5\":\"form-5\",\"form-6\":\"form-6\",\"form-7\":\"form-7\",\"form-8\":\"form-8\",\"form-9\":7}}}",
+      "route": "context",
+      "accept": false
+    },
+    {
+      "name": "getCreatedWithValidBody",
+      "status": 201,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"},\"reviewContext\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/review-context\",\"accessProfile\":\"reader\",\"operation\":\"get-review-context\"},\"reviewStatus\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/review-status\",\"accessProfile\":\"reader\",\"operation\":\"get-review-status\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"turn\":\"official\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+      "route": "get"
+    },
+    {
+      "name": "getCreatedWithMalformedBody",
+      "status": 201,
+      "body": "{",
+      "route": "get"
+    },
+    {
+      "name": "reviewReplyWithUnusedState",
+      "route": "send",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":3,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}}}},\"state\":\"future\",\"future\":true}",
+      "accept": true
+    },
+    {
+      "name": "proposalReplyWithUnusedContext",
+      "route": "send",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":3,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}}},\"turn\":\"official\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"context\":{\"future\":true}}",
+      "accept": true
+    },
+    {
+      "name": "threadReplyWithUnusedAction",
+      "route": "send",
+      "status": 200,
+      "body": "{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}},\"actionId\":\"future\"}",
+      "accept": true
+    },
+    {
+      "name": "ambiguousReviewAndThreadReply",
+      "route": "send",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":3,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}}}},\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}}}",
+      "accept": false
+    },
+    {
+      "name": "reviewMarkReviewReply",
+      "route": "reviewMark",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":3,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}}}}}",
+      "accept": true
+    },
+    {
+      "name": "reviewMarkProposalReply",
+      "route": "reviewMark",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":3,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}}},\"turn\":\"official\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+      "accept": true
+    },
+    {
+      "name": "reviewMarkThreadReply",
+      "route": "reviewMark",
+      "status": 200,
+      "body": "{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}}}",
+      "accept": true
+    },
+    {
+      "name": "proposalMarkNoContent",
+      "route": "mark",
+      "status": 204,
+      "body": "",
+      "accept": true
+    },
+    {
+      "name": "reviewMarkNoContent",
+      "route": "reviewMark",
+      "status": 204,
+      "body": "",
+      "accept": true
+    },
+    {
+      "name": "reviewMarkMediaOnNoContent",
+      "route": "reviewMark",
+      "status": 204,
+      "body": "",
+      "accept": false,
+      "headerFault": "media",
+      "failure": "media-type"
+    },
+    {
+      "name": "reviewMarkNoContentWithFraming",
+      "route": "reviewMark",
+      "status": 204,
+      "body": "",
+      "accept": false,
+      "headerFault": "framing",
+      "failure": "body"
+    },
+    {
+      "name": "reviewMarkNoContentWithoutCache",
+      "route": "reviewMark",
+      "status": 204,
+      "body": "",
+      "accept": false,
+      "headerFault": "cache",
+      "failure": "cache-policy"
+    },
+    {
+      "name": "reviewMarkNoContentWithBadTrace",
+      "route": "reviewMark",
+      "status": 204,
+      "body": "",
+      "accept": false,
+      "headerFault": "trace",
+      "failure": "trace-context"
+    },
+    {
+      "name": "sendRefusesNoContent",
+      "route": "send",
+      "status": 204,
+      "body": "",
+      "accept": false,
+      "failure": "status"
+    },
+    {
+      "name": "proposalReplyWithUnusedCounts",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":3,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}}},\"turn\":\"official\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"count\":17,\"unread\":7}",
+      "route": "send",
+      "accept": true
+    },
+    {
+      "name": "threadUnavailablePair",
+      "route": "send",
+      "status": 200,
+      "body": "{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":false,\"observedRevision\":3,\"reason\":\"limit-reached\",\"recovery\":\"receipt-only\"},\"ifMatch\":\"\\\"condition\\\"\"}}}",
+      "accept": true
+    },
+    {
+      "name": "threadUnavailableMissingReason",
+      "route": "send",
+      "status": 200,
+      "body": "{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":false,\"observedRevision\":3,\"recovery\":\"receipt-only\"},\"ifMatch\":\"\\\"condition\\\"\"}}}",
+      "accept": false
+    },
+    {
+      "name": "threadUnavailableMissingRecovery",
+      "route": "send",
+      "status": 200,
+      "body": "{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":false,\"observedRevision\":3,\"reason\":\"limit-reached\"},\"ifMatch\":\"\\\"condition\\\"\"}}}",
+      "accept": false
+    },
+    {
+      "name": "threadUnavailableMismatchedRecovery",
+      "route": "send",
+      "status": 200,
+      "body": "{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":false,\"observedRevision\":3,\"reason\":\"limit-reached\",\"recovery\":\"retry\"},\"ifMatch\":\"\\\"condition\\\"\"}}}",
+      "accept": false
+    },
+    {
+      "name": "threadAvailableWithRefusalPair",
+      "route": "send",
+      "status": 200,
+      "body": "{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3,\"reason\":\"limit-reached\",\"recovery\":\"receipt-only\"},\"ifMatch\":\"\\\"condition\\\"\"}}}",
+      "accept": false
+    },
+    {
+      "name": "reviewReplyWithBrokenOuterThread",
+      "route": "send",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":3,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}}}},\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":false,\"observedRevision\":3,\"reason\":\"limit-reached\"},\"ifMatch\":\"\\\"condition\\\"\"}}}",
+      "accept": true
+    },
+    {
+      "name": "proposalThreadUnavailableMissingRecovery",
+      "route": "get",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"},\"reviewContext\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/review-context\",\"accessProfile\":\"reader\",\"operation\":\"get-review-context\"},\"reviewStatus\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/review-status\",\"accessProfile\":\"reader\",\"operation\":\"get-review-status\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":false,\"observedRevision\":2,\"reason\":\"limit-reached\"},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"turn\":\"official\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+      "accept": false
+    },
+    {
+      "name": "contextThreadUnavailableMissingRecovery",
+      "route": "context",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":false,\"observedRevision\":2,\"reason\":\"limit-reached\"},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"additionalForms\":{\"extra\":\"extra\"}}}",
+      "accept": false
+    },
+    {
+      "name": "pageThreadUnavailablePair",
+      "route": "page",
+      "status": 200,
+      "body": "{\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":false,\"observedRevision\":3,\"reason\":\"limit-reached\",\"recovery\":\"receipt-only\"},\"ifMatch\":\"\\\"condition\\\"\"}}}",
+      "accept": true
+    },
+    {
+      "name": "pageThreadUnavailableMissingRecovery",
+      "route": "page",
+      "status": 200,
+      "body": "{\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":false,\"observedRevision\":3,\"reason\":\"limit-reached\"},\"ifMatch\":\"\\\"condition\\\"\"}}}",
+      "accept": false
+    },
+    {
+      "name": "reviewSendIdOnlyPolicy",
+      "route": "send",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":3,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}}}},\"authority\":\"provider\",\"policy\":{\"id\":\"case-review\"}}",
+      "accept": true
+    },
+    {
+      "name": "reviewSendPinnedPolicy",
+      "route": "send",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":3,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}}}},\"authority\":\"provider\",\"policy\":{\"id\":\"case-review\",\"version\":\"2\",\"digest\":\"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "accept": true
+    },
+    {
+      "name": "reviewSendPolicyMissingDigest",
+      "route": "send",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":3,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}}}},\"authority\":\"provider\",\"policy\":{\"id\":\"case-review\",\"version\":\"2\"}}",
+      "accept": false
+    },
+    {
+      "name": "reviewSendPolicyMissingVersion",
+      "route": "send",
+      "status": 200,
+      "body": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":3,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"mine\":true,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic reply\",\"from\":\"official\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":3},\"ifMatch\":\"\\\"condition\\\"\"}}}},\"authority\":\"provider\",\"policy\":{\"id\":\"case-review\",\"digest\":\"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"}}",
+      "accept": false
+    },
+    {
+      "name": "threadProblemInvalidLimit",
+      "route": "page",
+      "status": 400,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-breg/request/invalid\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"The request is invalid.\",\"code\":\"request.invalid\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"fieldPath\":\"limit\"}",
+      "accept": true
+    },
+    {
+      "name": "threadProblemDuplicateCursor",
+      "route": "page",
+      "status": 400,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-breg/request/invalid\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"The request is invalid.\",\"code\":\"request.invalid\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"fieldPath\":\"cursor\"}",
+      "accept": true
+    },
+    {
+      "name": "threadProblemInvalidCursor",
+      "route": "page",
+      "status": 400,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-breg/query/cursor-invalid\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"The request is invalid.\",\"code\":\"query.cursor-invalid\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"fieldPath\":\"cursor\"}",
+      "accept": true
+    },
+    {
+      "name": "threadProblemCursorCodeAtLimit",
+      "route": "page",
+      "status": 400,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-breg/query/cursor-invalid\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"The request is invalid.\",\"code\":\"query.cursor-invalid\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"fieldPath\":\"limit\"}",
+      "accept": false
+    },
+    {
+      "name": "threadProblemInvalidAtStatus",
+      "route": "page",
+      "status": 400,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-breg/request/invalid\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"The request is invalid.\",\"code\":\"request.invalid\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"fieldPath\":\"status\"}",
+      "accept": false
+    },
+    {
+      "name": "threadProblemLimitOnProposalGet",
+      "route": "get",
+      "status": 400,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-breg/request/invalid\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"The request is invalid.\",\"code\":\"request.invalid\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"fieldPath\":\"limit\"}",
+      "accept": false
+    },
+    {
+      "name": "threadProblemLimitOnSend",
+      "route": "send",
+      "status": 400,
+      "body": "{\"type\":\"https://id.registrystack.org/problems/registry-breg/request/invalid\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"The request is invalid.\",\"code\":\"request.invalid\",\"traceId\":\"4bf92f3577b34da6a3ce929d0e0e4736\",\"fieldPath\":\"limit\"}",
+      "accept": false
+    }
+  ],
+  "heldProposal": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"state\":\"submitted\",\"links\":{\"self\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001\",\"accessProfile\":\"reader\",\"operation\":\"get\"},\"reviewContext\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/review-context\",\"accessProfile\":\"reader\",\"operation\":\"get-review-context\"},\"reviewStatus\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/review-status\",\"accessProfile\":\"reader\",\"operation\":\"get-review-status\"}},\"additionalForms\":{\"extra\":{\"id\":\"extra\",\"maximumCount\":2,\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"submissionVersion\":1,\"addedAt\":\"2026-11-27T00:00:00Z\",\"input\":{\"futureMember\":\"Declared input\"}}]}},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}},\"turn\":\"official\",\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}",
+  "heldReview": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"actionId\":\"correct\",\"actionRevision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"submissionVersion\":1,\"revision\":2,\"effectDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"reviewable\":true,\"subject\":{\"source\":\"proposal-lookup\",\"subjectType\":\"proposal\",\"id\":\"00000000-0000-4000-8000-000000000001\",\"version\":\"1\",\"digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"context\":{\"reference\":\"opaque\",\"contract\":{\"id\":\"urn:registry:breg:review-context:proposal-lookup:correct:review\",\"revision\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"schemaDigest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"fields\":{},\"messages\":{\"count\":1,\"unread\":1,\"lastSentAt\":\"2026-11-27T00:00:00Z\",\"items\":[{\"id\":\"00000000-0000-4000-8000-000000000002\",\"from\":\"official\",\"mine\":false,\"sentAt\":\"2026-11-27T00:00:00Z\",\"text\":\"Synthetic message\"}],\"links\":{\"list\":{\"method\":\"GET\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}},\"message\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2},\"ifMatch\":\"\\\"condition\\\"\"},\"markRead\":{\"method\":\"POST\",\"path\":\"/v1/proposals/00000000-0000-4000-8000-000000000001/messages/read\",\"accessProfile\":\"reader\",\"operation\":\"message\",\"availability\":{\"available\":true,\"observedRevision\":2}}}}}}"
+}

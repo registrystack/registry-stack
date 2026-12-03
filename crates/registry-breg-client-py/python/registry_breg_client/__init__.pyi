@@ -152,6 +152,7 @@ BRegConstraintViolation = BRegCompareConstraintViolation | BRegFieldConstraintVi
 class BaseRegistryClientError(Exception):
     kind: str
     code: str | None
+    problem_type: str | None
     refusal_code: str | None
     reason_code: str | None
     guard_reason: str | None
@@ -333,6 +334,7 @@ BRegProposalMessage = TypedDict('BRegProposalMessage', {
 class BRegProposalMessagePage(TypedDict):
     items: list[BRegProposalMessage]
     nextCursor: NotRequired[str]
+    links: dict[Literal["message", "markRead", "list"], dict[str, JsonValue]]
 class BRegMessagePageOutcome(TypedDict):
     kind: Literal['complete']
     value: BRegProposalMessagePage
@@ -354,6 +356,40 @@ class BRegProposalReviewDocument(TypedDict):
     authority: NotRequired[str]
     policy: NotRequired[dict[str, JsonValue]]
     result: NotRequired[dict[str, JsonValue]]
+
+class BRegProposalMessageThread(TypedDict):
+    count: int
+    unread: int
+    readerSide: NotRequired[Literal["party", "official"]]
+    lastSentAt: NotRequired[str]
+    items: NotRequired[list[BRegProposalMessage]]
+    links: NotRequired[dict[Literal["message", "markRead", "list"], dict[str, JsonValue]]]
+
+class BRegProposalMessageDocument(TypedDict):
+    id: str
+    actionId: str
+    actionRevision: str
+    submissionVersion: int
+    revision: int
+    state: Literal["draft", "submitted", "cancelled", "applied", "rejected"]
+    links: dict[str, JsonValue]
+    messages: BRegProposalMessageThread
+
+BRegReviewMessageValue = BRegProposalMessageDocument | BRegProposalReviewDocument | BRegProposalMessageThread
+
+class BRegReviewMessageOutcome(TypedDict):
+    kind: Literal["complete"]
+    value: BRegReviewMessageValue
+    trace_id: str
+    etag: str | None
+    location: str | None
+
+class BRegReviewMarkReadOutcome(TypedDict):
+    kind: Literal["complete"]
+    value: BRegReviewMessageValue | None
+    trace_id: str
+    etag: str | None
+    location: str | None
 
 class BRegProposalReviewCompleteOutcome(TypedDict):
     kind: Literal["complete"]
@@ -711,11 +747,11 @@ class BaseRegistryClient:
     def answer_proposal_ask(self, proposal: BRegProposal, ask_id: str, body: BRegProposalAnswerRequest, key: str) -> BRegProposal: ...
     def download_proposal_addition(self, proposal: BRegProposal, addition: str) -> dict[str, Any]: ...
     def send_proposal_message(self, proposal: BRegProposal, text: str, key: str) -> BRegProposal: ...
-    def list_proposal_messages(self, proposal: BRegProposal, after: str | None = None, limit: int = 20) -> BRegMessagePageOutcome: ...
-    def mark_proposal_messages_read(self, proposal: BRegProposal, through: str) -> BRegProposal: ...
-    def send_proposal_message_from_review(self, binding: BRegProposalReviewBinding, context: BRegProposalReviewDocument, text: str, key: str) -> BRegProposalReviewCompleteOutcome: ...
-    def list_proposal_messages_from_review(self, binding: BRegProposalReviewBinding, context: BRegProposalReviewDocument, after: str | None = None, limit: int = 20) -> BRegMessagePageOutcome: ...
-    def mark_proposal_messages_read_from_review(self, binding: BRegProposalReviewBinding, context: BRegProposalReviewDocument, through: str) -> BRegProposalReviewCompleteOutcome: ...
+    def list_proposal_messages(self, proposal: BRegProposal, cursor: str | None = None, limit: int = 20) -> BRegMessagePageOutcome: ...
+    def mark_proposal_messages_read(self, proposal: BRegProposal, through: str) -> BRegProposal | None: ...
+    def send_proposal_message_from_review(self, binding: BRegProposalReviewBinding, context: BRegProposalReviewDocument, text: str, key: str) -> BRegReviewMessageOutcome: ...
+    def list_proposal_messages_from_review(self, binding: BRegProposalReviewBinding, context: BRegProposalReviewDocument, cursor: str | None = None, limit: int = 20) -> BRegMessagePageOutcome: ...
+    def mark_proposal_messages_read_from_review(self, binding: BRegProposalReviewBinding, context: BRegProposalReviewDocument, through: str) -> BRegReviewMarkReadOutcome: ...
     def add_proposal_form_entry(self, proposal: BRegProposal, form_id: str, input: dict[str, JsonValue], key: str) -> BRegProposal: ...
     def add_proposal_addition(self, proposal: BRegProposal, slot: str, content_type: str, bytes: bytes, key: str) -> BRegProposal: ...
     def read_proposal_review_status(self, proposal: BRegProposal) -> dict[str, Any]: ...

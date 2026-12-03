@@ -271,7 +271,7 @@ test('native Proposal objects refuse unsafe values and preserve protected edit r
   const requests = [];
   const revision = `sha256:${'a'.repeat(64)}`;
   const proposal = {
-    id, actionId: 'correct', actionRevision: revision, submissionVersion: 1, revision: 2, state: 'draft',
+    id, actionId: 'correct', actionRevision: revision, submissionVersion: 1, revision: 2, state: 'draft', turn: 'party',
     input: {wide: 9007199254740992, decimal: '12.3400', nullable: null},
     links: {
       self: {method: 'GET', path: `/v1/proposals/${id}`, accessProfile: profile, operation: 'get'},

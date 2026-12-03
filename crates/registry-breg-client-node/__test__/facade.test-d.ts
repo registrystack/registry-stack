@@ -328,6 +328,44 @@ function mayHaveTakenEffect(error: BaseRegistryClientError): boolean {
 }
 void mayHaveTakenEffect
 
+client.markProposalMessagesRead(proposal, proposal.identifier).then(value => {
+  const marked: BRegProposal | null = value
+  marked?.identifier.toUpperCase()
+})
+const messageBinding = metadata.selectProposalReviewContext('reviewer', 'correct')
+client.readProposalReviewById(messageBinding, proposal.identifier).then(async ({value}) => {
+  const sent = (await client.sendProposalMessageFromReview(messageBinding, value, 'Reply', 'reply-key')).value
+  const marked = (await client.markProposalMessagesReadFromReview(messageBinding, value, proposal.identifier)).value
+  sent satisfies import('..').BRegProposalDocument | import('..').BRegProposalReviewDocument | import('..').BRegProposalMessages
+  marked satisfies typeof sent | null
+  // @ts-expect-error A Mark Read reply can be bodyless.
+  marked satisfies typeof sent
+  if ('subject' in sent && sent.policy) {
+    const policy = sent.policy
+    policy.id.toUpperCase()
+    // @ts-expect-error A frozen selection may carry the policy ID alone.
+    policy.version.toUpperCase()
+    if (policy.version !== undefined) {
+      policy.version.toUpperCase()
+      policy.digest.toUpperCase()
+    } else {
+      policy.digest satisfies undefined
+    }
+  }
+})
+
+type ReviewPolicy = NonNullable<import('..').BRegProposalReviewDocument['policy']>
+const idOnlyPolicy: ReviewPolicy = {id: 'case-review'}
+const pinnedPolicy: ReviewPolicy = {id: 'case-review', version: '2', digest: 'sha256:example'}
+void idOnlyPolicy
+void pinnedPolicy
+// @ts-expect-error A version requires a digest.
+const missingPolicyDigest: ReviewPolicy = {id: 'case-review', version: '2'}
+// @ts-expect-error A digest requires a version.
+const missingPolicyVersion: ReviewPolicy = {id: 'case-review', digest: 'sha256:example'}
+void missingPolicyDigest
+void missingPolicyVersion
+
 client.readProposalReviewStatus(proposal).then(outcome => {
   const acceptedRequestId: string | undefined = outcome.value.requestId
   acceptedRequestId?.toUpperCase()

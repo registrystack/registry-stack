@@ -40,7 +40,7 @@ test('Proposal input canonical bound is preserved through native preparation and
     const get = (await client.registryContract('writer')).selectProposalGet('writer');
     for (const [operation, state] of [['edit', 'draft'], ['revise', 'submitted'], ['rebase', 'draft'], ['rebase', 'submitted']]) {
       document = {id, actionId: 'correct', actionRevision: revision, submissionVersion: 1, revision: 2,
-        state, ...(state === 'submitted' ? {effectDigest: revision} : {}), links: {
+        state, turn: state === 'draft' ? 'party' : 'official', ...(state === 'submitted' ? {effectDigest: revision} : {}), links: {
           self: {method: 'GET', path: `/v1/proposals/${id}`, accessProfile: 'writer', operation: 'get'},
           [operation]: {method: 'POST', path: `/v1/proposals/${id}/${operation}`, accessProfile: 'writer',
             operation, ifMatch: '"condition"'},
@@ -61,7 +61,7 @@ test('Proposal input canonical bound is preserved through native preparation and
       assert.throws(() => BRegPreparedProposal.fromBytes(Buffer.from(JSON.stringify(invalid))),
         error => error.kind === 'invalid-request');
       assert.equal(requests, before);
-      document = {...document, state: 'draft', revision: 3, submissionVersion: state === 'submitted' ? 2 : 1};
+      document = {...document, state: 'draft', turn: 'party', revision: 3, submissionVersion: state === 'submitted' ? 2 : 1};
       delete document.effectDigest;
       await client.executeProposal(recovered);
       assert.equal(requests, before + 1);
