@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
 import { RegistryError, Transport } from '../core.ts'
 import { Client } from '../generated/discovery.ts'
 
@@ -139,5 +140,34 @@ test('Discovery validates supplied codes on unrecognised problem types', async (
     await assert.rejects(client.call('getV1Services'), (error: unknown) =>
       error instanceof RegistryError && error.kind === 'refused'
         && error.code === code && error.problem?.type === type, JSON.stringify(code))
+  }
+})
+
+test('Discovery requires a string title but classifies a reworded Problem', async (t) => {
+  const fixtures = JSON.parse(readFileSync(new URL(
+    '../../../crates/registry-discovery-client/tests/fixtures/http-responses.json', import.meta.url,
+  ), 'utf8')) as Array<{ name: string; status: number; mediaType: string; body: string; traceparents?: string[]; resolve?: boolean }>
+  for (const fixture of fixtures.filter(({ name }) => [
+    'reworded-title', 'missing-title', 'mistyped-title', 'status-mismatch',
+    'positional-search', 'positional-service', 'positional-resolution', 'positional-alternative',
+    'missing-search-items', 'missing-service-id', 'missing-resolve-alternatives',
+  ].includes(name))) {
+    await t.test(fixture.name, async () => {
+      const headers = new Headers({ 'content-type': fixture.mediaType })
+      for (const traceparent of fixture.traceparents ?? []) headers.append('traceparent', traceparent)
+      const client = new Client(new Transport({
+        baseUrl: 'https://directory.example',
+        fetch: async () => new Response(fixture.body, { status: fixture.status, headers }),
+      }))
+      const result = fixture.resolve
+        ? client.call('postV1EvidenceTypesResolve', { body: { requirementId: 'urn:example:requirement' } })
+        : client.call('getV1Services')
+      await assert.rejects(result, (error: unknown) => error instanceof RegistryError
+        && (fixture.name === 'reworded-title'
+          ? error.kind === 'refused' && error.code === 'request.invalid'
+            && error.problem?.title === undefined && error.problem?.detail === undefined && error.detail === undefined
+            && new TextDecoder().decode(error.raw) === fixture.body
+          : error.kind === 'unexpected' && error.problem === undefined))
+    })
   }
 })

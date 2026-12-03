@@ -42,6 +42,7 @@ ERROR_ATTRIBUTES = {
     "transport_kind",
     "problem_type",
     "code",
+    "trace_id",
 }
 EXPECTED_PACKAGE_FILES = {"__init__.py", "__init__.pyi", "py.typed"}
 

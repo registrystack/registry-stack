@@ -132,6 +132,8 @@ export class DiscoveryClientError extends Error {
   readonly problemType?: string;
   /** A known problem's code, or the code an unrecognised problem supplied, when it supplied one. */
   readonly code?: string;
+  /** The validated trace identifier of an unrecognized Problem, when available. */
+  readonly traceId?: string;
   readonly transportKind?: string;
 }
 

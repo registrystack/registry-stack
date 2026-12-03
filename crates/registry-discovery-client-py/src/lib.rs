@@ -71,6 +71,9 @@ fn client_error(py: Python<'_>, error: DiscoveryClientError) -> PyErr {
     instance
         .setattr("kind", kind(&error))
         .expect("fresh exception");
+    instance
+        .setattr("trace_id", error.trace_id())
+        .expect("fresh exception");
     let (status, problem, transport_kind, problem_type, code) = match error {
         DiscoveryClientError::Problem { status, problem } => (
             Some(status),
@@ -83,6 +86,7 @@ fn client_error(py: Python<'_>, error: DiscoveryClientError) -> PyErr {
             status,
             problem_type,
             code,
+            ..
         } => (Some(status), None, None, Some(problem_type), code),
         DiscoveryClientError::Transport { kind } => (None, None, Some(kind.kind()), None, None),
         _ => (None, None, None, None, None),

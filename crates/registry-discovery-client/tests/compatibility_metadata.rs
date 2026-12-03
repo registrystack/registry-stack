@@ -3,8 +3,8 @@
 use registry_platform_canonical_json::parse_json_strict;
 use serde_json::json;
 
-const ADDITIVE_RESPONSE_PROOF: &str =
-    "registry-discovery-client::client::tests::real_client_ignores_additive_response_members_at_every_response_level";
+const RESPONSE_COMPATIBILITY_PROOF: &str =
+    "registry-discovery-client::client::tests::shared_raw_http_responses_preserve_the_reader_contract";
 
 #[test]
 fn unified_sdk_metadata_names_the_tested_discovery_patch_line_and_proof() {
@@ -27,8 +27,8 @@ fn unified_sdk_metadata_names_the_tested_discovery_patch_line_and_proof() {
                     "compatibleServerPatchLine": "0.51.x",
                     "responseCompatibility": {
                         "additiveObjectMembers": "ignored-after-duplicate-key-rejection",
-                        "unknownProblemCodes": "http-status-only",
-                        "proof": ADDITIVE_RESPONSE_PROOF
+                        "unknownProblemCodes": "retained-with-problem-type-when-valid",
+                        "proof": RESPONSE_COMPATIBILITY_PROOF
                     }
                 }
             }
