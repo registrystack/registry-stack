@@ -71,6 +71,30 @@ test('route parity rejects a development-only exception served by the deployment
   assert.throws(() => assertRouteParity([ready], [ready], exceptions), /Deployment now serves the development-only route: GET \/_rstack\/ready/u)
 })
 
+function envoyPrefixRewrite(routes, module) {
+  const matcher = module.prefix.endsWith('/') ? 'prefix' : 'path_separated_prefix'
+  const envoyRoute = routes.find(candidate => candidate.match[matcher] === module.prefix)
+  assert(envoyRoute, 'Missing Envoy ' + matcher + ' for ' + module.prefix)
+  const rewrite = envoyRoute.route.prefix_rewrite
+  assert.equal(rewrite, module.prefixRewrite)
+  return rewrite
+}
+
+for (const [prefix, prefixRewrite, matcher, wrongMatcher] of [
+  ['/api/functions/register-business', '/functions/register-business', 'path_separated_prefix', 'prefix'],
+  ['/registry/businesses/', '/', 'prefix', 'path_separated_prefix'],
+]) {
+  test('route parity reads Envoy ' + matcher + ' for ' + prefix, () => {
+    const routes = [{ match: { [matcher]: prefix }, route: { prefix_rewrite: prefixRewrite } }]
+    assert.equal(envoyPrefixRewrite(routes, { prefix, prefixRewrite }), prefixRewrite)
+  })
+
+  test('route parity rejects Envoy ' + wrongMatcher + ' for ' + prefix, () => {
+    const routes = [{ match: { [wrongMatcher]: prefix }, route: { prefix_rewrite: prefixRewrite } }]
+    assert.throws(() => envoyPrefixRewrite(routes, { prefix, prefixRewrite }), /Missing Envoy/u)
+  })
+}
+
 async function deployedRoutes(scratch, deployment) {
   const binary = process.env.REGISTRY_SESSION_BIN ?? join(root, 'target/debug/registry-session')
   assert(isAbsolute(binary), 'Use an absolute REGISTRY_SESSION_BIN path.')
@@ -116,10 +140,7 @@ async function deployedRoutes(scratch, deployment) {
   // The checked assembly supplies the mounts and rewrites. The upstream
   // declarations supply the methods and path templates, including parameter names.
   for (const module of checked.modules) {
-    const envoyRoute = host.routes.find(candidate => candidate.match.prefix === module.prefix)
-    assert(envoyRoute, 'Missing Envoy prefix ' + module.prefix)
-    const rewrite = envoyRoute.route.prefix_rewrite
-    assert.equal(rewrite, module.prefixRewrite)
+    const rewrite = envoyPrefixRewrite(host.routes, module)
     for (const [method, paths] of Object.entries(deployment.upstreams[module.id])) {
       for (const path of paths) {
         assert(path.startsWith(rewrite), 'Upstream route ' + path + ' falls outside the rewrite ' + rewrite)
