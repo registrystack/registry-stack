@@ -7489,6 +7489,15 @@
                   "environment": null
                 },
                 {
+                  "display": "--access-reason-file <ABSOLUTE_FILE>",
+                  "description": "Absolute file containing this invocation's UTF-8 access reason, without a line terminator. A symbolic link at any component of this path is refused.",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
                   "display": "--record-type <ID>",
                   "description": "Compiled Record type identifier",
                   "always_required": true,
@@ -7767,6 +7776,15 @@
                       "environment": null
                     },
                     {
+                      "display": "--access-reason-file <ABSOLUTE_FILE>",
+                      "description": "Absolute file containing this invocation's UTF-8 access reason, without a line terminator. A symbolic link at any component of this path is refused.",
+                      "always_required": false,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
                       "display": "--record-route <API_ROUTE>",
                       "description": "Authored API route of the Record type, for example `households`",
                       "always_required": true,
@@ -7884,6 +7902,15 @@
                       "display": "--access-token-file <ABSOLUTE_FILE>",
                       "description": "Absolute file containing one bearer access token and no other credential material. A symbolic link at any component of this path is refused.",
                       "always_required": true,
+                      "repeatable": false,
+                      "default_values": [],
+                      "possible_values": [],
+                      "environment": null
+                    },
+                    {
+                      "display": "--access-reason-file <ABSOLUTE_FILE>",
+                      "description": "Absolute file containing this invocation's UTF-8 access reason, without a line terminator. A symbolic link at any component of this path is refused.",
+                      "always_required": false,
                       "repeatable": false,
                       "default_values": [],
                       "possible_values": [],
