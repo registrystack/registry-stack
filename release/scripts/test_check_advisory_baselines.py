@@ -1353,13 +1353,76 @@ class AdvisoryBaselineCheckTest(unittest.TestCase):
         self.assertTrue(normalized["args_escaped"])
 
     def test_runtime_ports_and_stop_signal_are_normalized(self):
-        raw = self.raw_oci_config()
-        raw["StopSignal"] = "SIGTERM"
-        normalized = self.module.normalize_runtime_config(
-            raw, self.REVIEWED_REVISION
+        image = self.oci_image_config()
+        image["config"]["ExposedPorts"] = {"8443/tcp": {}, "53/udp": {}}
+        image["config"]["StopSignal"] = "SIGTERM"
+        evidence = self.module.normalize_oci_image_config(
+            image, self.REVIEWED_REVISION
         )
-        self.assertEqual(["8080/tcp"], normalized["exposed_ports"])
-        self.assertEqual("SIGTERM", normalized["stop_signal"])
+        self.assertEqual(
+            ["53/udp", "8443/tcp"], evidence.runtime_config["exposed_ports"]
+        )
+        self.assertEqual("SIGTERM", evidence.runtime_config["stop_signal"])
+
+    def test_absent_null_and_empty_oci_ports_normalize_to_no_ports(self):
+        absent = self.oci_image_config()
+        del absent["config"]["ExposedPorts"]
+        null = self.oci_image_config()
+        null["config"]["ExposedPorts"] = None
+        empty = self.oci_image_config()
+        empty["config"]["ExposedPorts"] = {}
+        expected = {**self.RUNTIME_CONFIG, "exposed_ports": []}
+
+        for form, image in (("absent", absent), ("null", null), ("empty", empty)):
+            with self.subTest(form=form):
+                evidence = self.module.normalize_oci_image_config(
+                    image, self.REVIEWED_REVISION
+                )
+                self.assertEqual(expected, evidence.runtime_config)
+
+    def test_malformed_oci_ports_fail_closed(self):
+        invalid_map = "ExposedPorts must map ports to empty objects"
+        invalid_port = "ExposedPorts contains an invalid port"
+        for ports, diagnostic in (
+            ([], invalid_map),
+            ("", invalid_map),
+            (False, invalid_map),
+            (0, invalid_map),
+            ({"8080/tcp": None}, invalid_map),
+            ({"8080/tcp": {"unexpected": True}}, invalid_map),
+            ({"0/tcp": {}}, invalid_port),
+            ({"65536/udp": {}}, invalid_port),
+            ({"8080/http": {}}, invalid_port),
+        ):
+            with self.subTest(ports=ports):
+                image = self.oci_image_config()
+                image["config"]["ExposedPorts"] = ports
+                stderr = io.StringIO()
+                with (
+                    contextlib.redirect_stderr(stderr),
+                    self.assertRaises(SystemExit),
+                ):
+                    self.module.normalize_oci_image_config(
+                        image, self.REVIEWED_REVISION
+                    )
+                self.assertIn(diagnostic, stderr.getvalue())
+
+    def test_unexpected_oci_port_invalidates_exception(self):
+        finding = self.finding()
+        baseline = self.load_baseline(self.baseline(finding))
+        image = self.oci_image_config()
+        image["config"]["ExposedPorts"]["8443/tcp"] = {}
+        evidence = self.module.normalize_oci_image_config(
+            image, self.REVIEWED_REVISION
+        )
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+            result = self.check(finding, baseline, runtime_config=evidence.runtime_config)
+        self.assertEqual(1, result)
+        self.assertIn(
+            "candidate OCI process config does not match the reviewed runtime config",
+            stderr.getvalue(),
+        )
 
     def test_unknown_oci_runtime_fields_fail_closed(self):
         for field, value in (

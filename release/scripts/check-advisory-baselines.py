@@ -179,12 +179,11 @@ REQUIRED_OCI_RUNTIME_CONFIG_FIELDS = {
     "Cmd",
     "Entrypoint",
     "Env",
-    "ExposedPorts",
     "Labels",
     "User",
     "WorkingDir",
 }
-OPTIONAL_OCI_RUNTIME_CONFIG_FIELDS = {"Healthcheck", "StopSignal"}
+OPTIONAL_OCI_RUNTIME_CONFIG_FIELDS = {"ExposedPorts", "Healthcheck", "StopSignal"}
 OCI_HEALTHCHECK_FIELDS = {
     "Test",
     "Interval",
@@ -1663,7 +1662,10 @@ def normalize_runtime_config(
     args_escaped = config["ArgsEscaped"]
     if not isinstance(args_escaped, bool):
         fail("candidate OCI config ArgsEscaped must be boolean")
-    raw_ports = config["ExposedPorts"]
+    raw_ports = config.get("ExposedPorts")
+    if raw_ports is None:
+        # OCI treats null and absence as equivalent for optional fields.
+        raw_ports = {}
     if not isinstance(raw_ports, dict) or any(
         not isinstance(key, str) or value != {} for key, value in raw_ports.items()
     ):
