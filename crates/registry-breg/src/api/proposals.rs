@@ -5,12 +5,16 @@
 
 use super::*;
 mod answers;
+pub(super) mod messages;
 use crate::model::{
     CompiledAction, CompiledActionExecution, CompiledActionRoute, CompiledProposalPermission,
     CompiledRegistry, HttpMethod, ProposalOperation, ProposalParty,
 };
 use crate::postgres::{ProposalAuthority, ProposalAuthorityOperation, RowBoundaryContext};
 pub(super) use answers::answer;
+mod forms;
+pub(super) use forms::add_form;
+pub(crate) use forms::FormMutation;
 
 pub(super) fn proposal_problem(error: MutationError) -> Response {
     match error {
@@ -47,7 +51,10 @@ pub(crate) struct ProposalMutationInput<'a> {
     pub executor_lease: Option<ExecutorLease>,
     pub rebase_start_authority: Option<&'a ProposalAuthority>,
     pub attachment: Option<crate::attachment::AttachmentMutation>,
+    pub form: Option<FormMutation<'a>>,
     pub answer: Option<crate::review_store::asks::AnswerMutation>,
+    /// The text of a message written to the Proposal's thread.
+    pub message: Option<String>,
     pub correlation: &'a RequestCorrelation,
     pub human_identity: Option<&'a registry_review_client::HumanIdentity>,
     pub claims: Option<&'a VerifiedRequestClaims>,
@@ -732,10 +739,16 @@ fn authorize_checked_profile(
             profile_kind,
             None | Some(crate::contract::ActorKindSource::Human)
         );
+    authority.receives_form_values = authority.receives_review_answers;
     // Answering is the applicant's own act and takes the same human test.
-    // The Proposal document's `asks` member follows this admission.
-    if operation == ProposalAuthorityOperation::Lifecycle(ProposalOperation::Answer)
-        && !authority.receives_review_answers
+    // The Proposal document's `asks` member follows this admission. The
+    // message thread is one person's text shown to another, both ways.
+    if matches!(
+        operation,
+        ProposalAuthorityOperation::Lifecycle(
+            ProposalOperation::Answer | ProposalOperation::Message
+        )
+    ) && !authority.receives_review_answers
     {
         return Err(FailedCheck::ActorKind);
     }
@@ -795,25 +808,36 @@ pub(super) fn selected_profile(raw: Option<&str>) -> Result<Option<String>, ()> 
 }
 
 fn review_status_options(raw: Option<&str>) -> Result<(Option<String>, bool), ()> {
-    review_include_options(raw, "progress")
+    review_include_options(raw, &["progress"])
+        .map(|(selected, included)| (selected, !included.is_empty()))
 }
 
-fn review_include_options(raw: Option<&str>, include: &str) -> Result<(Option<String>, bool), ()> {
+/// The selected profile and the optional members a review read asks for:
+/// one `include` parameter for each, each one of `allowed`, none repeated.
+fn review_include_options(
+    raw: Option<&str>,
+    allowed: &[&'static str],
+) -> Result<(Option<String>, BTreeSet<&'static str>), ()> {
     let Some(raw) = raw else {
-        return Ok((None, false));
+        return Ok((None, BTreeSet::new()));
     };
     if raw.is_empty() || raw.len() > MAX_RAW_QUERY_BYTES {
         return Err(());
     }
     let mut ordinary = Vec::new();
-    let mut included = false;
+    let mut included = BTreeSet::new();
     for pair in raw.split('&') {
         let (name, value) = pair.split_once('=').ok_or(())?;
         if percent_decode(name).map_err(|_| ())? == "include" {
-            if included || percent_decode(value).map_err(|_| ())? != include {
+            let value = percent_decode(value).map_err(|_| ())?;
+            let known = allowed
+                .iter()
+                .copied()
+                .find(|include| *include == value)
+                .ok_or(())?;
+            if !included.insert(known) {
                 return Err(());
             }
-            included = true;
         } else {
             ordinary.push(pair);
         }
@@ -1136,6 +1160,11 @@ pub(super) async fn authorize_target<'a>(
             .actions
             .iter()
             .find(|action| action.id == action_id)
+            // A Proposal whose Action declares no thread has no thread routes.
+            .filter(|action| {
+                operation != ProposalOperation::Message
+                    || crate::mutation::thread_of(action).is_some()
+            })
             .map(|action| (action, owner, subject))
     }) else {
         return Err(audited_proposal_route_refusal(
@@ -1342,7 +1371,9 @@ pub(super) async fn start(
             executor_lease: None,
             rebase_start_authority: None,
             attachment: None,
+            form: None,
             answer: None,
+            message: None,
             correlation: &correlation,
             human_identity: claims.human_identity(),
             claims: Some(&claims),
@@ -1684,7 +1715,9 @@ pub(super) async fn transition(
             executor_lease: None,
             rebase_start_authority: rebase_start_authority.as_ref(),
             attachment: None,
+            form: None,
             answer: None,
+            message: None,
             correlation: &correlation,
             human_identity: claims.human_identity(),
             claims: Some(&claims),
@@ -1846,6 +1879,7 @@ pub(super) async fn review_context_batch(
             profile.clone(),
             ProposalOperation::GetReviewContext,
             ReviewAnswers::Omitted,
+            ReviewMessages::Counts,
             correlation.clone(),
         )
         .await;
@@ -1890,6 +1924,7 @@ pub(super) async fn review_context(
         raw,
         ProposalOperation::GetReviewContext,
         ReviewAnswers::Served,
+        ReviewMessages::OnRequest,
         correlation,
     )
     .await
@@ -1909,6 +1944,7 @@ pub(super) async fn review_status(
         raw,
         ProposalOperation::GetReviewStatus,
         ReviewAnswers::Omitted,
+        ReviewMessages::Omitted,
         correlation,
     )
     .await
@@ -2075,6 +2111,16 @@ enum ReviewAnswers {
     Omitted,
 }
 
+/// What a review read serves of the message thread, to a caller whose
+/// profile holds `message`. The inbox batch serves counts and never text.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum ReviewMessages {
+    /// The text and links, when the read asks with `include=messages`.
+    OnRequest,
+    Counts,
+    Omitted,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn review_read(
     service: Arc<HttpService>,
@@ -2083,6 +2129,7 @@ async fn review_read(
     raw: Option<String>,
     operation: ProposalOperation,
     answers: ReviewAnswers,
+    messages: ReviewMessages,
     correlation: RequestCorrelation,
 ) -> Response {
     let Some(mutations) = &service.mutations else {
@@ -2091,12 +2138,21 @@ async fn review_read(
     let Ok(id) = Uuid::parse_str(&id) else {
         return concealed(FailedCheck::Visibility);
     };
-    let Ok((selected, included)) = (if operation == ProposalOperation::GetReviewStatus {
+    let Ok((selected, included, thread)) = (if operation == ProposalOperation::GetReviewStatus {
         review_status_options(raw.as_deref())
+            .map(|(selected, included)| (selected, included, false))
     } else if operation == ProposalOperation::GetReviewContext {
-        review_include_options(raw.as_deref(), "answers")
+        review_include_options(raw.as_deref(), &["answers", "messages"]).map(
+            |(selected, included)| {
+                (
+                    selected,
+                    included.contains("answers"),
+                    included.contains("messages"),
+                )
+            },
+        )
     } else {
-        selected_profile(raw.as_deref()).map(|selected| (selected, false))
+        selected_profile(raw.as_deref()).map(|selected| (selected, false, false))
     }) else {
         return concealed(FailedCheck::Visibility);
     };
@@ -2115,6 +2171,23 @@ async fn review_read(
         Ok(admitted) => admitted,
         Err(response) => return response,
     };
+    let thread_text = match messages {
+        ReviewMessages::OnRequest if thread => Some(true),
+        ReviewMessages::Counts => Some(false),
+        _ => None,
+    };
+    if let Some(text) = thread_text {
+        authority.review_messages = authorize(
+            &service.registry,
+            action,
+            &claims,
+            Some(authority.common.access_profile()),
+            ProposalAuthorityOperation::Lifecycle(ProposalOperation::Message),
+            Some(id),
+            PartySelection::Exact(authority.party),
+        )
+        .map(|thread| (Box::new(thread), text));
+    }
     if answers == ReviewAnswers::Omitted || !included {
         authority.receives_review_answers = false;
     }
@@ -2176,6 +2249,7 @@ pub(crate) fn review_record_authorities(
             use crate::contract::ProposalContextValueSource;
             let target = match source {
                 ProposalContextValueSource::Input { .. }
+                | ProposalContextValueSource::AdditionalForm { .. }
                 | ProposalContextValueSource::Additions { .. }
                 | ProposalContextValueSource::Document { .. } => continue,
                 ProposalContextValueSource::Record { input, .. } => {

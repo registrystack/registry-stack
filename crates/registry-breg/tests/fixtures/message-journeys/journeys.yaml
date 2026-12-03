@@ -1,0 +1,52 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: thread
+    steps:
+      - id: start-note
+        actor: applicant
+        action: file-note
+        accessProfile: applicant
+        claims: {principal: synthetic-applicant, scopes: ['notes:file'], purpose: note-handling, actorKind: human}
+        request: {type: proposal, transition: start, input: {body: First note}}
+        expect: {outcome: success, status: 201, fields: {state: draft}}
+        capture: draft
+      - id: submit-note
+        actor: applicant
+        action: file-note
+        accessProfile: applicant
+        claims: {principal: synthetic-applicant, scopes: ['notes:file'], purpose: note-handling, actorKind: human}
+        request: {type: proposal, transition: submit, proposalCapture: draft}
+        expect: {outcome: success, status: 200, fields: {state: submitted, turn: official}}
+        capture: submitted
+      - id: office-view
+        actor: office
+        action: file-note
+        accessProfile: office
+        claims: {principal: synthetic-officer, scopes: ['notes:office'], purpose: note-handling, actorKind: human}
+        request: {type: proposal, transition: get, proposalCapture: submitted}
+        expect: {outcome: success, status: 200}
+        capture: office-view
+      - id: office-writes
+        actor: office
+        action: file-note
+        accessProfile: office
+        claims: {principal: synthetic-officer, scopes: ['notes:office'], purpose: note-handling, actorKind: human}
+        request: {type: proposal, transition: message, proposalCapture: office-view, text: Please add the full address.}
+        expect: {outcome: success, status: 200}
+      - id: applicant-view
+        actor: applicant
+        action: file-note
+        accessProfile: applicant
+        claims: {principal: synthetic-applicant, scopes: ['notes:file'], purpose: note-handling, actorKind: human}
+        request: {type: proposal, transition: get, proposalCapture: submitted}
+        expect: {outcome: success, status: 200, fields: {status: processing, turn: party}}
+        capture: applicant-view
+      - id: applicant-reads
+        actor: applicant
+        action: file-note
+        accessProfile: applicant
+        claims: {principal: synthetic-applicant, scopes: ['notes:file'], purpose: note-handling, actorKind: human}
+        request: {type: proposal, transition: read-messages, proposalCapture: applicant-view}
+        expect: {outcome: success, status: 200, fields: {status: processing, turn: official}}

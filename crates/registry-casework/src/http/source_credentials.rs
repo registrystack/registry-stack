@@ -553,6 +553,8 @@ mod tests {
                 .unwrap()
                 .push(request.credential.expose().to_owned());
             Ok(HumanDisplayObservation {
+                additional_forms: Default::default(),
+                messages: None,
                 answers: Default::default(),
                 identity: request.identity.clone(),
                 reviewable: true,

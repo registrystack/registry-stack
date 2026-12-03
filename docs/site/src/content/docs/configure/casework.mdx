@@ -542,7 +542,7 @@ reviewPolicies:
 
 The holder sends `POST /v1/review-tasks/{taskId}/asks` with `If-Match`, `Idempotency-Key` and a body of `text` and `wants`.
 The text is plain, bounded like a public reason, and has no control characters.
-`wants` lists what the applicant should give, from `answer` and `document`.
+`wants` lists what the applicant should give, from `answer`, `document` and `form`. A `form` want names a form the source declares, as `{"kind":"form","form":"<formId>"}`; Casework checks it through your own source authorization before it stores the ask and refuses an undeclared form with `422 review.ask-form-unknown`.
 Casework refuses the ask when the caller does not hold the task, the request is no longer under review, the task is not at the active stage, the stage declares no `asks`, the producer does not read asks, or the request already has an open ask.
 Each refusal has its own problem code: `review.ask-task-inactive`, `review.ask-not-offered`, `review.ask-producer-unsupported` and `review.ask-already-open`, besides `review.task-not-held` and the usual precondition failure.
 Each review request allows at most 50 asks across all tasks and stages, including answered, expired and closed asks, and further attempts return `409 review.ask-limit-reached` without changing the request, task or clocks.

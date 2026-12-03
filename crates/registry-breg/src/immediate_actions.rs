@@ -8,8 +8,10 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::contract::{
-    AccessProfileSource, ActionEffectSource, ActionSource, ActionValueSource, FieldTypeSource,
-    Operation, ProjectAccessProfileSource, RowBoundarySource, DECIMAL_BOUNDS_REQUIREMENTS,
+    AccessProfileSource, ActionEffectSource, ActionInputSource, ActionSource, ActionValueSource,
+    FieldTypeSource, Operation, ProjectAccessProfileSource, ProposalPolicySource,
+    ProposalReviewSource, RowBoundarySource, DECIMAL_BOUNDS_REQUIREMENTS, MAXIMUM_ADDITIONAL_FORMS,
+    MAXIMUM_ADDITIONAL_FORM_INPUTS,
 };
 use crate::diagnostics::Diagnostic;
 use crate::logical_names::{default_api_name, reserved_logical_name, valid_api_name};
@@ -158,7 +160,7 @@ fn compile_action(
             "an Action must declare at least one typed input",
         ));
     }
-    let inputs = compile_inputs(action, entities, errors);
+    let inputs = compile_inputs(&action.inputs, "actions[].inputs[]", entities, errors);
     let input_map = inputs
         .iter()
         .map(|input| (input.id.as_str(), input))
@@ -1439,26 +1441,29 @@ fn validate_current_revision(
 }
 
 fn compile_inputs(
-    action: &ActionSource,
+    source: &[ActionInputSource],
+    path: &str,
     entities: &BTreeMap<String, CompiledEntity>,
     errors: &mut Vec<Diagnostic>,
 ) -> Vec<CompiledActionInput> {
     let mut ids = BTreeSet::new();
     let mut api_names = BTreeSet::new();
     let mut inputs = Vec::new();
-    for input in &action.inputs {
-        validate_id(&input.id, "actions[].inputs[].id", errors);
+    let id_path = format!("{path}.id");
+    let api_name_path = format!("{path}.apiName");
+    for input in source {
+        validate_id(&input.id, &id_path, errors);
         if reserved_logical_name(&input.id) {
             errors.push(Diagnostic::error(
                 "breg.action.input-id-reserved",
-                "actions[].inputs[].id",
+                &id_path,
                 "an action input identifier collides with a reserved Registry field",
             ));
         }
         if !ids.insert(input.id.as_str()) {
             errors.push(Diagnostic::error(
                 "breg.action.input-id-duplicate",
-                "actions[].inputs[].id",
+                &id_path,
                 "action input identifiers must be duplicate-free",
             ));
         }
@@ -1469,18 +1474,18 @@ fn compile_inputs(
         if !valid_api_name(&api_name) || reserved_logical_name(&api_name) {
             errors.push(Diagnostic::error(
                 "breg.action.input-api-name-invalid",
-                "actions[].inputs[].apiName",
+                &api_name_path,
                 "an action input API name must be a non-reserved lower camelCase identifier",
             ));
         }
         if !api_names.insert(api_name.clone()) {
             errors.push(Diagnostic::error(
                 "breg.action.input-api-name-duplicate",
-                "actions[].inputs[].apiName",
+                &api_name_path,
                 "action input API names must be unique within the action",
             ));
         }
-        validate_field_type_bounds(&input.field_type, "actions[].inputs[]", errors);
+        validate_field_type_bounds(&input.field_type, path, errors);
         if let Some(pattern) = &input.pattern {
             if !matches!(
                 input.field_type,
@@ -1488,13 +1493,13 @@ fn compile_inputs(
             ) {
                 errors.push(Diagnostic::error(
                     "breg.action.input-pattern-type-unsupported",
-                    "actions[].inputs[].pattern",
+                    format!("{path}.pattern"),
                     "pattern requires a string or text action input",
                 ));
             } else if !crate::compiler::native_pattern_within_bounds(pattern) {
                 errors.push(Diagnostic::error(
                     "breg.action.input-pattern-bounds-invalid",
-                    "actions[].inputs[].pattern",
+                    format!("{path}.pattern"),
                     "PostgreSQL pattern must be at most 4096 UTF-8 bytes and contain no NUL; syntax is validated by PostgreSQL",
                 ));
             }
@@ -1503,7 +1508,7 @@ fn compile_inputs(
             if !entities.contains_key(target) {
                 errors.push(Diagnostic::error(
                     "breg.action.input-reference-target-unknown",
-                    "actions[].inputs[].target",
+                    format!("{path}.target"),
                     "an action reference input target does not resolve",
                 ));
             }
@@ -1519,6 +1524,84 @@ fn compile_inputs(
         });
     }
     inputs
+}
+
+fn compile_additional_forms(
+    action_id: &str,
+    proposal: &ProposalPolicySource,
+    entities: &BTreeMap<String, CompiledEntity>,
+    errors: &mut Vec<Diagnostic>,
+) -> BTreeMap<String, crate::model::CompiledAdditionalForm> {
+    if proposal.additional_forms.is_empty() {
+        return BTreeMap::new();
+    }
+    let path = format!("actions[id={action_id}].execution.proposal.additionalForms");
+    if matches!(proposal.review, ProposalReviewSource::None {}) {
+        errors.push(Diagnostic::error(
+            "breg.additional-form.review-required",
+            &path,
+            "additional forms require review.type: required; configure required review or remove additionalForms",
+        ));
+    }
+    if proposal.additional_forms.len() > MAXIMUM_ADDITIONAL_FORMS {
+        errors.push(Diagnostic::error(
+            "breg.additional-form.count",
+            &path,
+            &format!("declare at most {MAXIMUM_ADDITIONAL_FORMS} additional forms"),
+        ));
+    }
+    let mut additional_forms = BTreeMap::new();
+    for (id, form) in &proposal.additional_forms {
+        let inputs = format!("{path}.{id}.inputs");
+        if !(1..=MAXIMUM_ADDITIONAL_FORM_INPUTS).contains(&form.inputs.len()) {
+            errors.push(Diagnostic::error(
+                "breg.additional-form.input-count",
+                &inputs,
+                &format!(
+                    "declare from 1 to {MAXIMUM_ADDITIONAL_FORM_INPUTS} inputs per additional form"
+                ),
+            ));
+        }
+        for (index, input) in form.inputs.iter().enumerate() {
+            if matches!(
+                input.field_type,
+                FieldTypeSource::Reference { .. }
+                    | FieldTypeSource::Crs84Point { .. }
+                    | FieldTypeSource::Crs84Polygon { .. }
+                    | FieldTypeSource::Structured { .. }
+                    | FieldTypeSource::VocabularyCode { .. }
+            ) {
+                errors.push(Diagnostic::error(
+                    "breg.additional-form.input-type",
+                    format!("{inputs}[{index}].type"),
+                    "choose boolean, string, text, int64, decimal, date, timestamp, or uuid",
+                ));
+            }
+            if input.pattern.is_some() {
+                errors.push(Diagnostic::error(
+                    "breg.additional-form.input-pattern",
+                    format!("{inputs}[{index}].pattern"),
+                    "remove the PostgreSQL pattern from the additional-form input",
+                ));
+            }
+        }
+        let fields = compile_inputs(&form.inputs, &format!("{inputs}[]"), entities, errors);
+        if !(1..=32).contains(&form.maximum_count) {
+            errors.push(Diagnostic::error(
+                "breg.additional-form.maximum-count",
+                format!("{path}.{id}.maximumCount"),
+                "allow between 1 and 32 entries per submission",
+            ));
+        }
+        additional_forms.insert(
+            id.clone(),
+            crate::model::CompiledAdditionalForm {
+                maximum_count: form.maximum_count,
+                inputs: fields,
+            },
+        );
+    }
+    additional_forms
 }
 
 /// Binds each file an Action request carries to the record slot one create
@@ -3105,12 +3188,13 @@ fn party_label(party: Option<crate::contract::ProposalParty>) -> &'static str {
 /// The operations a subject entry may hold. The subject follows work someone
 /// else filed: it reads, answers, adds files and withdraws, and never changes
 /// what was filed.
-const SUBJECT_OPERATIONS: [crate::contract::ProposalOperation; 6] = [
+const SUBJECT_OPERATIONS: [crate::contract::ProposalOperation; 7] = [
     crate::contract::ProposalOperation::Get,
     crate::contract::ProposalOperation::List,
     crate::contract::ProposalOperation::GetReviewStatus,
     crate::contract::ProposalOperation::Answer,
     crate::contract::ProposalOperation::Add,
+    crate::contract::ProposalOperation::Message,
     crate::contract::ProposalOperation::Cancel,
 ];
 
@@ -3235,7 +3319,7 @@ fn validate_party_grant(
             "breg.proposal.subject-operation-forbidden",
             format!("{path}.operations"),
             &format!(
-                "a `party: subject` entry cannot hold {}. The subject may hold only get, list, get-review-status, answer, add and cancel",
+                "a `party: subject` entry cannot hold {}. The subject may hold only get, list, get-review-status, answer, add, message and cancel",
                 forbidden.join(", ")
             ),
         ));
@@ -3278,6 +3362,7 @@ fn compile_execution(
     let ActionExecutionSource::Proposal { proposal } = &action.execution else {
         return CompiledActionExecution::Immediate;
     };
+    let additional_forms = compile_additional_forms(&action.id, proposal, entities, errors);
     let attachment_field_names = action
         .inputs
         .iter()
@@ -3368,6 +3453,21 @@ fn compile_execution(
         validate_proposal_subject(action, entities, subject, errors);
         subject.clone()
     });
+    let messages = proposal.messages.as_ref().map(|messages| {
+        if !(1..=MAX_PROPOSAL_MESSAGE_COUNT).contains(&messages.maximum_count) {
+            errors.push(Diagnostic::error(
+                "breg.proposal.message-count-invalid",
+                format!(
+                    "actions[id={}].execution.proposal.messages.maximumCount",
+                    action.id
+                ),
+                &format!("a Proposal thread holds 1 through {MAX_PROPOSAL_MESSAGE_COUNT} messages"),
+            ));
+        }
+        CompiledProposalMessages {
+            maximum_count: messages.maximum_count,
+        }
+    });
     let mut permissions = Vec::new();
     for profile in profiles {
         for grant in profile
@@ -3378,6 +3478,25 @@ fn compile_execution(
         {
             crate::consent::validate_proposal_permission(profile, grant, entities, errors);
             validate_party_grant(action, profile, grant, subject.is_some(), errors);
+            if grant.operations.contains(&ProposalOperation::Message)
+                && (messages.is_none()
+                    || matches!(
+                        profile.actor_kind,
+                        Some(ActorKindSource::Agent | ActorKindSource::Service)
+                    ))
+            {
+                errors.push(Diagnostic::error(
+                    "breg.proposal.message-grant-invalid",
+                    format!(
+                        "accessProfiles[id={}].permissions.proposals[action={}].operations",
+                        profile.id, action.id
+                    ),
+                    &format!(
+                        "`message` reads and writes the thread between people: Action `{}` must declare `execution.proposal.messages`, and access profile `{}` must set `actorKind: human` or leave it unset",
+                        action.id, profile.id
+                    ),
+                ));
+            }
             if application.is_automatic()
                 && grant.operations.iter().any(|operation| {
                     matches!(
@@ -3570,6 +3689,44 @@ fn compile_execution(
                     "context grants must name fields in this Action's declared review context",
                 ));
             }
+            // Form values reach only a person reading for themselves; a
+            // profile no such person reads through may not hold a form field.
+            let form_fields = proposal
+                .review_context
+                .as_ref()
+                .map(|context| {
+                    context
+                        .fields
+                        .iter()
+                        .filter(|(_, source)| {
+                            matches!(
+                                source,
+                                crate::contract::ProposalContextValueSource::AdditionalForm { .. }
+                            )
+                        })
+                        .map(|(name, _)| name.clone())
+                        .collect::<BTreeSet<_>>()
+                })
+                .unwrap_or_default();
+            if (profile.task_grant.is_some()
+                || matches!(
+                    profile.actor_kind,
+                    Some(ActorKindSource::Agent | ActorKindSource::Service)
+                ))
+                && !grant.readable_context_fields.is_disjoint(&form_fields)
+            {
+                errors.push(Diagnostic::error(
+                    "breg.additional-form.context-reader-invalid",
+                    format!(
+                        "accessProfiles[id={}].permissions.proposals[action={}].readableContextFields",
+                        profile.id, action.id
+                    ),
+                    &format!(
+                        "a review-context field that shows an additional form is served only to a person reading for themselves: access profile `{}` is an agent, service or task-grant profile and may not read it",
+                        profile.id
+                    ),
+                ));
+            }
             if grant
                 .operations
                 .contains(&ProposalOperation::GetTaskGrantContext)
@@ -3692,6 +3849,25 @@ fn compile_execution(
                     "attachment grants must name declared slots and require Get for reads, Edit for attachment writes, or Add for additions",
                 ));
             }
+            if grant
+                .readable_forms
+                .iter()
+                .any(|id| !additional_forms.contains_key(id))
+                || grant
+                    .writable_forms
+                    .iter()
+                    .any(|id| !additional_forms.contains_key(id))
+                || (!grant.readable_forms.is_empty()
+                    && !grant.operations.contains(&ProposalOperation::Get))
+                || (!grant.writable_forms.is_empty()
+                    && !grant.operations.contains(&ProposalOperation::Add))
+            {
+                errors.push(Diagnostic::error(
+                    "breg.additional-form.grant-invalid",
+                    "accessProfiles[].permissions.proposals",
+                    "form grants must name declared forms and require Get for reads or Add for writes",
+                ));
+            }
             permissions.push(CompiledProposalPermission {
                 profile_id: profile.id.clone(),
                 review_authority: grant.review_authority.clone(),
@@ -3711,6 +3887,8 @@ fn compile_execution(
                 readable_inputs: grant.readable_inputs.as_set().clone(),
                 readable_attachments: grant.readable_attachments.as_set().clone(),
                 writable_attachments: grant.writable_attachments.as_set().clone(),
+                readable_forms: grant.readable_forms.as_set().clone(),
+                writable_forms: grant.writable_forms.as_set().clone(),
                 writable_inputs: grant
                     .writable_inputs
                     .as_ref()
@@ -3742,6 +3920,16 @@ fn compile_execution(
             }
             use crate::contract::ProposalContextValueSource;
             let valid = match value {
+                ProposalContextValueSource::AdditionalForm { form } => {
+                    if !additional_forms.contains_key(form) {
+                        errors.push(Diagnostic::error(
+                            "breg.additional-form.context-unknown",
+                            "actions[].execution.proposal.reviewContext.fields",
+                            "the review-context field must name a declared form",
+                        ));
+                    }
+                    true
+                }
                 ProposalContextValueSource::Document { slot } => attachments.contains_key(slot),
                 ProposalContextValueSource::Additions { slot } => proposal
                     .additions
@@ -3802,9 +3990,11 @@ fn compile_execution(
             review_context: proposal.review_context.clone(),
             attachments,
             additions: proposal.additions.clone(),
+            additional_forms,
             promotions: Vec::new(),
             permissions,
             subject,
+            messages,
         },
     }
 }
@@ -3835,12 +4025,17 @@ pub fn migration_review_revision(action: &CompiledAction) -> String {
         guard.label = None;
     }
     if let crate::model::CompiledActionExecution::Proposal { proposal } = &mut action.execution {
+        // Form declarations may change without reinterpreting a frozen Action.
+        proposal.additional_forms.clear();
         proposal
             .permissions
             .sort_by(|a, b| a.profile_id.cmp(&b.profile_id));
         for hook in &mut proposal.hooks {
             hook.display = Default::default();
         }
+        // The thread changes no frozen work: requests in flight get it at
+        // activation.
+        proposal.messages = None;
         if let Some(grant) = &mut proposal.system_apply_grant {
             grant.revision.clear();
             grant.action_revision.clear();

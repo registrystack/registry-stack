@@ -790,6 +790,7 @@ response_wire!(ReviewTaskWire => registry_casework_core::ReviewTask {
 enum ReviewAskWantWire {
     Answer {},
     Document {},
+    Form { form: String },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -855,10 +856,23 @@ struct ReviewAnswerDocumentWire {
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ReviewAnswerFormEntryWire {
+    id: uuid::Uuid,
+    added_at: chrono::DateTime<chrono::Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    input: Option<serde_json::Map<String, Value>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    contract_changed: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ReviewContextAnswerWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     text: Option<String>,
     documents: Vec<ResponseObject<ReviewAnswerDocumentWire>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    form_entries: Vec<ResponseObject<ReviewAnswerFormEntryWire>>,
     answered_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -1254,8 +1268,12 @@ pub(crate) struct ReviewTaskContextWire {
     #[serde(default)]
     result_constraints: Option<Value>,
     context: ReviewTaskContextDataWire,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    additional_forms: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     asks: Vec<ResponseObject<ReviewContextAskWire>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    messages: Option<Value>,
 }
 
 impl ClientResponse for registry_casework_core::ReviewTaskContext {

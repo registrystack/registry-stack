@@ -41,26 +41,8 @@ pub(in crate::api) async fn answer(
         Err(response) => return response,
     };
     if let Err(error) = mutations.proposal_visible(id, &authority).await {
-        return match error {
-            MutationError::PreconditionFailed
-            | MutationError::AuthorizationRefused(_)
-            | MutationError::MembershipPreconditionFailed => {
-                let check = if matches!(error, MutationError::MembershipPreconditionFailed) {
-                    FailedCheck::Membership
-                } else {
-                    FailedCheck::Visibility
-                };
-                admitted_http_refusal(
-                    mutations,
-                    &authority,
-                    HttpMethod::Post,
-                    &correlation,
-                    concealed(check),
-                )
-                .await
-            }
-            error => proposal_problem(error),
-        };
+        return visibility_refusal(mutations, &authority, HttpMethod::Post, &correlation, error)
+            .await;
     }
     let refusal = async {
         if !single_content_type(&headers, "application/json") {
@@ -113,7 +95,9 @@ pub(in crate::api) async fn answer(
             executor_lease: None,
             rebase_start_authority: None,
             attachment: None,
+            form: None,
             answer: Some(AnswerMutation { ask_id, body }),
+            message: None,
             correlation: &correlation,
             human_identity: claims.human_identity(),
             claims: Some(&claims),
@@ -128,5 +112,29 @@ pub(in crate::api) async fn answer(
         ),
         Err(MutationError::MembershipPreconditionFailed) => concealed(FailedCheck::Membership),
         Err(error) => proposal_target_problem(error),
+    }
+}
+
+/// The answer to a caller the Proposal is hidden from after admission: the
+/// same concealed `404` as for an unknown Proposal, audited as a refusal.
+pub(super) async fn visibility_refusal(
+    mutations: &crate::postgres::PostgresRecordMutationService,
+    authority: &ProposalAuthority,
+    method: HttpMethod,
+    correlation: &RequestCorrelation,
+    error: MutationError,
+) -> Response {
+    match error {
+        MutationError::PreconditionFailed
+        | MutationError::AuthorizationRefused(_)
+        | MutationError::MembershipPreconditionFailed => {
+            let check = if matches!(error, MutationError::MembershipPreconditionFailed) {
+                FailedCheck::Membership
+            } else {
+                FailedCheck::Visibility
+            };
+            admitted_http_refusal(mutations, authority, method, correlation, concealed(check)).await
+        }
+        error => proposal_problem(error),
     }
 }

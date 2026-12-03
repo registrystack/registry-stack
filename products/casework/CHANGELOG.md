@@ -14,6 +14,9 @@
   revision route, replace `id` and `revision` with `holidayId` and
   `holidayRevision`. Operation names and concrete HTTP URLs stay the same.
 
+- A review ask can want a form: `{"kind":"form","form":"<formId>"}` asks the applicant for an entry of a form the source declares. Casework confirms the form through the reviewer's own current source authorization before it stores the ask and refuses an undeclared one with `422 review.ask-form-unknown`. The task context lists the forms the source declares under `additionalForms`, so a reviewer can name one. An answer's form entries are read live into the task context and are never stored by Casework.
+- The displayed task context carries the source's message thread under `messages`, read live with the reviewer's own token and passed through unchanged, links included. Claim, ask and decision preflight never request it, and Casework stores no message text.
+
 ## 0.49.0 - 2026-12-01
 
 - The generated TypeScript client classifies declared, traced empty 404 and 410 responses as `RegistryError` refusals with an HTTP status. This covers Review Ask reads and answers, Decision Draft reads and Review Result reads. Handle these errors by inspecting `kind` and `status` when `problem` is absent.

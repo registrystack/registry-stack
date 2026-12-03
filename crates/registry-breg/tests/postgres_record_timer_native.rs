@@ -918,6 +918,7 @@ async fn removed_timer_fences_predecessor_process(
         .wait_for_one_checkpoint(armed.occurrence_id, Duration::from_secs(10))
         .await?;
 
+    let activation_started = std::time::Instant::now();
     let activation = harness.activate_reviewed_timer_removal_successor().await?;
     if activation.predecessor_package_digest == activation.successor_package_digest
         || activation.predecessor_activation_id == activation.successor_activation_id
@@ -960,8 +961,6 @@ async fn removed_timer_fences_predecessor_process(
         1,
         6,
     )?;
-    harness.expect_non_info_code_range(predecessor, "hook.claim.identity_refused", 0, 6)?;
-    harness.expect_non_info_code_range(predecessor, "hook.worker.iteration_failed", 0, 6)?;
     harness.expect_non_info_code_range(predecessor, "review.worker.iteration_failed", 0, 2)?;
     let after_stale_owner = harness.timer_evidence(&record_id).await?;
     if after_stale_owner != after_apply {
@@ -974,6 +973,22 @@ async fn removed_timer_fences_predecessor_process(
     }
 
     harness.crash_all_replicas()?;
+    // The hook worker polls every 100 ms and can refuse the predecessor
+    // throughout activation and the wait for the parked timer worker.
+    let hook_warning_maximum = usize::try_from(
+        activation_started
+            .elapsed()
+            .as_millis()
+            .div_ceil(100)
+            .saturating_add(4),
+    )
+    .map_err(|_| "timer-removal hook warning bound exceeded the host integer range".to_owned())?;
+    for code in [
+        "hook.claim.identity_refused",
+        "hook.worker.iteration_failed",
+    ] {
+        harness.expect_non_info_code_range(predecessor, code, 0, hook_warning_maximum)?;
+    }
     harness.disable_before_claim_barrier();
     harness.start_replicas(1).await?;
     let cancelled = wait_for_terminal_state(harness, &record_id, "cancelled").await?;

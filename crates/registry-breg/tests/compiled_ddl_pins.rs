@@ -104,6 +104,8 @@
 //! The generated project SDK passes `limit` to the native list calls, which
 //! changes the packaged SDK and artifact revisions. SQL and Action pins stay
 //! fixed.
+//! The Proposal additional form and message OpenAPI problems move the
+//! artifact revisions while preserving the SQL and Action fingerprints.
 
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};

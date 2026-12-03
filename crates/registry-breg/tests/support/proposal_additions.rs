@@ -930,3 +930,446 @@ async fn additions_refuse_draft_approved_rejected_cancelled_and_revised_work() {
         fixture.finish().await;
     }
 }
+
+#[tokio::test]
+async fn proposal_form_storage_exists_even_before_any_entry_is_added() {
+    let fixture = fixture().await;
+    for table in [
+        "registry_proposal_form_entries",
+        "registry_proposal_review_ask_form_entries",
+    ] {
+        let qualified = format!("registry_internal.{table}");
+        let installed: bool = fixture
+            .database
+            .admin
+            .query_one("SELECT to_regclass($1) IS NOT NULL", &[&qualified])
+            .await
+            .unwrap()
+            .get(0);
+        assert!(installed, "missing form storage: {table}");
+    }
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn add_form_route_reports_an_undeclared_form_on_a_visible_submission() {
+    let fixture = fixture().await;
+    let submitted = submitted_addition_proposal(&fixture, "undeclared-form").await;
+    let before = serde_json::to_value(&submitted).unwrap();
+    let etag = before["additions"]["other"]["links"]["add"]["ifMatch"]
+        .as_str()
+        .expect("current submission ETag");
+    let response = reqwest::Client::new()
+        .post(format!(
+            "{}/v1/proposals/{}/additional-forms/unknown?accessProfile=clerk",
+            fixture.http.base_url,
+            submitted.id()
+        ))
+        .header("if-match", etag)
+        .header("idempotency-key", "unknown-form-entry")
+        .json(&json!({"input":{}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
+    let problem: Value = response.json().await.expect("typed Proposal refusal");
+    assert_eq!(problem["code"], "proposal.form-undeclared", "{problem}");
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn adding_a_form_entry_preserves_the_submission_and_fences_replay_and_limits() {
+    let mut source = addition_source();
+    source["actions"]["correct-name"]["execution"]["proposal"]["additionalForms"] = json!({
+        "household-details":{
+            "maximumCount":1,
+            "inputs":[{"id":"household-size","type":"int64","required":true,"classification":"restricted"}]
+        }
+    });
+    let grant = &mut source["accessProfiles"]["clerk"]["permissions"]["proposals"][0];
+    grant["readableForms"] = json!(["household-details"]);
+    grant["writableForms"] = json!(["household-details"]);
+    let fixture = authority::with_source(source).await;
+    let submitted = submitted_addition_proposal(&fixture, "form-entries").await;
+    let before = serde_json::to_value(&submitted).unwrap();
+    let etag = before["additions"]["other"]["links"]["add"]["ifMatch"]
+        .as_str()
+        .expect("current submission ETag");
+    let http = reqwest::Client::new();
+    let url = format!(
+        "{}/v1/proposals/{}/additional-forms/household-details?accessProfile=clerk",
+        fixture.http.base_url,
+        submitted.id()
+    );
+    let add = |etag: Option<&str>, key: &str, input: Value| {
+        let request = http
+            .post(&url)
+            .header("idempotency-key", key)
+            .json(&json!({"input":input}));
+        match etag {
+            Some(etag) => request.header("if-match", etag),
+            None => request,
+        }
+        .send()
+    };
+    for (input, field) in [
+        (json!({}), "/input/householdSize"),
+        (json!({"householdSize":"four"}), "/input/householdSize"),
+        (json!({"householdSize":4,"unknown":true}), "/input/unknown"),
+    ] {
+        let response = add(Some(etag), "invalid-form", input).await.unwrap();
+        assert_eq!(response.status(), 400);
+        let problem: Value = response.json().await.unwrap();
+        assert_eq!(problem["code"], "request.invalid", "{problem}");
+        assert_eq!(problem["fieldPath"], field, "{problem}");
+    }
+    let input = json!({"householdSize":4});
+    let missing = add(None, "missing-if-match", input.clone()).await.unwrap();
+    assert_eq!(missing.status(), 428);
+    assert_eq!(
+        missing.json::<Value>().await.unwrap()["code"],
+        "precondition.required"
+    );
+    let added = fixture
+        .http
+        .client
+        .add_proposal_form_entry(
+            &submitted,
+            "household-details",
+            input.as_object().unwrap(),
+            &key("first-form"),
+        )
+        .await
+        .unwrap();
+    let next = added.metadata.etag().unwrap().as_str().to_owned();
+    assert_ne!(next, etag);
+    assert!(added.value.form_entry_id().is_some());
+    let added = serde_json::to_value(added.value).unwrap();
+    assert_eq!(added["submissionVersion"], before["submissionVersion"]);
+    assert_eq!(added["effectDigest"], before["effectDigest"]);
+    assert!(added["revision"].as_u64().unwrap() > before["revision"].as_u64().unwrap());
+    let form = &added["additionalForms"]["household-details"];
+    assert_eq!(form["maximumCount"], 1);
+    assert_eq!(form["items"].as_array().unwrap().len(), 1);
+    assert_eq!(form["items"][0]["input"], input);
+    let entry = uuid::Uuid::parse_str(form["items"][0]["id"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        form["links"]["add"]["availability"]["reason"],
+        "limit-reached"
+    );
+
+    let replay = add(Some(etag), "first-form", input.clone()).await.unwrap();
+    assert_eq!(replay.status(), 200);
+    assert_eq!(replay.headers()["etag"], next);
+    assert_eq!(
+        replay.bytes().await.unwrap().as_ref(),
+        registry_platform_canonical_json::canonicalize_json(&added).unwrap()
+    );
+    for (fence, key, input, status, code) in [
+        (
+            etag,
+            "first-form",
+            json!({"householdSize":5}),
+            409,
+            "idempotency.key-reused",
+        ),
+        (
+            etag,
+            "stale-form",
+            input.clone(),
+            412,
+            "precondition.failed",
+        ),
+        (
+            &next,
+            "excess-form",
+            input.clone(),
+            409,
+            "proposal.form-limit-reached",
+        ),
+    ] {
+        let response = add(Some(fence), key, input).await.unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(response.json::<Value>().await.unwrap()["code"], code);
+    }
+
+    let rows = fixture.database.admin.query(
+        "SELECT entry_id, input, contract_digest FROM registry_internal.registry_proposal_form_entries",
+        &[],
+    ).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get::<_, uuid::Uuid>(0), entry);
+    assert_eq!(rows[0].get::<_, Value>(1), input);
+    registry_review_client::ContentDigest::parse(&rows[0].get::<_, String>(2)).unwrap();
+
+    let client = &fixture.http.client;
+    let current = client.read_proposal(&submitted).await.unwrap().value;
+    let current_value = serde_json::to_value(&current).unwrap();
+    assert_eq!(
+        current_value["additionalForms"]["household-details"]["items"],
+        form["items"]
+    );
+    let cancelled = client
+        .execute_proposal(
+            &client
+                .prepare_proposal(&current, "cancel", json!({}), &key("after-form-cancel"))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .value;
+    let cancelled = serde_json::to_value(cancelled).unwrap();
+    assert_eq!(cancelled["state"], "cancelled");
+    assert_eq!(
+        cancelled["additionalForms"]["household-details"]["items"],
+        form["items"]
+    );
+    fixture.finish().await;
+}
+
+/// A source whose clerk writes one form it cannot read and reads another it
+/// cannot write, so each grant key is tested on its own.
+fn split_form_source() -> Value {
+    let mut source = addition_source();
+    source["actions"]["correct-name"]["execution"]["proposal"]["additionalForms"] = json!({
+        "household-details":{
+            "maximumCount":2,
+            "inputs":[{"id":"household-size","type":"int64","required":true,"classification":"restricted"}]
+        },
+        "housing-details":{
+            "maximumCount":2,
+            "inputs":[{"id":"rented","type":"boolean","required":true,"classification":"restricted"}]
+        }
+    });
+    let grant = &mut source["accessProfiles"]["clerk"]["permissions"]["proposals"][0];
+    grant["writableForms"] = json!(["household-details"]);
+    grant["readableForms"] = json!(["housing-details"]);
+    source
+}
+
+async fn add_form(
+    base: &str,
+    id: &str,
+    form: &str,
+    etag: &str,
+    key: &str,
+    input: Value,
+) -> reqwest::Response {
+    reqwest::Client::new()
+        .post(format!(
+            "{base}/v1/proposals/{id}/additional-forms/{form}?accessProfile=clerk"
+        ))
+        .header("if-match", etag)
+        .header("idempotency-key", key)
+        .json(&json!({ "input": input }))
+        .send()
+        .await
+        .unwrap()
+}
+
+/// Only `writableForms` admits a write and only `readableForms` serves the
+/// entries; a caller who is not the Proposal's party learns nothing.
+#[tokio::test]
+async fn form_entries_need_their_own_write_and_read_grants() {
+    let fixture = authority::with_source(split_form_source()).await;
+    let submitted = submitted_addition_proposal(&fixture, "split-forms").await;
+    let before = serde_json::to_value(&submitted).unwrap();
+    let etag = before["additions"]["other"]["links"]["add"]["ifMatch"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let base = fixture.http.base_url.clone();
+
+    let refused = add_form(
+        &base,
+        submitted.id(),
+        "housing-details",
+        &etag,
+        "unwritable-form",
+        json!({"rented":true}),
+    )
+    .await;
+    assert_eq!(refused.status(), 403);
+    assert_eq!(
+        refused.json::<Value>().await.unwrap()["code"],
+        "profile.not-authorized"
+    );
+
+    let stranger = fixture.client_for(claims("stranger", "zone-a")).await;
+    let concealed = add_form(
+        &stranger.base_url,
+        submitted.id(),
+        "household-details",
+        &etag,
+        "stranger-form",
+        json!({"householdSize":3}),
+    )
+    .await;
+    assert_eq!(concealed.status(), 404);
+    // The owner outside the Proposal's row boundary is concealed too.
+    let moved = fixture.client_for(claims("author", "zone-b")).await;
+    let hidden = add_form(
+        &moved.base_url,
+        submitted.id(),
+        "household-details",
+        &etag,
+        "hidden-form",
+        json!({"householdSize":3}),
+    )
+    .await;
+    assert_eq!(hidden.status(), 404);
+    assert_eq!(
+        hidden.json::<Value>().await.unwrap()["code"],
+        "resource.not-found"
+    );
+    // A malformed Proposal ID is concealed like an unknown one.
+    let malformed = add_form(
+        &base,
+        "not-a-proposal",
+        "household-details",
+        &etag,
+        "malformed-form",
+        json!({"householdSize":3}),
+    )
+    .await;
+    assert_eq!(malformed.status(), 404);
+    assert_eq!(
+        malformed.json::<Value>().await.unwrap()["code"],
+        "resource.not-found"
+    );
+
+    let added = add_form(
+        &base,
+        submitted.id(),
+        "household-details",
+        &etag,
+        "unreadable-form",
+        json!({"householdSize":3}),
+    )
+    .await;
+    assert_eq!(added.status(), 200);
+    let added: Value = added.json().await.unwrap();
+    assert!(added["formEntryId"].is_string(), "{added}");
+    let current = fixture
+        .http
+        .client
+        .read_proposal(&submitted)
+        .await
+        .unwrap()
+        .value;
+    for document in [added, serde_json::to_value(&current).unwrap()] {
+        let forms = &document["additionalForms"];
+        assert!(
+            forms["household-details"].get("items").is_none(),
+            "an unreadable form served its entries: {forms}"
+        );
+        assert_eq!(forms["housing-details"]["items"], json!([]), "{forms}");
+        assert!(
+            !document.to_string().contains("householdSize"),
+            "{document}"
+        );
+    }
+    let rows: i64 = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_proposal_form_entries",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(rows, 1);
+    fixture.finish().await;
+}
+
+/// A form entry joins an open review only: once the review is decided, or
+/// the submission is revised, the add route refuses the current ETag.
+#[tokio::test]
+async fn form_entries_refuse_a_decided_review_and_a_revised_submission() {
+    for state in ["approved", "revised"] {
+        let review = std::sync::Arc::new(LocalReview {
+            calls: 0.into(),
+            mode: 0.into(),
+            result_id: uuid::Uuid::new_v4(),
+        });
+        let injected = review.clone();
+        let fixture = client_http::ClientFixture::start_with_mutations(
+            compile(split_form_source()),
+            claims("author", "zone-a"),
+            move |mutations| {
+                mutations.with_proposal_review_substitute_for_test(local_review_binding(), injected)
+            },
+        )
+        .await;
+        let client = &fixture.http.client;
+        let mut current = submitted_addition_proposal(&fixture, &format!("{state}-form")).await;
+        if state == "approved" {
+            retain_queue_review(
+                &fixture,
+                &current,
+                &review,
+                registry_review_client::ReviewResultStatus::Approved,
+                false,
+                true,
+            )
+            .await;
+        } else {
+            current = client
+                .execute_proposal(
+                    &client
+                        .prepare_proposal(
+                            &current,
+                            "revise",
+                            json!({}),
+                            &key(&format!("{state}-form-revise")),
+                        )
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .value;
+        }
+        let (status, headers) = {
+            let response = reqwest::Client::new()
+                .get(format!(
+                    "{}/v1/proposals/{}?accessProfile=clerk",
+                    fixture.http.base_url,
+                    current.id()
+                ))
+                .send()
+                .await
+                .unwrap();
+            (response.status(), response.headers().clone())
+        };
+        assert_eq!(status, 200, "{state}");
+        let etag = headers["etag"].to_str().unwrap().to_owned();
+        let refused = add_form(
+            &fixture.http.base_url,
+            current.id(),
+            "household-details",
+            &etag,
+            &format!("{state}-form-refused"),
+            json!({"householdSize":2}),
+        )
+        .await;
+        assert_eq!(refused.status(), 412, "{state}");
+        assert_eq!(
+            refused.json::<Value>().await.unwrap()["code"],
+            "precondition.failed",
+            "{state}"
+        );
+        let rows: i64 = fixture
+            .database
+            .admin
+            .query_one(
+                "SELECT count(*) FROM registry_internal.registry_proposal_form_entries",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(rows, 0, "{state}");
+        fixture.finish().await;
+    }
+}

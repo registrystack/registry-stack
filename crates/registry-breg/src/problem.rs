@@ -30,6 +30,8 @@ pub enum ProblemCode {
     AttachmentContentType,
     AttachmentDigestMismatch,
     AttachmentLimitReached,
+    ProposalFormUndeclared,
+    ProposalFormLimitReached,
     AttachmentRequired,
     AttachmentSlotWriteOnce,
     AttachmentTooLarge,
@@ -50,6 +52,7 @@ pub enum ProblemCode {
     PreconditionFailed,
     PreconditionRequired,
     ProfileNotAuthorized,
+    ProposalMessageLimitReached,
     ProposalRejected,
     ProposalReviewResultMismatch,
     ProposalSubjectChanged,
@@ -105,6 +108,9 @@ impl ProblemCode {
         Self::PreconditionFailed,
         Self::PreconditionRequired,
         Self::ProfileNotAuthorized,
+        Self::ProposalFormLimitReached,
+        Self::ProposalFormUndeclared,
+        Self::ProposalMessageLimitReached,
         Self::ProposalRejected,
         Self::ProposalReviewResultMismatch,
         Self::ProposalSubjectChanged,
@@ -163,6 +169,9 @@ impl ProblemCode {
         Self::PreconditionFailed,
         Self::PreconditionRequired,
         Self::ProfileNotAuthorized,
+        Self::ProposalFormLimitReached,
+        Self::ProposalFormUndeclared,
+        Self::ProposalMessageLimitReached,
         Self::ProposalRejected,
         Self::ProposalReviewResultMismatch,
         Self::ProposalSubjectChanged,
@@ -197,6 +206,8 @@ impl ProblemCode {
             Self::AttachmentContentType => "attachment.content-type",
             Self::AttachmentDigestMismatch => "attachment.digest-mismatch",
             Self::AttachmentLimitReached => "attachment.limit-reached",
+            Self::ProposalFormUndeclared => "proposal.form-undeclared",
+            Self::ProposalFormLimitReached => "proposal.form-limit-reached",
             Self::AttachmentRequired => "attachment.required",
             Self::AttachmentVerificationPending => "attachment.verification-pending",
             Self::AttachmentVerificationRejected => "attachment.verification-rejected",
@@ -217,6 +228,7 @@ impl ProblemCode {
             Self::PreconditionFailed => "precondition.failed",
             Self::PreconditionRequired => "precondition.required",
             Self::ProfileNotAuthorized => "profile.not-authorized",
+            Self::ProposalMessageLimitReached => "proposal.message-limit-reached",
             Self::ProposalRejected => "proposal.rejected",
             Self::ProposalReviewResultMismatch => "proposal.review-result-mismatch",
             Self::ProposalSubjectChanged => "proposal.subject-changed",
@@ -257,15 +269,17 @@ impl ProblemCode {
             | Self::ProfileNotAuthorized
             | Self::ProposalSubjectNotCaller
             | Self::WriteOutsideBoundary => 403,
-            Self::LookupUnresolved | Self::ResourceNotFound => 404,
+            Self::LookupUnresolved | Self::ResourceNotFound | Self::ProposalFormUndeclared => 404,
             Self::AttachmentSlotWriteOnce
             | Self::AttachmentLimitReached
+            | Self::ProposalFormLimitReached
             | Self::AttachmentVerificationPending
             | Self::IdempotencyConflict
             | Self::IngestionChunkMismatch
             | Self::IngestionRunBlocked
             | Self::IngestionRunNotOpen
             | Self::MutationConflict
+            | Self::ProposalMessageLimitReached
             | Self::ProposalRejected
             | Self::ProposalSubjectChanged
             | Self::StatisticalDatasetVersionConflict => 409,
@@ -345,6 +359,8 @@ impl ProblemCode {
             }
             Self::AttachmentTooLarge => "The file is larger than the attachment slot accepts.",
             Self::AttachmentLimitReached => "The supporting document slot has reached its file limit.",
+            Self::ProposalFormUndeclared => "The Action does not declare this additional form.",
+            Self::ProposalFormLimitReached => "The submission has reached the entry limit for this form.",
             Self::AttachmentRequired => "The required attachment slot is empty.",
             Self::AttachmentVerificationPending => "The attachment is awaiting verification. Refresh the Proposal before submitting.",
             Self::AttachmentVerificationRejected => "The attachment was rejected by verification. Replace or remove the file before submitting.",
@@ -370,6 +386,7 @@ impl ProblemCode {
             }
             Self::PreconditionFailed => "The mutation precondition failed.",
             Self::ProposalReviewResultMismatch => "The current review result does not match the retained approval.",
+            Self::ProposalMessageLimitReached => "This Proposal's message thread is full.",
             Self::ProposalSubjectChanged => "The person this Proposal is about changed since it was first submitted. Cancel it and file a new Proposal.",
             Self::ProposalSubjectNotCaller => "This Proposal names someone other than you as the person it is about, and your access profile files only for yourself.",
             Self::PreconditionRequired => "The mutation precondition is required.",

@@ -14,7 +14,7 @@ standards_referenced: []
 This page states what the Base Registry Engine (BReg) security invariants assume, what you must do
 for them to hold, and which limits a deployment accepts.
 The operator obligations are numbered 1 to 22, and each accepted residual risk carries a stable
-identifier from `BREG-RES-01` to `BREG-RES-28`.
+identifier from `BREG-RES-01` to `BREG-RES-29`.
 The invariants themselves, each with its threat, enforcement point, refusal, and negative test, are
 the rows of the machine-checked BReg security invariant matrix in the registry-stack repository.
 This page does not repeat those rows; it names them by identifier (`BREG-SEC-NN`).
@@ -177,6 +177,55 @@ Audit records a keyed pseudonym in its place (`BREG-SEC-272`).
     crates/registry-breg/tests/proposal_party_compiler.rs;
     crates/registry-breg/tests/support/proposal_review_asks.rs,
     matching_an_action_input_does_not_make_a_caller_the_proposal_subject. */}
+
+### Proposal messages
+
+An Action that declares `messages` gives each Proposal one thread between its party and the office.
+Only a caller admitted to `message` on that Proposal reads or writes it: a stranger, or a grant
+without `message`, is refused on every thread route (`BREG-SEC-275`, `BREG-SEC-282`).
+Office staff whose grant does not reach the Proposal get the same concealed answer as for an
+unknown one, however the request is shaped, because every thread route checks visibility first
+(`BREG-SEC-289`).
+The side a message comes from follows the admitting entry, never the request.
+A party-bound entry writes as the party and any other grant as the office, and no reader learns
+which officer wrote (`BREG-SEC-276`).
+Only a verified person acting for themselves reads or writes, whatever the grant says, and a
+`message` grant on an agent or service profile is refused at compilation (`BREG-SEC-277`).
+An unread office message makes it the party's turn and changes nothing else: the status and every
+offered command stay as they were (`BREG-SEC-278`).
+The thread needs no review.
+It opens at the first Submit and closes for writes when the Proposal is applied, rejected or
+cancelled (`BREG-SEC-279`).
+A reviewer whose profile grants `message` without `get` can reply while no review context is readable.
+The first page of the thread carries its links, and a write at that point returns the thread alone.
+Text is served only to a message holder: on the Proposal document, on the thread page, and on the
+single review-context read that asks with `include=messages`.
+The batch review-context read carries counts, audit records message IDs and sides, and Casework
+passes the thread to the reviewer's task context without storing it (`BREG-SEC-280`).
+Each write is bounded in size and characters, by the Action's message count for the writer's side,
+by the Proposal ETag and by its idempotency receipt (`BREG-SEC-281`).
+Each side has its own `maximumCount`, so neither the applicant nor the office can fill the thread
+and close it for the other.
+Text that does not display as written is refused: control characters other than a line break or
+tab, characters that reorder text, zero-width and tag characters.
+A client must show message text as text, never as markup.
+A write or a mark-read advances the Proposal revision, and a write records its receipt in the same
+transaction.
+A receipt containing a thread requires the current message grant and the held items must still
+match the visible thread. An authorized replay returns the original response and conditions.
+That revision never fences automatic application: the worker's Apply is fenced by its claimed lease,
+the submission version and the frozen effect digest, so thread activity cannot hand an approved
+request back to the party (`BREG-SEC-288`).
+The `proposal.messaged` lifecycle event carries the side and never the text.
+Erasing a submission clears its message text and sender pseudonyms, and the held responses from
+later rounds that could replay that text.
+
+{/* Evidence: crates/registry-breg/tests/postgres_proposal_messages.rs;
+    crates/registry-breg/tests/proposal_messages_compiler.rs;
+    crates/registry-breg/src/mutation/proposal/messages.rs;
+    crates/registry-breg/src/proposal_retention.rs;
+    crates/registry-casework-breg/tests/context_provider.rs,
+    display_passes_the_live_message_thread_through_and_preflight_never_requests_it. */}
 
 ### Caller authentication
 
@@ -571,6 +620,34 @@ Each addition occupies a place for the submission's lifetime because this releas
     crates/registry-breg/tests/support/proposal_additions.rs;
     crates/registry-breg/tests/support/proposal_additions_authority.rs;
     products/breg/contracts/security-invariant-matrix.yaml BREG-SEC-225, BREG-SEC-226, BREG-SEC-227, BREG-SEC-228. */}
+
+### Additional forms during Proposal review
+
+A form write uses the Proposal's current Add authority and needs the form in the selected grant's
+`writableForms`; a stranger is concealed (`BREG-SEC-283`).
+BReg validates a bounded entry against its declared form contract under the Proposal lock.
+An entry joins only an open review of the current submission: after the decision, or once the party
+revises, the add route refuses (`BREG-SEC-285`).
+Values leave the store through Get with the form in `readableForms` (`BREG-SEC-284`), whatever kind
+of caller holds that grant, or through a review-context field that shows the form.
+That field is served only to a person reading for themselves: compilation refuses the field on an
+agent, service or task-grant profile (`BREG-SEC-287`), and the context projection refuses every other
+reader who is not such a person, such as a service on a profile written for any kind
+(`BREG-SEC-286`).
+A cited entry belongs to the ask's exact submission and can satisfy one answer.
+A changed form contract withholds prior values.
+
+Erasing a submission clears its form input and actor pseudonyms, citation
+references, and held Proposal responses that could replay the entries.
+Audit and lifecycle events carry identifiers and transition information.
+
+{/* Evidence: crates/registry-breg/src/mutation/proposal/forms.rs;
+    crates/registry-breg/src/mutation/proposal/asks.rs;
+    crates/registry-breg/src/mutation/proposal/context_projection.rs;
+    crates/registry-breg/tests/support/proposal_additions.rs;
+    crates/registry-breg/tests/proposal_additional_forms.rs;
+    crates/registry-breg/tests/support/proposal_review_asks.rs,
+    a_form_want_discloses_only_the_cited_entry_in_live_review_context. */}
 
 ### One-call writes
 
@@ -1596,6 +1673,20 @@ Each lists the condition, the consequence, the mitigation, and the related matri
 
 {/* Evidence: crates/registry-breg/tests/postgres_proposal_subject.rs,
     submit_names_someone_else_only_under_submits_for_anyone. */}
+
+### `BREG-RES-29`: office staff outside the Casework team can write to the thread
+
+- Condition: a person holds a profile with `message` on a Proposal Action but is not on the Casework
+  team that holds the review task.
+- Consequence: BReg does not know who holds a task, so that person can write to the applicant
+  through BReg directly.
+  They can already read the review context, the answers and the thread the same way.
+- Mitigation: grant `message` only on reviewer profiles that the review team's staffing matches, and
+  review the audited writes.
+- Related: `BREG-SEC-275`, `BREG-SEC-276`.
+
+{/* Evidence: crates/registry-breg/tests/postgres_proposal_messages.rs,
+    the_owner_and_the_subject_post_and_read_and_a_neighbour_gets_not_found. */}
 
 ## Report a vulnerability
 

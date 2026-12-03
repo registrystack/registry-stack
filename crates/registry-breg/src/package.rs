@@ -29,10 +29,14 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::artifacts::REGISTRY_METADATA_ARTIFACT_PATH;
+#[cfg(feature = "tooling")]
+use crate::compiler::module_source_digest;
 use crate::compiler::{compile_project_with_assets, CompileProfile};
 use crate::contract::{
-    parse_module_yaml, parse_project_yaml, parse_sealed_module_yaml, parse_sealed_project_yaml,
-    FieldTypeSource, ModuleAssetSource, RegistryModule, RegistryProject,
+    parse_module_yaml, parse_predecessor_module_yaml, parse_predecessor_project_yaml,
+    parse_project_yaml, parse_sealed_module_yaml, parse_sealed_project_yaml, FieldTypeSource,
+    MembershipBoundarySource, ModuleAssetSource, PredecessorMemberships, RegistryModule,
+    RegistryProject,
 };
 use crate::derived_sql::MAX_DERIVED_SQL_BYTES;
 use crate::generated_ddl::{
@@ -4350,11 +4354,10 @@ pub fn load_predecessor_package_with_verified_envelope(
 }
 
 /// Verify a predecessor package exactly as [`load_predecessor_package`] does,
-/// then compile its packaged sources with the current compiler so a successor
-/// can be rehearsed over the predecessor's schema. The historical generated
-/// artifacts are still not compared: the rehearsal instead holds the installed
-/// schema to the packaged predecessor fingerprint, and refuses when the
-/// current compiler cannot reproduce it.
+/// then prepare its schema for successor rehearsal. Historical membership
+/// packages use the archived governed model and inventories. The rehearsal
+/// compares the installed baseline fingerprint with the archived fingerprint
+/// and requires the final catalog to match the candidate fingerprint.
 #[cfg(feature = "tooling")]
 pub fn load_predecessor_rehearsal_baseline(
     root: &Path,
@@ -4371,8 +4374,8 @@ pub fn load_predecessor_rehearsal_baseline_with_verified_envelope(
     shared: &SharedVerifiedPackage,
 ) -> Result<(VerifiedPredecessorPackage, CompiledRegistry)> {
     let (package, loaded) = load_predecessor_closure(root, context, shared)?;
-    let (registry, _) =
-        compile_package_sources(&package.manifest, &loaded, PackageSourceMode::Predecessor)?;
+    let registry =
+        project_rehearsal_baseline(&package.manifest, &loaded, package.migration_baseline())?;
     Ok((package, registry))
 }
 
@@ -4385,7 +4388,7 @@ fn load_predecessor_closure(
     let (manifest, loaded) = load_verified_closure(root, shared, production)?;
     validate_engine_features(&manifest)?;
     validate_source_inventory(&manifest)?;
-    parse_package_sources(&manifest, &loaded, PackageSourceMode::Predecessor)?;
+    let sources = parse_package_sources(&manifest, &loaded, PackageSourceMode::Predecessor)?;
     let governed = package_predecessor_governed_model(&manifest, &loaded)?;
     validate_predecessor_registry_bindings(&manifest, &governed)?;
     let package_digest = shared.digest().to_owned();
@@ -4403,6 +4406,9 @@ fn load_predecessor_closure(
         generated_ddl_sha256,
     );
     validate_migration_baseline(&migration_baseline)?;
+    if sources.has_historical_membership() {
+        validate_predecessor_membership_inventory(&sources, &migration_baseline)?;
+    }
     let history_schema_descriptor = governed.history_schema_descriptor(&package_digest)?;
 
     Ok((
@@ -4869,17 +4875,19 @@ fn load_closure(
 /// The refusal for stored sources that do not parse. A package closure holds
 /// sources an earlier release may have written, so the refusal carries the
 /// reader's diagnostics for the operator to act on. No release seals a file
-/// that mixes Action Plan spellings or doubles an Action Plan or Proposal
-/// grant key, so such a file is a modified package.
+/// that mixes Action Plan or membership spellings on a grant or doubles an
+/// Action Plan, Proposal grant or membership key.
 fn source_refusal(failure: &CompileFailure) -> PackageError {
     const SHOWN: usize = 3;
     let diagnostics = failure.diagnostics();
     if diagnostics.iter().any(|diagnostic| {
         diagnostic.code == "breg.action-plan.mixed-spelling"
+            || diagnostic.code == "breg.membership.mixed-spelling"
             || (diagnostic.code == "yaml.duplicate-key"
                 && (diagnostic.path.ends_with(".functions")
                     || diagnostic.path.ends_with(".function")
-                    || diagnostic.path.ends_with(".ownership")))
+                    || diagnostic.path.ends_with(".ownership")
+                    || diagnostic.path.ends_with(".membershipBoundaries")))
     }) {
         return PackageError::Integrity;
     }
@@ -4909,20 +4917,51 @@ impl PackageSourceMode {
         }
         Ok(source)
     }
+
+    fn project(self, bytes: &[u8]) -> Result<(RegistryProject, PredecessorMemberships)> {
+        match self {
+            Self::Strict => Ok((
+                self.accept(parse_sealed_project_yaml(bytes))?,
+                PredecessorMemberships::default(),
+            )),
+            Self::Predecessor => {
+                parse_predecessor_project_yaml(bytes).map_err(|failure| source_refusal(&failure))
+            }
+        }
+    }
+
+    fn module(self, bytes: &[u8]) -> Result<(RegistryModule, PredecessorMemberships)> {
+        match self {
+            Self::Strict => Ok((
+                self.accept(parse_sealed_module_yaml(bytes))?,
+                PredecessorMemberships::default(),
+            )),
+            Self::Predecessor => {
+                parse_predecessor_module_yaml(bytes).map_err(|failure| source_refusal(&failure))
+            }
+        }
+    }
+}
+
+struct ParsedPackageSources {
+    project: RegistryProject,
+    modules: Vec<RegistryModule>,
+    project_memberships: PredecessorMemberships,
+    module_memberships: Vec<PredecessorMemberships>,
 }
 
 /// Parse verified source bytes. Only predecessor planning and rehearsal can
-/// use translated historical Action Plan or Proposal grant keys.
+/// use translated historical Action Plan, Proposal grant or membership keys.
 fn parse_package_sources(
     manifest: &PackageManifest,
     loaded: &BTreeMap<String, Vec<u8>>,
     mode: PackageSourceMode,
-) -> Result<(RegistryProject, Vec<RegistryModule>)> {
+) -> Result<ParsedPackageSources> {
     let project_bytes = loaded
         .get(&manifest.sources.project)
         .ok_or(PackageError::Derivation)?;
-    let project = mode.accept(parse_sealed_project_yaml(project_bytes))?;
-    let modules = manifest
+    let (project, project_memberships) = mode.project(project_bytes)?;
+    let (modules, module_memberships) = manifest
         .sources
         .modules
         .iter()
@@ -4930,19 +4969,416 @@ fn parse_package_sources(
             loaded
                 .get(&source.path)
                 .ok_or(PackageError::Derivation)
-                .and_then(|bytes| mode.accept(parse_sealed_module_yaml(bytes)))
+                .and_then(|bytes| mode.module(bytes))
         })
-        .collect::<Result<Vec<RegistryModule>>>()?;
-    Ok((project, modules))
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .unzip();
+    let sources = ParsedPackageSources {
+        project,
+        modules,
+        project_memberships,
+        module_memberships,
+    };
+    if sources.has_historical_membership()
+        && sources
+            .memberships()
+            .any(|source| source.current_site.is_some())
+    {
+        return Err(PackageError::Integrity);
+    }
+    Ok(sources)
 }
 
-/// Compile the sources of one verified package closure. The caller
-/// decides whether generated artifacts must also match byte for byte.
-fn compile_package_sources(
+impl ParsedPackageSources {
+    fn memberships(&self) -> impl Iterator<Item = &PredecessorMemberships> {
+        std::iter::once(&self.project_memberships).chain(&self.module_memberships)
+    }
+
+    fn has_historical_membership(&self) -> bool {
+        self.memberships()
+            .any(|source| !source.historical.is_empty())
+    }
+}
+
+#[cfg(feature = "tooling")]
+fn project_rehearsal_baseline(
+    manifest: &PackageManifest,
+    loaded: &BTreeMap<String, Vec<u8>>,
+    baseline: &CompiledRegistryMigrationBaseline,
+) -> Result<CompiledRegistry> {
+    let (sources, assets) =
+        capture_compiler_inputs(manifest, loaded, PackageSourceMode::Predecessor)?;
+    if !sources.has_historical_membership() {
+        return compile_captured_package_sources(manifest, &sources, &assets)
+            .map(|(registry, _)| registry);
+    }
+
+    validate_predecessor_module_locks(&sources, &assets)?;
+    project_archived_registry(manifest, loaded, &sources.project, baseline)
+}
+
+fn validate_predecessor_membership_inventory(
+    sources: &ParsedPackageSources,
+    baseline: &CompiledRegistryMigrationBaseline,
+) -> Result<()> {
+    if sources.project.project.version != baseline.registry_version
+        || baseline
+            .entities
+            .values()
+            .any(|entity| entity.membership.is_some())
+        || baseline.actions.actions.iter().any(|action| {
+            let target_membership = action
+                .permissions
+                .iter()
+                .flat_map(|grant| &grant.targets)
+                .any(|target| !target.membership_boundaries.is_empty());
+            let proposal_targets = match &action.execution {
+                crate::model::CompiledActionExecution::Proposal { proposal } => {
+                    proposal.permissions.as_slice()
+                }
+                crate::model::CompiledActionExecution::Immediate => &[],
+            };
+            target_membership
+                || proposal_targets
+                    .iter()
+                    .flat_map(|grant| &grant.targets)
+                    .any(|target| !target.membership_boundaries.is_empty())
+        })
+    {
+        return Err(PackageError::Derivation);
+    }
+
+    // Historical read paths never inherited the direct target's membership.
+    // Unused declarations on other Records cannot disclose a protected row.
+    let granted_read_path_targets = baseline
+        .entities
+        .values()
+        .flat_map(|entity| {
+            entity
+                .access_profiles
+                .values()
+                .flat_map(|profile| &profile.read_paths)
+                .filter_map(|grant| entity.read_paths.get(&grant.path))
+        })
+        .flat_map(|path| [path.through.as_str(), path.to.as_str()])
+        .collect::<BTreeSet<_>>();
+
+    let project = serde_json::to_value(&sources.project).map_err(|_| PackageError::Derivation)?;
+    let mut seen = BTreeSet::new();
+    let mut compare_grants = |source: &Value, memberships: &PredecessorMemberships| {
+        for (site, boundaries) in &memberships.historical {
+            if boundaries.is_empty() {
+                continue;
+            }
+            let grant = source
+                .pointer(
+                    site.strip_suffix("/membershipBoundaries")
+                        .ok_or(PackageError::Derivation)?,
+                )
+                .ok_or(PackageError::Derivation)?;
+            let parts = site.split('/').collect::<Vec<_>>();
+            let (id, profile_id) = match parts.as_slice() {
+                ["", "accessProfiles", profile, "permissions", "records", _, _] => {
+                    (required_str(grant, "recordType")?, *profile)
+                }
+                ["", "recordTypes" | "extendRecordTypes", id, "accessProfiles", profile, _] => {
+                    (*id, *profile)
+                }
+                _ => return Err(PackageError::Derivation),
+            };
+            let entity = baseline.entities.get(id).ok_or(PackageError::Derivation)?;
+            let profile = entity
+                .access_profiles
+                .get(profile_id)
+                .ok_or(PackageError::Derivation)?;
+            let physical = entity
+                .membership_boundaries
+                .get(profile_id)
+                .ok_or(PackageError::Derivation)?;
+            let rows = grant
+                .get("rowBoundaries")
+                .and_then(Value::as_array)
+                .ok_or(PackageError::Derivation)?;
+            let claim_count = rows
+                .len()
+                .checked_sub(boundaries.len())
+                .ok_or(PackageError::Derivation)?;
+            let claims = &rows[..claim_count];
+            let archived_claims = serde_json::to_value(&profile.row_boundaries)
+                .map_err(|_| PackageError::Derivation)?;
+            let archived_operations =
+                serde_json::to_value(&profile.operations).map_err(|_| PackageError::Derivation)?;
+            let expected_memberships = boundaries
+                .iter()
+                .cloned()
+                .map(MembershipBoundarySource::Expanded);
+            if entity.id != id
+                || profile.id != profile_id
+                || granted_read_path_targets.contains(id)
+                || !seen.insert((id.to_owned(), profile_id.to_owned()))
+                || !profile.writable_fields.is_empty()
+                || profile.spatial_queries.is_some()
+                || grant.get("operations") != Some(&archived_operations)
+                || archived_claims.as_array().map(Vec::as_slice) != Some(claims)
+                || !profile
+                    .membership_boundaries
+                    .iter()
+                    .cloned()
+                    .eq(expected_memberships)
+                || physical.len() != boundaries.len()
+            {
+                return Err(PackageError::Derivation);
+            }
+            for (logical, physical) in boundaries.iter().zip(physical) {
+                verify_predecessor_membership_columns(
+                    baseline, entity, profile, logical, physical,
+                )?;
+            }
+        }
+        Ok(())
+    };
+    compare_grants(&project, &sources.project_memberships)?;
+    for (module, memberships) in sources.modules.iter().zip(&sources.module_memberships) {
+        let module = serde_json::to_value(module).map_err(|_| PackageError::Derivation)?;
+        compare_grants(&module, memberships)?;
+    }
+    let logical_count = baseline
+        .entities
+        .values()
+        .flat_map(|entity| entity.access_profiles.values())
+        .filter(|profile| !profile.membership_boundaries.is_empty())
+        .count();
+    let physical_count: usize = baseline
+        .entities
+        .values()
+        .map(|entity| entity.membership_boundaries.len())
+        .sum();
+    // Each matched grant already has equal, ordered logical and physical
+    // tuples. Both inventories must contain exactly those matched grants.
+    if seen.len() != logical_count || seen.len() != physical_count {
+        return Err(PackageError::Derivation);
+    }
+    Ok(())
+}
+
+fn verify_predecessor_membership_columns(
+    baseline: &CompiledRegistryMigrationBaseline,
+    protected: &CompiledEntity,
+    profile: &crate::contract::AccessProfileSource,
+    logical: &crate::contract::ExpandedMembershipBoundarySource,
+    physical: &crate::model::CompiledMembershipBoundary,
+) -> Result<()> {
+    let source = baseline
+        .entities
+        .get(&logical.membership_entity)
+        .ok_or(PackageError::Derivation)?;
+    let names = baseline
+        .physical_names
+        .entities
+        .get(&source.id)
+        .ok_or(PackageError::Derivation)?;
+    let field = |id: &str| {
+        source
+            .fields
+            .get(id)
+            .filter(|field| field.id == id)
+            .ok_or(PackageError::Derivation)
+    };
+    let root = protected
+        .fields
+        .get(&logical.field)
+        .ok_or(PackageError::Derivation)?;
+    let protected_names = baseline
+        .physical_names
+        .entities
+        .get(&protected.id)
+        .ok_or(PackageError::Derivation)?;
+    let key = field(&logical.membership_key_field)?;
+    let principal = field(&logical.principal_field)?;
+    let active = field(&logical.active_field)?;
+    if physical.field != logical.field
+        || root.id != logical.field
+        || protected_names.fields.get(&root.id) != Some(&root.physical_name)
+        || source.id != logical.membership_entity
+        || physical.membership_entity != source.id
+        || physical.membership_table != names.table
+        || physical.membership_table != source.physical_table
+        || !source.membership_boundaries.is_empty()
+        || source.id == protected.id
+        || baseline.entities.values().any(|entity| {
+            entity
+                .read_paths
+                .values()
+                .any(|path| path.through == source.id || path.to == source.id)
+        })
+        || !matches!((&root.field_type, &key.field_type),
+            (FieldTypeSource::Reference { target: root, .. }, FieldTypeSource::Reference { target: key, .. }) if root == key)
+        || !matches!(
+            principal.field_type,
+            FieldTypeSource::String { .. } | FieldTypeSource::Text { .. }
+        )
+        || principal.encryption.is_some()
+        || active.field_type != FieldTypeSource::Boolean
+    {
+        return Err(PackageError::Derivation);
+    }
+    if let Some(requirements) = &source.access_requirements {
+        let mut errors = Vec::new();
+        crate::access::check_profile_authority(
+            requirements,
+            &profile.required_scopes,
+            &profile.required_purposes,
+            "baselinePackage",
+            &mut errors,
+        );
+        if !requirements.row_boundaries.is_empty() || !errors.is_empty() {
+            return Err(PackageError::Derivation);
+        }
+    }
+    for (field, column) in [
+        (key, &physical.membership_key_column),
+        (principal, &physical.principal_column),
+        (active, &physical.active_column),
+    ] {
+        if &field.physical_name != column || names.fields.get(&field.id) != Some(column) {
+            return Err(PackageError::Derivation);
+        }
+    }
+    Ok(())
+}
+
+/// Rebuild the rehearsal view over the same retained inventories that
+/// successor planning uses. As in the migration baseline schema projection,
+/// generate DDL from the historical entities, names and Actions.
+#[cfg(feature = "tooling")]
+fn project_archived_registry(
+    manifest: &PackageManifest,
+    loaded: &BTreeMap<String, Vec<u8>>,
+    project: &RegistryProject,
+    baseline: &CompiledRegistryMigrationBaseline,
+) -> Result<CompiledRegistry> {
+    fn member<T: for<'de> Deserialize<'de>>(model: &mut Value, key: &str) -> Result<T> {
+        let value = model.get_mut(key).map_or(Value::Null, Value::take);
+        serde_json::from_value(value).map_err(|error| generated_member_refusal(&error))
+    }
+
+    let mut model = packaged_manifest_value(manifest, loaded, PackageFileRole::GovernedModel)?;
+    let module_closure: Vec<crate::model::CompiledModuleIdentity> =
+        member(&mut model, "moduleClosure")?;
+    let archived_locks = module_closure
+        .iter()
+        .map(|module| (module.id.as_str(), (&module.version, &module.digest)))
+        .collect::<BTreeMap<_, _>>();
+    if module_closure.len() != project.modules.len()
+        || archived_locks.len() != module_closure.len()
+        || project.modules.iter().any(|lock| {
+            archived_locks.get(lock.id.as_str()) != Some(&(&lock.version, &lock.digest))
+        })
+    {
+        return Err(PackageError::Derivation);
+    }
+    let ddl = generate_ddl_with_actions(
+        &baseline.entities,
+        &baseline.physical_names,
+        &baseline.actions,
+    );
+    Ok(CompiledRegistry::new(
+        baseline.registry_id.clone(),
+        baseline.registry_version.clone(),
+        member(&mut model, "defaultLanguage")?,
+        member::<Option<_>>(&mut model, "display")?.unwrap_or_default(),
+        member(&mut model, "timezone")?,
+        member::<Option<_>>(&mut model, "reviewAuthorities")?.unwrap_or_default(),
+        member(&mut model, "datasets")?,
+        member(&mut model, "accessProfiles")?,
+        project.package.clone(),
+        member(&mut model, "manifestProjection")?,
+        member(&mut model, "moduleOrder")?,
+        module_closure,
+        baseline.entities.clone(),
+        baseline.statistical_datasets.clone(),
+        baseline.external_views.clone(),
+        baseline.physical_names.clone(),
+        baseline.actions.clone(),
+        baseline.routes.clone(),
+        baseline.access.clone(),
+        member(&mut model, "metadataInventory")?,
+        baseline.queries.clone(),
+        member(&mut model, "eventDeliveryInventory")?,
+        baseline.recipients.clone(),
+        ddl,
+        // Rehearsal installs the projected schema without publishing artifacts.
+        serde_json::from_value(Value::Object(Default::default()))
+            .map_err(|_| PackageError::Derivation)?,
+        Vec::new(),
+        baseline.registry_revision.clone(),
+    ))
+}
+
+/// Reconstruct the historical normalized module value for its exact lock.
+/// The legacy grant appended its membership entries after any claim entries.
+#[cfg(feature = "tooling")]
+fn predecessor_module_digest(
+    module: &RegistryModule,
+    memberships: &PredecessorMemberships,
+    assets: &[ModuleAssetSource],
+) -> Result<String> {
+    let mut value = serde_json::to_value(module).map_err(|_| PackageError::Derivation)?;
+    for (site, boundaries) in &memberships.historical {
+        if boundaries.is_empty() {
+            continue;
+        }
+        let (path, _) = site.rsplit_once('/').ok_or(PackageError::Derivation)?;
+        let grant = value
+            .pointer_mut(path)
+            .and_then(Value::as_object_mut)
+            .ok_or(PackageError::Derivation)?;
+        let rows = grant
+            .get_mut("rowBoundaries")
+            .ok_or(PackageError::Derivation)?;
+        let entries = rows.as_array_mut().ok_or(PackageError::Derivation)?;
+        let claim_count = entries
+            .len()
+            .checked_sub(boundaries.len())
+            .ok_or(PackageError::Derivation)?;
+        entries.truncate(claim_count);
+        if entries.is_empty() {
+            *rows = Value::String("unrestricted".to_owned());
+        }
+        grant.insert(
+            "membershipBoundaries".to_owned(),
+            serde_json::to_value(boundaries).map_err(|_| PackageError::Derivation)?,
+        );
+    }
+    Ok(module_source_digest(&module.id, value, assets))
+}
+
+#[cfg(feature = "tooling")]
+fn validate_predecessor_module_locks(
+    sources: &ParsedPackageSources,
+    assets: &[ModuleAssetSource],
+) -> Result<()> {
+    for (module, memberships) in sources.modules.iter().zip(&sources.module_memberships) {
+        let lock = sources
+            .project
+            .modules
+            .iter()
+            .find(|lock| lock.id == module.id)
+            .ok_or(PackageError::Derivation)?;
+        let original_digest = predecessor_module_digest(module, memberships, assets)?;
+        if lock.version != module.version || lock.digest.as_ref() != Some(&original_digest) {
+            return Err(PackageError::Derivation);
+        }
+    }
+    Ok(())
+}
+
+fn capture_compiler_inputs(
     manifest: &PackageManifest,
     loaded: &BTreeMap<String, Vec<u8>>,
     mode: PackageSourceMode,
-) -> Result<(CompiledRegistry, bool)> {
+) -> Result<(ParsedPackageSources, Vec<ModuleAssetSource>)> {
     validate_source_inventory(manifest)?;
     let fixture_journeys = loaded
         .get(&manifest.sources.fixture_journeys)
@@ -4951,7 +5387,7 @@ fn compile_package_sources(
     {
         return Err(PackageError::Derivation);
     }
-    let (project, modules) = parse_package_sources(manifest, loaded, mode)?;
+    let sources = parse_package_sources(manifest, loaded, mode)?;
     let module_assets = captured_compiler_assets(manifest, loaded)?;
     let project_assets = module_assets
         .iter()
@@ -4979,12 +5415,39 @@ fn compile_package_sources(
                 .collect(),
         })
         .collect::<Vec<_>>();
-    validate_declared_package_assets(&project, &modules, &project_assets, &module_sources)?;
-    validate_captured_bindings(manifest, &project, &modules)?;
+    validate_declared_package_assets(
+        &sources.project,
+        &sources.modules,
+        &project_assets,
+        &module_sources,
+    )?;
+    validate_captured_bindings(manifest, &sources.project, &sources.modules)?;
+    Ok((sources, module_assets))
+}
+
+/// Compile the sources of one verified package closure. The caller
+/// decides whether generated artifacts must also match byte for byte.
+fn compile_package_sources(
+    manifest: &PackageManifest,
+    loaded: &BTreeMap<String, Vec<u8>>,
+    mode: PackageSourceMode,
+) -> Result<(CompiledRegistry, bool)> {
+    let (sources, assets) = capture_compiler_inputs(manifest, loaded, mode)?;
+    compile_captured_package_sources(manifest, &sources, &assets)
+}
+
+fn compile_captured_package_sources(
+    manifest: &PackageManifest,
+    sources: &ParsedPackageSources,
+    assets: &[ModuleAssetSource],
+) -> Result<(CompiledRegistry, bool)> {
+    if sources.has_historical_membership() {
+        return Err(PackageError::Derivation);
+    }
     let compiled = compile_project_with_assets(
-        &project,
-        &modules,
-        &module_assets,
+        &sources.project,
+        &sources.modules,
+        assets,
         CompileProfile::Production,
     )
     .map_err(|_| PackageError::Derivation)?;
@@ -4993,7 +5456,7 @@ fn compile_package_sources(
     }
     Ok((
         compiled,
-        crate::compiler::has_placeholder_identity(&project),
+        crate::compiler::has_placeholder_identity(&sources.project),
     ))
 }
 

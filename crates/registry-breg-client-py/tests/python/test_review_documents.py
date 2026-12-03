@@ -77,7 +77,7 @@ class ReviewDocumentTests(unittest.TestCase):
             binding = contract.select_proposal_review_context('reviewer', 'correct')
             self.assertIsInstance(binding, BRegProposalReviewBinding)
             observed = client.read_proposal_review_by_id(binding, identifier)['value']
-            self.assertEqual(parse_qs(urlsplit(requests[-1]).query)['include'], ['answers'])
+            self.assertEqual(parse_qs(urlsplit(requests[-1]).query)['include'], ['answers', 'messages'])
             batch = client.read_proposal_review_context_batch(binding, [identifier, concealed_id])
             self.assertEqual(batch['value'], [observed, None])
             batch_url = urlsplit(requests[-1])

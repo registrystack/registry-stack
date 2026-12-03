@@ -11,6 +11,9 @@ pub struct ReviewContextAnswer {
     pub text: Option<String>,
     #[cfg_attr(feature = "schema", schemars(length(max = 32)))]
     pub documents: Vec<ReviewAnswerDocument>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(length(max = 32)))]
+    pub form_entries: Vec<ReviewAnswerFormEntry>,
     pub answered_at: DateTime<Utc>,
 }
 
@@ -49,4 +52,16 @@ pub struct ReviewAnswerDownload {
     pub operation: String,
     pub access_profile: String,
     pub path: String,
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewAnswerFormEntry {
+    pub id: uuid::Uuid,
+    pub added_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub contract_changed: bool,
 }

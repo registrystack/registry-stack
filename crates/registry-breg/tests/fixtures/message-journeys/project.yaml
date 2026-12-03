@@ -1,0 +1,50 @@
+# Synthetic project for the Proposal message thread journey operations.
+apiVersion: id.registrystack.org/formats/breg/project/v1alpha1
+kind: BRegProject
+project: {id: journey-messages, version: '1', defaultLanguage: en, canonicalBaseIri: 'https://journey-messages.example.test'}
+package: {sourceRevision: fixture-project-source}
+datasets: {notes: {}}
+recordTypes:
+  note:
+    route: notes
+    primaryDataset: notes
+    mutationMode: mutable
+    classification: internal
+    fields:
+      - {id: body, type: string, maximumLength: 64, required: true, classification: internal}
+actions:
+  file-note:
+    execution:
+      mode: proposal
+      proposal:
+        review: {type: none}
+        application: {mode: manual}
+        retention: {mode: retain}
+        messages: {maximumCount: 10}
+    inputs:
+      - {id: body, type: string, maximumLength: 64, required: true, classification: internal}
+    plan:
+      type: fixed
+      effects:
+        - {id: note, target: {recordType: note}, operation: create, set: {body: {fromInput: body}}}
+accessProfiles:
+  applicant:
+    actorKind: human
+    principalClaim: registry_principal
+    requiredPurposes: [note-handling]
+    requiredScopes: ['notes:file']
+    permissions:
+      actions:
+        - {action: file-note, operations: [start], targets: [{recordType: note, rowBoundaries: unrestricted}]}
+      proposals:
+        - {action: file-note, party: owner, operations: [get, list, edit, submit, cancel, message], readableInputs: [body], targets: [{recordType: note, rowBoundaries: unrestricted}]}
+  office:
+    actorKind: human
+    principalClaim: registry_principal
+    requiredPurposes: [note-handling]
+    requiredScopes: ['notes:office']
+    permissions:
+      records:
+        - {recordType: note, operations: [create, get], readableFields: [body], writableFields: [body], rowBoundaries: unrestricted}
+      proposals:
+        - {action: file-note, operations: [get, list, apply, message], readableInputs: [body], targets: [{recordType: note, rowBoundaries: unrestricted}]}

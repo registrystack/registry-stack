@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: held
+    steps:
+      - id: start-note
+        action: hold-note
+        accessProfile: clerk
+        claims: {principal: synthetic-clerk, scopes: ['notes:file'], purpose: note-handling}
+        request: {type: proposal, transition: start, input: {body: Held note}}
+        expect: {outcome: success, status: 201, fields: {state: draft}}
+        capture: draft
+      - id: submit-note
+        action: hold-note
+        accessProfile: clerk
+        claims: {principal: synthetic-clerk, scopes: ['notes:file'], purpose: note-handling}
+        request: {type: proposal, transition: submit, proposalCapture: draft, idempotencyKey: submit-note}
+        expect: {outcome: success, status: 200, fields: {state: submitted}}
+      - id: await-application
+        action: hold-note
+        accessProfile: clerk
+        claims: {principal: synthetic-clerk, scopes: ['notes:file'], purpose: note-handling}
+        request: {type: proposal, transition: get, proposalCapture: draft, waitSeconds: 1}
+        expect: {outcome: success, status: 200, fields: {state: applied}}

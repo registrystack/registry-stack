@@ -250,6 +250,331 @@ async fn fixture_import_uses_real_ingestion_and_leaves_no_open_authority() {
     database.cleanup().await;
 }
 
+const AUTOMATIC_PROJECT_SOURCE: &[u8] =
+    include_bytes!("fixtures/automatic-application/project.yaml");
+const AUTOMATIC_JOURNEY_SOURCE: &[u8] =
+    include_bytes!("fixtures/automatic-application/journeys.yaml");
+const NEVER_APPLIED_JOURNEY_SOURCE: &[u8] =
+    include_bytes!("fixtures/automatic-application/never-applied.yaml");
+
+fn clerk_token(idp: &MockIdp) -> String {
+    idp.mint_token(json!({
+        "aud": AUDIENCE,
+        "registry_actor_kind": "service",
+        "registry_principal": "synthetic-clerk",
+        "scope": "notes:file",
+        "purpose": "note-handling",
+    }))
+}
+
+/// Run one journeys document over the automatic-application project with
+/// the clerk's credential on every step.
+async fn run_automatic_application_journeys(
+    journeys: &[u8],
+    steps: [(&'static str, &'static str); 3],
+    read_step: Option<(&'static str, &'static str)>,
+    block_application: bool,
+) -> (
+    Result<registry_breg::fixtures::SchemaTestReceipt, FixtureError>,
+    i64,
+) {
+    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
+    let compiled = compile_project(
+        &parse_project_yaml(AUTOMATIC_PROJECT_SOURCE).expect("automatic project parses"),
+        &[],
+        CompileProfile::Authoring,
+    )
+    .expect("automatic project compiles");
+    let schema_fingerprint = measure_compiled_schema_fingerprint(&compiled).await;
+    let package = package_fixture_with_modules(
+        AUTOMATIC_PROJECT_SOURCE,
+        &schema_fingerprint,
+        journeys,
+        Vec::new(),
+    );
+    let suite = validate_fixture_journeys(journeys, &compiled).expect("journeys preflight");
+    let mut database = TestDatabase::create(8).await;
+    let idp = MockIdp::start().await;
+    let config_path = package.write_runtime_config(&database, &idp);
+    let config =
+        load_runtime_config(&config_path, DEVELOPMENT_POSTURE).expect("runtime config loads");
+    let prepared_database = prepare_schema_test_database_with_connection_configs_for_test(
+        &config,
+        &package.prepared,
+        &database.migration_config,
+        &database.runtime_config,
+    )
+    .await
+    .expect("database prepares");
+    let bindings = steps
+        .into_iter()
+        .chain(read_step)
+        .map(|(journey, step)| {
+            SchemaTestCredentialBinding::bearer(journey, step, Zeroizing::new(clerk_token(&idp)))
+        })
+        .collect();
+    let credentials =
+        SchemaTestCredentialBindings::new(&suite, bindings).expect("credentials bind");
+    let execution = execute_schema_test(
+        prepared_database,
+        &config,
+        &package.prepared,
+        &suite,
+        credentials,
+    );
+    let result = if block_application {
+        let table = format!(
+            "registry_data.{}",
+            quote_identifier(&compiled.entities()["note"].physical_table)
+        );
+        let barrier = database.admin.transaction().await.expect("barrier begins");
+        barrier
+            .batch_execute(&format!("LOCK TABLE {table} IN SHARE MODE"))
+            .await
+            .expect("the barrier holds the application's insert");
+        tokio::pin!(execution);
+        let observe_blocked_insert = async {
+            loop {
+                let blocked: bool = barrier
+                    .query_one(
+                        "SELECT EXISTS (SELECT 1 FROM pg_locks
+                         WHERE relation=$1::text::regclass AND mode='RowExclusiveLock'
+                           AND NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))",
+                        &[&table],
+                    )
+                    .await
+                    .expect("application lock status reads")
+                    .get(0);
+                if blocked {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            result = &mut execution => panic!("journey finished before Apply reached the barrier: {result:?}"),
+            observed = tokio::time::timeout(Duration::from_secs(10), observe_blocked_insert) => {
+                observed.expect("Apply reaches the PostgreSQL barrier");
+            }
+        }
+        // The wait started before this insert. Hold it beyond the one-second
+        // journey deadline, then let the same leased attempt finish normally.
+        let timed = tokio::time::timeout(Duration::from_millis(1250), &mut execution).await;
+        assert!(
+            timed.is_err(),
+            "the test must join the leased attempt during cleanup"
+        );
+        barrier
+            .commit()
+            .await
+            .expect("application barrier releases");
+        let result = execution.await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let job = database
+                    .admin
+                    .query_one(
+                        "SELECT state, attempt_count FROM registry_internal.registry_proposal_application_jobs",
+                        &[],
+                    )
+                    .await
+                    .expect("application job reads");
+                assert_eq!(job.get::<_, i32>(1), 1);
+                match job.get::<_, String>(0).as_str() {
+                    "applied" => break,
+                    "applying" => tokio::time::sleep(Duration::from_millis(10)).await,
+                    state => panic!("the leased attempt ended in {state}"),
+                }
+            }
+        })
+        .await
+        .expect("the in-flight attempt commits after the barrier releases");
+        result
+    } else {
+        execution.await
+    };
+    let notes: i64 = database
+        .admin
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_proposal_results",
+            &[],
+        )
+        .await
+        .expect("results read")
+        .get(0);
+    idp.stop().await;
+    drop(package);
+    database.cleanup().await;
+    (result, notes)
+}
+
+/// A journey waits on a Get step while the built-in executor applies a
+/// review-free automatic Proposal, then reads the record it created.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fixture_journey_waits_for_automatic_application_and_reads_the_result() {
+    let (result, results) = run_automatic_application_journeys(
+        AUTOMATIC_JOURNEY_SOURCE,
+        [
+            ("applied", "start-note"),
+            ("applied", "submit-note"),
+            ("applied", "await-application"),
+        ],
+        Some(("applied", "read-note")),
+        false,
+    )
+    .await;
+    let receipt = result.expect("the waiting journey completes");
+    assert_eq!(receipt.successful_journey_ids(), ["applied"]);
+    assert_eq!(results, 1);
+}
+
+/// A wait that never sees its expectation stops at its bound with a named
+/// refusal instead of hanging or reporting an ordinary mismatch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fixture_journey_wait_times_out_with_a_named_failure() {
+    let started = std::time::Instant::now();
+    let (result, results) = run_automatic_application_journeys(
+        NEVER_APPLIED_JOURNEY_SOURCE,
+        [
+            ("held", "start-note"),
+            ("held", "submit-note"),
+            ("held", "await-application"),
+        ],
+        None,
+        false,
+    )
+    .await;
+    assert_named_application_wait_timeout(result);
+    assert_eq!(results, 0);
+    assert!(started.elapsed() < Duration::from_secs(60));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fixture_journey_wait_times_out_during_an_in_flight_application() {
+    let journeys = std::str::from_utf8(AUTOMATIC_JOURNEY_SOURCE)
+        .expect("journeys are UTF-8")
+        .replace("waitSeconds: 10", "waitSeconds: 1");
+    let (result, results) = run_automatic_application_journeys(
+        journeys.as_bytes(),
+        [
+            ("applied", "start-note"),
+            ("applied", "submit-note"),
+            ("applied", "await-application"),
+        ],
+        Some(("applied", "read-note")),
+        true,
+    )
+    .await;
+    assert_named_application_wait_timeout(result);
+    assert_eq!(results, 1);
+}
+
+fn assert_named_application_wait_timeout(
+    result: Result<registry_breg::fixtures::SchemaTestReceipt, FixtureError>,
+) {
+    let Err(FixtureError::StepFailed {
+        journey_index: 0,
+        step_index: 2,
+        error,
+    }) = result
+    else {
+        panic!("the wait must fail on its own step: {result:?}");
+    };
+    assert!(matches!(
+        *error,
+        FixtureError::ProposalWaitTimedOut { wait_seconds: 1 }
+    ));
+    assert!(error
+        .to_string()
+        .starts_with("fixture.proposal.wait-timed-out"));
+}
+
+const MESSAGE_PROJECT_SOURCE: &[u8] = include_bytes!("fixtures/message-journeys/project.yaml");
+const MESSAGE_JOURNEY_SOURCE: &[u8] = include_bytes!("fixtures/message-journeys/journeys.yaml");
+
+fn person_token(idp: &MockIdp, principal: &str, scope: &str) -> String {
+    idp.mint_token(json!({
+        "aud": AUDIENCE,
+        "registry_actor_kind": "human",
+        "registry_principal": principal,
+        "scope": scope,
+        "purpose": "note-handling",
+    }))
+}
+
+/// The `message` and `read-messages` journey steps drive the real thread
+/// routes: the office writes, the applicant sees it is their turn, and
+/// reading the thread hands the turn back without moving the status.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fixture_message_journey_writes_reads_and_moves_the_turn() {
+    let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
+    let compiled = compile_project(
+        &parse_project_yaml(MESSAGE_PROJECT_SOURCE).expect("message project parses"),
+        &[],
+        CompileProfile::Authoring,
+    )
+    .expect("message project compiles");
+    let schema_fingerprint = measure_compiled_schema_fingerprint(&compiled).await;
+    let package = package_fixture_with_modules(
+        MESSAGE_PROJECT_SOURCE,
+        &schema_fingerprint,
+        MESSAGE_JOURNEY_SOURCE,
+        Vec::new(),
+    );
+    let suite = validate_fixture_journeys(MESSAGE_JOURNEY_SOURCE, &compiled)
+        .expect("message journey preflights");
+    let database = TestDatabase::create(8).await;
+    let idp = MockIdp::start().await;
+    let config_path = package.write_runtime_config_for_actor_kind(&database, &idp, "human");
+    let config =
+        load_runtime_config(&config_path, DEVELOPMENT_POSTURE).expect("runtime config loads");
+    let prepared_database = prepare_schema_test_database_with_connection_configs_for_test(
+        &config,
+        &package.prepared,
+        &database.migration_config,
+        &database.runtime_config,
+    )
+    .await
+    .expect("database prepares");
+    let applicant = || person_token(&idp, "synthetic-applicant", "notes:file");
+    let officer = || person_token(&idp, "synthetic-officer", "notes:office");
+    let credentials = credential_bindings_for_tokens(
+        &suite,
+        [
+            ("thread", "start-note", applicant()),
+            ("thread", "submit-note", applicant()),
+            ("thread", "office-view", officer()),
+            ("thread", "office-writes", officer()),
+            ("thread", "applicant-view", applicant()),
+            ("thread", "applicant-reads", applicant()),
+        ],
+    );
+    let receipt = execute_schema_test(
+        prepared_database,
+        &config,
+        &package.prepared,
+        &suite,
+        credentials,
+    )
+    .await
+    .expect("message journey completes");
+    assert_eq!(receipt.successful_journey_ids(), ["thread"]);
+    let messages: i64 = database
+        .admin
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_proposal_messages WHERE side='official'",
+            &[],
+        )
+        .await
+        .expect("thread reads")
+        .get(0);
+    assert_eq!(messages, 1);
+
+    idp.stop().await;
+    drop(package);
+    database.cleanup().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fixture_test_runs_strict_journeys_through_the_real_postgres_router() {
     let _runtime_guard = WASM_RUNTIME_TEST_LOCK.lock().await;
@@ -1226,6 +1551,16 @@ fn spatial_package_fixture(project: &[u8], schema_fingerprint: &str) -> PackageF
 
 impl PackageFixture {
     fn write_runtime_config(&self, database: &TestDatabase, idp: &MockIdp) -> PathBuf {
+        self.write_runtime_config_for_actor_kind(database, idp, "service")
+    }
+
+    /// The issuer asserts one actor kind for every token it signs.
+    fn write_runtime_config_for_actor_kind(
+        &self,
+        database: &TestDatabase,
+        idp: &MockIdp,
+        actor_kind: &str,
+    ) -> PathBuf {
         let secrets = self.directory.join("secrets");
         fs::create_dir_all(&secrets).expect("fixture secret root creates");
         write_private(&secrets.join("database-url"), b"unused-by-test-startup");
@@ -1282,7 +1617,7 @@ authentication:
         accessTokenType: JWT
         scopeClaim: scope
         scopeSeparator: " "
-        actorKind: service
+        actorKind: {actor_kind}
         allowedClients: unrestricted
         maximumTokenLifetimeSeconds: 3600
         leewayMilliseconds: 60000
@@ -1307,7 +1642,7 @@ cursor:
   maximumAgeSeconds: 300
 operationalTimeouts:
   httpRequestMilliseconds: 5000
-  shutdownGraceMilliseconds: 1000
+  shutdownGraceMilliseconds: 3000
   recordLockMilliseconds: 2000
   migrationLockMilliseconds: 2000
   migrationStatementMilliseconds: 5000
