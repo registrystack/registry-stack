@@ -5470,7 +5470,7 @@ class RegistryReleaseTest(TestCase):
             result = run_tool("validate", str(manifest))
         self.assertNotIn("external.thunderid", result.stderr)
 
-    def test_validate_accepts_every_historical_manifest(self) -> None:
+    def test_validate_historical_manifests_against_available_source(self) -> None:
         registry_release = load_registry_release()
         for manifest in sorted((ROOT / "release/manifests").glob("registry-stack-*.yaml")):
             data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
@@ -5498,7 +5498,17 @@ class RegistryReleaseTest(TestCase):
                     errors = io.StringIO()
                     with redirect_stdout(io.StringIO()), redirect_stderr(errors):
                         result = registry_release.validate_manifest_ci(manifest, None)
-                    self.assertEqual(0, result, errors.getvalue())
+                    if manifest.name == "registry-stack-beta-32.yaml":
+                        # The manifest was restored after the catalog changed.
+                        # Only v0.21.0 binds it to the shipped catalog bytes.
+                        self.assertEqual(1, result, errors.getvalue())
+                        self.assertEqual(
+                            "error: identifier_catalog.sha256 does not match the "
+                            "committed catalog bytes\n",
+                            errors.getvalue(),
+                        )
+                    else:
+                        self.assertEqual(0, result, errors.getvalue())
 
     def test_validate_current_ci_uses_inherited_source_and_refuses_proposed_drift(
         self,
@@ -5929,14 +5939,49 @@ class RegistryReleaseTest(TestCase):
         self.assertIn("does not match the committed catalog bytes", mismatched.stderr)
 
     def test_validate_copied_manifest_uses_tool_repository_source_tag(self) -> None:
-        source = ROOT / "release/manifests/registry-stack-beta-32.yaml"
+        registry_release = load_registry_release()
         with tempfile.TemporaryDirectory() as tmp:
-            copied = Path(tmp) / source.name
-            copied.write_bytes(source.read_bytes())
-            result = run_tool("validate", str(copied))
+            repo = Path(tmp) / "tool-repo"
+            repo.mkdir()
+            init_repo(repo)
+            catalog_path = registry_release.IDENTIFIER_CATALOG_RELATIVE_PATH
+            (repo / catalog_path).parent.mkdir(parents=True)
+            catalog_ref = commit_file(
+                repo, catalog_path, '{"entries": [{"id": "first", "status": "active"}]}\n'
+            )
+            manifest = write_manifest(repo, version="0.19.1", source_ref=catalog_ref)
+            data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+            del data["stack"]["source_ref"]
+            del data["stack"]["status"]
+            prepared = yaml.safe_dump(data, sort_keys=False)
+            release_ref = commit_file(repo, manifest.name, prepared)
+            commit_file(
+                repo, catalog_path, '{"entries": [{"id": "second", "status": "active"}]}\n'
+            )
+            commit_file(repo, manifest.name, prepared + "# restored release manifest\n")
 
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIn("validated", result.stdout)
+            errors = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(errors):
+                tagless = registry_release.validate_manifest_ci(manifest, None)
+            self.assertEqual(1, tagless, errors.getvalue())
+            self.assertEqual(
+                "error: identifier_catalog.sha256 does not match the committed catalog bytes\n",
+                errors.getvalue(),
+            )
+
+            git(repo, "tag", "v0.19.1", release_ref)
+            copied = Path(tmp) / manifest.name
+            copied.write_bytes(manifest.read_bytes())
+            output, errors = io.StringIO(), io.StringIO()
+            with (
+                mock.patch.object(registry_release, "ROOT", repo),
+                redirect_stdout(output),
+                redirect_stderr(errors),
+            ):
+                tagged = registry_release.validate(copied)
+
+        self.assertEqual(0, tagged, errors.getvalue())
+        self.assertIn("validated", output.getvalue())
 
     def test_relay_installer_joins_the_exact_inventory_after_v0_19_0(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
