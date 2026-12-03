@@ -806,30 +806,36 @@ async fn matching_an_action_input_does_not_make_a_caller_the_proposal_subject() 
 }
 
 #[tokio::test]
-async fn ask_feed_refuses_a_form_id_on_an_answer_want_and_keeps_moving() {
+async fn ask_feed_skips_a_form_want_missing_its_form_and_mirrors_an_additive_answer_want() {
     let authority = Authority::start(false, true).await;
     let fixture = fixture(&authority).await;
     let id = submitted(&fixture, "ask-feed-want-contract").await;
     let binding = retained_binding(&fixture, id).await;
     accept(&fixture, id, &binding).await;
-    let (malformed, event) = announce(&authority, &binding);
-    authority
-        .state
-        .asks
-        .lock()
-        .unwrap()
-        .replies
-        .get_mut(&malformed)
-        .unwrap()
-        .1["wants"] = json!([{"kind":"answer","formId":"extra-details"}]);
-    let (valid, last) = announce(&authority, &binding);
+    let (missing_form, refused_event) = announce(&authority, &binding);
+    let (additive_answer, last) = announce(&authority, &binding);
+    {
+        let mut asks = authority.state.asks.lock().unwrap();
+        asks.replies.get_mut(&missing_form).unwrap().1["wants"] = json!([{"kind":"form"}]);
+        asks.replies.get_mut(&additive_answer).unwrap().1["wants"] =
+            json!([{"kind":"answer","formId":"extra-details"}]);
+    }
 
     assert!(worker(&fixture, &authority).await.unwrap());
-    let receipt = fixture.database.admin.query_one("SELECT state,error_code FROM registry_internal.registry_proposal_review_ask_feed_events WHERE event_id=$1", &[&event]).await.unwrap();
+    let receipt = fixture.database.admin.query_one("SELECT state,error_code FROM registry_internal.registry_proposal_review_ask_feed_events WHERE event_id=$1", &[&refused_event]).await.unwrap();
     assert_eq!(receipt.get::<_, String>(0), "refused");
     assert_eq!(receipt.get::<_, String>(1), "ask-protocol-refused");
-    let mirrored = fixture.database.admin.query_one("SELECT ask_id FROM registry_internal.registry_proposal_review_asks WHERE proposal_id=$1", &[&id]).await.unwrap();
-    assert_eq!(mirrored.get::<_, Uuid>(0), valid);
+    let mirrored = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT ask_id,wants FROM registry_internal.registry_proposal_review_asks WHERE proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(mirrored.get::<_, Uuid>(0), additive_answer);
+    assert_eq!(mirrored.get::<_, Value>(1), json!([{"kind":"answer"}]));
     let checkpoint = fixture
         .database
         .admin
