@@ -24,12 +24,23 @@
             "submissionCapture": {
               "$ref": "#/$defs/LocalId"
             },
+            "text": {
+              "description": "The text a `message` step writes to the Proposal's thread.",
+              "type": "string"
+            },
             "transition": {
               "$ref": "#/$defs/ProposalJourneyOperation"
             },
             "type": {
               "const": "proposal",
               "type": "string"
+            },
+            "waitSeconds": {
+              "description": "On a Get step, how long the schema test runs the built-in\napplication executor and reads the Proposal again until the\nresponse matches the step's expectation.",
+              "format": "uint32",
+              "maximum": 60,
+              "minimum": 1,
+              "type": "integer"
             }
           },
           "required": [
@@ -543,20 +554,34 @@
       "type": "string"
     },
     "ProposalJourneyOperation": {
-      "enum": [
-        "start",
-        "get",
-        "edit",
-        "submit",
-        "revise",
-        "rebase",
-        "retry",
-        "cancel",
-        "apply",
-        "get-review-context",
-        "get-review-status"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "start",
+            "get",
+            "edit",
+            "submit",
+            "revise",
+            "rebase",
+            "retry",
+            "cancel",
+            "apply",
+            "get-review-context",
+            "get-review-status"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "message",
+          "description": "Write `text` to the Proposal's message thread.",
+          "type": "string"
+        },
+        {
+          "const": "read-messages",
+          "description": "Mark the thread read through the newest message the capture shows.",
+          "type": "string"
+        }
+      ]
     },
     "StepSource": {
       "additionalProperties": false,
@@ -580,7 +605,7 @@
             "$ref": "#/$defs/LocalId"
           },
           "default": {},
-          "description": "Maps disclosed Action result aliases to distinct local capture aliases.\nCapture aliases must be unique throughout the journey, including earlier\ncaptures; the reader checks this semantic rule.",
+          "description": "Maps disclosed Action result aliases to distinct local capture aliases.\nOn a Proposal get or apply step, maps an effect ID to a record capture\ntaken from the application's result links; the effect must be the\nAction's only effect on its Record type. Capture aliases must be unique\nthroughout the journey, including earlier captures; the reader checks\nthis semantic rule.",
           "propertyNames": {
             "$ref": "#/$defs/LocalId"
           },
