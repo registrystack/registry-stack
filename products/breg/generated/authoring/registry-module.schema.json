@@ -868,6 +868,59 @@
       ],
       "type": "object"
     },
+    "AdditionalFormSource": {
+      "additionalProperties": false,
+      "properties": {
+        "inputs": {
+          "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/ActionInputSource"
+              },
+              {
+                "not": {
+                  "required": [
+                    "pattern"
+                  ]
+                },
+                "properties": {
+                  "type": {
+                    "not": {
+                      "enum": [
+                        "reference",
+                        "crs84-point",
+                        "crs84-polygon",
+                        "structured",
+                        "vocabulary-code"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "type"
+                ],
+                "type": "object"
+              }
+            ],
+            "unevaluatedProperties": false
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array"
+        },
+        "maximumCount": {
+          "default": 8,
+          "format": "uint8",
+          "maximum": 32,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "inputs"
+      ],
+      "type": "object"
+    },
     "AttachmentSlotSource": {
       "additionalProperties": false,
       "properties": {
@@ -2885,32 +2938,24 @@
       ],
       "type": "string"
     },
-    "MembershipBoundarySource": {
+    "MembershipDeclarationSource": {
       "additionalProperties": false,
-      "description": "A one-hop current membership requirement, combined with every other row boundary.\nThe root field and membership key must reference the same entity. The active\nfield is Boolean, and principalField matches the profile's verified principal.",
+      "description": "Stored fields that establish a current membership fact.",
       "properties": {
-        "activeField": {
-          "type": "string"
+        "active": {
+          "$ref": "#/$defs/LocalId"
         },
-        "field": {
-          "type": "string"
+        "key": {
+          "$ref": "#/$defs/LocalId"
         },
-        "membershipKeyField": {
-          "type": "string"
-        },
-        "membershipRecordType": {
-          "type": "string"
-        },
-        "principalField": {
-          "type": "string"
+        "principal": {
+          "$ref": "#/$defs/LocalId"
         }
       },
       "required": [
-        "field",
-        "membershipRecordType",
-        "membershipKeyField",
-        "principalField",
-        "activeField"
+        "key",
+        "principal",
+        "active"
       ],
       "type": "object"
     },
@@ -3018,6 +3063,11 @@
           "const": "import",
           "description": "Create records through a durable ingestion run, and nothing else. The\ngrant is enabled only while an operator-opened import authority is open\nfor the entity and profile. It declares no item route and no raw batch\nroute, and change control does not count it as a direct write.",
           "type": "string"
+        },
+        {
+          "const": "reference",
+          "description": "Let the profile's direct writes name records of this Record type, and\nnothing else. A write naming a record reads it under this grant's row\nreach; the grant serves no route and reads no field.",
+          "type": "string"
         }
       ]
     },
@@ -3105,6 +3155,23 @@
     },
     "ProposalContextValueSource": {
       "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "form": {
+              "$ref": "#/$defs/LocalId"
+            },
+            "type": {
+              "const": "additional-form",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "form"
+          ],
+          "type": "object"
+        },
         {
           "additionalProperties": false,
           "properties": {
@@ -3208,6 +3275,7 @@
         "asked",
         "answered",
         "added",
+        "messaged",
         "started",
         "edited",
         "submitted",
@@ -3249,9 +3317,35 @@
       ],
       "type": "object"
     },
+    "ProposalMessagesSource": {
+      "additionalProperties": false,
+      "description": "The message thread on each Proposal of an Action. It needs no review.",
+      "properties": {
+        "maximumCount": {
+          "default": 200,
+          "description": "The most messages each side, the party and the office, writes on one\nProposal's thread.",
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "ProposalPolicySource": {
       "additionalProperties": false,
       "properties": {
+        "additionalForms": {
+          "additionalProperties": {
+            "$ref": "#/$defs/AdditionalFormSource"
+          },
+          "description": "Typed information a reviewed Proposal can declare separately from its Action inputs.",
+          "maxProperties": 8,
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
         "additions": {
           "$ref": "#/$defs/AdditionSlotSource"
         },
@@ -3276,6 +3370,10 @@
           },
           "type": "array"
         },
+        "messages": {
+          "$ref": "#/$defs/ProposalMessagesSource",
+          "description": "One message thread between the party and the office. Presence opens it."
+        },
         "retention": {
           "$ref": "#/$defs/ProposalRetentionSource"
         },
@@ -3284,6 +3382,10 @@
         },
         "reviewContext": {
           "$ref": "#/$defs/ProposalReviewContextSource"
+        },
+        "subject": {
+          "$ref": "#/$defs/ProposalSubjectSource",
+          "description": "The person the Proposal is about, frozen at its first Submit."
         }
       },
       "required": [
@@ -3390,6 +3492,22 @@
           "type": "object"
         }
       ]
+    },
+    "ProposalSubjectSource": {
+      "additionalProperties": false,
+      "description": "Where a Proposal's subject comes from: an Action input, or a field of the\nRecord a reference input names.",
+      "properties": {
+        "field": {
+          "type": "string"
+        },
+        "input": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "type": "object"
     },
     "ProvenanceFieldSource": {
       "description": "A member of a revision's `changeContext` a profile may read. Each value\nis spelled as the member it names is (CFG-NAME-2).",
@@ -3803,19 +3921,61 @@
           "type": "string"
         },
         {
-          "description": "Reach the rows every listed boundary binds to the caller's claims.",
+          "description": "Reach the rows bounded by every listed claim or membership entry.",
           "items": {
-            "$ref": "#/$defs/RowBoundarySource"
+            "$ref": "#/$defs/RowBoundaryEntry"
           },
           "minItems": 1,
           "type": "array"
         },
         {
           "$ref": "#/$defs/RowBoundarySetReference",
-          "description": "Reach the rows every boundary of a named set binds to the caller's claims."
+          "description": "Reach the rows bounded by every entry in a named set."
         }
       ],
       "description": "The rows a permission reaches: the keyword `unrestricted`, a list of at\nleast one row boundary, or a reference to a named list of them."
+    },
+    "RowBoundaryEntry": {
+      "additionalProperties": false,
+      "description": "A claim entry {field, claim, operator} or a membership entry {field, membership}.",
+      "else": {
+        "required": [
+          "claim",
+          "operator"
+        ]
+      },
+      "if": {
+        "required": [
+          "membership"
+        ]
+      },
+      "properties": {
+        "claim": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "membership": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "operator": {
+          "$ref": "#/$defs/BoundaryOperator"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "then": {
+        "properties": {
+          "claim": false,
+          "field": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "operator": false
+        }
+      },
+      "type": "object"
     },
     "RowBoundarySetReference": {
       "additionalProperties": false,
@@ -4571,12 +4731,6 @@
                   },
                   "type": "array"
                 },
-                "membershipBoundaries": {
-                  "items": {
-                    "$ref": "#/$defs/MembershipBoundarySource"
-                  },
-                  "type": "array"
-                },
                 "operations": {
                   "items": {
                     "$ref": "#/$defs/Operation"
@@ -4825,12 +4979,6 @@
                   },
                   "type": "array"
                 },
-                "membershipBoundaries": {
-                  "items": {
-                    "$ref": "#/$defs/MembershipBoundarySource"
-                  },
-                  "type": "array"
-                },
                 "operations": {
                   "items": {
                     "$ref": "#/$defs/Operation"
@@ -5076,6 +5224,9 @@
             },
             "type": "array"
           },
+          "membership": {
+            "$ref": "#/$defs/MembershipDeclarationSource"
+          },
           "mutationMode": {
             "$ref": "#/$defs/MutationMode"
           },
@@ -5125,7 +5276,7 @@
     "rowBoundarySets": {
       "additionalProperties": {
         "items": {
-          "$ref": "#/$defs/RowBoundarySource"
+          "$ref": "#/$defs/RowBoundaryEntry"
         },
         "minItems": 1,
         "type": "array"
