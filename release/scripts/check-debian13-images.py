@@ -303,11 +303,20 @@ RETIRED_DEBIAN_RE = re.compile(
     r"\b(?:bookworm|debian[\s_:-]*v?[\s_:-]*12)\b",
     re.IGNORECASE,
 )
+PARSER_DIRECTIVE_RE = re.compile(r"^\s*#\s*(?:syntax|escape|check)\s*=", re.IGNORECASE)
+CONTINUATION_RE = re.compile(r"(?<!\\)\\[ \t]*$")
+INSTRUCTION_LAYOUT_RE = re.compile(
+    r""" "(?:[^"\\]|\\.)*" | '[^']*' | \\. | (?P<gap>[ \t]+) """,
+    re.VERBOSE,
+)
 
 
 def read(root: Path, relative: Path, failures: list[str]) -> str:
     path = root / relative
     try:
+        if relative in BASE_NOSSL_DOCKERFILES:
+            # Keep lone carriage returns visible to the exact recipe checker.
+            return path.read_bytes().decode("utf-8").replace("\r\n", "\n")
         return path.read_text(encoding="utf-8")
     except FileNotFoundError:
         failures.append(f"missing maintained image surface: {relative}")
@@ -352,13 +361,39 @@ def distroless_stages(text: str) -> list[tuple[str, str]]:
 
 
 def normalized_instructions(text: str) -> tuple[str, ...]:
-    """Return Dockerfile logical instructions with insignificant layout removed."""
-    logical_text = re.sub(r"\\\r?\n[ \t]*", " ", text)
-    return tuple(
-        " ".join(line.split())
-        for line in logical_text.splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    )
+    """Fold logical instructions for the fixed recipes under the pinned frontend."""
+    text = text.replace("\r\n", "\n")
+    if "\r" in text:
+        raise ValueError("unsupported carriage return in Dockerfile")
+    # The first non-directive line closes the parser directive header.
+    text = text.removeprefix(f"# syntax={DOCKERFILE_FRONTEND}\n")
+    if PARSER_DIRECTIVE_RE.match(text.partition("\n")[0]):
+        raise ValueError("unsupported Dockerfile parser directive")
+
+    instructions = []
+    parts = []
+    for physical_line in text.split("\n"):
+        trimmed = physical_line.lstrip(" \t")
+        # Whole-line comments and blank lines never contribute to a continuation.
+        if not trimmed or trimmed.startswith("#"):
+            continue
+        line = physical_line if parts else trimmed
+        continuation = CONTINUATION_RE.search(line)
+        if continuation:
+            parts.append(line[: continuation.start()])
+            continue
+
+        parts.append(line)
+        # Keep quoted and escaped text intact when comparing horizontal layout.
+        instruction = INSTRUCTION_LAYOUT_RE.sub(
+            lambda match: " " if match["gap"] else match[0],
+            "".join(parts).rstrip(" \t"),
+        )
+        instructions.append(instruction)
+        parts.clear()
+    if parts:
+        raise ValueError("unterminated Dockerfile line continuation")
+    return tuple(instructions)
 
 
 def named_stage(instructions: tuple[str, ...], name: str) -> tuple[str, ...]:
@@ -386,7 +421,11 @@ def named_stage(instructions: tuple[str, ...], name: str) -> tuple[str, ...]:
 
 def check_base_nossl_recipe(text: str, relative: Path, failures: list[str]) -> None:
     """Bind the overlay and all files that enter each base-nossl runtime."""
-    instructions = normalized_instructions(text)
+    try:
+        instructions = normalized_instructions(text)
+    except ValueError as error:
+        failures.append(f"{relative}: {error}")
+        return
     preparation = named_stage(instructions, "runtime-root")
     runtime = named_stage(instructions, "runtime")
     contract = HTTP_PROBE_DOCKERFILES[relative]

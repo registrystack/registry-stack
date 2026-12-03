@@ -27,6 +27,86 @@ BASE_NOSSL = (
 )
 
 
+class DockerfileInstructionTests(unittest.TestCase):
+    def test_comment_ending_in_escape_stops_at_its_own_line(self) -> None:
+        source = (
+            "FROM scratch\n"
+            "  # A comment ending in a backslash \\\n"
+            'LABEL greeting="hello"\n'
+        )
+
+        self.assertEqual(
+            POLICY.normalized_instructions(source),
+            ("FROM scratch", 'LABEL greeting="hello"'),
+        )
+
+    def test_continuation_skips_comments_and_keeps_inline_hash(self) -> None:
+        source = (
+            "FROM scratch\r\n"
+            "RUN echo \\\r\n"
+            "  # A comment inside the instruction\r\n"
+            "  # Another comment ending in a backslash \\\r\n"
+            "  'hello # world'\r\n"
+            "RUN echo done\r\n"
+        )
+
+        self.assertEqual(
+            POLICY.normalized_instructions(source),
+            ("FROM scratch", "RUN echo 'hello # world'", "RUN echo done"),
+        )
+
+    def test_continuation_preserves_argument_text(self) -> None:
+        source = (
+            "FROM scratch\n"
+            "RUN printf '%s' \"hell\\ \t\n"
+            'o  world"\n'
+        )
+
+        self.assertEqual(
+            POLICY.normalized_instructions(source),
+            ("FROM scratch", "RUN printf '%s' \"hello  world\""),
+        )
+
+    def test_unsupported_active_parser_directives_are_rejected(self) -> None:
+        for header in (
+            "# syntax=docker/dockerfile:1\n",
+            f"# syntax={POLICY.DOCKERFILE_FRONTEND}\n# EsCaPe = `\n",
+        ):
+            with self.subTest(header=header):
+                with self.assertRaisesRegex(
+                    ValueError, "unsupported Dockerfile parser directive"
+                ):
+                    POLICY.normalized_instructions(header + "FROM scratch\n")
+
+    def test_directive_shaped_comment_after_a_blank_line_is_ignored(self) -> None:
+        self.assertEqual(
+            POLICY.normalized_instructions(
+                f"# syntax={POLICY.DOCKERFILE_FRONTEND}\n\n"
+                "# escape=`\n"
+                "FROM scratch\n"
+            ),
+            ("FROM scratch",),
+        )
+
+    def test_double_backslash_ends_the_physical_instruction(self) -> None:
+        source = "FROM scratch\nRUN echo hello\\\\\nRUN echo done\n"
+
+        self.assertEqual(
+            POLICY.normalized_instructions(source),
+            ("FROM scratch", "RUN echo hello\\\\", "RUN echo done"),
+        )
+
+    def test_unsupported_line_endings_are_rejected(self) -> None:
+        with self.assertRaisesRegex(ValueError, "unsupported carriage return"):
+            POLICY.normalized_instructions("FROM scratch\rLABEL greeting=hello\r")
+
+    def test_unterminated_continuation_is_rejected(self) -> None:
+        with self.assertRaisesRegex(
+            ValueError, "unterminated Dockerfile line continuation"
+        ):
+            POLICY.normalized_instructions("FROM scratch\nRUN echo hello \\\n")
+
+
 class ReleaseImagePolicyTests(unittest.TestCase):
     def repository_copy(self, root: Path) -> None:
         for relative in POLICY.MAINTAINED_TEXT_PATHS:
