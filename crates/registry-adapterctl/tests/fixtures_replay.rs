@@ -432,14 +432,17 @@ entries:
         response:
           status: 200
           body:
+            snapshot: breg1_00000000-0000-4000-8000-000000000001
             results:
               - operation: create
-                recordId: contact-1
                 etag: '"breg-1"'
-                domainData:
-                  name: Ada
-                  email: ada@example.test
-                  jurisdiction: zone-a
+                record:
+                  recordId: contact-1
+                  revisionId: "1"
+                  domainData:
+                    name: Ada
+                    email: ada@example.test
+                    jurisdiction: zone-a
     expected:
       type: response
       status: 201
