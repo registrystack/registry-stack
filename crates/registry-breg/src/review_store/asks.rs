@@ -85,6 +85,7 @@ pub(super) async fn install(client: &impl GenericClient) -> Result<(), MutationE
         CREATE INDEX IF NOT EXISTS registry_proposal_form_entries_form
             ON registry_internal.registry_proposal_form_entries
                 (action_id,proposal_id,submission_version,form_id);
+        -- Keep the ask-files automatic constraint names stable on fresh installs.
         CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_review_ask_form_entries (
             authority text NOT NULL,
             review_request_id uuid NOT NULL,
@@ -94,10 +95,12 @@ pub(super) async fn install(client: &impl GenericClient) -> Result<(), MutationE
             submission_version bigint NOT NULL,
             entry_id uuid NOT NULL,
             PRIMARY KEY (action_id,proposal_id,submission_version,entry_id),
-            FOREIGN KEY (authority,review_request_id,ask_id,action_id,proposal_id,submission_version)
+            CONSTRAINT breg_ask_form_answer_fkey
+                FOREIGN KEY (authority,review_request_id,ask_id,action_id,proposal_id,submission_version)
                 REFERENCES registry_internal.registry_proposal_review_ask_answers
                     (authority,review_request_id,ask_id,action_id,proposal_id,submission_version),
-            FOREIGN KEY (action_id,proposal_id,submission_version,entry_id)
+            CONSTRAINT breg_ask_form_entry_fkey
+                FOREIGN KEY (action_id,proposal_id,submission_version,entry_id)
                 REFERENCES registry_internal.registry_proposal_form_entries
         );
         CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_review_ask_files (

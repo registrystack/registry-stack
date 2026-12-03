@@ -44,7 +44,7 @@ const SOURCE_REVISION: &str = "rehearsal-source-revision";
 // and ask citation tables with the form entry index, and the message table
 // with each side's read position on the Proposal state row.
 const PORTABLE_SCHEMA_FINGERPRINT: &str =
-    "sha256:e0aa036bd82f0274b567be71a63f573cb2dc16e19de231c65f4eed701c081688";
+    "sha256:d3858a514b78489cb2438f3f5ba3fea6a31f150a4b6922651a1d497aa3eb62b2";
 const FIXTURE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys: []
@@ -90,6 +90,61 @@ async fn rehearsal_rolls_back_and_matches_committed_schema_test_preparation() {
     );
     assert_generated_text_collation(&database).await;
     database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fresh_schema_matches_install_over_v051_review_ask_files() {
+    let registry = compiled_registry(SOURCE_REVISION);
+    let database = TestDatabase::create(1).await;
+    let config = runtime_config(&database, ENVIRONMENT, INSTANCE);
+    let fresh = rehearse_schema_fingerprint_with_connection_config_for_test(
+        &config,
+        &registry,
+        &database.migration_config,
+    )
+    .await
+    .expect("fresh schema rehearsal succeeds");
+
+    let (mut migration, migration_task) = database.connect_migration().await;
+    let transaction = migration.transaction().await.unwrap();
+    transaction
+        .batch_execute(include_str!("fixtures/v0.51.0-review-ask-files.sql"))
+        .await
+        .expect("v0.51.0 review ask-files schema installs");
+    let ask_files_oid =
+        "SELECT 'registry_internal.registry_proposal_review_ask_files'::regclass::oid";
+    let predecessor_table: u32 = transaction
+        .query_one(ask_files_oid, &[])
+        .await
+        .unwrap()
+        .get(0);
+
+    install_compiled_schema(&transaction, &registry, &database.runtime_role)
+        .await
+        .expect("current installer succeeds over the retained v0.51.0 review ask-files schema");
+    let upgraded = managed_schema_fingerprint(
+        &transaction,
+        &database.runtime_role,
+        &ExpectedManagedCatalog::compiled(&registry),
+    )
+    .await
+    .expect("upgraded managed catalog verifies");
+    let upgraded_table: u32 = transaction
+        .query_one(ask_files_oid, &[])
+        .await
+        .unwrap()
+        .get(0);
+
+    transaction.rollback().await.unwrap();
+    drop(migration);
+    migration_task.abort();
+    database.cleanup().await;
+
+    assert_eq!(
+        upgraded_table, predecessor_table,
+        "the ask-files table is retained"
+    );
+    assert_eq!(upgraded, fresh, "fresh and upgraded managed catalogs agree");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
