@@ -718,18 +718,30 @@ fn registry_state_test_identity() -> RegistryStateTestIdentity<'static> {
 }
 
 fn mutation_claims(registry: &CompiledRegistry) -> ClaimContext {
-    ClaimContext::for_compiled(
-        registry,
-        "case",
-        Some("operator-principal".to_owned()),
-        "operator",
-        Some("case-management".to_owned()),
-        vec![RowBoundaryContext::Equals {
-            field: "jurisdiction".to_owned(),
-            value: "zone-a".to_owned(),
-        }],
-    )
-    .expect("compiled authority context is valid")
+    let context = |entity_id: &str| {
+        ClaimContext::for_compiled(
+            registry,
+            entity_id,
+            Some("operator-principal".to_owned()),
+            "operator",
+            Some("case-management".to_owned()),
+            vec![RowBoundaryContext::Equals {
+                field: "jurisdiction".to_owned(),
+                value: "zone-a".to_owned(),
+            }],
+        )
+        .expect("compiled authority context is valid")
+    };
+    let claims = context("case");
+    // A case write names a tally only if the operator reads it, under the
+    // same jurisdiction.
+    if registry.entities().contains_key("tally") {
+        claims
+            .with_reference_context(&context("tally"))
+            .expect("same caller")
+    } else {
+        claims
+    }
 }
 
 /// One committed case create and the delivery rows it captured.

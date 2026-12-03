@@ -2551,6 +2551,20 @@ fn strict_claim_context(
         None => Ok(claims),
     })
     .map_err(|_| MutationError::InvalidRequest)
+    .and_then(|claims| {
+        context
+            .reference_contexts()
+            // A target claim that fails this type's compiled boundary makes
+            // that type unavailable. Only a reference to it is refused.
+            .filter_map(|(target, reference)| {
+                strict_claim_context(registry, reference, target).ok()
+            })
+            .try_fold(claims, |claims, reference| {
+                claims
+                    .with_reference_context(&reference)
+                    .map_err(|_| MutationError::InvalidRequest)
+            })
+    })
 }
 
 /// The claim context of a direct Create, Patch, Batch or Tombstone, which
@@ -2740,6 +2754,101 @@ mod ingestion_context_tests {
             }],
         )
         .expect("the fixture context is exact")
+    }
+
+    #[test]
+    fn a_same_type_probe_requires_an_admitted_target_context() {
+        use crate::subject_access_log::ACCESS_REASON_HEADER;
+        use axum::http::{HeaderMap, HeaderValue};
+
+        let project = parse_project_json(CONTEXT_FIXTURE.as_bytes()).unwrap();
+        let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+        let context = AuthorizedRequestContext::new(
+            Some("agent".to_owned()),
+            Some("review".to_owned()),
+            "operator".to_owned(),
+            vec![VerifiedRowBoundary::equals_for_test("tenant", "tenant-a")],
+        )
+        .with_access_reason_requirement(true);
+        let mut write = context
+            .clone()
+            .with_reference_context("entry", context.clone());
+        let check = |context: &AuthorizedRequestContext, expected| {
+            let claims = strict_claim_context(&registry, context, "entry").unwrap();
+            assert!(!claims.row_boundaries().is_empty());
+            assert_eq!(claims.reference_row_boundaries("entry"), expected);
+        };
+
+        let mut headers = HeaderMap::new();
+        assert!(write.bind_access_reason(&headers).is_err());
+        check(&write, None);
+
+        headers.insert(ACCESS_REASON_HEADER, HeaderValue::from_static("!"));
+        assert!(write.bind_access_reason(&headers).is_err());
+        check(&write, None);
+
+        headers.insert(ACCESS_REASON_HEADER, HeaderValue::from_static("cmV2aWV3"));
+        let mut absent_target = context;
+        absent_target.bind_access_reason(&headers).unwrap();
+        check(&absent_target, None);
+
+        write.bind_access_reason(&headers).unwrap();
+        let boundaries = fixture_claims();
+        check(&write, Some(boundaries.canonical_row_boundaries()));
+    }
+
+    #[test]
+    fn an_invalid_target_context_does_not_invalidate_other_record_types() {
+        let mut project: Value = serde_json::from_str(CONTEXT_FIXTURE).unwrap();
+        project["recordTypes"]["source"] = json!({
+            "primaryDataset":"test-dataset","route":"sources","mutationMode":"mutable",
+            "classification":"internal","fields":[
+                {"id":"entry","type":"reference","target":"entry","classification":"internal"},
+                {"id":"related","type":"reference","target":"related","classification":"internal"}
+            ]
+        });
+        project["recordTypes"]["related"] = project["recordTypes"]["entry"].clone();
+        project["recordTypes"]["related"]["route"] = json!("related");
+        project["recordTypes"]["entry"]["fields"][0]["maximumLength"] = json!(4);
+        project["accessProfiles"]["operator"]["requiredScopes"] = json!(["records:write"]);
+        project["accessProfiles"]["operator"]["permissions"]["records"]
+            .as_array_mut()
+            .unwrap()
+            .extend([
+                json!({"recordType":"source","operations":["create"],
+                    "writableFields":["entry","related"],"rowBoundaries":"unrestricted"}),
+                json!({"recordType":"related","operations":["reference"],
+                    "rowBoundaries":"unrestricted"}),
+            ]);
+        let project = parse_project_json(&serde_json::to_vec(&project).unwrap()).unwrap();
+        let registry = compile_project(&project, &[], CompileProfile::Authoring)
+            .expect("the reference project compiles");
+        let context = |row_boundaries| {
+            AuthorizedRequestContext::new(
+                Some("agent".to_owned()),
+                Some("review".to_owned()),
+                "operator".to_owned(),
+                row_boundaries,
+            )
+        };
+        let entry = |tenant| context(vec![VerifiedRowBoundary::equals_for_test("tenant", tenant)]);
+
+        // The claim has the expected cardinality, but exceeds this type's
+        // field bound. Validation of the written type must still be strict.
+        assert!(strict_claim_context(&registry, &entry("area"), "entry").is_ok());
+        assert!(matches!(
+            strict_claim_context(&registry, &entry("tenant-a"), "entry"),
+            Err(MutationError::InvalidRequest)
+        ));
+
+        let write = context(Vec::new())
+            .with_reference_context("entry", entry("tenant-a"))
+            .with_reference_context("related", context(Vec::new()));
+        let claims = strict_claim_context(&registry, &write, "source")
+            .expect("an unavailable target is local to references to that type");
+        assert_eq!(claims.reference_row_boundaries("entry"), None);
+        assert_eq!(claims.reference_row_boundaries("related"), Some("[]"));
+        assert_eq!(claims.canonical_row_boundaries(), "[]");
     }
 
     fn grant(id: &str) -> TaskGrantBinding {

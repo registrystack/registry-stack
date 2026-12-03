@@ -462,7 +462,15 @@ impl PostgresRecordReadService {
                 .through_entity
                 .as_ref()
                 .ok_or(ReadServiceError::Unavailable)?;
-            ReadRelations::relationship(&plan.source_entity, through, &plan.entity, path, root_id)?
+            ReadRelations::relationship(
+                &plan.source_entity,
+                through,
+                &plan.entity,
+                path,
+                root_id,
+                query,
+                &selected_fields,
+            )?
         } else {
             ReadRelations::collection(&plan.entity, query, &selected_fields)?
         };
@@ -2072,13 +2080,13 @@ fn parse_rfc3339_utc(value: &str) -> Result<time::OffsetDateTime, ReadServiceErr
     Ok(parsed)
 }
 
-/// Inventory only the derived views that this collection statement references.
+/// Inventory only the derived views that this read statement references.
 /// Lookup selectors, spatial geometry, and row boundaries are compiler-limited
 /// to stored fields (or the canonical id), so their source/base/RLS dependencies
 /// remain in the unconditional joins. A reached derived relation stays whole:
 /// its SQL and cardinality check may depend on any of its declared outputs or
 /// registry_source inputs. Derived SQL cannot reference another derived view.
-fn collection_derived_relations<'a>(
+fn required_derived_relations<'a>(
     entity: &'a CompiledEntity,
     query: Option<&crate::api::CompiledReadQuery>,
     selected_fields: &[String],
@@ -2120,6 +2128,38 @@ fn collect_filter_fields<'a>(filter: &'a ReadFilterExpr, fields: &mut BTreeSet<&
     }
 }
 
+fn join_derived_relations(
+    from_sql: &mut String,
+    entity: &CompiledEntity,
+    id_expression: &str,
+    query: Option<&crate::api::CompiledReadQuery>,
+    selected_fields: &[String],
+) -> Result<BTreeMap<String, String>, ReadServiceError> {
+    let mut derived_aliases = BTreeMap::new();
+    let required_relations = required_derived_relations(entity, query, selected_fields);
+    for (index, relation) in entity
+        .derived_relations
+        .values()
+        .filter(|relation| required_relations.contains(relation.id.as_str()))
+        .enumerate()
+    {
+        let alias = format!("derived_{index}");
+        let view_name =
+            crate::generated_ddl::derived_view_name(&entity.source_relation.sql_name, &relation.id);
+        if !valid_physical_identifier(&view_name) {
+            return Err(ReadServiceError::Unavailable);
+        }
+        from_sql.push_str(&format!(
+            " LEFT JOIN registry_derived.{} AS {alias}
+                ON {alias}.{} = {id_expression}",
+            quote_identifier(&view_name),
+            quote_identifier(&entity.canonical_id.sql_name),
+        ));
+        derived_aliases.insert(relation.id.clone(), alias);
+    }
+    Ok(derived_aliases)
+}
+
 pub(crate) struct ReadRelations {
     pub(crate) base_alias: &'static str,
     pub(crate) source_alias: &'static str,
@@ -2143,7 +2183,6 @@ impl ReadRelations {
         {
             return Err(ReadServiceError::Unavailable);
         }
-        let mut derived_aliases = BTreeMap::new();
         let id_expression = format!(
             "{source_alias}.{}",
             quote_identifier(&entity.canonical_id.sql_name)
@@ -2166,29 +2205,13 @@ impl ReadRelations {
                 quote_identifier(&candidate_view),
             ));
         }
-        let required_relations = collection_derived_relations(entity, query, selected_fields);
-        for (index, relation) in entity
-            .derived_relations
-            .values()
-            .filter(|relation| required_relations.contains(relation.id.as_str()))
-            .enumerate()
-        {
-            let alias = format!("derived_{index}");
-            let view_name = crate::generated_ddl::derived_view_name(
-                &entity.source_relation.sql_name,
-                &relation.id,
-            );
-            if !valid_physical_identifier(&view_name) {
-                return Err(ReadServiceError::Unavailable);
-            }
-            from_sql.push_str(&format!(
-                " LEFT JOIN registry_derived.{} AS {alias}
-                    ON {alias}.{} = {id_expression}",
-                quote_identifier(&view_name),
-                quote_identifier(&entity.canonical_id.sql_name),
-            ));
-            derived_aliases.insert(relation.id.clone(), alias);
-        }
+        let derived_aliases = join_derived_relations(
+            &mut from_sql,
+            entity,
+            &id_expression,
+            query,
+            selected_fields,
+        )?;
         Ok(Self {
             base_alias,
             source_alias,
@@ -2212,6 +2235,8 @@ impl ReadRelations {
         target: &CompiledEntity,
         path: &CompiledReadPath,
         root_id: &str,
+        query: Option<&crate::api::CompiledReadQuery>,
+        selected_fields: &[String],
     ) -> Result<Self, ReadServiceError> {
         if !valid_canonical_uuid(root_id) {
             return Err(ReadServiceError::Unavailable);
@@ -2252,24 +2277,8 @@ impl ReadRelations {
             quote_identifier(&target.source_relation.sql_name),
             quote_identifier(&target.physical_table),
         );
-        let mut derived_aliases = BTreeMap::new();
-        for (index, relation) in target.derived_relations.values().enumerate() {
-            let alias = format!("derived_{index}");
-            let view_name = crate::generated_ddl::derived_view_name(
-                &target.source_relation.sql_name,
-                &relation.id,
-            );
-            if !valid_physical_identifier(&view_name) {
-                return Err(ReadServiceError::Unavailable);
-            }
-            from_sql.push_str(&format!(
-                " LEFT JOIN registry_derived.{} AS {alias}
-                    ON {alias}.{} = {target_id}",
-                quote_identifier(&view_name),
-                quote_identifier(&target.canonical_id.sql_name),
-            ));
-            derived_aliases.insert(relation.id.clone(), alias);
-        }
+        let derived_aliases =
+            join_derived_relations(&mut from_sql, target, &target_id, query, selected_fields)?;
         Ok(Self {
             base_alias,
             source_alias,

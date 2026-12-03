@@ -643,8 +643,10 @@ async fn openapi(
     if service.review_completions.is_some() {
         crate::artifacts::append_review_completion_openapi(&mut paths, &mut schemas);
     }
-    ingestion::append_openapi(&service, &visible, &mut paths, &mut schemas);
-    ingestion::append_openapi(&service, &imports, &mut paths, &mut schemas);
+    if service.mutations.is_some() {
+        ingestion::append_openapi(&visible, &mut paths, &mut schemas);
+        ingestion::append_openapi(&imports, &mut paths, &mut schemas);
+    }
     Json(json!({
         "openapi": "3.1.0",
         "info": {"title": service.registry.registry_id(), "version": service.registry.version()},
@@ -3164,6 +3166,14 @@ fn authorize_direct_route_mode<'a>(
             .with_audit_context(claims)
             .with_recipients(claims)
             .with_access_reason_requirement(profile.require_access_reason);
+            let context = if matches!(
+                route.operation,
+                Operation::Create | Operation::Patch | Operation::Batch | Operation::Import
+            ) {
+                with_reference_contexts(service, context, claims, entity)
+            } else {
+                context
+            };
             Ok(AuthorizedSurface {
                 route,
                 entity,
@@ -3247,6 +3257,87 @@ fn authorize_read_path_route_mode<'a>(
     )
 }
 
+/// A direct write names a referenced record only if the caller can read it.
+/// Resolve the caller's context on each Record type this one references, as
+/// that type's `get` route would, or under the profile's `reference` grant
+/// there, so the write can check each record it names. A type the caller
+/// cannot read gets no context, and naming one of its records is refused.
+fn with_reference_contexts(
+    service: &HttpService,
+    mut context: AuthorizedRequestContext,
+    claims: &VerifiedRequestClaims,
+    entity: &crate::model::CompiledEntity,
+) -> AuthorizedRequestContext {
+    let targets = entity
+        .fields
+        .values()
+        .filter_map(|field| match &field.field_type {
+            crate::contract::FieldTypeSource::Reference { target, .. } => Some(target.as_str()),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    for target in targets {
+        let reference_grant = service
+            .registry
+            .entities()
+            .get(target)
+            .and_then(|entity| entity.access_profiles.get(context.selected_profile()))
+            .filter(|profile| profile.operations.contains(&Operation::Reference));
+        let authorized = if let Some(profile) = reference_grant {
+            reference_grant_context(profile, claims)
+        } else {
+            let Some(route) = service.registry.routes().routes.iter().find(|route| {
+                route.entity_id == target
+                    && route.operation == Operation::Get
+                    && route.method == crate::model::HttpMethod::Get
+            }) else {
+                continue;
+            };
+            let mut options = QueryOptions::default();
+            options.parsed.access_profile = Some(context.selected_profile().to_owned());
+            authorize_direct_route_mode(service, route, claims, &options, false)
+                .map(|surface| surface.context)
+                .map_err(drop)
+        };
+        match authorized {
+            Ok(reference) => context = context.with_reference_context(target, reference),
+            // Without a context every reference to this type answers as a
+            // missing record would, so say why without naming any record.
+            Err(_) => tracing::warn!(
+                reason = "reference-target-unauthorized",
+                record_type = target,
+                access_profile = context.selected_profile(),
+                "this profile cannot read the referenced Record type under these claims, so a direct write naming one of its records answers as if the record were missing"
+            ),
+        }
+    }
+    context
+}
+
+/// The caller's context under a `reference` grant, admitted as an explicit
+/// selection of its profile on a route would be: the token reaches the
+/// profile and carries the claims its row boundaries and task grant need.
+/// The grant has no route, so no route lookup or field selection applies.
+fn reference_grant_context(
+    profile: &AccessProfileSource,
+    claims: &VerifiedRequestClaims,
+) -> Result<AuthorizedRequestContext, ()> {
+    if !claims.reaches_profile(&profile.id) {
+        return Err(());
+    }
+    let row_boundaries = authorize_profile_claims(profile, claims).map_err(drop)?;
+    Ok(AuthorizedRequestContext::new(
+        claims.principal().map(str::to_owned),
+        claims.purpose().map(str::to_owned),
+        profile.id.clone(),
+        row_boundaries,
+    )
+    .with_task_grant(task_grant_binding(profile, claims).map_err(drop)?)
+    .with_audit_context(claims)
+    .with_recipients(claims)
+    .with_access_reason_requirement(profile.require_access_reason))
+}
+
 fn access_entry_for_route<'a>(
     service: &'a HttpService,
     route: &CompiledRoute,
@@ -3283,8 +3374,9 @@ fn read_path_for_route<'a>(
 fn served_operation(service: &HttpService, route: &CompiledRoute) -> bool {
     match route.operation {
         // The ingestion-run surface serves an import grant; the route itself
-        // is never mounted and never listed as an operation.
-        Operation::Invoke | Operation::Start | Operation::Import => false,
+        // is never mounted and never listed as an operation. A reference
+        // grant has no route.
+        Operation::Invoke | Operation::Start | Operation::Import | Operation::Reference => false,
         Operation::Get | Operation::List => true,
         Operation::Lookup => true,
         Operation::Create => service.mutations.is_some(),
@@ -5448,6 +5540,7 @@ fn operation_name(operation: Operation) -> &'static str {
         Operation::Snapshot => "snapshot",
         Operation::Import => "import",
         Operation::Start => "start",
+        Operation::Reference => "reference",
     }
 }
 
@@ -6890,6 +6983,17 @@ mod temporal_instant_tests {
 mod refusal_check_tests {
     use super::*;
     use registry_platform_authcommon::RefusalNote;
+
+    #[tokio::test]
+    async fn a_direct_reference_conflict_keeps_its_opaque_problem() {
+        let response = mutation_problem(MutationError::Conflict);
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(noted(&response), None);
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        let problem: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(problem["code"], "mutation.conflict");
+        assert!(problem.get("fieldPath").is_none());
+    }
 
     fn noted(response: &Response) -> Option<FailedCheck> {
         response

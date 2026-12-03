@@ -1362,6 +1362,43 @@ fn a_derived_field_cannot_read_a_record_type_its_reader_cannot_read() {
 }
 
 #[test]
+fn a_reference_grant_does_not_let_a_derived_field_read_its_record_type() {
+    // A reference grant only lets the profile's writes name records. It reads
+    // no field, so a derived field computed over that type still needs a
+    // grant that reads it.
+    let with_grant = |operations: Value| {
+        let mut value = visit_source();
+        value["recordTypes"]["person"]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"last-visit","type":"reference","target":"visit","classification":"internal"}));
+        // A writing profile admits only callers with its scope.
+        value["accessProfiles"][REGISTRAR]["requiredScopes"] = json!(["people:write"]);
+        let person = person_permission(&mut value, REGISTRAR);
+        person["operations"] = json!(["get", "list", "patch"]);
+        person["writableFields"] = json!(["last-visit"]);
+        let mut grant = json!({"recordType":"visit","operations":operations,
+            "rowBoundaries":"unrestricted","readableFields":[]});
+        if grant["operations"] == json!(["get"]) {
+            grant["readableFields"] = json!(["person"]);
+        }
+        value["accessProfiles"][REGISTRAR]["permissions"]["records"]
+            .as_array_mut()
+            .unwrap()
+            .push(grant);
+        value
+    };
+    let found = derived_diagnostics(&with_grant(json!(["reference"])), VISIT_SQL);
+    assert!(
+        found.iter().any(|(code, path, _)| code == UNREADABLE_SOURCE
+            && path == "recordTypes[id=visit].accessProfiles[id=registrar].operations"),
+        "expected {UNREADABLE_SOURCE}, got {found:?}"
+    );
+    // The same project with a grant that reads visits compiles.
+    assert_compiles_with_sql(&with_grant(json!(["get"])), VISIT_SQL);
+}
+
+#[test]
 fn a_derived_field_may_read_a_record_type_under_the_same_row_boundaries() {
     let mut unrestricted = visit_source();
     grant_visits(&mut unrestricted, json!("unrestricted"));

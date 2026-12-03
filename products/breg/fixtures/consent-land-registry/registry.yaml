@@ -634,6 +634,14 @@
               "principal",
               "active"
             ]
+          },
+          {
+            "recordType": "tenure-right",
+            "rowBoundaries": "unrestricted",
+            "operations": [
+              "reference"
+            ],
+            "readableFields": []
           }
         ]
       }

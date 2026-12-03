@@ -1548,9 +1548,34 @@ fn a_profile_that_only_writes_or_invokes_on_a_gated_entity_is_not_an_ungated_cli
             .collect::<Vec<_>>()
     };
     // A create response echoes only the row the caller just wrote, so a
-    // create-only permission reads no existing row without consent.
+    // create-only permission reads no existing row without consent. Naming a
+    // person or an enrolment in a write needs a read of it, so the create-only
+    // steward writes persons, and names neither persons nor enrolments.
+    let create_only_steward = |project: &mut Value| {
+        let records = project["accessProfiles"][STEWARD]["permissions"]["records"]
+            .as_array_mut()
+            .unwrap();
+        records.retain(|permission| permission["recordType"] != "enrolment");
+        for permission in records.iter_mut() {
+            if permission["recordType"] == "person" {
+                permission["operations"] = json!(["create"]);
+            }
+            if permission["recordType"] == "household-member"
+                || permission["recordType"] == "enrolment-household"
+            {
+                permission["operations"] = json!(["get"]);
+                permission.as_object_mut().unwrap().remove("writableFields");
+            }
+        }
+    };
     let mut create_only = source();
-    for permission in create_only["accessProfiles"][STEWARD]["permissions"]["records"]
+    create_only_steward(&mut create_only);
+    assert_eq!(findings(&create_only), Vec::<String>::new());
+
+    // A create-only enrolment names a person, so the steward needs a read of
+    // persons, which the gated person grant answers only with consent.
+    let mut create_only_enrolment = source();
+    for permission in create_only_enrolment["accessProfiles"][STEWARD]["permissions"]["records"]
         .as_array_mut()
         .unwrap()
     {
@@ -1558,7 +1583,16 @@ fn a_profile_that_only_writes_or_invokes_on_a_gated_entity_is_not_an_ungated_cli
             permission["operations"] = json!(["create"]);
         }
     }
-    assert_eq!(findings(&create_only), Vec::<String>::new());
+    let refused = compile(&create_only_enrolment).expect_err("naming a person needs a read of it");
+    assert!(
+        refused.diagnostics().iter().any(|diagnostic| {
+            diagnostic.code == "breg.access.reference-target-ungranted"
+                && diagnostic.path
+                    == "recordTypes[id=enrolment].accessProfiles[id=steward].writableFields[field=person]"
+        }),
+        "{:?}",
+        refused.diagnostics()
+    );
 
     // A patch answers with an existing row, so it still reads without consent.
     let mut patching = create_only.clone();
@@ -1578,13 +1612,6 @@ fn a_profile_that_only_writes_or_invokes_on_a_gated_entity_is_not_an_ungated_cli
     // An action target with empty row boundaries on the gated entity only
     // lets the action reference a row; it reads nothing through the profile.
     let mut self_issued = self_issued_project();
-    for permission in self_issued["accessProfiles"][STEWARD]["permissions"]["records"]
-        .as_array_mut()
-        .unwrap()
-    {
-        if permission["recordType"] == "person" || permission["recordType"] == "enrolment" {
-            permission["operations"] = json!(["create"]);
-        }
-    }
+    create_only_steward(&mut self_issued);
     assert_eq!(findings(&self_issued), Vec::<String>::new());
 }
