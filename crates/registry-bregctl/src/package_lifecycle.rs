@@ -14,8 +14,10 @@ use registry_breg::fixtures::{
 use registry_breg::package::{
     PackageError, PackageFileRole, PreparedPackage, FIXTURE_JOURNEYS_PATH,
 };
+use registry_platform_config::Posture;
 
 use crate::safe_path::{EntryStat, SafeDir, SafeEntry};
+use crate::OutputModes;
 
 const TEST_RECEIPT_PATH: &str = "schema-test-receipt.json";
 const PACKAGE_DIRECTORY: &str = "package";
@@ -72,12 +74,22 @@ pub(crate) fn run(
     test_receipt: ValidatedTestReceipt,
     build_directory: &Path,
     revision: Option<&str>,
+    posture: Posture,
 ) -> Result<PackageLifecycleOutcome, PackageLifecycleError> {
-    ensure_reviewer_evidence(build_directory, &test_receipt.bytes)?;
+    ensure_reviewer_evidence(
+        build_directory,
+        &test_receipt.bytes,
+        OutputModes::for_posture(posture),
+    )?;
 
-    let shared = prepared
-        .publish_to_directory_with_revision(&build_directory.join(PACKAGE_DIRECTORY), revision)
-        .map_err(PackageLifecycleError::Package)?;
+    let destination = build_directory.join(PACKAGE_DIRECTORY);
+    let shared = match posture {
+        Posture::Development => {
+            prepared.publish_private_to_directory_with_revision(&destination, revision)
+        }
+        Posture::Production => prepared.publish_to_directory_with_revision(&destination, revision),
+    }
+    .map_err(PackageLifecycleError::Package)?;
     Ok(PackageLifecycleOutcome {
         package_digest: shared.digest().to_owned(),
         registry_revision: prepared.registry().revision().to_owned(),
@@ -217,6 +229,7 @@ fn receipt_fields(path: &Path, bytes: &[u8]) -> Result<SchemaTestReceipt, Packag
 fn ensure_reviewer_evidence(
     build_directory: &Path,
     expected_test_receipt: &[u8],
+    modes: OutputModes,
 ) -> Result<(), PackageLifecycleError> {
     // Resolving once decides both outcomes: a build directory that is there
     // is compared through the descriptor this opens, and one that is not there
@@ -259,7 +272,8 @@ fn ensure_reviewer_evidence(
         return Ok(());
     }
     let files = BTreeMap::from([(TEST_RECEIPT_PATH.to_owned(), expected_test_receipt.to_vec())]);
-    super::write_source_files(build_directory, &files).map_err(|_| PackageLifecycleError::Output)
+    super::write_files_with_before_publish(build_directory, &files, modes, |_| Ok(()))
+        .map_err(|_| PackageLifecycleError::Output)
 }
 
 /// Read a bounded regular file through a held directory descriptor, for callers
@@ -414,7 +428,7 @@ mod tests {
             // Swap once the build directory is resolved, so only the held
             // descriptor still names the real tree.
             let guard = tree.arm();
-            let refused = ensure_reviewer_evidence(&build, b"receipt")
+            let refused = ensure_reviewer_evidence(&build, b"receipt", OutputModes::INHERITED)
                 .expect_err("an already published package directory is refused");
             drop(guard);
 
@@ -439,7 +453,7 @@ mod tests {
             // Swap once the build directory is resolved and before its evidence
             // is read, which is where a racing process would land.
             let guard = tree.arm_directory_swap();
-            let refused = ensure_reviewer_evidence(&build, b"receipt")
+            let refused = ensure_reviewer_evidence(&build, b"receipt", OutputModes::INHERITED)
                 .expect_err("evidence from a directory the operator never named is refused");
             drop(guard);
 
@@ -481,7 +495,7 @@ mod tests {
             let tree = race_tree();
             let build = tree.named("build");
 
-            ensure_reviewer_evidence(&build, b"receipt")
+            ensure_reviewer_evidence(&build, b"receipt", OutputModes::PRIVATE)
                 .expect("a build directory that is not there yet is the first run");
 
             assert_eq!(
@@ -504,7 +518,7 @@ mod tests {
             std::fs::write(decoy.join(TEST_RECEIPT_PATH), b"receipt").unwrap();
             symlink(&decoy, &build).unwrap();
 
-            let refused = ensure_reviewer_evidence(&build, b"receipt")
+            let refused = ensure_reviewer_evidence(&build, b"receipt", OutputModes::INHERITED)
                 .expect_err("a build directory reached through a symbolic link is refused");
 
             assert!(matches!(refused, PackageLifecycleError::Output));
