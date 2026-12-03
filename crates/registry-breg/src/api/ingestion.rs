@@ -1057,9 +1057,7 @@ fn parse_list_query(raw: Option<&str>) -> Result<IngestionListQuery, QueryParseE
             let (name, value) = pair.split_once('=').ok_or(QueryParseError::Invalid)?;
             let name = percent_decode(name).map_err(|_| QueryParseError::Invalid)?;
             if name == "after" {
-                return Err(QueryParseError::InvalidAt(
-                    crate::problem_location::QUERY_CONTAINER,
-                ));
+                return Err(QueryParseError::InvalidAt("after"));
             }
             let value = percent_decode(value).map_err(|_| ingestion_list_error(&name))?;
             match name.as_str() {
@@ -1224,7 +1222,7 @@ pub(super) fn append_openapi(
             "post".to_owned(),
             json!({
                 "operationId": operation_id("createRun"),
-                "x-registry-entity": surface.entity.id,
+                "x-registry-record-type": surface.entity.id,
                 "x-registry-operation": "ingestionCreateRun",
                 "security": [{"bearerAuth": []}],
                 "x-registry-accessProfile": surface.context.selected_profile(),
@@ -1244,7 +1242,7 @@ pub(super) fn append_openapi(
             "get".to_owned(),
             json!({
                 "operationId": operation_id("listRuns"),
-                "x-registry-entity": surface.entity.id,
+                "x-registry-record-type": surface.entity.id,
                 "x-registry-operation": "ingestionListRuns",
                 "security": [{"bearerAuth": []}],
                 "x-registry-accessProfile": surface.context.selected_profile(),
@@ -1303,7 +1301,7 @@ pub(super) fn append_openapi(
             "get".to_owned(),
             json!({
                 "operationId": operation_id("readRun"),
-                "x-registry-entity": surface.entity.id,
+                "x-registry-record-type": surface.entity.id,
                 "x-registry-operation": "ingestionReadRun",
                 "security": [{"bearerAuth": []}],
                 "x-registry-accessProfile": surface.context.selected_profile(),
@@ -1324,7 +1322,7 @@ pub(super) fn append_openapi(
             "post".to_owned(),
             json!({
                 "operationId": operation_id("submitChunk"),
-                "x-registry-entity": surface.entity.id,
+                "x-registry-record-type": surface.entity.id,
                 "x-registry-operation": "ingestionSubmitChunk",
                 "security": [{"bearerAuth": []}],
                 "x-registry-accessProfile": surface.context.selected_profile(),
@@ -1376,7 +1374,7 @@ pub(super) fn append_openapi(
             "post".to_owned(),
             json!({
                 "operationId": operation_id("cancelRun"),
-                "x-registry-entity": surface.entity.id,
+                "x-registry-record-type": surface.entity.id,
                 "x-registry-operation": "ingestionCancelRun",
                 "security": [{"bearerAuth": []}],
                 "x-registry-accessProfile": surface.context.selected_profile(),
@@ -1397,7 +1395,7 @@ pub(super) fn append_openapi(
             "get".to_owned(),
             json!({
                 "operationId": operation_id("chunkReceipt"),
-                "x-registry-entity": surface.entity.id,
+                "x-registry-record-type": surface.entity.id,
                 "x-registry-operation": "ingestionChunkReceipt",
                 "security": [{"bearerAuth": []}],
                 "x-registry-accessProfile": surface.context.selected_profile(),
