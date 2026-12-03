@@ -75,7 +75,7 @@ fn fixture() -> Value {
         "body": "json_patch",
         "contentType": "application/json-patch+json",
         "patchPathPrefix": "/data/",
-        "patchOperations": ["add", "replace", "remove", "test"],
+        "patchOperations": ["add", "replace", "test"],
         "removeSemantics": "set_null",
         "ifMatchRequired": true,
         "idempotencyKeyRequired": true,
@@ -776,7 +776,7 @@ fn list_query_and_presentation_descriptors_are_retained_without_authority() {
         "sortableFields": [{"id": "legal-name", "apiName": "legalName", "directions": ["asc", "desc"]}],
         "allowCount": true, "defaultPageSize": 25, "maximumPageSize": 100,
         "maximumFilterClauses": 5, "maximumInValues": 10,
-        "pagination": {"parameter": "$skiptoken", "responsePath": "pageInfo.nextCursor", "exclusive": true},
+        "pagination": {"parameter": "cursor", "responsePath": "pageInfo.nextCursor", "exclusive": true},
         "temporal": {"mode": "current"}
     });
     let metadata = parse(&value);
@@ -789,6 +789,9 @@ fn list_query_and_presentation_descriptors_are_retained_without_authority() {
     assert_eq!(query.filterable_fields[0].api_name, "legalName");
     assert_eq!(query.filterable_fields[0].operators, ["equals", "in"]);
     assert_eq!(query.maximum_page_size, 100);
+    assert_eq!(query.pagination.parameter, "cursor");
+    assert_eq!(query.pagination.response_path, "pageInfo.nextCursor");
+    assert!(query.pagination.exclusive);
     assert!(metadata
         .select_direct_write("records.company.get", "company-writer")
         .is_err());
@@ -843,7 +846,7 @@ fn unsupported_selector_is_omitted_and_unsupported_temporal_mode_stays_visible()
         "filterableFields": [], "sortableFields": [], "allowCount": false,
         "defaultPageSize": 25, "maximumPageSize": 100,
         "maximumFilterClauses": 5, "maximumInValues": 10,
-        "pagination": {"parameter": "$skiptoken", "responsePath": "pageInfo.nextCursor", "exclusive": true},
+        "pagination": {"parameter": "cursor", "responsePath": "pageInfo.nextCursor", "exclusive": true},
         "temporal": {"mode": "future-temporal-mode", "futureParameter": "at"}
     });
 
@@ -873,6 +876,29 @@ fn unsupported_selector_is_omitted_and_unsupported_temporal_mode_stays_visible()
         BRegMetadataErrorKind::Shape
     );
 
+    let mut conditional = value.clone();
+    conditional["operations"][2]["query"]["temporal"] = json!({
+        "mode": "as-of", "parameter": "asOf",
+        "required": false, "requiredOnFirstPage": true,
+        "schema": {"type": "string", "format": "date-time"}
+    });
+    let temporal = parse(&conditional)
+        .operation("records.company.get")
+        .unwrap()
+        .query()
+        .unwrap()
+        .temporal
+        .clone()
+        .unwrap();
+    assert_eq!(temporal, conditional["operations"][2]["query"]["temporal"]);
+    conditional["operations"][2]["query"]["temporal"]["requiredOnFirstPage"] = json!("true");
+    assert_eq!(
+        BRegMetadata::from_slice(&serde_json::to_vec(&conditional).unwrap())
+            .unwrap_err()
+            .kind(),
+        BRegMetadataErrorKind::Shape
+    );
+
     let mut malformed_temporal = value;
     malformed_temporal["operations"][2]["query"]["temporal"] = json!({"mode": "as-of"});
     assert_eq!(
@@ -892,7 +918,7 @@ fn unsupported_spatial_vocabulary_omits_only_the_spatial_capability() {
         "filterableFields": [], "sortableFields": [], "allowCount": false,
         "defaultPageSize": 25, "maximumPageSize": 100,
         "maximumFilterClauses": 5, "maximumInValues": 10,
-        "pagination": {"parameter": "$skiptoken", "responsePath": "pageInfo.nextCursor", "exclusive": true},
+        "pagination": {"parameter": "cursor", "responsePath": "pageInfo.nextCursor", "exclusive": true},
         "temporal": null,
         "spatialQueries": {"bbox": {"geometryProperty": "legalName",
             "maximumLongitudeSpanDegrees": 0.5, "maximumLatitudeSpanDegrees": 0.25,
@@ -1210,7 +1236,7 @@ fn complete_descriptive_metadata_is_retained_and_spatial_is_optional() {
         "filterableFields": [], "sortableFields": [], "allowCount": false,
         "defaultPageSize": 25, "maximumPageSize": 100, "maximumFilterClauses": 8,
         "maximumInValues": 16,
-        "pagination": {"parameter": "$skiptoken", "responsePath": "pageInfo.nextCursor", "exclusive": true},
+        "pagination": {"parameter": "cursor", "responsePath": "pageInfo.nextCursor", "exclusive": true},
         "temporal": null,
         "spatialQueries": {"bbox": {"geometryProperty": "legalName",
             "maximumLongitudeSpanDegrees": 0.5, "maximumLatitudeSpanDegrees": 0.25,
@@ -1266,7 +1292,7 @@ fn required_filters_are_validated_and_exposed_on_the_query() {
         "filterableFields": [], "sortableFields": [], "allowCount": false,
         "defaultPageSize": 25, "maximumPageSize": 100, "maximumFilterClauses": 8,
         "maximumInValues": 16,
-        "pagination": {"parameter": "$skiptoken", "responsePath": "pageInfo.nextCursor", "exclusive": true},
+        "pagination": {"parameter": "cursor", "responsePath": "pageInfo.nextCursor", "exclusive": true},
         "temporal": null
     });
     value["operations"][2]["query"]["requiredFilters"] =
