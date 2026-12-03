@@ -19,18 +19,17 @@ the version rule that order enforces, and what each product must leave behind wh
 ## Run one release everywhere
 
 Every Registry Stack artifact of a release shares one version: the runtimes, their adopter tooling,
-and the Rust, Node.js, and Python clients. Run the same release on every side. There is no
-supported version-skew window, between two runtimes or between a client and a runtime, and a
-rolling upgrade that mixes releases is not supported:
+and the Rust, Node.js, and Python clients. Upgrade runtimes together and match each client to its
+runtime release by default. Follow any wider server compatibility range declared for that client.
 
 - **Casework pins the BReg context contract.** The read-only provider checks the exact registry
   revision, context contract, and Proposal identity. A changed contract requires re-pairing; see
   [plan, apply, and serve](../../casework/#plan-apply-and-serve).
 - **Adopter tooling is checked.** `evidencectl` refuses an `evidence` or `bregctl` binary of
   another version.
-- **Clients are not checked.** Clients send no version, and runtimes accept any caller. Pre-1.0
-  client and wire contracts can change incompatibly between releases, so upgrade each client to
-  the same release as the runtime it calls.
+- **Client version pairing is a deployment decision.** Pre-1.0 client and wire contracts can
+  change incompatibly between releases. Check the target client's compatibility record before
+  pairing it with a runtime from another release.
 - **BReg activation is not rolling.** Once `bregctl apply` activates a successor, every `breg`
   process still running the previous package fails readiness until it restarts onto the successor.
   Plan the restart as part of the activation, not after it.
@@ -411,9 +410,12 @@ so a binary that cannot run leaves the installed toolset selected.
 
 ## Read HTTP responses in v0.52.0
 
-Run v0.52.0 clients with matching v0.52.0 runtimes. The BReg, Casework, Evidence, and Discovery
-SDKs accept additional members in ordinary successful HTTP response objects. Required fields
-must be present, and every known field must satisfy its current type and value constraints.
+Run the v0.52.0 BReg, Casework, and Evidence clients with matching runtimes. The v0.52.0 unified
+SDK declares Discovery v0.51.0 as its tested server baseline and v0.51.x as its compatible
+server patch line.
+
+The four SDKs accept additional members in ordinary successful HTTP response objects. Required
+fields must be present, and every known field must satisfy its current type and value constraints.
 In these response objects, the Rust, Node.js, and Python clients refuse duplicate members at
 any depth, including unfamiliar ones. Clients allow changes to Problem wording and check
 known combinations of type, code, and HTTP status. Structured errors retain unfamiliar
@@ -427,7 +429,8 @@ exact fields.
 
 The shared Review client accepts additive members in ordinary provider response objects. Review
 creation and other request bodies keep their exact contracts. Persist the accepted request
-binding and its submission digest, and use that exact binding for subsequent reads. A BReg
+binding and its submission digest. Pass the binding to the shared client's `request_progress`
+and `result` reads. The plain `request` read takes the request ID. A BReg
 Proposal Review context response requires the producer contract and its fields, and checks
 their bindings. The context may leave `requestId`, `result`, `handoff`, and `progressCode` absent
 or null. A value in any of those fields fails the context read. Review form identifiers and
@@ -473,6 +476,7 @@ migration steps. See [API stability and versioning](../../../reference/api-stabi
     crates/registry-breg-client/src/proposal.rs, BRegProposalReviewDocument and
     valid_review_projection() and review_context_exchange_requires_a_closed_producer_contract_binding;
     crates/registry-review-client/README.md;
+    crates/registry-review-client/src/client.rs, request(), request_progress() and result();
     crates/registry-evidence-client/src/client.rs, fetch_jwks();
     crates/registry-evidence-client-node/index.d.ts, fetchJwks();
     crates/registry-evidence-client/src/profile.rs, load_pinned_jwks();

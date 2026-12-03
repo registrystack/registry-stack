@@ -359,6 +359,7 @@ attribute the failure does not carry is absent in Node and `None` in Python.
 | `constraint` | `constraint` | A row-local constraint conflict |
 | `refusalCode` | `refusal_code` | The declared reason for `action.refused` or `statistical-dataset.release-refused` |
 | `reasonCode` | `reason_code` | The reason for `statistical-dataset.version-withdrawn` |
+| `guardReason` | `guard_reason` | The declared reason for `action.guard-failed`, when supplied |
 | `transportKind` | `transport_kind` | The transport failure category |
 | `tokenKind` | `token_kind` | The token failure category |
 
@@ -369,7 +370,7 @@ attribute the failure does not carry is absent in Node and `None` in Python.
 | `token` | The token provider could not supply a bearer | `tokenKind`, and `transportKind`, `code`, or `status` depending on the failure |
 | `transport` | The exchange failed below HTTP | `transportKind` |
 | `not-found` | The server answered `resource.not-found` | `status`, `code`, `traceId` |
-| `problem` | The server answered with any other valid Problem | `status` and `traceId`. A registered code adds `code` and any `fieldPath`, `constraint`, `refusalCode`, or `reasonCode`. An unfamiliar code adds `code` and `problemType`, except for the historical `request.plan_refused` fallback. |
+| `problem` | The server answered with any other valid Problem | `status` and `traceId`. A registered code adds `code` and any `fieldPath`, `constraint`, `refusalCode`, `reasonCode`, or `guardReason`. An unfamiliar code adds `code` and `problemType`, except for the historical `request.plan_refused` fallback. |
 | `protocol` | The response broke the contract | `status`, `traceId` when valid, and `code`: `header-bounds`, `trace-context`, `media-type`, `body`, `problem`, `entity-tag`, `profile-link`, `location`, `cache-policy`, `representation-digest`, `status`, or `protocol` |
 | `metadata-selection` | No binding matched | `code`: `not-found`, `unbound-source`, `profile-mismatch`, `unsupported-operation`, `required-capability`, or `contract-mismatch` |
 | `hook-verification` | A hook delivery was refused | `code`: `missing-header`, `duplicate-header`, `invalid-content-type`, `invalid-id`, `invalid-timestamp`, `stale-delivery`, `malformed-signature`, `unsupported-version`, `signature-mismatch`, `body-too-large`, `invalid-key`, `invalid-envelope`, or `id-mismatch` |
@@ -388,6 +389,8 @@ The [API reference](../breg-api/) lists the registered Problem codes.
     problem_code_str, problem_type,
     crates/registry-breg-client-node/client.d.ts, BaseRegistryClientError,
     crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi,
+    crates/registry-breg-client-node/__test__/action-refusals.test.js;
+    crates/registry-breg-client-py/tests/python/test_action_refusals.py;
     crates/registry-breg-client/tests/http_boundary.rs,
     unknown_problem_fallback_preserves_envelope_and_known_code_validation */}
 
