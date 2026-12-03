@@ -18,7 +18,7 @@ const EVIDENCE_NOT_AVAILABLE: &str = "evidence.unavailable";
 /// Longest accepted problem body. The closed contract is far smaller.
 pub(crate) const MAXIMUM_PROBLEM_BYTES: usize = 4 * 1024;
 
-const REGISTERED_PROBLEMS: [(u16, &str, &str, &str); 11] = [
+const REGISTERED_PROBLEMS: [(u16, &str, &str, &str); 12] = [
     (
         400,
         "evidence.invalid-request",
@@ -42,6 +42,12 @@ const REGISTERED_PROBLEMS: [(u16, &str, &str, &str); 11] = [
         "auth.invalid-credential",
         "Bearer access token is invalid",
         "bearer access token validation failed",
+    ),
+    (
+        401,
+        "platform.task-grant.development-assertion",
+        "Development task assertion refused",
+        "task grant was issued in the development posture",
     ),
     (
         403,
@@ -89,9 +95,8 @@ const REGISTERED_PROBLEMS: [(u16, &str, &str, &str); 11] = [
 
 /// Map a refused or failed exchange onto one coarse client failure.
 ///
-/// `Retry-After` is actionable only for a registered 429 response. The caller
-/// passes the trace ID extracted from an exact v0 `traceparent`, never a
-/// caller-controlled outbound context.
+/// `Retry-After` is actionable only for a valid 429 problem response.
+/// The caller passes the trace ID extracted from an exact v0 `traceparent`.
 pub(crate) fn map_problem(
     status: u16,
     media_type: Option<&str>,
@@ -100,54 +105,55 @@ pub(crate) fn map_problem(
     header_trace_id: Option<&str>,
 ) -> EvidenceClientError {
     let Some(problem) = parse_problem(media_type, body) else {
-        return protocol(status, header_trace_id, None);
+        return protocol(status, header_trace_id);
     };
     if problem.status != status || header_trace_id != Some(problem.trace_id.as_str()) {
-        return protocol(status, header_trace_id, None);
+        return protocol(status, header_trace_id);
     }
     if !(400..=599).contains(&status)
-        || !valid_problem_code(&problem.code)
-        || problem.type_uri != expected_type_uri(&problem.code)
+        || problem_type_uri(&problem.code).as_deref() != Some(problem.type_uri.as_str())
     {
-        return protocol(status, header_trace_id, None);
+        return protocol(status, header_trace_id);
     }
-    let registered = REGISTERED_PROBLEMS
-        .iter()
-        .find(|(_, registered_code, _, _)| *registered_code == problem.code);
-    if registered.is_some_and(|(registered_status, _, _, _)| *registered_status != status) {
-        return protocol(status, header_trace_id, None);
+    if registered_status(&problem.code).is_some_and(|registered| registered != status) {
+        return protocol(status, header_trace_id);
     }
-    match (status, registered.map(|(_, code, _, _)| *code)) {
-        (401 | 403 | 429, code) => EvidenceClientError::Denied {
+
+    let trace_id = Some(problem.trace_id.as_str().to_owned());
+    let code = problem.code;
+    match status {
+        401 | 403 | 429 => EvidenceClientError::Denied {
             status,
-            code: code.unwrap_or(problem.code.as_str()).to_owned(),
-            trace_id: Some(problem.trace_id.as_str().to_owned()),
+            code,
+            trace_id,
             retry_after_seconds: retry_after_seconds.filter(|_| status == 429),
         },
-        (422, Some(EVIDENCE_NOT_AVAILABLE)) => EvidenceClientError::NotAvailable {
-            trace_id: Some(problem.trace_id.as_str().to_owned()),
-        },
-        (422, None) => EvidenceClientError::NotAvailable {
-            trace_id: Some(problem.trace_id.as_str().to_owned()),
-        },
-        (400..=499, code) => EvidenceClientError::InvalidRequest {
+        422 if code == EVIDENCE_NOT_AVAILABLE => EvidenceClientError::NotAvailable { trace_id },
+        422 => EvidenceClientError::NotAvailableStatus { code, trace_id },
+        400..=499 => EvidenceClientError::InvalidRequest {
             status,
-            code: code.unwrap_or(problem.code.as_str()).to_owned(),
-            trace_id: Some(problem.trace_id.as_str().to_owned()),
+            code,
+            trace_id,
         },
-        (500..=599, code) => EvidenceClientError::Unavailable {
+        500..=599 => EvidenceClientError::Unavailable {
             status,
-            code: code.unwrap_or(problem.code.as_str()).to_owned(),
-            trace_id: Some(problem.trace_id.as_str().to_owned()),
+            code,
+            trace_id,
         },
-        _ => protocol(status, header_trace_id, None),
+        _ => protocol(status, header_trace_id),
     }
 }
 
-fn protocol(status: u16, trace_id: Option<&str>, code: Option<String>) -> EvidenceClientError {
+pub(crate) fn registered_status(code: &str) -> Option<u16> {
+    REGISTERED_PROBLEMS
+        .iter()
+        .find_map(|(status, registered, _, _)| (*registered == code).then_some(*status))
+}
+
+fn protocol(status: u16, trace_id: Option<&str>) -> EvidenceClientError {
     EvidenceClientError::Protocol {
         status,
-        code,
+        code: None,
         trace_id: trace_id.map(str::to_owned),
         retry_after_seconds: None,
     }
@@ -164,6 +170,10 @@ fn parse_problem(media_type: Option<&str>, body: &[u8]) -> Option<ProblemDocumen
     ProblemDocument::parse_exact(body, MAXIMUM_PROBLEM_BYTES).ok()
 }
 
+pub(crate) fn problem_type_uri(code: &str) -> Option<String> {
+    valid_problem_code(code).then(|| expected_type_uri(code))
+}
+
 fn expected_type_uri(code: &str) -> String {
     format!("{}{}", PROBLEM_TYPE_PREFIX, code.replace('.', "/"))
 }
@@ -172,16 +182,7 @@ fn valid_problem_code(code: &str) -> bool {
     if code.is_empty() || code.len() > 128 {
         return false;
     }
-    let mut segments = code.split('.');
-    let Some(family) = segments.next() else {
-        return false;
-    };
-    let Some(reason) = segments.next() else {
-        return false;
-    };
-    segments.next().is_none()
-        && valid_problem_code_segment(family)
-        && valid_problem_code_segment(reason)
+    code.contains('.') && code.split('.').all(valid_problem_code_segment)
 }
 
 fn valid_problem_code_segment(segment: &str) -> bool {
@@ -189,9 +190,12 @@ fn valid_problem_code_segment(segment: &str) -> bool {
         .as_bytes()
         .first()
         .is_some_and(|byte| byte.is_ascii_lowercase())
-        && segment
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && segment.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        })
 }
 
 /// The media type without its parameters.

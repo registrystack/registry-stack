@@ -227,9 +227,9 @@ class EvidenceClientError(Exception):
     "transport", "denied", "not-available", "invalid-request",
     "unavailable", "protocol", or "verification".
     Branch on `kind`, never on the rendered message, which this crate does
-    not freeze. `status`, `code`, `trace_id`, `retry_after_seconds`,
-    `transport_kind`, and `token_kind` are present only when the underlying
-    failure carries them; every other case leaves them `None`.
+    not freeze. `status`, `code`, `problem_type`, `trace_id`,
+    `retry_after_seconds`, `transport_kind`, and `token_kind` are set from
+    the underlying failure. Unavailable attributes are `None`.
 
     No attribute here ever carries response bytes, a credential, a header
     value, a selector value, or a subject binding.
@@ -243,6 +243,7 @@ class EvidenceClientError(Exception):
     kind: str
     status: Optional[int]
     code: Optional[str]
+    problem_type: Optional[str]
     trace_id: Optional[str]
     retry_after_seconds: Optional[int]
     transport_kind: Optional[str]
@@ -279,8 +280,8 @@ class DeniedError(EvidenceClientError):
     ...
 
 class NotAvailableError(EvidenceClientError):
-    """The deployment answered that no evidence is available for this
-    request."""
+    """The deployment returned HTTP 422. Status fallback for unrecognized
+    problems also carries `status`, `code`, and `problem_type`."""
 
     ...
 
