@@ -245,6 +245,33 @@ pub fn compile_project_with_assets(
     assets: &[ModuleAssetSource],
     profile: CompileProfile,
 ) -> Result<CompiledRegistry, CompileFailure> {
+    compile_with_reference_target_requirement(project, modules, assets, profile, true)
+}
+
+/// Reconstruct the schema of a verified predecessor for migration rehearsal.
+/// A v0.51.0 package can declare writable references without target grants.
+#[cfg(feature = "tooling")]
+pub(crate) fn compile_verified_predecessor_for_rehearsal(
+    project: &RegistryProject,
+    modules: &[RegistryModule],
+    assets: &[ModuleAssetSource],
+) -> Result<CompiledRegistry, CompileFailure> {
+    compile_with_reference_target_requirement(
+        project,
+        modules,
+        assets,
+        CompileProfile::Production,
+        false,
+    )
+}
+
+fn compile_with_reference_target_requirement(
+    project: &RegistryProject,
+    modules: &[RegistryModule],
+    assets: &[ModuleAssetSource],
+    profile: CompileProfile,
+    require_reference_target_grants: bool,
+) -> Result<CompiledRegistry, CompileFailure> {
     let mut diagnostics = Vec::new();
     let mut findings = Vec::new();
     if modules
@@ -339,7 +366,11 @@ pub fn compile_project_with_assets(
         &mut diagnostics,
     );
     crate::access::validate_access_requirements(&sources, &mut diagnostics);
-    crate::access::validate_reference_targets(&sources, &mut diagnostics);
+    crate::access::validate_reference_targets(
+        &sources,
+        require_reference_target_grants,
+        &mut diagnostics,
+    );
     crate::membership::validate(project, &action_sources, &sources, &mut diagnostics);
     crate::proposal_subject::validate_field_writes(
         project,

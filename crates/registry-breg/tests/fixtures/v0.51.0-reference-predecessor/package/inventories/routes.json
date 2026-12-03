@@ -1,0 +1,1 @@
+{"routes":[{"accessProfiles":["reader"],"defaultAccessProfile":"reader","id":"records.entry.list","method":"GET","operation":"list","path":"/v1/records/entries","queryKind":"list","recordType":"entry"},{"accessProfiles":["editor"],"defaultAccessProfile":"editor","id":"records.entry.create","method":"POST","operation":"create","path":"/v1/records/entries","recordType":"entry"}]}
