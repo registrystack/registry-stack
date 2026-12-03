@@ -5320,6 +5320,33 @@ async fn submit_reports_the_location_of_an_invalid_prefix_digest() {
     assert!(!problem.to_string().contains("unfinished"));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn submit_reports_safe_locations_for_invalid_items() {
+    let harness = IngestionHarness::create().await;
+    let claims = operator_claims(PRINCIPAL, "zone-a");
+    let mut invalid_quantity = announce_items("invalid-quantity", 1).remove(0);
+    invalid_quantity["data"]["quantity"] = json!("invalid quantity");
+    for (item, field_path) in [
+        (invalid_quantity, "/items/0/data/quantity"),
+        (json!({"operation": "create", "data": []}), "/items/0"),
+    ] {
+        let plan = plan_chunks(&[item], 3);
+        let run = harness.create_run(&claims, &plan).await;
+        let response = harness
+            .post_json(
+                &format!("/v1/records/widgets/ingestion-runs/{run}/chunks"),
+                &claims,
+                chunk_body(&plan, 0),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let problem = body_json(response).await;
+        assert_eq!(problem["code"], "request.invalid");
+        assert_eq!(problem["fieldPath"], field_path);
+        assert!(!problem.to_string().contains("invalid quantity"));
+    }
+}
+
 /// Chunk admission preserves a completable item budget: after a chunk takes
 /// its items, the remaining items must fit the remaining chunks, at least
 /// one per chunk and at most their combined maximum capacity, so a run can
