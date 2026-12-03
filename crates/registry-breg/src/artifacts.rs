@@ -3966,7 +3966,7 @@ fn operation_responses(spec: OpenApiOperationSpec<'_>) -> Value {
                 "Atomic batch committed",
                 StatusResponseHeaders::Mutation,
                 batch_response_schema(
-                    spec.schema_ref,
+                    json!({"$ref": format!("#/components/schemas/{}", spec.schema_ref)}),
                     batch.maximum_items,
                     allow_create,
                     allow_patch,
@@ -4508,8 +4508,8 @@ fn geojson_selection_examples(spec: OpenApiOperationSpec<'_>, profiles: &[&str])
     Value::Object(examples)
 }
 
-fn batch_response_schema(
-    schema_ref: &str,
+pub(crate) fn batch_response_schema(
+    domain_schema: Value,
     maximum_items: u16,
     allow_create: bool,
     allow_patch: bool,
@@ -4534,13 +4534,20 @@ fn batch_response_schema(
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["operation", "recordId", "revisionIdentifier", "etag", "domainData"],
+                    "required": ["operation", "record", "etag"],
                     "properties": {
                         "operation": {"enum": operations},
-                        "recordId": {"type": "string", "format": "uuid"},
-                        "revisionIdentifier": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+                        "record": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["recordId", "revisionId", "domainData"],
+                            "properties": {
+                                "recordId": {"type": "string", "format": "uuid"},
+                                "revisionId": {"type": "string", "pattern": "^[1-9][0-9]*$"},
+                                "domainData": domain_schema,
+                            },
+                        },
                         "etag": {"type": "string", "pattern": "^\\\"breg-[\\x21\\x23-\\x7E]+\\\"$"},
-                        "domainData": {"$ref": format!("#/components/schemas/{schema_ref}")},
                     }
                 }
             }
