@@ -5010,8 +5010,12 @@ fn project_rehearsal_baseline(
     let (sources, assets) =
         capture_compiler_inputs(manifest, loaded, PackageSourceMode::Predecessor)?;
     if !sources.has_historical_membership() {
-        return compile_captured_package_sources(manifest, &sources, &assets)
-            .map(|(registry, _)| registry);
+        return crate::compiler::compile_verified_predecessor_for_rehearsal(
+            &sources.project,
+            &sources.modules,
+            &assets,
+        )
+        .map_err(|_| PackageError::Derivation);
     }
 
     validate_predecessor_module_locks(&sources, &assets)?;
@@ -5433,21 +5437,13 @@ fn compile_package_sources(
     mode: PackageSourceMode,
 ) -> Result<(CompiledRegistry, bool)> {
     let (sources, assets) = capture_compiler_inputs(manifest, loaded, mode)?;
-    compile_captured_package_sources(manifest, &sources, &assets)
-}
-
-fn compile_captured_package_sources(
-    manifest: &PackageManifest,
-    sources: &ParsedPackageSources,
-    assets: &[ModuleAssetSource],
-) -> Result<(CompiledRegistry, bool)> {
     if sources.has_historical_membership() {
         return Err(PackageError::Derivation);
     }
     let compiled = compile_project_with_assets(
         &sources.project,
         &sources.modules,
-        assets,
+        &assets,
         CompileProfile::Production,
     )
     .map_err(|_| PackageError::Derivation)?;
