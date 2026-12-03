@@ -176,4 +176,4 @@ export CARGO_PROFILE_DEV_DEBUG=0
 export CARGO_PROFILE_TEST_DEBUG=0
 export RUSTC_WRAPPER=
 
-cargo test --locked -p registry-breg --features postgres-tls-test --test postgres_tls
+cargo test --locked -p registry-breg --features postgres-tls-test --lib --test postgres_tls
