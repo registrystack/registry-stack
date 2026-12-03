@@ -338,8 +338,9 @@ bounded by its `batch.maximumItems` and `batch.maximumBytes`:
 }
 ```
 
-The response is `{"snapshot", "results"}`. Each result carries `operation`, `recordId`,
-`revisionIdentifier`, `etag`, and `domainData`.
+The response carries `snapshot` and lists its `results` in request order. Each result contains
+`operation`, a Record under `record`, and its quoted strong `etag`. Read `record.recordId`,
+`record.revisionId`, and `record.domainData`. Keep the revision ID as a decimal string.
 
 `changeContext` is optional and covers the whole batch; an item-level override is refused. A
 `correction` requires a nonempty `reasonCode`. `reasonCode` holds at most 64 UTF-8 bytes,
@@ -505,10 +506,12 @@ checkpoint unchanged.
 | `chunkIndex`, `digest` | The committed chunk. |
 | `replayed` | `true` when this answer replays an earlier commit. |
 | `erased` | Always `false` in a served receipt. |
-| `batch` | The `{"snapshot", "results"}` answer the chunk committed, projected to the fields the run's profile can read now. |
+| `batch` | The [Batch response](#batch) for the committed chunk, projected to the fields the run's profile can read now. |
 
 `GET /v1/records/{route}/ingestion-runs/{run_id}/chunks/{chunk_index}/receipt` recovers the retained
-receipt under the same authority without resending the chunk.
+receipt under the same authority without resending the chunk. It returns the receipt object directly.
+Read the ordered results under `batch.results` on both that object and the receipt returned by
+chunk submission.
 BReg erases the receipt with the record history it describes.
 An admitted receipt read or exact replay then answers `410 ingestion.receipt-erased`.
 The chunk's counts stay in the run.
@@ -1035,6 +1038,7 @@ counted on the metrics listener rather than journaled; see
 | Create body | `/data` for a missing `data` member or a field you may not write, known or not; `/data/<apiName>` for a missing required field or a wrong value of a field you may write. |
 | Patch document | `/<n>` for operation `n`, `/<n>/op`, `/<n>/path` for a path outside `/data/` or a field you may not write, known or not, and `/<n>/value`. |
 | Batch body | `/items`, `/changeContext`, `/items/<n>`, `/items/<n>/operation`, `/items/<n>/recordId`, `/items/<n>/ifMatch`, `/items/<n>/patch`, and the create and patch forms above under `/items/<n>` and `/items/<n>/patch`. |
+| Ingestion body | A fixed request member such as `/prefixDigest` after admission. Chunk item faults use the same locations under `/items/<n>` as Batch. |
 | Header | `Idempotency-Key` when it is missing or malformed; `If-Match` when a batch request sends one, because each batch item carries its own `ifMatch`. |
 | Query | A recognised parameter such as `$filter` or `limit`, or the fixed location `query` for the whole query. |
 
@@ -1042,6 +1046,10 @@ Native Record reads can report recognised parameter syntax faults before checkin
 Revision routes accept only `accessProfile` and can name the first recognised extra option they check.
 An unknown member and a withheld one stop at the same location without exposing the member name.
 An oversized or non-JSON body can carry no `fieldPath`.
+
+{/* Evidence: crates/registry-breg/src/problem_location.rs, IngestionMember and RequestLocation::batch_item;
+    crates/registry-breg/src/api/ingestion.rs, parse_create_run_body(), parse_chunk_body(), batch_refusal_problem();
+    crates/registry-breg/tests/postgres_ingestion_runs.rs, submit_reports_the_location_of_an_invalid_prefix_digest. */}
 
 The following retired paging spellings return `400 query.invalid` at `fieldPath: "query"` after
 the route's admission checks:

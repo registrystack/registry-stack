@@ -254,7 +254,9 @@ atomic request. A stale item or a failed constraint rolls back every item, and i
 are checked on the final state. An optional change context records why: `{ kind: 'change' }` or
 `{ kind: 'correction', reasonCode }`, each with optional `reasonText` and `sourceReferences`
 (snake case in Python). Rust builds the request with
-`BRegBatchBuilder` and `BRegChangeContext`. The receipt carries a `snapshot` and per-item `results`.
+`BRegBatchBuilder` and `BRegChangeContext`. The result carries a `snapshot` and ordered `results`.
+In Node and Python, each item exposes its Record under `record` and its quoted strong ETag
+under `etag`. Rust exposes these results as `BRegBatchResult`.
 
 `tombstoneRecord(binding, recordId, etag, key)` removes a Record from live lists and
 returns the new revision. Permitted retained history stays readable.
@@ -288,7 +290,9 @@ chunk algorithm version.
 `submitIngestionChunk(route, runId, chunk, profileId)` sends one chunk. Each chunk carries a prefix
 digest, the SHA-256 of the raw input through the end of that chunk. Build it with
 `BRegIngestionPrefixDigest` and `encodeIngestionChunk` (`encode_ingestion_chunk` in Python). A
-resubmitted chunk replays its saved receipt instead of running twice.
+resubmitted chunk replays its saved receipt. Read its committed results in `receipt.batch`.
+`ingestionChunkReceipt` returns the receipt directly. In Rust, the receipt's
+`batch().results()` exposes the same typed items as a direct Batch.
 
 An erased chunk receipt answers `ingestion.receipt-erased`. Cancelling a run stops further chunks;
 committed chunks stay.
