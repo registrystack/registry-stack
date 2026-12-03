@@ -109,7 +109,7 @@ test('Casework accepts source threads with absent optional fields and still requ
     list: { ...link, method: 'GET', availability },
   }
   const readContext = (messages: unknown) => client(200, JSON.stringify({ ...taskContext, messages }),
-    { 'content-type': 'application/json', traceparent }).call('getReviewTaskContext', { path: { task_id: id } })
+    { 'content-type': 'application/json', traceparent }).call('getReviewTaskContext', { path: { taskId: id } })
 
   const thread = { count: 2, unread: 1, lastSentAt: sentAt, items: [erased, official], links }
   assert.equal((await readContext(undefined)).data.messages, undefined)
