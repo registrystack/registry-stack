@@ -1775,7 +1775,18 @@ impl BRegMetadata {
                     && request.if_match_required == Some(true)
                     && request.mutation_semantics.as_deref() == Some("direct")
                     && request.patch_path_prefix.as_deref() == Some("/data/")
-                    && request.patch_operations == ["add", "replace", "remove", "test"]
+                    && matches!(
+                        request
+                            .patch_operations
+                            .iter()
+                            .map(String::as_str)
+                            .collect::<Vec<_>>()
+                            .as_slice(),
+                        ["add", "replace"]
+                            | ["add", "replace", "remove"]
+                            | ["add", "replace", "test"]
+                            | ["add", "replace", "remove", "test"]
+                    )
                     && request.remove_semantics.as_deref() == Some("set_null")
                     && request.maximum_items.is_none()
                     && request.maximum_body_bytes.is_none()
@@ -3325,6 +3336,9 @@ fn validate_temporal(value: Value) -> Result<(), BRegMetadataError> {
         "as-of" => {
             bounded_text(required(&mut temporal, "parameter")?)?;
             boolean(required(&mut temporal, "required")?)?;
+            if let Some(first_page) = temporal.remove("requiredOnFirstPage") {
+                boolean(first_page)?;
+            }
             validate_schema_object(required(&mut temporal, "schema")?)?;
         }
         "snapshot" => {
