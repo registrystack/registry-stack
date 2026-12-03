@@ -1,0 +1,372 @@
+{
+  "version": 4,
+  "service": "registry-session",
+  "runtime": {
+    "image": "gcr.io/distroless/base-nossl-debian13:nonroot@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5",
+    "layer_ids": [
+      "sha256:a840dc2895e4fad2818f1924cbc18b764eedb5ef8e014ac085b9f70532578c48",
+      "sha256:621c35e751a51a9a9dc3e80aa0b7fe8be2a93402ea6ccd307d30852cd7776cda",
+      "sha256:b64fe4bb89ff075efc03878811052cbaf4f9dd891aed968e9ed6993fedf1f4a7",
+      "sha256:b5764396d8d3f88c6c91b8e97022f147ec721afcf85710d96775922e0df881af",
+      "sha256:275a30dd8ce958b21daa9ad962c6fbc09f98306ee2f486b65c9075dc257b1412",
+      "sha256:4d049f83d9cf21d1f5cc0e11deaf36df02790d0e60c1a3829538fb4b61685368",
+      "sha256:af5aa97ebe6ce1604747ec1e21af7136ded391bcabe4acef882e718a87c86bcc",
+      "sha256:6f1cdceb6a3146f0ccb986521156bef8a422cdbb0863396f7f751f575ba308f4",
+      "sha256:bd3cdfae1d3fdd83a2231d608969b38b82349777c2fff9a7c12d54f8ac5c9b38",
+      "sha256:4cde6b0bb6f50a5f255eef7b2a42162c661cf776b803225dcac9a659e396bb6b",
+      "sha256:ad51d0769d16ba578106a177987dfe3d2e02c1668c852b795b2f6b024068242a",
+      "sha256:f0e42608573850bddc6e1dcabb8a6ea34676a336964b3dbf006a4451f448be9f",
+      "sha256:0762a1f6557d1e88a761ab05aa7f65a10dc0e559913ea13befb873d907e1a396",
+      "sha256:eb7b5a19da3099c4f80908ddbf7078de1af8539077af1101c19e1eb587795ca4"
+    ],
+    "application_layer_ids": [
+      "sha256:81ec0f7f40ef073b9c65906e8f58c67543e5484b6ae0bedeef517206d3455461",
+      "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef"
+    ],
+    "config": {
+      "user": "65532",
+      "entrypoint": [
+        "/usr/local/bin/registry-session"
+      ],
+      "command": [
+        "--runtime-config",
+        "/etc/registry-session/runtime.yaml"
+      ],
+      "working_dir": "/var/lib/registry-session",
+      "environment": [
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
+      ],
+      "healthcheck": null,
+      "args_escaped": true,
+      "exposed_ports": [],
+      "stop_signal": ""
+    },
+    "definition_digest": "sha256:b12dc0b985c3ab5ed5fe040633f59a31cb25e6f4d17e7872f839aa4154ceafbd"
+  },
+  "policies": [
+    {
+      "tool": "zizmor",
+      "minimum_severity": "high",
+      "action": "block_unreviewed"
+    },
+    {
+      "tool": "grype",
+      "minimum_severity": "high",
+      "action": "block_unreviewed",
+      "block_fixable": true
+    }
+  ],
+  "exceptions": [
+    {
+      "vulnerability_id": "CVE-2026-102010",
+      "package": "gcc-14-base",
+      "installed_version": "14.2.0-19",
+      "severity": "High",
+      "status": "accepted_risk",
+      "owner": "@jeremi",
+      "rationale": "Reviewed on 2026-12-03 against the v0.52.0 review-only rehearsal 47115990108/1 for the stock Linux amd64 Registry Session service and the shipped CLI modes. The shipped executable serves Session's HTTP listeners, calls its issuer through Rustls and provides offline runtime checks and Envoy configuration generation and verification. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is the libstdc++ policy-based binary heap erase_if template. Debian associates this finding with the GCC source package. Glibc requires libgcc-s1 for on-demand unwinding, and that package requires the matching gcc-14-base, which supplies common package metadata. The exact unwinder needs only libc and its loader. The image contains no libstdc++ or libgomp, and the reviewed source, build features and ELF closure contain no supported call to the affected C++ path, including any compiled use of the affected template. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
+      "reviewed_at": "2026-12-03",
+      "expires_at": "2026-12-17",
+      "invalidation_triggers": [
+        "candidate_image_identity_mismatch",
+        "candidate_rootfs_changed",
+        "component_layer_changed",
+        "expired",
+        "exposure_assertion_changed",
+        "exposure_assertion_false",
+        "exposure_assertion_unevaluable",
+        "fix_available",
+        "material_finding_changed",
+        "package_version_changed",
+        "rootfs_evidence_mismatch",
+        "runtime_base_changed",
+        "runtime_config_changed"
+      ],
+      "runtime_definition_digest": "sha256:b12dc0b985c3ab5ed5fe040633f59a31cb25e6f4d17e7872f839aa4154ceafbd",
+      "component_layer_id": "sha256:81ec0f7f40ef073b9c65906e8f58c67543e5484b6ae0bedeef517206d3455461",
+      "exposure_assertion": {
+        "kind": "whole_image_fingerprint_equals",
+        "reference_image_digest": "sha256:7853334d84685f1533d04ba32e8fb8bf47786ed990a8933ff3ef10aa9c67dc84",
+        "reference_source_revision": "1ad3915fc5289c6b36c3d7281ae69bc3b81ccf15",
+        "reference_provenance": "local_reproduction",
+        "runtime_definition_digest": "sha256:b12dc0b985c3ab5ed5fe040633f59a31cb25e6f4d17e7872f839aa4154ceafbd",
+        "files": [
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+            "sha256": "sha256:8642358c60bdf4579911381070c69cc7b1a447809b73d483ce799c4421609d21"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+            "sha256": "sha256:cc7377e8816cefadbb4ee083f5387f67a4a883d90bc273160842a6ac075af662"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+            "sha256": "sha256:30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+            "sha256": "sha256:6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libpthread.so.0",
+            "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
+          },
+          {
+            "path": "/usr/local/bin/registry-session",
+            "sha256": "sha256:00c9ec66e0fbc1d2860c985870014131348da622fabeab23bbe14f79afe178dc"
+          }
+        ],
+        "definition_digest": "sha256:c9416e5f7a5b00be916df05d77e7d6140d98581a5fa0ddbef8c1c307d40870f0"
+      }
+    },
+    {
+      "vulnerability_id": "CVE-2026-102010",
+      "package": "libgcc-s1",
+      "installed_version": "14.2.0-19",
+      "severity": "High",
+      "status": "accepted_risk",
+      "owner": "@jeremi",
+      "rationale": "Reviewed on 2026-12-03 against the v0.52.0 review-only rehearsal 47115990108/1 for the stock Linux amd64 Registry Session service and the shipped CLI modes. The shipped executable serves Session's HTTP listeners, calls its issuer through Rustls and provides offline runtime checks and Envoy configuration generation and verification. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is the libstdc++ policy-based binary heap erase_if template. Debian associates this finding with the GCC source package. Glibc requires libgcc-s1 for on-demand unwinding, and that package requires the matching gcc-14-base, which supplies common package metadata. The exact unwinder needs only libc and its loader. The image contains no libstdc++ or libgomp, and the reviewed source, build features and ELF closure contain no supported call to the affected C++ path, including any compiled use of the affected template. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
+      "reviewed_at": "2026-12-03",
+      "expires_at": "2026-12-17",
+      "invalidation_triggers": [
+        "candidate_image_identity_mismatch",
+        "candidate_rootfs_changed",
+        "component_layer_changed",
+        "expired",
+        "exposure_assertion_changed",
+        "exposure_assertion_false",
+        "exposure_assertion_unevaluable",
+        "fix_available",
+        "material_finding_changed",
+        "package_version_changed",
+        "rootfs_evidence_mismatch",
+        "runtime_base_changed",
+        "runtime_config_changed"
+      ],
+      "runtime_definition_digest": "sha256:b12dc0b985c3ab5ed5fe040633f59a31cb25e6f4d17e7872f839aa4154ceafbd",
+      "component_layer_id": "sha256:81ec0f7f40ef073b9c65906e8f58c67543e5484b6ae0bedeef517206d3455461",
+      "exposure_assertion": {
+        "kind": "whole_image_fingerprint_equals",
+        "reference_image_digest": "sha256:7853334d84685f1533d04ba32e8fb8bf47786ed990a8933ff3ef10aa9c67dc84",
+        "reference_source_revision": "1ad3915fc5289c6b36c3d7281ae69bc3b81ccf15",
+        "reference_provenance": "local_reproduction",
+        "runtime_definition_digest": "sha256:b12dc0b985c3ab5ed5fe040633f59a31cb25e6f4d17e7872f839aa4154ceafbd",
+        "files": [
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+            "sha256": "sha256:8642358c60bdf4579911381070c69cc7b1a447809b73d483ce799c4421609d21"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+            "sha256": "sha256:cc7377e8816cefadbb4ee083f5387f67a4a883d90bc273160842a6ac075af662"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+            "sha256": "sha256:30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+            "sha256": "sha256:6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libpthread.so.0",
+            "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
+          },
+          {
+            "path": "/usr/local/bin/registry-session",
+            "sha256": "sha256:00c9ec66e0fbc1d2860c985870014131348da622fabeab23bbe14f79afe178dc"
+          }
+        ],
+        "definition_digest": "sha256:c9416e5f7a5b00be916df05d77e7d6140d98581a5fa0ddbef8c1c307d40870f0"
+      }
+    },
+    {
+      "vulnerability_id": "CVE-2026-84243",
+      "package": "libc6",
+      "installed_version": "2.41-12+deb13u5",
+      "severity": "High",
+      "status": "accepted_risk",
+      "owner": "@jeremi",
+      "rationale": "Reviewed on 2026-12-03 against the v0.52.0 review-only rehearsal 47115990108/1 for the stock Linux amd64 Registry Session service and the shipped CLI modes. The shipped executable serves Session's HTTP listeners, calls its issuer through Rustls and provides offline runtime checks and Envoy configuration generation and verification. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is glibc gettext LANGUAGE catalog selection. Glibc can reach gettext internally during ordinary error reporting. The reviewed executables retain their startup C message locale. Their imports and resolved lookups contain no locale setter or gettext entry point, and the shipped process has no locale overrides or message catalogs. The C message locale prevents selection of the affected LANGUAGE catalog path. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
+      "reviewed_at": "2026-12-03",
+      "expires_at": "2026-12-17",
+      "invalidation_triggers": [
+        "candidate_image_identity_mismatch",
+        "candidate_rootfs_changed",
+        "component_layer_changed",
+        "expired",
+        "exposure_assertion_changed",
+        "exposure_assertion_false",
+        "exposure_assertion_unevaluable",
+        "fix_available",
+        "material_finding_changed",
+        "package_version_changed",
+        "rootfs_evidence_mismatch",
+        "runtime_base_changed",
+        "runtime_config_changed"
+      ],
+      "runtime_definition_digest": "sha256:b12dc0b985c3ab5ed5fe040633f59a31cb25e6f4d17e7872f839aa4154ceafbd",
+      "component_layer_id": "sha256:81ec0f7f40ef073b9c65906e8f58c67543e5484b6ae0bedeef517206d3455461",
+      "exposure_assertion": {
+        "kind": "whole_image_fingerprint_equals",
+        "reference_image_digest": "sha256:7853334d84685f1533d04ba32e8fb8bf47786ed990a8933ff3ef10aa9c67dc84",
+        "reference_source_revision": "1ad3915fc5289c6b36c3d7281ae69bc3b81ccf15",
+        "reference_provenance": "local_reproduction",
+        "runtime_definition_digest": "sha256:b12dc0b985c3ab5ed5fe040633f59a31cb25e6f4d17e7872f839aa4154ceafbd",
+        "files": [
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+            "sha256": "sha256:8642358c60bdf4579911381070c69cc7b1a447809b73d483ce799c4421609d21"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+            "sha256": "sha256:cc7377e8816cefadbb4ee083f5387f67a4a883d90bc273160842a6ac075af662"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+            "sha256": "sha256:30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+            "sha256": "sha256:6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libpthread.so.0",
+            "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
+          },
+          {
+            "path": "/usr/local/bin/registry-session",
+            "sha256": "sha256:00c9ec66e0fbc1d2860c985870014131348da622fabeab23bbe14f79afe178dc"
+          }
+        ],
+        "definition_digest": "sha256:c9416e5f7a5b00be916df05d77e7d6140d98581a5fa0ddbef8c1c307d40870f0"
+      }
+    },
+    {
+      "vulnerability_id": "CVE-2026-95619",
+      "package": "gcc-14-base",
+      "installed_version": "14.2.0-19",
+      "severity": "High",
+      "status": "accepted_risk",
+      "owner": "@jeremi",
+      "rationale": "Reviewed on 2026-12-03 against the v0.52.0 review-only rehearsal 47115990108/1 for the stock Linux amd64 Registry Session service and the shipped CLI modes. The shipped executable serves Session's HTTP listeners, calls its issuer through Rustls and provides offline runtime checks and Envoy configuration generation and verification. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is libstdc++ aligned operator new. Debian associates this finding with the GCC source package. Glibc requires libgcc-s1 for on-demand unwinding, and that package requires the matching gcc-14-base, which supplies common package metadata. The exact unwinder needs only libc and its loader. The image contains no libstdc++ or libgomp, and the reviewed source, build features and ELF closure contain no supported call to the affected C++ path, including any compiled use of the affected template. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
+      "reviewed_at": "2026-12-03",
+      "expires_at": "2026-12-17",
+      "invalidation_triggers": [
+        "candidate_image_identity_mismatch",
+        "candidate_rootfs_changed",
+        "component_layer_changed",
+        "expired",
+        "exposure_assertion_changed",
+        "exposure_assertion_false",
+        "exposure_assertion_unevaluable",
+        "fix_available",
+        "material_finding_changed",
+        "package_version_changed",
+        "rootfs_evidence_mismatch",
+        "runtime_base_changed",
+        "runtime_config_changed"
+      ],
+      "runtime_definition_digest": "sha256:b12dc0b985c3ab5ed5fe040633f59a31cb25e6f4d17e7872f839aa4154ceafbd",
+      "component_layer_id": "sha256:81ec0f7f40ef073b9c65906e8f58c67543e5484b6ae0bedeef517206d3455461",
+      "exposure_assertion": {
+        "kind": "whole_image_fingerprint_equals",
+        "reference_image_digest": "sha256:7853334d84685f1533d04ba32e8fb8bf47786ed990a8933ff3ef10aa9c67dc84",
+        "reference_source_revision": "1ad3915fc5289c6b36c3d7281ae69bc3b81ccf15",
+        "reference_provenance": "local_reproduction",
+        "runtime_definition_digest": "sha256:b12dc0b985c3ab5ed5fe040633f59a31cb25e6f4d17e7872f839aa4154ceafbd",
+        "files": [
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+            "sha256": "sha256:8642358c60bdf4579911381070c69cc7b1a447809b73d483ce799c4421609d21"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+            "sha256": "sha256:cc7377e8816cefadbb4ee083f5387f67a4a883d90bc273160842a6ac075af662"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+            "sha256": "sha256:30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+            "sha256": "sha256:6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libpthread.so.0",
+            "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
+          },
+          {
+            "path": "/usr/local/bin/registry-session",
+            "sha256": "sha256:00c9ec66e0fbc1d2860c985870014131348da622fabeab23bbe14f79afe178dc"
+          }
+        ],
+        "definition_digest": "sha256:c9416e5f7a5b00be916df05d77e7d6140d98581a5fa0ddbef8c1c307d40870f0"
+      }
+    },
+    {
+      "vulnerability_id": "CVE-2026-95619",
+      "package": "libgcc-s1",
+      "installed_version": "14.2.0-19",
+      "severity": "High",
+      "status": "accepted_risk",
+      "owner": "@jeremi",
+      "rationale": "Reviewed on 2026-12-03 against the v0.52.0 review-only rehearsal 47115990108/1 for the stock Linux amd64 Registry Session service and the shipped CLI modes. The shipped executable serves Session's HTTP listeners, calls its issuer through Rustls and provides offline runtime checks and Envoy configuration generation and verification. The Debian 13 scan reports this match as High with no fixed version, and the Debian tracker lists the stable package as vulnerable. The affected code is libstdc++ aligned operator new. Debian associates this finding with the GCC source package. Glibc requires libgcc-s1 for on-demand unwinding, and that package requires the matching gcc-14-base, which supplies common package metadata. The exact unwinder needs only libc and its loader. The image contains no libstdc++ or libgomp, and the reviewed source, build features and ELF closure contain no supported call to the affected C++ path, including any compiled use of the affected template. Reassess by 2026-12-17, on a stable fix, or on a change to the reviewed process configuration, native closure or shipped executable set.",
+      "reviewed_at": "2026-12-03",
+      "expires_at": "2026-12-17",
+      "invalidation_triggers": [
+        "candidate_image_identity_mismatch",
+        "candidate_rootfs_changed",
+        "component_layer_changed",
+        "expired",
+        "exposure_assertion_changed",
+        "exposure_assertion_false",
+        "exposure_assertion_unevaluable",
+        "fix_available",
+        "material_finding_changed",
+        "package_version_changed",
+        "rootfs_evidence_mismatch",
+        "runtime_base_changed",
+        "runtime_config_changed"
+      ],
+      "runtime_definition_digest": "sha256:b12dc0b985c3ab5ed5fe040633f59a31cb25e6f4d17e7872f839aa4154ceafbd",
+      "component_layer_id": "sha256:81ec0f7f40ef073b9c65906e8f58c67543e5484b6ae0bedeef517206d3455461",
+      "exposure_assertion": {
+        "kind": "whole_image_fingerprint_equals",
+        "reference_image_digest": "sha256:7853334d84685f1533d04ba32e8fb8bf47786ed990a8933ff3ef10aa9c67dc84",
+        "reference_source_revision": "1ad3915fc5289c6b36c3d7281ae69bc3b81ccf15",
+        "reference_provenance": "local_reproduction",
+        "runtime_definition_digest": "sha256:b12dc0b985c3ab5ed5fe040633f59a31cb25e6f4d17e7872f839aa4154ceafbd",
+        "files": [
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+            "sha256": "sha256:8642358c60bdf4579911381070c69cc7b1a447809b73d483ce799c4421609d21"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libc.so.6",
+            "sha256": "sha256:cc7377e8816cefadbb4ee083f5387f67a4a883d90bc273160842a6ac075af662"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1",
+            "sha256": "sha256:30c61ab012a4241bed033725a09b61f5fdd3bb7df95ee852d0b096520524c7af"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libm.so.6",
+            "sha256": "sha256:6d567d53e895273ca14a1f9dc164fc6c8d39aed2f60aa46a733c2784228915f3"
+          },
+          {
+            "path": "/usr/lib/x86_64-linux-gnu/libpthread.so.0",
+            "sha256": "sha256:85e21f7dba0394411d00959176fd18b470e575b0b05f1f4f41e5636802ce0500"
+          },
+          {
+            "path": "/usr/local/bin/registry-session",
+            "sha256": "sha256:00c9ec66e0fbc1d2860c985870014131348da622fabeab23bbe14f79afe178dc"
+          }
+        ],
+        "definition_digest": "sha256:c9416e5f7a5b00be916df05d77e7d6140d98581a5fa0ddbef8c1c307d40870f0"
+      }
+    }
+  ]
+}

@@ -29,26 +29,30 @@ LIVE_BASELINES = (
     ROOT / "release/security/evidence-oid4vci-advisory-baseline.json",
     ROOT / "release/security/messaging-advisory-baseline.json",
     ROOT / "release/security/registry-render-advisory-baseline.json",
+    ROOT / "release/security/coordinator-advisory-baseline.json",
+    ROOT / "release/security/registry-session-advisory-baseline.json",
 )
 LIVE_REFERENCE_IMAGE_DIGESTS = {
-    "breg": "sha256:c569f584e67ac5fd8602eefbbab171e2414c71411bf7cc285c4d524ebeb3e856",
-    "casework": "sha256:e5d94b2b30eabb46d67074b51b14fd06b6e0cc0dffc894aba34846d82371dd07",
-    "discovery": "sha256:2a23d7f71583518c44dda83bb0796a0801c6a0fb13cd23c2fa30c5644f88f563",
-    "evidence": "sha256:3c35f19108a3cbc86c7a5c2cd380693b1949c4afc6510d5464ff69e60005b5b7",
-    "scheduling": "sha256:64779f4739e3cb1c4b3f4478a342a206f61fbbc5b6795ababaaa5c54eb34656c",
-    "breg-mcp": "sha256:ee36b33ab1d5218383e8a7e0cb52b59f1c4c9e12eae7a5be3cb83b6514e1db6b",
-    "breg-review": "sha256:1b1294d123afb90c076e65d3f4857ebdcbb6b695caac0933d98e0e32526ca49a",
-    "evidence-oid4vci": "sha256:d80f202a6e890e9a330e6834dff7b8fc3dd0b2e2d7c124a80bf189cbdea7117e",
-    "messaging": "sha256:0ca730172583a356608aee8e0fbafa0309952632efabc1802fb298143b68f978",
-    "registry-render": "sha256:5307cb13e36c84c3fc98ce8421d0ae3955ef5f0db0aea12ac081ffe9a6c6907e",
+    "breg": "sha256:b9abf46aa4fa2bbc9955d3b35b3eddc64c8b84617e591f13cf689653acbf2f22",
+    "casework": "sha256:fef900bd33ebe295115b91f9ccfb430474ddd1e5cddc8caf3d4d1302f7fc92b7",
+    "discovery": "sha256:ee00363fccb14b292cc72abab7a147c653018b64667033bdd09d42ef17db3eb7",
+    "evidence": "sha256:18e7db6944f5ce2e3f06c27c09371591c94983e0ec1cc18bc6c246a7ca11d050",
+    "scheduling": "sha256:e8de1b11a8335ad3a8c0e2a172a107f51311a1f2734bc9918fdb50b2ed8a5726",
+    "breg-mcp": "sha256:009937b9be6ebcdc9081000e0222a6e4915e4f90c9026690087de3f1e8639712",
+    "breg-review": "sha256:cb9a69c10da1678a6369af4bffa2f346fa5cd0b4759b358006de7952f8b43843",
+    "evidence-oid4vci": "sha256:8912d12307f4c650500b1545e5928df1007ca35b738fda8bfb639d3ef02aca3d",
+    "messaging": "sha256:4ce81752e6f411750b11771f1c47aba93e19e31f5e3cb89d84ca2767ab61da2a",
+    "registry-render": "sha256:779177034caf553d61ee06a399283210f8556290dc23d7235d306ceaa1a7f0f6",
+    "coordinator": "sha256:6aadc005132216ca691cb365314f74a88ed3eaad14317b85f0742284833d8e27",
+    "registry-session": "sha256:7853334d84685f1533d04ba32e8fb8bf47786ed990a8933ff3ef10aa9c67dc84",
 }
-LIVE_REFERENCE_SOURCE_REVISION = "80b980a3a798110082aafe1118b9f6abb01a6e5e"
+LIVE_REFERENCE_SOURCE_REVISION = "1ad3915fc5289c6b36c3d7281ae69bc3b81ccf15"
 LIVE_RENEWED_SOURCE_REVISIONS = {}
 # The date the live exceptions below were reviewed against, stated here rather
 # than derived from the baselines: deriving it from their own reviewed_at values
 # would make the checker's future-dated guard unreachable for the newest
 # exception. Move it forward by hand when the baselines are renewed.
-LIVE_REVIEW_EVALUATION_DATE = "2026-12-02"
+LIVE_REVIEW_EVALUATION_DATE = "2026-12-03"
 LIVE_REFERENCE_PROVENANCE = {
     "breg": "local_reproduction",
     "casework": "local_reproduction",
@@ -60,19 +64,24 @@ LIVE_REFERENCE_PROVENANCE = {
     "evidence-oid4vci": "local_reproduction",
     "messaging": "local_reproduction",
     "registry-render": "local_reproduction",
+    "coordinator": "local_reproduction",
+    "registry-session": "local_reproduction",
 }
 LIVE_EXECUTABLES = {
-    "breg": "/usr/local/bin/breg",
-    "casework": "/usr/local/bin/casework",
-    "discovery": "/usr/local/bin/discovery",
-    "evidence": "/usr/local/bin/evidence",
-    "scheduling": "/usr/local/bin/scheduling",
-    "breg-mcp": "/usr/local/bin/breg-mcp",
-    "breg-review": "/usr/local/bin/breg-review",
-    "evidence-oid4vci": "/usr/local/bin/evidence-oid4vci",
-    "messaging": "/usr/local/bin/messaging",
-    "registry-render": "/usr/local/bin/registry-render",
+    "breg": ("/usr/local/bin/breg",),
+    "casework": ("/usr/local/bin/casework",),
+    "discovery": ("/usr/local/bin/discovery",),
+    "evidence": ("/usr/local/bin/evidence",),
+    "scheduling": ("/usr/local/bin/scheduling",),
+    "breg-mcp": ("/usr/local/bin/breg-mcp",),
+    "breg-review": ("/usr/local/bin/breg-review",),
+    "evidence-oid4vci": ("/usr/local/bin/evidence-oid4vci",),
+    "messaging": ("/usr/local/bin/messaging",),
+    "registry-render": ("/usr/local/bin/registry-render",),
+    "coordinator": ("/usr/local/bin/coordinator", "/usr/local/bin/coordinatorctl"),
+    "registry-session": ("/usr/local/bin/registry-session",),
 }
+LIVE_BASE_NOSSL_IMAGES = {"coordinator", "registry-session"}
 
 
 def load_module():
@@ -1497,8 +1506,13 @@ class AdvisoryBaselineCheckTest(unittest.TestCase):
         spec.loader.exec_module(images)
         for path in LIVE_BASELINES:
             baseline = self.module.load_baseline(path)
+            overlays = (
+                images.BASE_NOSSL_PACKAGES
+                if baseline["service"] in LIVE_BASE_NOSSL_IMAGES
+                else images.RUNTIME_PACKAGES
+            )
             for exception in baseline["exceptions"]:
-                overlay = images.RUNTIME_PACKAGES.get(exception["package"])
+                overlay = overlays.get(exception["package"])
                 if overlay is None:
                     continue
                 with self.subTest(
@@ -1543,18 +1557,20 @@ class AdvisoryBaselineCheckTest(unittest.TestCase):
                     baseline["runtime"]["definition_digest"],
                     live_assertion["runtime_definition_digest"],
                 )
-                executable = LIVE_EXECUTABLES[service]
+                executables = LIVE_EXECUTABLES[service]
+                expected_paths = {
+                    *executables,
+                    "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
+                    "/usr/lib/x86_64-linux-gnu/libc.so.6",
+                    "/usr/lib/x86_64-linux-gnu/libpthread.so.0",
+                    "/usr/lib/x86_64-linux-gnu/libm.so.6",
+                }
+                if service in LIVE_BASE_NOSSL_IMAGES:
+                    unwinder = "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1"
+                    expected_paths.add(unwinder)
+                    self.write_elf(unwinder, needed=("libc.so.6", "ld-linux-x86-64.so.2"))
                 paths = {entry["path"] for entry in live_assertion["files"]}
-                self.assertEqual(
-                    {
-                        executable,
-                        "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
-                        "/usr/lib/x86_64-linux-gnu/libc.so.6",
-                        "/usr/lib/x86_64-linux-gnu/libpthread.so.0",
-                        "/usr/lib/x86_64-linux-gnu/libm.so.6",
-                    },
-                    paths,
-                )
+                self.assertEqual(expected_paths, paths)
                 self.write_elf("/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2")
                 interpreter_alias = self.rootfs / "lib64/ld-linux-x86-64.so.2"
                 interpreter_alias.parent.mkdir(parents=True, exist_ok=True)
@@ -1568,11 +1584,12 @@ class AdvisoryBaselineCheckTest(unittest.TestCase):
                 )
                 self.write_elf("/usr/lib/x86_64-linux-gnu/libpthread.so.0")
                 self.write_elf("/usr/lib/x86_64-linux-gnu/libm.so.6")
-                self.write_elf(
-                    executable,
-                    needed=("libc.so.6", "libpthread.so.0", "libm.so.6"),
-                    interpreter="/lib64/ld-linux-x86-64.so.2",
-                )
+                for executable in executables:
+                    self.write_elf(
+                        executable,
+                        needed=("libc.so.6", "libpthread.so.0", "libm.so.6"),
+                        interpreter="/lib64/ld-linux-x86-64.so.2",
+                    )
                 assertion = copy.deepcopy(live_assertion)
                 assertion["files"] = [
                     {
