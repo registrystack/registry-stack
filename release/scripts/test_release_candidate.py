@@ -1935,6 +1935,9 @@ class ReleaseCandidateTest(TestCase):
             ROOT / "release/docker/Dockerfile.coordinator",
             root / "release/docker/Dockerfile.coordinator",
         )
+        cleanup = root / "release/scripts/cleanup-release-candidates.py"
+        bootstrapped_cleanup = cleanup.read_text(encoding="utf-8")
+        self.without_candidate_packages(root, "coordinator")
         with self.assertRaisesRegex(
             self.module.CandidateError,
             "coordinator advisory baseline is missing",
@@ -1947,14 +1950,7 @@ class ReleaseCandidateTest(TestCase):
             self.module.check_image_onboarding(
                 root, "0.42.0", allow_missing_baseline=True
             )
-        cleanup = root / "release/scripts/cleanup-release-candidates.py"
-        cleanup.write_text(
-            cleanup.read_text(encoding="utf-8").replace(
-                '    "messaging-candidate",\n',
-                '    "messaging-candidate",\n    "coordinator-candidate",\n',
-            ),
-            encoding="utf-8",
-        )
+        cleanup.write_text(bootstrapped_cleanup, encoding="utf-8")
         self.assertEqual(
             self.module._candidate_image_names("0.42.0"),
             self.module.check_image_onboarding(
