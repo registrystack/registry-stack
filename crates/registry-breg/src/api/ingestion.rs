@@ -18,6 +18,7 @@ use crate::postgres::{
     IngestionChunkSubmitInput, IngestionRunCreateInput, IngestionRunListQuery,
     IngestionServiceError,
 };
+use crate::problem_location::IngestionMember;
 
 /// The create-run document is a small fixed-shape binding, not a bulk input:
 /// the source bytes stay with the caller and only digests travel.
@@ -222,16 +223,21 @@ async fn create_run(
         )
         .await;
     };
-    let Ok(input) = parse_create_run_body(&body, &binding.base.entity_id) else {
-        return audited_mutation_refusal(
-            mutations,
-            &binding.base,
-            &surface.context,
-            None,
-            invalid_request(),
-            &correlation,
-        )
-        .await;
+    let input = match parse_create_run_body(&body, &binding.base.entity_id) {
+        Ok(input) => input,
+        Err(location) => {
+            return audited_mutation_refusal(
+                mutations,
+                &binding.base,
+                &surface.context,
+                None,
+                location
+                    .as_ref()
+                    .map_or_else(invalid_request, invalid_request_at),
+                &correlation,
+            )
+            .await
+        }
     };
     match mutations
         .create_ingestion_run(&surface.context, &correlation, input)
@@ -592,16 +598,21 @@ async fn submit_chunk(
         )
         .await;
     };
-    let Ok(parsed) = parse_chunk_body(&body, usize::from(crate::compiler::MAX_BATCH_ITEMS)) else {
-        return audited_mutation_refusal(
-            mutations,
-            &binding.base,
-            &surface.context,
-            None,
-            invalid_request(),
-            &correlation,
-        )
-        .await;
+    let parsed = match parse_chunk_body(&body, usize::from(crate::compiler::MAX_BATCH_ITEMS)) {
+        Ok(parsed) => parsed,
+        Err(location) => {
+            return audited_mutation_refusal(
+                mutations,
+                &binding.base,
+                &surface.context,
+                None,
+                location
+                    .as_ref()
+                    .map_or_else(invalid_request, invalid_request_at),
+                &correlation,
+            )
+            .await
+        }
     };
     let Some(run_id) = path_run_id(&path) else {
         return audited_mutation_refusal(
@@ -813,71 +824,81 @@ pub(super) fn batch_refusal_problem(refusal: crate::mutation::IngestionRefusal) 
 /// The exact create-run document: the operation, the selected profile, the
 /// binding the run announces, and the derived input counts. Every member is
 /// required and no other member is admitted.
-fn parse_create_run_body(body: &[u8], entity_id: &str) -> Result<IngestionRunCreateInput, ()> {
-    const MEMBERS: [&str; 9] = [
-        "operation",
-        "profileId",
-        "packageRevision",
-        "schemaFingerprint",
-        "inputDigest",
-        "inputLength",
-        "itemCount",
-        "chunkCount",
-        "chunkAlgorithmVersion",
-    ];
-    let value = parse_json_strict(body).map_err(|_| ())?;
-    let object = value.as_object().ok_or(())?;
-    if object.len() != MEMBERS.len() || MEMBERS.iter().any(|member| !object.contains_key(*member)) {
-        return Err(());
-    }
-    let text = |member: &str| {
+fn parse_create_run_body(
+    body: &[u8],
+    entity_id: &str,
+) -> Result<IngestionRunCreateInput, Option<RequestLocation>> {
+    use IngestionMember as Member;
+    let value = parse_json_strict(body).map_err(|_| None)?;
+    let object = ingestion_request_object(&value, &Member::RUN)?;
+    let text = |member: Member| {
         object
-            .get(member)
+            .get(member.name())
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
             .map(str::to_owned)
-            .ok_or(())
+            .ok_or_else(|| Some(member.location()))
     };
-    let operation = text("operation")?;
+    let operation = text(Member::Operation)?;
     if !matches!(operation.as_str(), "create" | "patch") {
-        return Err(());
+        return Err(Some(Member::Operation.location()));
     }
-    let input_digest = text("inputDigest")?;
+    let input_digest = text(Member::InputDigest)?;
     if !valid_digest(&input_digest) {
-        return Err(());
+        return Err(Some(Member::InputDigest.location()));
     }
-    let chunk_algorithm_version = text("chunkAlgorithmVersion")?;
+    let chunk_algorithm_version = text(Member::ChunkAlgorithmVersion)?;
     if chunk_algorithm_version != crate::data::RUN_CHUNK_ALGORITHM_VERSION {
-        return Err(());
+        return Err(Some(Member::ChunkAlgorithmVersion.location()));
     }
-    let count = |member: &str| {
-        let value =
-            i64::try_from(object.get(member).and_then(Value::as_u64).ok_or(())?).map_err(|_| ())?;
-        if value > MAXIMUM_JAVASCRIPT_SAFE_INTEGER {
-            return Err(());
-        }
-        Ok(value)
+    let count = |member: Member, minimum: i64| {
+        ingestion_integer(object, member)
+            .ok()
+            .filter(|value| (minimum..=MAXIMUM_JAVASCRIPT_SAFE_INTEGER).contains(value))
+            .ok_or_else(|| Some(member.location()))
     };
-    let (input_length, item_count, chunk_count) = (
-        count("inputLength")?,
-        count("itemCount")?,
-        count("chunkCount")?,
-    );
-    if item_count <= 0 || chunk_count <= 0 {
-        return Err(());
-    }
     Ok(IngestionRunCreateInput {
         entity_id: entity_id.to_owned(),
         operation,
-        profile_id: text("profileId")?,
-        package_revision: text("packageRevision")?,
-        schema_fingerprint: text("schemaFingerprint")?,
+        profile_id: text(Member::ProfileId)?,
+        package_revision: text(Member::PackageRevision)?,
+        schema_fingerprint: text(Member::SchemaFingerprint)?,
         input_digest,
-        input_length,
-        item_count,
-        chunk_count,
+        input_length: count(Member::InputLength, 0)?,
+        item_count: count(Member::ItemCount, 1)?,
+        chunk_count: count(Member::ChunkCount, 1)?,
         chunk_algorithm_version,
     })
+}
+
+fn ingestion_request_object<'a>(
+    value: &'a Value,
+    members: &[IngestionMember],
+) -> Result<&'a Map<String, Value>, Option<RequestLocation>> {
+    let object = value.as_object().ok_or(None)?;
+    if object
+        .keys()
+        .any(|key| !members.iter().any(|member| member.name() == key))
+    {
+        return Err(None);
+    }
+    for member in members {
+        if !object.contains_key(member.name()) {
+            return Err(Some(member.location()));
+        }
+    }
+    Ok(object)
+}
+
+fn ingestion_integer(
+    object: &Map<String, Value>,
+    member: IngestionMember,
+) -> Result<i64, Option<RequestLocation>> {
+    object
+        .get(member.name())
+        .and_then(Value::as_u64)
+        .and_then(|value| i64::try_from(value).ok())
+        .ok_or_else(|| Some(member.location()))
 }
 
 struct ParsedChunkBody {
@@ -891,46 +912,40 @@ struct ParsedChunkBody {
 /// items the compiled batch operation accepts, and the two digests that bind
 /// the canonical chunk and the committed input prefix. Every member is
 /// required and no other member is admitted.
-fn parse_chunk_body(body: &[u8], maximum_items: usize) -> Result<ParsedChunkBody, ()> {
-    let value = parse_json_strict(body).map_err(|_| ())?;
-    let object = value.as_object().ok_or(())?;
-    if object.len() != 4
-        || !object.contains_key("chunkIndex")
-        || !object.contains_key("items")
-        || !object.contains_key("digest")
-        || !object.contains_key("prefixDigest")
-    {
-        return Err(());
-    }
-    let chunk_index = i64::try_from(object.get("chunkIndex").and_then(Value::as_u64).ok_or(())?)
-        .map_err(|_| ())?;
-    let digest = object
-        .get("digest")
-        .and_then(Value::as_str)
-        .filter(|value| valid_digest(value))
-        .ok_or(())?
-        .to_owned();
-    let prefix_digest = object
-        .get("prefixDigest")
-        .and_then(Value::as_str)
-        .filter(|value| valid_digest(value))
-        .ok_or(())?
-        .to_owned();
-    let announced = object.get("items").and_then(Value::as_array).ok_or(())?;
-    if announced.is_empty() || announced.len() > maximum_items {
-        return Err(());
-    }
+fn parse_chunk_body(
+    body: &[u8],
+    maximum_items: usize,
+) -> Result<ParsedChunkBody, Option<RequestLocation>> {
+    use IngestionMember as Member;
+    let value = parse_json_strict(body).map_err(|_| None)?;
+    let object = ingestion_request_object(&value, &Member::CHUNK)?;
+    let chunk_index = ingestion_integer(object, Member::ChunkIndex)?;
+    let digest = |member: Member| {
+        object
+            .get(member.name())
+            .and_then(Value::as_str)
+            .filter(|value| valid_digest(value))
+            .map(str::to_owned)
+            .ok_or_else(|| Some(member.location()))
+    };
+    let digest_value = digest(Member::Digest)?;
+    let prefix_digest = digest(Member::PrefixDigest)?;
+    let announced = object
+        .get(Member::Items.name())
+        .and_then(Value::as_array)
+        .filter(|items| (1..=maximum_items).contains(&items.len()))
+        .ok_or_else(|| Some(Member::Items.location()))?;
     let mut items = Vec::with_capacity(announced.len());
-    for item in announced {
+    for (index, item) in announced.iter().enumerate() {
         if !item.is_object() {
-            return Err(());
+            return Err(Some(RequestLocation::batch_item(index, None)));
         }
         items.push(item.clone());
     }
     Ok(ParsedChunkBody {
         chunk_index,
         items,
-        digest,
+        digest: digest_value,
         prefix_digest,
     })
 }
@@ -1042,7 +1057,9 @@ fn parse_list_query(raw: Option<&str>) -> Result<IngestionListQuery, QueryParseE
             let (name, value) = pair.split_once('=').ok_or(QueryParseError::Invalid)?;
             let name = percent_decode(name).map_err(|_| QueryParseError::Invalid)?;
             if name == "after" {
-                return Err(QueryParseError::InvalidAt("after"));
+                return Err(QueryParseError::InvalidAt(
+                    crate::problem_location::QUERY_CONTAINER,
+                ));
             }
             let value = percent_decode(value).map_err(|_| ingestion_list_error(&name))?;
             match name.as_str() {
@@ -1686,7 +1703,12 @@ fn ingestion_chunk_receipt_schema() -> Value {
             "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
             "replayed": {"type": "boolean"},
             "erased": {"const": false},
-            "batch": {"type": "object"}
+            "batch": crate::artifacts::batch_response_schema(
+                json!({"type": "object"}),
+                crate::compiler::MAX_BATCH_ITEMS,
+                true,
+                true,
+            )
         }
     })
 }
@@ -1830,7 +1852,26 @@ mod tests {
                 admitted_profiles: vec!["operator".to_owned()],
             };
             let mut paths = Map::new();
-            append_openapi(&[surface], &mut paths, &mut Map::new());
+            let mut schemas = Map::new();
+            append_openapi(&[surface], &mut paths, &mut schemas);
+            let root = "/v1/records/entries/ingestion-runs/{run_id}/chunks";
+            let submit =
+                &paths[root]["post"]["responses"]["200"]["content"]["application/json"]["schema"];
+            let get = &paths[&format!("{root}/{{chunk_index}}/receipt")]["get"]["responses"]["200"]
+                ["content"]["application/json"]["schema"];
+            assert_eq!(submit["required"], json!(["run", "receipt"]));
+            assert_eq!(&submit["properties"]["receipt"], get);
+            let receipt = &schemas["IngestionChunkReceipt"];
+            assert_eq!(
+                receipt["required"],
+                json!(["chunkIndex", "digest", "replayed", "erased", "batch"])
+            );
+            let results = &receipt["properties"]["batch"]["properties"]["results"];
+            assert_eq!(results["maxItems"], crate::compiler::MAX_BATCH_ITEMS);
+            assert_eq!(
+                results["items"]["required"],
+                json!(["operation", "record", "etag"])
+            );
             let entries: Vec<_> = paths
                 .values()
                 .flat_map(|methods| methods.as_object().unwrap().values())

@@ -1417,7 +1417,7 @@ async fn erasing_record_history_erases_the_receipt_that_describes_it() {
         .await;
     assert_eq!(committed.status(), StatusCode::OK);
     let receipt = body_json(committed).await["receipt"].clone();
-    let erased_record = receipt["batch"]["results"][0]["recordId"]
+    let erased_record = receipt["batch"]["results"][0]["record"]["recordId"]
         .as_str()
         .expect("receipt carries a created record id")
         .to_owned();
@@ -1506,7 +1506,8 @@ async fn an_erasure_committed_during_a_parked_recovery_refuses_the_release() {
         )
         .await;
     assert_eq!(committed.status(), StatusCode::OK);
-    let erased_record = body_json(committed).await["receipt"]["batch"]["results"][0]["recordId"]
+    let erased_record = body_json(committed).await["receipt"]["batch"]["results"][0]["record"]
+        ["recordId"]
         .as_str()
         .expect("receipt carries a created record id")
         .to_owned();
@@ -1615,7 +1616,8 @@ async fn an_erasure_committed_during_a_parked_replay_refuses_the_release() {
         )
         .await;
     assert_eq!(committed.status(), StatusCode::OK);
-    let erased_record = body_json(committed).await["receipt"]["batch"]["results"][0]["recordId"]
+    let erased_record = body_json(committed).await["receipt"]["batch"]["results"][0]["record"]
+        ["recordId"]
         .as_str()
         .expect("receipt carries a created record id")
         .to_owned();
@@ -3372,8 +3374,14 @@ async fn a_fresh_receipt_opens_encrypted_members_and_stays_sealed_at_rest() {
     let results = body["receipt"]["batch"]["results"]
         .as_array()
         .expect("receipt results");
-    assert_eq!(results[0]["domainData"]["serialNumber"], "SN-0000");
-    assert_eq!(results[1]["domainData"]["serialNumber"], "SN-0001");
+    assert_eq!(
+        results[0]["record"]["domainData"]["serialNumber"],
+        "SN-0000"
+    );
+    assert_eq!(
+        results[1]["record"]["domainData"]["serialNumber"],
+        "SN-0001"
+    );
 
     assert_receipt_stays_sealed(&harness, &run_id).await;
 }
@@ -3413,7 +3421,7 @@ async fn replayed_and_recovered_receipts_open_encrypted_members() {
     let body: Value = serde_json::from_slice(&raw).expect("replay answer is JSON");
     assert_eq!(body["receipt"]["replayed"], true);
     assert_eq!(
-        body["receipt"]["batch"]["results"][0]["domainData"]["serialNumber"],
+        body["receipt"]["batch"]["results"][0]["record"]["domainData"]["serialNumber"],
         "SN-0000"
     );
 
@@ -3431,7 +3439,7 @@ async fn replayed_and_recovered_receipts_open_encrypted_members() {
     );
     let body: Value = serde_json::from_slice(&raw).expect("recovery answer is JSON");
     assert_eq!(
-        body["batch"]["results"][0]["domainData"]["serialNumber"],
+        body["batch"]["results"][0]["record"]["domainData"]["serialNumber"],
         "SN-0000"
     );
 
@@ -5151,12 +5159,12 @@ async fn erasing_through_revision_one_keeps_the_revision_two_receipt() {
         .await;
     assert_eq!(created.status(), StatusCode::OK);
     let results = body_json(created).await["receipt"]["batch"]["results"].clone();
-    let record_id = results[0]["recordId"]
+    let record_id = results[0]["record"]["recordId"]
         .as_str()
         .expect("record id")
         .to_owned();
     let etag = results[0]["etag"].as_str().expect("record etag").to_owned();
-    assert_eq!(results[0]["revisionIdentifier"], "1");
+    assert_eq!(results[0]["record"]["revisionId"], "1");
 
     let patch_item = json!({
         "operation": "patch",
@@ -5175,7 +5183,7 @@ async fn erasing_through_revision_one_keeps_the_revision_two_receipt() {
         .await;
     assert_eq!(patched.status(), StatusCode::OK);
     assert_eq!(
-        body_json(patched).await["receipt"]["batch"]["results"][0]["revisionIdentifier"],
+        body_json(patched).await["receipt"]["batch"]["results"][0]["record"]["revisionId"],
         "2"
     );
 
@@ -5200,9 +5208,99 @@ async fn erasing_through_revision_one_keeps_the_revision_two_receipt() {
         .await;
     assert_eq!(retained.status(), StatusCode::OK);
     assert_eq!(
-        body_json(retained).await["batch"]["results"][0]["revisionIdentifier"],
+        body_json(retained).await["batch"]["results"][0]["record"]["revisionId"],
         "2"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn direct_batch_replays_exact_bytes_until_its_record_history_is_erased() {
+    let harness = IngestionHarness::create().await;
+    let claims = operator_claims(PRINCIPAL, "zone-a");
+    let body = serde_json::to_vec(&json!({"items": announce_items("direct", 1)})).unwrap();
+    let submit = || {
+        send(
+            &harness.app,
+            Method::POST,
+            "/v1/records/widgets:batch",
+            Some(claims.clone()),
+            &[
+                ("content-type", "application/json"),
+                ("idempotency-key", "direct-batch"),
+            ],
+            body.clone(),
+        )
+    };
+    let first = submit().await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let bytes = body_bytes(first).await;
+    let batch: Value = serde_json::from_slice(&bytes).unwrap();
+    let item = &batch["results"][0];
+    assert_eq!(item["operation"], "create");
+    assert_eq!(item["record"]["revisionId"], "1");
+    assert!(item["record"]["domainData"].is_object());
+    let id = item["record"]["recordId"].as_str().unwrap();
+    assert!(item["etag"].as_str().unwrap().starts_with("\"breg-"));
+
+    let replay = submit().await;
+    assert_eq!(replay.status(), StatusCode::OK);
+    assert_eq!(body_bytes(replay).await, bytes);
+
+    harness.erase_widget_history(id).await;
+    let erased = submit().await;
+    assert_eq!(erased.status(), StatusCode::CONFLICT);
+    assert_eq!(body_json(erased).await["code"], "idempotency.key-reused");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn submit_and_get_publish_the_same_nested_batch_receipt() {
+    let harness = IngestionHarness::create().await;
+    let claims = operator_claims(PRINCIPAL, "zone-a");
+    let plan = plan_chunks(&announce_items("receipt", 1), 3);
+    let run = harness.create_run(&claims, &plan).await;
+    let path = format!("/v1/records/widgets/ingestion-runs/{run}/chunks");
+
+    let submit = harness
+        .post_json(&path, &claims, chunk_body(&plan, 0))
+        .await;
+    assert_eq!(submit.status(), StatusCode::OK);
+    let submit = body_json(submit).await;
+    let receipt = &submit["receipt"];
+    assert_eq!(receipt["chunkIndex"], 0);
+    let result = &receipt["batch"]["results"][0];
+    assert_eq!(result["operation"], "create");
+    assert_eq!(result["record"]["revisionId"], "1");
+    assert!(result["record"]["recordId"].is_string());
+    assert!(result["record"]["domainData"].is_object());
+    assert!(result["etag"].as_str().unwrap().starts_with("\"breg-"));
+    assert_eq!(result.as_object().unwrap().len(), 3);
+
+    let get = harness
+        .get_json(&format!("{path}/0/receipt"), &claims)
+        .await;
+    assert_eq!(get.status(), StatusCode::OK);
+    let get = body_json(get).await;
+    assert_eq!(get["chunkIndex"], receipt["chunkIndex"]);
+    assert_eq!(get["digest"], receipt["digest"]);
+    assert_eq!(get["batch"], receipt["batch"]);
+    assert!(get.get("receipt").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn submit_reports_the_location_of_an_invalid_prefix_digest() {
+    let harness = IngestionHarness::create().await;
+    let claims = operator_claims(PRINCIPAL, "zone-a");
+    let plan = plan_chunks(&announce_items("receipt", 1), 3);
+    let run = harness.create_run(&claims, &plan).await;
+    let path = format!("/v1/records/widgets/ingestion-runs/{run}/chunks");
+    let mut invalid = chunk_body(&plan, 0);
+    invalid["prefixDigest"] = json!("unfinished");
+    let response = harness.post_json(&path, &claims, invalid).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let problem = body_json(response).await;
+    assert_eq!(problem["code"], "request.invalid");
+    assert_eq!(problem["fieldPath"], "/prefixDigest");
+    assert!(!problem.to_string().contains("unfinished"));
 }
 
 /// Chunk admission preserves a completable item budget: after a chunk takes
