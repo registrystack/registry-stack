@@ -5479,6 +5479,7 @@ fn problem_contract(
         WRITE_OUTSIDE_BOUNDARY.status(),
         WRITE_OUTSIDE_BOUNDARY.code(),
     );
+    const WRITE_OUTSIDE_BOUNDARY_DETAILS: &[&str] = &[WRITE_OUTSIDE_BOUNDARY.description()];
 
     match (status, code?) {
         (400, "query.invalid") => Some(("Bad Request", &["The query request is invalid."])),
@@ -5493,7 +5494,7 @@ fn problem_contract(
         )),
         WRITE_OUTSIDE_BOUNDARY_RESPONSE => Some((
             WRITE_OUTSIDE_BOUNDARY.title(),
-            &[WRITE_OUTSIDE_BOUNDARY.description()],
+            WRITE_OUTSIDE_BOUNDARY_DETAILS,
         )),
         (503, "action.evidence-failed") => Some((
             "Service Unavailable",
