@@ -15,7 +15,7 @@
 //! decision is a pure function beneath a thin prompt layer, and the prompt
 //! layer only turns those functions' output into questions.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use inquire::error::InquireError;
 use inquire::validator::{MinLengthValidator, Validation};
@@ -24,11 +24,12 @@ use inquire::{Confirm, CustomUserError, MultiSelect, Select, Text};
 use registry_breg::Diagnostic;
 use registry_linkml::publicschema::{self, Sensitivity};
 use registry_linkml::{ClassDef, Model, Range, SlotDef};
+use registry_platform_config::identity_facts::{valid_purpose, MAXIMUM_NAME_BYTES};
 
 use super::resolve::{self, INLINE_VOCABULARY_THRESHOLD};
 use super::selection::{
-    EntitySelection, ModelName, PropertySelection, RegistrySelection, Selection, VocabularyMode,
-    VocabularySelection, API_VERSION, KIND,
+    EntitySelection, ModelName, PropertySelection, RegistrySelection, ReportingRecordSelection,
+    ReportingSelection, Selection, VocabularyMode, VocabularySelection, API_VERSION, KIND,
 };
 use crate::diagnostic;
 
@@ -192,7 +193,7 @@ pub(super) fn gather(model_name: ModelName, model: &Model) -> Result<Selection, 
         vocabulary_overrides(&options, &ask_vocabularies(&options)?)
     };
 
-    let selection = assemble(
+    let mut selection = assemble(
         model_name,
         &facts.version,
         &facts.revision,
@@ -201,6 +202,7 @@ pub(super) fn gather(model_name: ModelName, model: &Model) -> Result<Selection, 
         vocabularies,
     );
     let plan = resolve::resolve(&selection, model)?;
+    selection.reporting = ask_reporting(&plan)?;
     if confirm_selection(&selection, unlinked_line(&plan))? {
         Ok(selection)
     } else {
@@ -402,6 +404,70 @@ fn ask_vocabularies(options: &[VocabularyOption]) -> Result<Vec<usize>, Diagnost
         .raw_prompt()
         .map_err(prompt_error)?;
     Ok(chosen.into_iter().map(|option| option.index).collect())
+}
+
+fn ask_reporting(plan: &resolve::Plan) -> Result<Option<ReportingSelection>, Diagnostic> {
+    let fields: Vec<_> = plan
+        .entities
+        .iter()
+        .flat_map(|entity| {
+            entity
+                .reporting_fields()
+                .map(move |field| (entity.id.as_str(), field.id.as_str()))
+        })
+        .collect();
+    if fields.is_empty()
+        || !Confirm::new("Add a read-only reporting profile?")
+            .with_default(false)
+            .with_help_message("the reader may list every row of each Record type you choose")
+            .prompt()
+            .map_err(prompt_error)?
+    {
+        return Ok(None);
+    }
+    let purpose = Text::new("Reporting purpose")
+        .with_help_message("the exact purpose the reader's token must carry")
+        .with_validator(|input: &str| -> Result<Validation, CustomUserError> {
+            Ok(if valid_purpose(input) {
+                Validation::Valid
+            } else {
+                Validation::Invalid(
+                    format!(
+                        "use 1 to {MAXIMUM_NAME_BYTES} printable ASCII characters without spaces"
+                    )
+                    .into(),
+                )
+            })
+        })
+        .prompt()
+        .map_err(prompt_error)?;
+    let labels = fields
+        .iter()
+        .map(|(record_type, field)| format!("{record_type}.{field}"))
+        .collect();
+    let chosen = MultiSelect::new("Which fields may the reporting profile read?", labels)
+        .with_validator(MinLengthValidator::new(1))
+        .with_help_message("space to toggle, type to filter, enter to confirm")
+        .raw_prompt()
+        .map_err(prompt_error)?;
+    let mut records = BTreeMap::<&str, Vec<String>>::new();
+    for option in chosen {
+        let (record_type, field) = fields[option.index];
+        records
+            .entry(record_type)
+            .or_default()
+            .push(field.to_owned());
+    }
+    Ok(Some(ReportingSelection {
+        purpose,
+        records: records
+            .into_iter()
+            .map(|(record_type, readable_fields)| ReportingRecordSelection {
+                record_type: record_type.to_owned(),
+                readable_fields,
+            })
+            .collect(),
+    }))
 }
 
 /// Shows the selection the answers describe and asks whether to derive from
@@ -866,6 +932,7 @@ fn assemble(
             })
             .collect(),
         vocabularies,
+        reporting: None,
     }
 }
 

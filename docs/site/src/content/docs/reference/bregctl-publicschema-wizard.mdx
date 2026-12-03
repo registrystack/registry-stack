@@ -1,6 +1,6 @@
 ---
 title: PublicSchema wizard prompts
-description: The nine questions bregctl init --from publicschema asks at a terminal, what each one lists and starts ticked, how a property becomes a field, what the derivation refuses, and how cancellation and a missing terminal are reported.
+description: The questions bregctl init --from publicschema asks at a terminal, what each one lists and starts ticked, how a property becomes a field, what the derivation refuses, and how cancellation and a missing terminal are reported.
 status: current
 owner: registry-docs
 source_repos:
@@ -11,7 +11,7 @@ locale: en
 standards_referenced: []
 ---
 
-`bregctl init <DEST> --from publicschema`, given neither `--starter` nor `--selection`, asks nine
+`bregctl init <DEST> --from publicschema`, given neither `--starter` nor `--selection`, asks
 questions at a terminal. Your answers become the same `BRegModelSelection` document a starter ships
 or `--selection` reads, and the derivation treats all three alike.
 
@@ -29,8 +29,9 @@ tooling text and can change.
 registry in its IRIs, scopes, and the catalogue`. There is no default.
 
 An answer must be 1 to 64 characters, start with a lowercase letter, and use only `a-z`, `0-9`, `-`,
-and `_`. The project appends `-authority`, `-api`, `-service`, `-operator`, and `-reader` to name
-what it derives, and each result must fit too, so the identifier can be at most 54 characters.
+and `_`. The project appends `-authority`, `-api`, `-service`, and `-operator` to name what it derives.
+The identifier must also leave room for `-reader`, which an optional reporting profile uses. Each
+result must fit, so the identifier can be at most 54 characters.
 
 ## Registry title
 
@@ -148,14 +149,56 @@ An enumeration of at most 300 values starts ticked, the derivation's own default
 that differs is written into the selection's `vocabularies` list. Ticking one of more than 1024
 values is refused.
 
+## Add a read-only reporting profile?
+
+`Add a read-only reporting profile?`, defaulting to no, with the help line `the reader may list every
+row of each Record type you choose`. No writes no `reporting` member into the selection. The
+derivation creates only the `operator` access profile and its matching service role. The question is
+skipped if the selection has no eligible field.
+
+Yes asks `Reporting purpose`, with the help line `the exact purpose the reader's token must carry`.
+Enter the purpose exactly as the reader token will carry it. Use 1 to 128 printable ASCII characters
+without spaces.
+
+It then asks `Which fields may the reporting profile read?`, with the help line `space to toggle,
+type to filter, enter to confirm`. Each option uses the exact generated identifiers in the form
+`<record-type>.<field>`, such as `person.given-name`. Choose at least one field.
+
+The wizard offers public and internal Record types and fields for this whole-collection profile.
+The generated `reader` profile grants `get` and `list` for the chosen Record types, with only the named
+fields in each record's data. The `reader` role in `service.yaml` binds that profile. `dev.yaml` adds
+a development actor for the role.
+
+The generated identifier field is filterable only when you also choose it as a readable field.
+No other field becomes filterable through this reporting selection.
+
+An authored selection uses the same optional shape:
+
+```yaml
+reporting:
+  purpose: directory-statistics
+  records:
+    - recordType: person
+      readableFields:
+        - person-code
+        - given-name
+```
+
+`recordType` takes the derived Record type identifier. Each `readableFields` entry takes an
+exact generated field identifier. Regenerating from a selection without `reporting` creates an
+operator-only project. Add the reader's purpose and field list before regenerating if your
+project uses the reporting grant.
+
 ## Derive the project from this selection?
 
 The selection is printed as YAML, then one line naming any Record type no field connects to another,
 then a yes-or-no question defaulting to yes, with the help line `the document above is written into
 the project beside what it derives`. No writes nothing and reports `init.selection.cancelled`.
 
-{/* Evidence: crates/registry-bregctl/src/init_from_model/wizard.rs, ask_target(), reference_questions(), ask_naming(), ask_entity_naming(), identifier_validator(), ask_vocabularies(), vocabulary_options(), vocabulary_overrides(), confirm_selection(), and unlinked_line();
-    crates/registry-bregctl/src/init_from_model/resolve.rs, kebab_case(), pluralize(), INLINE_VOCABULARY_THRESHOLD, and resolve();
+{/* Evidence: crates/registry-bregctl/src/init_from_model/wizard.rs, ask_target(), reference_questions(), ask_naming(), ask_entity_naming(), identifier_validator(), ask_vocabularies(), vocabulary_options(), vocabulary_overrides(), ask_reporting(), confirm_selection(), and unlinked_line();
+    crates/registry-bregctl/src/init_from_model/resolve.rs, kebab_case(), pluralize(), INLINE_VOCABULARY_THRESHOLD, reporting_fields(), resolve_reporting(), and resolve();
+    crates/registry-bregctl/src/init_from_model/selection.rs, ReportingSelection and ReportingRecordSelection;
+    crates/registry-bregctl/src/init_from_model/render.rs, registry(), service_roles(), and development_plan();
     crates/registry-manifest-core/src/lib.rs, MAX_CODELIST_CONCEPTS. */}
 
 ## What the derivation refuses

@@ -22,7 +22,7 @@ pub(crate) const SELECTION_PATH: &str = "model/selection.yaml";
 
 /// The registry-wide operator profile the project grants everything to.
 pub(crate) const OPERATOR_PROFILE: &str = "operator";
-/// The read-only profile the project grants the non-restricted entities to.
+/// The optional read-only profile generated from the reporting selection.
 pub(crate) const READER_PROFILE: &str = "reader";
 
 /// The placeholder identity the plain `init` runtime example carries, which
@@ -74,7 +74,9 @@ fn development_plan(plan: &Plan) -> String {
     yaml.line(0, "people:");
     let callers = [
         Some((OPERATOR_PROFILE, operator_principal(plan))),
-        (!reader_entities(plan).is_empty()).then(|| (READER_PROFILE, reader_principal(plan))),
+        plan.reporting
+            .is_some()
+            .then(|| (READER_PROFILE, reader_principal(plan))),
     ];
     for (profile, subject) in callers.into_iter().flatten() {
         yaml.line(1, &format!("{profile}:"));
@@ -98,7 +100,7 @@ fn service_roles(plan: &Plan) -> String {
     yaml.line(0, "roles:");
     let profiles = [
         Some(OPERATOR_PROFILE),
-        (!reader_entities(plan).is_empty()).then_some(READER_PROFILE),
+        plan.reporting.is_some().then_some(READER_PROFILE),
     ];
     for profile in profiles.into_iter().flatten() {
         yaml.line(1, &format!("{profile}:"));
@@ -131,15 +133,6 @@ fn development_journeys(plan: &Plan) -> String {
     );
     yaml.line(4, "expect: {status: 200}");
     yaml.finish()
-}
-
-/// The entities the reader profile may read: those not classified
-/// `restricted`.
-pub(crate) fn reader_entities(plan: &Plan) -> Vec<&PlannedEntity> {
-    plan.entities
-        .iter()
-        .filter(|entity| entity.classification != Classification::Restricted)
-        .collect()
 }
 
 /// The fields classified above their entity, which `check` reports as
@@ -565,15 +558,12 @@ fn registry(plan: &Plan) -> String {
         yaml.line(5, &format!("writableFields: {}", flow_list(&all)));
         yaml.line(5, &format!("filterableFields: {}", flow_list(&filterable)));
     }
-    let readers = reader_entities(plan);
-    if !readers.is_empty() {
+    if let Some(reporting) = &plan.reporting {
         yaml.blank();
         yaml.comment(
             1,
-            "A read-only profile over the entities that are not classified `restricted`, \
-             reading only their fields that are not either. Its reporting scope and purpose \
-             admit whole-collection reads; add `rowBoundaries` if reporting callers must be \
-             separated by tenant or jurisdiction.",
+            "Reporting uses the fields and purpose you selected. It admits whole-collection reads. \
+             Add `rowBoundaries` if reporting callers must be separated by tenant or jurisdiction.",
         );
         yaml.line(1, &format!("{}:", scalar(READER_PROFILE)));
         yaml.line(2, "principalClaim: registry_principal");
@@ -581,26 +571,27 @@ fn registry(plan: &Plan) -> String {
             2,
             &format!("requiredScopes: [{}]", scalar(&read_scope(plan))),
         );
-        yaml.line(2, "requiredPurposes: [registry-reporting]");
+        yaml.line(
+            2,
+            &format!(
+                "requiredPurposes: {}",
+                flow_list(&[reporting.purpose.as_str()])
+            ),
+        );
         yaml.line(2, "permissions:");
         yaml.line(3, "records:");
-        for entity in readers {
-            let readable: Vec<&str> = entity
-                .all_fields()
-                .filter(|field| field.classification != Classification::Restricted)
-                .map(|field| field.id.as_str())
-                .collect();
-            yaml.entry(4, "- recordType", &entity.id);
+        for grant in &reporting.records {
+            let readable: Vec<&str> = grant.readable_fields.iter().map(String::as_str).collect();
+            yaml.entry(4, "- recordType", &grant.record_type);
             yaml.line(5, "rowBoundaries: unrestricted");
             yaml.line(5, "operations: [get, list]");
             yaml.line(5, &format!("readableFields: {}", flow_list(&readable)));
-            yaml.line(
-                5,
-                &format!(
-                    "filterableFields: {}",
-                    flow_list(&[entity.identifier.id.as_str()])
-                ),
-            );
+            if let Some(identifier) = &grant.filterable_identifier {
+                yaml.line(
+                    5,
+                    &format!("filterableFields: {}", flow_list(&[identifier.as_str()])),
+                );
+            }
         }
     }
     yaml.finish()
@@ -893,28 +884,30 @@ fn journeys(plan: &Plan) -> String {
         steps_in_journey += ENTITY_JOURNEY_STEPS;
     }
 
-    for entity in reader_entities(plan) {
-        if steps_in_journey + 1 > FIXTURE_MAX_STEPS_PER_JOURNEY {
-            journey_index += 1;
-            steps_in_journey = 0;
-            open_journey(&mut yaml, journey_index);
+    if let Some(reporting) = &plan.reporting {
+        for grant in &reporting.records {
+            if steps_in_journey + 1 > FIXTURE_MAX_STEPS_PER_JOURNEY {
+                journey_index += 1;
+                steps_in_journey = 0;
+                open_journey(&mut yaml, journey_index);
+            }
+            yaml.line(
+                3,
+                &format!(
+                    "- id: {}",
+                    fixture_id("read-", &format!("{}-as-{READER_PROFILE}", grant.route))
+                ),
+            );
+            yaml.entry(4, "recordType", &grant.record_type);
+            yaml.entry(4, "accessProfile", READER_PROFILE);
+            yaml.line(4, "claims:");
+            yaml.entry(5, "principal", &reader_principal(plan));
+            yaml.line(5, &format!("scopes: [{}]", scalar(&read_scope(plan))));
+            yaml.entry(5, "purpose", &reporting.purpose);
+            yaml.line(4, "request: {type: list}");
+            yaml.line(4, "expect: {outcome: success, status: 200, count: 1}");
+            steps_in_journey += 1;
         }
-        yaml.line(
-            3,
-            &format!(
-                "- id: {}",
-                fixture_id("read-", &format!("{}-as-{READER_PROFILE}", entity.route))
-            ),
-        );
-        yaml.entry(4, "recordType", &entity.id);
-        yaml.entry(4, "accessProfile", READER_PROFILE);
-        yaml.line(4, "claims:");
-        yaml.entry(5, "principal", &reader_principal(plan));
-        yaml.line(5, &format!("scopes: [{}]", scalar(&read_scope(plan))));
-        yaml.line(5, "purpose: registry-reporting");
-        yaml.line(4, "request: {type: list}");
-        yaml.line(4, "expect: {outcome: success, status: 200, count: 1}");
-        steps_in_journey += 1;
     }
     yaml.finish()
 }
@@ -1285,23 +1278,23 @@ fn readme(plan: &Plan) -> String {
         "- `{OPERATOR_PROFILE}` may create, read, list, and patch every entity and every \
          field. It is the default profile used by `tests/journeys.yaml`."
     );
-    if reader_entities(plan).is_empty() {
+    if plan.reporting.is_some() {
         let _ = writeln!(
             out,
-            "- Every entity is classified `restricted`, so the project declares no read-only \
-             profile. Add one when you decide which fields a reader may see."
+            "- `{READER_PROFILE}` may read and list the Record types and fields named in \
+             `reporting` in `{SELECTION_PATH}`."
         );
     } else {
         let _ = writeln!(
             out,
-            "- `{READER_PROFILE}` may read and list the entities that are not classified \
-             `restricted`, and only their fields that are not either."
+            "- To generate a reporting profile, add `reporting` to a selection with the \
+             purpose and exact fields the reader needs."
         );
     }
     let _ = writeln!(
         out,
         "\nThe generated profiles bind whole-collection access to explicit scopes and purposes. If \
-         separate callers within either profile must see different rows, add `rowBoundaries` \
+         separate callers within a profile must see different rows, add `rowBoundaries` \
          for the field that carries the registry's tenant or jurisdiction before packaging."
     );
     let _ = writeln!(
@@ -1770,6 +1763,7 @@ mod tests {
             registry_title: "Synthetic Registry".to_owned(),
             model,
             entities,
+            reporting: None,
             vocabularies: Vec::new(),
             classification_ceiling: Classification::Internal,
             connectors: Vec::new(),
@@ -1786,6 +1780,7 @@ mod tests {
             },
             entities: Vec::new(),
             vocabularies: Vec::new(),
+            reporting: None,
         };
         (plan, selection)
     }
@@ -1811,10 +1806,10 @@ mod tests {
 
     #[test]
     fn a_selection_large_enough_to_exceed_one_journeys_step_bound_is_split_across_several() {
-        // 33 internal entities, none referencing another, produce 4 steps
-        // each (create, get, operator list, reader list): 132, past the
+        // 43 operator-only Record types produce 3 steps
+        // each (create, get, list): 129, past the
         // fixture's 128-step-per-journey bound.
-        let (plan, selection) = synthetic_plan(33);
+        let (plan, selection) = synthetic_plan(43);
         let files = render(&plan, &selection);
         let (_root, path) = write_project(&files);
         let authoring = compile(&path, ProfileArg::Authoring, "init").unwrap_or_else(|failure| {
@@ -1831,7 +1826,7 @@ mod tests {
                 steps
             })
             .sum();
-        assert_eq!(total_steps, 33 * 4);
+        assert_eq!(total_steps, 43 * 3);
         validate_fixture_journeys(&files[FIXTURE_JOURNEYS_PATH], &authoring)
             .unwrap_or_else(|error| panic!("{error}"));
     }
@@ -2050,19 +2045,12 @@ mod tests {
         );
         let profiles = registry["accessProfiles"].as_object().expect("profiles");
         assert!(profiles.contains_key(OPERATOR_PROFILE));
-        let reader_person = &profiles[READER_PROFILE]["permissions"]["records"][0];
-        assert_eq!(reader_person["recordType"], "person");
-        let readable = reader_person["readableFields"]
-            .as_array()
-            .expect("readable");
-        assert!(!readable.iter().any(|field| field == "marital-status"));
+        assert!(!profiles.contains_key(READER_PROFILE));
     }
 
     #[test]
-    fn the_reporting_reader_omits_contextually_sensitive_subjects_from_get_and_list() {
-        let selection = Selection::parse(
-            "public-services",
-            b"apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1
+    fn the_reporting_selection_refuses_contextually_sensitive_subjects() {
+        let source = "apiVersion: id.registrystack.org/formats/breg/model-selection/v1alpha1
 kind: BRegModelSelection
 model: publicschema
 registry:
@@ -2078,10 +2066,21 @@ recordTypes:
   - concept: ServiceCapacityObservation
     properties:
       - name: subject_uri
-",
-        )
-        .expect("the selection parses");
+";
+        let report_on = |record_type| {
+            let authored = format!(
+                "{source}reporting:\n  purpose: registry-reporting\n  records:\n    - recordType: {record_type}\n      readableFields: [subject-uri]\n"
+            );
+            Selection::parse("public-services", authored.as_bytes()).expect("the selection parses")
+        };
         let model = publicschema::model().expect("the snapshot reads");
+        for record_type in ["service-application", "administrative-decision"] {
+            let refusal = resolve(&report_on(record_type), &model)
+                .expect_err("a protected subject is refused even when named explicitly");
+            assert_eq!(refusal.code, "init.selection.reporting");
+            assert_eq!(refusal.path, "/reporting/records/0/readableFields/0");
+        }
+        let selection = report_on("service-capacity-observation");
         let plan = resolve(&selection, &model).expect("the selection resolves");
         let files = render(&plan, &selection);
         let (_root, path) = write_project(&files);
@@ -2092,33 +2091,13 @@ recordTypes:
         let permissions = registry["accessProfiles"][READER_PROFILE]["permissions"]["records"]
             .as_array()
             .expect("reader permissions");
-
-        for record_type in ["service-application", "administrative-decision"] {
-            let permission = permissions
-                .iter()
-                .find(|permission| permission["recordType"] == record_type)
-                .unwrap_or_else(|| panic!("reader permission for {record_type}"));
-            assert_eq!(permission["operations"], yaml_value("[get, list]"));
-            assert!(
-                !permission["readableFields"]
-                    .as_array()
-                    .expect("readable fields")
-                    .iter()
-                    .any(|field| field == "subject-uri"),
-                "{record_type}.subject-uri"
-            );
-        }
-
-        let unrelated = permissions
-            .iter()
-            .find(|permission| permission["recordType"] == "service-capacity-observation")
-            .expect("reader permission for the unrelated subject usage");
-        assert_eq!(unrelated["operations"], yaml_value("[get, list]"));
-        assert!(unrelated["readableFields"]
-            .as_array()
-            .expect("readable fields")
-            .iter()
-            .any(|field| field == "subject-uri"));
+        assert_eq!(permissions.len(), 1);
+        assert_eq!(permissions[0]["recordType"], "service-capacity-observation");
+        assert_eq!(
+            permissions[0]["readableFields"],
+            yaml_value("[subject-uri]")
+        );
+        assert_eq!(permissions[0]["operations"], yaml_value("[get, list]"));
     }
 
     #[test]
@@ -2144,21 +2123,17 @@ recordTypes:
         let files = render(&plan, &selection);
         let development = yaml(&files, "dev.yaml");
         let people = development["people"].as_object().expect("people");
-        assert_eq!(people.len(), 2);
+        assert_eq!(people.len(), 1);
         let operator = &people[OPERATOR_PROFILE];
         assert_eq!(operator["subject"], "household-registry-operator");
         assert_eq!(operator["roles"][0], OPERATOR_PROFILE);
         assert!(operator.get("grants").is_none());
-        assert_eq!(people[READER_PROFILE]["roles"][0], READER_PROFILE);
         let service = yaml(&files, "service.yaml");
         assert_eq!(
             service["roles"][OPERATOR_PROFILE]["accessProfiles"]["breg"][0],
             OPERATOR_PROFILE
         );
-        assert_eq!(
-            service["roles"][READER_PROFILE]["accessProfiles"]["breg"][0],
-            READER_PROFILE
-        );
+        assert!(service["roles"].get(READER_PROFILE).is_none());
         let journeys = yaml(&files, FIXTURE_JOURNEYS_PATH);
         let steps = journeys["journeys"][0]["steps"].as_array().expect("steps");
         assert_eq!(steps[0]["id"], "create-person");
@@ -2185,7 +2160,7 @@ recordTypes:
         );
         assert!(steps
             .iter()
-            .any(|step| step["id"] == "read-persons-as-reader"));
+            .all(|step| step["accessProfile"] == OPERATOR_PROFILE));
         let runtime = String::from_utf8(files["runtime.example.yaml"].clone()).expect("UTF-8");
         assert!(runtime.contains("instanceId: household-registry-1"));
         assert!(!runtime.contains(RUNTIME_EXAMPLE_PLACEHOLDER));

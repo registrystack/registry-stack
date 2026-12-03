@@ -10,7 +10,14 @@
   profile, and omit `principal` for a notification-only hook.
 - PublicSchema derivation classifies application and decision subject
   references as restricted in their respective Record types. Review the
-  `reader` permissions of existing derived projects before redeploying.
+  access profiles of existing derived projects before redeploying.
+- BREAKING: PublicSchema reporting is opt-in. A selection without
+  `reporting` creates only `operator`. To generate `reader`, add a non-empty
+  `reporting.purpose` and list each derived `recordType` with its exact
+  `readableFields`. The generated profile grants only `get` and `list`,
+  excludes restricted Record types and fields, and receives its matching role
+  in `service.yaml`. If an existing project uses the reporting grant, add it
+  to the selection before regenerating.
 - BREAKING: Before upgrading BReg, settle or cancel outstanding Proposal
   reviews with a named initiator using the previous matching release.
   Startup, plan and apply refuse retained work that lacks the initiator's

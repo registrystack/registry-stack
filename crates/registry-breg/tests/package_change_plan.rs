@@ -114,7 +114,13 @@ fn stored_field_ceiling_widens_compiled_access_on_successor_field_changes() {
             "mutationMode":"mutable","classification":"internal",
             "fields":[{"id":"label","type":"string","maximumLength":64,"classification":"internal"}]
         }},
-        "accessProfiles":{"reader":{
+        "accessProfiles":{"named":{
+            "principalClaim":"sub","requiredScopes":["records:read"],
+            "permissions":{"records":[{
+                "recordType":"record","operations":["get"],"rowBoundaries":"unrestricted",
+                "readableFields":["label"]
+            }]}
+        },"ceiling":{
             "principalClaim":"sub","requiredScopes":["records:read"],
             "permissions":{"records":[{
                 "recordType":"record","operations":["get"],"rowBoundaries":"unrestricted",
@@ -139,17 +145,64 @@ fn stored_field_ceiling_widens_compiled_access_on_successor_field_changes() {
     for predecessor in [source, restricted] {
         assert_eq!(predecessor["accessProfiles"], included["accessProfiles"]);
         let previous = compile(&predecessor);
-        assert!(!previous.entities()["record"].access_profiles["reader"]
-            .readable_fields
-            .contains("note"));
-        assert!(candidate.entities()["record"].access_profiles["reader"]
-            .readable_fields
-            .contains("note"));
+        let previous_profiles = &previous.entities()["record"].access_profiles;
+        let candidate_profiles = &candidate.entities()["record"].access_profiles;
+        assert_eq!(
+            previous_profiles["named"].readable_fields, candidate_profiles["named"].readable_fields,
+            "a named field grant does not acquire the new internal field"
+        );
+        assert_eq!(
+            candidate_profiles["named"]
+                .readable_fields
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["label"]
+        );
+        assert_eq!(
+            previous_profiles["ceiling"]
+                .readable_fields
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["label"]
+        );
+        assert_eq!(
+            candidate_profiles["ceiling"]
+                .readable_fields
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["label", "note"],
+            "the compiled ceiling grant expands to the new internal field"
+        );
+        let change_set = compiled_registry_change_set(&previous, &candidate, PRIOR_REVISION);
+        assert!(
+            !change_set
+                .changes
+                .iter()
+                .any(|change| change.code == CompiledRegistryChangeCode::QueryInventoryChanged),
+            "GET-only field grants do not change the query inventory"
+        );
+        assert!(
+            change_set_to_applicable_migration_plan(&change_set).is_ok(),
+            "GET-only field changes remain automatically plannable; List and read-path projections are covered by the review-required regression"
+        );
         let diff = classify_registry_diff(&previous, &candidate, PRIOR_REVISION);
+        assert!(
+            !diff.changes.iter().any(|change| {
+                change.change.code == CompiledRegistryChangeCode::AccessProfileChanged
+                    && change.change.target.member_id.as_deref() == Some("named")
+            }),
+            "the unchanged named field grant is not reported as an access change"
+        );
         let change = diff
             .changes
             .iter()
-            .find(|change| change.change.code == CompiledRegistryChangeCode::AccessProfileChanged)
+            .find(|change| {
+                change.change.code == CompiledRegistryChangeCode::AccessProfileChanged
+                    && change.change.target.member_id.as_deref() == Some("ceiling")
+            })
             .expect("the unchanged authored ceiling widens the compiled grant");
         assert_eq!(
             change.classification,
@@ -159,7 +212,7 @@ fn stored_field_ceiling_widens_compiled_access_on_successor_field_changes() {
             change.change.target.record_type_id.as_deref(),
             Some("record")
         );
-        assert_eq!(change.change.target.member_id.as_deref(), Some("reader"));
+        assert_eq!(change.change.target.member_id.as_deref(), Some("ceiling"));
         let detail = change
             .access_details
             .iter()

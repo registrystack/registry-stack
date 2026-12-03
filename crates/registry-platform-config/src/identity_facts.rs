@@ -463,6 +463,11 @@ fn valid_text(value: &str) -> bool {
         && value.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
+/// Whether an exact purpose can be carried in a service role's identity facts.
+pub fn valid_purpose(purpose: &str) -> bool {
+    valid_text(purpose)
+}
+
 /// An `https` URL without user information, query or fragment.
 pub fn https_url(value: &str) -> bool {
     Url::new(value).is_ok()
@@ -723,7 +728,10 @@ fn check(document: &Document, facts: &IdentityFacts) -> Vec<Diagnostic> {
         }
         if profile.purposes.len() > MAXIMUM_PURPOSES
             || !unique(&profile.purposes)
-            || profile.purposes.iter().any(|purpose| !valid_text(purpose))
+            || profile
+                .purposes
+                .iter()
+                .any(|purpose| !valid_purpose(purpose))
         {
             error(
                 &pointer("purposes"),

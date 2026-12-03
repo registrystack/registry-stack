@@ -82,6 +82,38 @@ pub(crate) struct Selection {
     pub entities: Vec<EntitySelection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vocabularies: Vec<VocabularySelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reporting: Option<ReportingSelection>,
+}
+
+/// The exact grant for the optional, whole-collection reporting profile.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct ReportingSelection {
+    /// The purpose a verified reader token must carry.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(length(min = 1, max = 128), regex(pattern = r"^[\x21-\x7E]+$"))
+    )]
+    pub purpose: String,
+    #[cfg_attr(feature = "schema", schemars(length(min = 1)))]
+    pub records: Vec<ReportingRecordSelection>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct ReportingRecordSelection {
+    /// The generated Record type id, including any selected id override.
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
+    pub record_type: String,
+    /// Exact generated field ids to grant.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Vec<registry_platform_yaml::LocalId>", length(min = 1))
+    )]
+    pub readable_fields: Vec<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
