@@ -453,14 +453,15 @@ For kind `problem`, a problem the client knows sets `problem` to `invalid-reques
 `result-bound-exceeded`, or `unavailable`, and `code` to that problem's code. A problem the client
 does not recognise, either a newer type or a known type with a newer code, leaves `problem` unset
 and carries its type (`problemType` in Node, `problem_type` in Python) and, when the server
-supplied one, its `code`. The TypeScript client's `RegistryError.code` is the response's `code`
-member, so it stays unset for a Discovery problem body that carries no code.
+supplied one, its `code`. In Rust, read the `problem_type` and optional `code` fields of
+`DiscoveryClientError::UnrecognizedProblem`. The TypeScript client's `RegistryError.code` is
+the response's `code` member, so it stays unset for a Discovery problem body that carries no code.
 
 {/* Evidence: crates/registry-stack-client-node/discovery/client.d.ts,
     crates/registry-discovery-client-py/python/registry_discovery_client/__init__.pyi,
     crates/registry-discovery-client/src/client.rs,
     crates/registry-discovery-client/src/selection.rs,
-    crates/registry-discovery-client/src/error.rs */}
+    crates/registry-discovery-client/src/error.rs, UnrecognizedProblem */}
 
 ## Registry Evidence
 
@@ -691,14 +692,17 @@ category it handles. Node throws `evidence.EvidenceClientError` with the same `k
 | `protocol` | `ProtocolError` | The response violated the contract |
 | `verification` | `VerificationError` | The response did not satisfy the pinned verification |
 
-`kind` is always present. The rest are present only when the underlying failure carries them:
-`status` on `denied`, `invalid-request`, `unavailable`, `protocol`, and a `token` failure whose token subcategory is `protocol`;
-`code` on `denied`, `invalid-request`, `unavailable`, `protocol`, `verification`, and a `token` failure whose token subcategory is
-`refused`; the trace identifier on `denied`, `not-available`, `invalid-request`, `unavailable`, and `protocol`; the retry delay on
-`denied` and `protocol`; the transport subcategory on `transport` and a `token` failure whose token
-subcategory is `transport`; and the token subcategory on every `token` failure. Python spells them
-`status`, `code`, `trace_id`, `retry_after_seconds`, `transport_kind`, and `token_kind`; Node spells
-them `status`, `code`, `traceId`, `retryAfterSeconds`, `transportKind`, and `tokenKind`.
+`kind` is always present. The other fields depend on the failure.
+
+| Field | When the error can carry it |
+|---|---|
+| `status` | `denied`, `invalid-request`, `unavailable`, `protocol`, an unfamiliar `not-available` Problem, or a token protocol failure |
+| `code` | `denied`, `invalid-request`, `unavailable`, `protocol`, `verification`, an unfamiliar `not-available` Problem, or a token refusal |
+| `problemType` (`problem_type` in Python) | A classified Evidence Problem that carries a code |
+| `traceId` (`trace_id` in Python) | `denied`, `not-available`, `invalid-request`, `unavailable`, or `protocol` |
+| `retryAfterSeconds` (`retry_after_seconds` in Python) | `denied` or `protocol` |
+| `transportKind` (`transport_kind` in Python) | A transport failure, including one from a token provider |
+| `tokenKind` (`token_kind` in Python) | Every token failure |
 
 {/* Evidence: crates/registry-stack-client-node/evidence/client.d.ts,
     crates/registry-stack-client-node/evidence/index.d.ts,
@@ -706,6 +710,21 @@ them `status`, `code`, `traceId`, `retryAfterSeconds`, `transportKind`, and `tok
     crates/registry-evidence-client/src/client.rs,
     crates/registry-evidence-client/src/config.rs,
     crates/registry-evidence-client/src/profile.rs, EvidenceClientProfile::from_file, TrustProfile */}
+
+A valid unfamiliar Problem keeps the response status and correlated trace. Use
+`EvidenceClientError::problem_code()` and `problem_type()` in Rust, `code` and `problemType`
+in Node, or `code` and `problem_type` in Python to read its validated identifiers. Default
+error formatting omits those identifiers. Classification still follows status. An unfamiliar
+422 has kind `not-available` and carries status and identifiers. The registered
+`evidence.unavailable` uses the existing trace-only `NotAvailable` result.
+
+{/* Evidence: crates/registry-evidence-client/src/error.rs, EvidenceClientError, problem_code,
+    problem_type, NotAvailableStatus; crates/registry-evidence-client/src/problem.rs, map_problem;
+    crates/registry-evidence-client/src/client.rs,
+    shared_problem_fixtures_use_status_fallback_and_redacted_diagnostics;
+    crates/registry-evidence-client-node/__test__/errors.test.js;
+    crates/registry-evidence-client-py/tests/python/test_errors.py,
+    test_shared_problems_retain_validated_identifiers_through_status_fallback */}
 
 ## Base Registry Engine
 
@@ -983,11 +1002,11 @@ applications that parse JSON numbers losslessly.
 
 ### BReg error contract
 
-Python raises `breg.BaseRegistryClientError`, an `Exception`, with `kind`, `code`, `refusal_code`,
-`reason_code`, `field_path`, `constraint`, `status`, `trace_id`, `transport_kind`, `token_kind`, and
-the boolean `outcome_unknown`; an absent member is `None`. Node rejects with
+Python raises `breg.BaseRegistryClientError`, an `Exception`, with `kind`, `code`, `problem_type`,
+`refusal_code`, `reason_code`, `field_path`, `constraint`, `status`, `trace_id`, `transport_kind`,
+`token_kind`, and the boolean `outcome_unknown`. An absent member is `None`. Node rejects with
 `breg.BaseRegistryClientError`, an `Error` with `kind`, the boolean `outcomeUnknown`, and the
-optional `code`, `refusalCode`, `reasonCode`, `fieldPath`, `constraint`, `status`, `traceId`,
+optional `code`, `problemType`, `refusalCode`, `reasonCode`, `fieldPath`, `constraint`, `status`, `traceId`,
 `transportKind`, and `tokenKind`.
 
 | Kind | Meaning |
@@ -1010,14 +1029,24 @@ optional `code`, `refusalCode`, `reasonCode`, `fieldPath`, `constraint`, `status
 `int-range` and `vocabulary`. The server omits it when any field involved is unreadable to the
 caller, and default error rendering leaves it out.
 
-A Problem code this client does not know arrives as kind `problem` with only `status` and the trace
-identifier. Decide on the status: an unknown `4xx` is a refusal, and an unknown `5xx` may have
-committed, so follow the same-key retry. `idempotency.expired` is a known code. The
-[error tables](../breg-client-capabilities/#errors) list which attributes each kind sets and every
-`code` value.
+For a valid unfamiliar Problem, read the bounded `code` and its matching type URI explicitly.
+In Rust, `BaseRegistryClientError::problem_code_str()` returns the string code and `problem_type()`
+returns the unfamiliar type URI. `problem_code()` still returns a typed `BRegProblemCode` for
+a registered Problem. In Node, read `error.code` and `error.problemType`. In Python, read
+`error.code` and `error.problem_type`.
+Default error formatting omits unfamiliar identifiers. The valid historical
+`request.plan_refused` fallback still carries only the HTTP status and correlated trace.
+
+Use the actual HTTP status for unfamiliar Problems. A valid `4xx` is a refusal, and a `5xx` may
+follow a commit. For an ambiguous keyed write, follow the [same-key recovery
+rules](#unknown-outcomes-and-the-same-key-retry). A malformed Problem is a `protocol` failure.
+A body or metadata decoding failure remains a local `protocol` failure, with binding code `body`.
+Rust exposes the specific metadata decoding category through `metadata_error_kind()` when present.
+See the [error tables](../breg-client-capabilities/#errors) for the fields carried by each kind.
 
 {/* Evidence: crates/registry-breg-client/src/error.rs, BaseRegistryClientError,
-    BRegConstraintViolation, crates/registry-breg-client/src/client.rs, parse_constraint_violation,
+    BRegConstraintViolation, problem_code_str, problem_type, metadata_error_kind,
+    crates/registry-breg-client/src/client.rs, parse_constraint_violation,
     crates/registry-breg-client-node/src/lib.rs, client_error, selection_error,
     hook_verification_error,
     crates/registry-breg-client-py/src/lib.rs, sdk_error, MappedError,
@@ -1025,8 +1054,11 @@ committed, so follow the same-key retry. `idempotency.expired` is a known code. 
     crates/registry-breg-client-py/python/registry_breg_client/__init__.pyi, reason_code,
     crates/registry-breg-client/tests/write_http_boundary.rs,
     row_local_constraint_conflicts_remain_typed,
-    crates/registry-breg-client/tests/http_boundary.rs,
-    unknown_problem_codes_fall_back_to_http_status_without_retaining_service_values */}
+    crates/registry-breg-client-node/__test__/binding.test.js;
+    crates/registry-breg-client-py/tests/python/test_errors.py,
+    test_unknown_problem_codes_fall_back_to_http_status_semantics;
+    crates/registry-breg-client/tests/proposal_response_http_boundary.rs,
+    proposal_get_classifies_shared_raw_problems */}
 
 ## Registry Casework
 
@@ -1215,13 +1247,15 @@ remain available for a selected subset, with independent revisions and outcomes.
 Ask the applicant with `ask_applicant` (`askApplicant` in Node), which takes the task UUID, the
 displayed revision, a key and a `{text, wants}` body, and returns the task with its `waiting`
 marker and the open ask. The client refuses a response that is for another task, does not advance
-the revision by one, leaves no `waiting` marker or carries an ask that is not open. The task
-context lists the request's `asks`. The producer-side ask calls are not wrapped here: a producer
-reads and answers asks through the review client.
+the revision by one, leaves no `waiting` marker or carries an ask that is not open. Task and
+task-context readers validate the ask member shapes, including `wants`, and ignore additive
+response fields. The task context lists the request's `asks`. A producer reads and answers asks
+through the shared Review client.
 
 {/* Evidence: crates/registry-casework-client/src/client.rs, ask_applicant;
     crates/registry-casework-client/tests/http_boundary.rs,
-    ask_applicant_refuses_a_response_that_breaks_its_postconditions */}
+    ask_applicant_refuses_a_response_that_breaks_its_postconditions,
+    ask_responses_require_their_contract_shapes */}
 
 ### Casework outcomes
 
@@ -1254,7 +1288,17 @@ expose `kind`, status, problem code, validated trace context, bounded validation
 category, protocol failure, and `outcome_unknown` (Node: `outcomeUnknown`) when applicable.
 Errors do not repeat rejected values or credentials.
 
-Unknown problem codes retain the status and trace context without gaining known recovery meaning.
+A valid unfamiliar Casework Problem keeps its bounded code and validated type URI with
+the actual status and correlated trace. In Rust, read `code.code()` and `problem_type` from
+`CaseworkClientError::Problem`. In Node, read `error.code` and `error.problemType`. In Python,
+read `error.code` and `error.problem_type`. Default error formatting omits unfamiliar identifiers
+and structured validation details. Read `validation` explicitly when supplied. Unfamiliar codes
+carry no registered recovery meaning.
+
+When you call the shared Rust Review client directly, read the status and `ReviewProblem` from
+`ReviewClientError::Problem`. Read the provider's code from `problem.code.as_str()` and its type
+URI from `problem.problem_type()`.
+
 `review.policy-mismatch` is a `409` refusal of the expected policy binding. Validation details name
 a bounded field `path` and closed `reason`, such as `policy-not-allowed`, `schema-mismatch`,
 `outcome-not-declared`, `result-required`, or `constraint-violated`. A `410 idempotency.expired`
@@ -1264,6 +1308,12 @@ See the [Casework API contract](../apis/registry-casework/) for exact Problems a
 
 {/* Evidence: crates/registry-casework-client/src/error.rs, CaseworkClientError,
     CaseworkProblemCode, CaseworkProtocolFailure, expected_status;
+    crates/registry-review-client/src/error.rs, ReviewClientError and ReviewProblem;
+    crates/registry-casework-client/tests/http_boundary.rs, ask_responses_require_their_contract_shapes,
+    unknown_future_problem_code_remains_a_safe_typed_problem;
+    crates/registry-casework-client-py/tests/python/test_native_requests.py,
+    test_ask_responses_require_their_contract_shapes, test_description_preserves_unknown_problem_identifiers;
+    crates/registry-casework-client-node/__test__/facade.test.js;
     crates/registry-casework-client-py/python/registry_casework_client/__init__.pyi;
     crates/registry-casework-client-node/client.d.ts, CaseworkClientError */}
 
