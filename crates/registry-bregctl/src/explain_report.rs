@@ -372,11 +372,20 @@ fn proposal_permissions(value: &Value, action_inputs: &Value, depth: usize, line
         let mut fields = permission_gates(permission);
         fields.extend([
             (
-                "ownership",
-                permission["ownership"]
+                "party",
+                permission["party"]
                     .as_str()
                     .unwrap_or("unrestricted")
                     .to_owned(),
+            ),
+            (
+                "submits for",
+                if permission["submitsForAnyone"] == true {
+                    "anyone"
+                } else {
+                    "the submitter"
+                }
+                .to_owned(),
             ),
             (
                 "readable context fields",

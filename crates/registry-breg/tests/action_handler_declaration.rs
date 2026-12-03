@@ -18,7 +18,7 @@ fn project() -> Value {
                       {"id":"unbound","type":"string","maximumLength":64,"classification":"restricted"}],
             "plan":{"type":"scripted","actionPlan":"person-plan","inputs":["code"],
                 "writes":[{"id":"person","target":{"recordType":"person"},"operation":"create","fields":["code"]}]}}},
-        "accessProfiles":{"registrar": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+        "accessProfiles":{"registrar": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "permissions":{"actions":[{"action":"register-person","operations":["invoke"],"targets":[{"recordType":"person","rowBoundaries":"unrestricted"}],"results":["person"]}]}}}
     })
 }

@@ -55,7 +55,7 @@ fn project() -> Value {
         "accessProfiles": {"operator": {
             "default": true,
             "principalClaim": "principal",
-            "requiredScopes": "unrestricted",
+            "requiredScopes": ["proposals:write"],
             "permissions": {
                 "actions": [{
                     "action": "register",
@@ -68,7 +68,7 @@ fn project() -> Value {
                 "proposals": [{
                     "action": "register",
                     "operations": ["apply"],
-                    "ownership": "caller",
+                    "party": "owner",
                     "targets": [{
                         "recordType": "registration",
                         "rowBoundaries": "unrestricted"

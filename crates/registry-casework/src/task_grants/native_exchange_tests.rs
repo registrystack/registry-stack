@@ -555,7 +555,7 @@ fn prepare_issuer(
         ],
     )
     .unwrap();
-    let mut seed_client = client("seed-client", seed, Some("service"), &["records:get"]);
+    let mut seed_client = client("seed-client", seed, Some("service"), &["records:seed"]);
     seed_client.claims.extend([
         ("tenant_claim".into(), "tenant-a".into()),
         ("registry_purpose".into(), "maintain".into()),
@@ -564,7 +564,7 @@ fn prepare_issuer(
         "other-seed-client",
         other_seed,
         Some("service"),
-        &["records:get"],
+        &["records:seed"],
     );
     other_seed_client.claims.extend([
         ("tenant_claim".into(), "tenant-b".into()),
@@ -581,8 +581,9 @@ fn prepare_issuer(
         vec![seed_client, other_seed_client],
     )
     .unwrap();
-    let source_resource = target.resource_servers[0].id.clone();
     description.resource_servers.extend(target.resource_servers);
+    let source_resource =
+        local::declare_resource(&mut description, BREG_RESOURCE, &["records:get".into()]).unwrap();
     // The reviewer needs a separate source-scoped token for the same subject.
     // The Casework staff scope grants no permissions in the BReg audience.
     let reviewer = description
@@ -1988,7 +1989,7 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
             "seed-client",
             &seed_key,
             BREG_RESOURCE,
-            "records:get",
+            "records:seed",
         )
         .bearer_token()
         .await
@@ -2001,7 +2002,7 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
             "other-seed-client",
             &other_seed_key,
             BREG_RESOURCE,
-            "records:get",
+            "records:seed",
         )
         .bearer_token()
         .await

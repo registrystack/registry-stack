@@ -1518,7 +1518,7 @@ async fn erase_proposal_detail_in_transaction(
         transaction
             .execute(
                 "UPDATE registry_internal.registry_proposal_state
-            SET input=NULL,action_title=NULL,
+            SET input=NULL,action_title=NULL,subject_reference=NULL,
                 detail_erased_at=transaction_timestamp(),updated_at=transaction_timestamp()
             WHERE action_id=$1 AND proposal_id=$2 AND detail_erased_at IS NULL",
                 &[&scope.action_id, &scope.proposal_id],

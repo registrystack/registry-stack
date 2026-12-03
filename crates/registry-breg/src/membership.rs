@@ -1,27 +1,65 @@
 // SPDX-License-Identifier: Apache-2.0
 //! One-hop current membership checks over governed stored records.
 
-use std::collections::BTreeMap;
-#[cfg(feature = "runtime")]
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::contract::{EntitySource, FieldTypeSource, Operation};
+use crate::contract::{
+    ActionPlanSource, ActionSource, EntitySource, ExpandedMembershipBoundarySource,
+    FieldTypeSource, MembershipBoundarySource, MembershipDeclarationSource,
+    MembershipRowBoundarySource, Operation, ProposalOperation, RegistryProject, RowBoundarySource,
+};
 use crate::diagnostics::Diagnostic;
 use crate::generated_ddl::{quote_identifier, quote_literal};
-use crate::model::{CompiledEntity, CompiledMembershipBoundary};
+use crate::model::{
+    CompiledActionExecution, CompiledActionInventory, CompiledEntity, CompiledMembershipBoundary,
+};
 use crate::physical_names::hex_prefix;
 use sha2::{Digest, Sha256};
 
-pub(crate) fn validate(entities: &BTreeMap<String, EntitySource>, errors: &mut Vec<Diagnostic>) {
+/// The canonical identifier every Record type carries. As a membership
+/// boundary field it names the protected row's own `record_id`.
+pub(crate) const CANONICAL_ID: &str = "id";
+
+pub(crate) fn validate(
+    project: &RegistryProject,
+    actions: &BTreeMap<String, crate::immediate_actions::CollectedActionSource>,
+    entities: &BTreeMap<String, EntitySource>,
+    errors: &mut Vec<Diagnostic>,
+) {
     for entity in entities.values() {
+        validate_declaration(project, entity, entities, errors);
         for profile in &entity.access_profiles {
-            if profile.membership_boundaries.is_empty() {
-                continue;
-            }
             let location = format!(
-                "recordTypes[id={}].accessProfiles[id={}].membershipBoundaries",
+                "recordTypes[id={}].accessProfiles[id={}].rowBoundaries",
                 entity.id, profile.id
             );
+            let has_membership = !profile.membership_boundaries.is_empty();
+            let writes = profile.operations.iter().copied().any(is_record_write);
+            let writes_membership = entity.membership.is_some()
+                && (writes
+                    || profile.operations.contains(&Operation::Import)
+                    || profile.operations.contains(&Operation::Batch));
+            validate_write_admission(
+                profile.required_scopes.is_empty(),
+                profile.requester_clients.is_empty(),
+                &profile.principal_claim,
+                writes,
+                writes_membership,
+                &profile.row_boundaries,
+                has_membership,
+                &location,
+                errors,
+            );
+            if !has_membership {
+                continue;
+            }
+            if profile.operations.contains(&Operation::Import) {
+                errors.push(Diagnostic::error(
+                    "breg.access.membership-import-unsupported",
+                    &location,
+                    "Import grants cannot use a membership entry in rowBoundaries.",
+                ));
+            }
             if profile.operations.iter().any(|operation| {
                 !matches!(
                     operation,
@@ -30,112 +68,41 @@ pub(crate) fn validate(entities: &BTreeMap<String, EntitySource>, errors: &mut V
                         | Operation::List
                         | Operation::Revisions
                         | Operation::Snapshot
+                        | Operation::Create
+                        | Operation::Patch
+                        | Operation::Tombstone
+                        | Operation::Batch
+                        | Operation::Import
                 )
-            }) || !profile.writable_fields.is_empty()
+            }) || (!profile.writable_fields.is_empty()
+                && !writes
+                && !profile.operations.contains(&Operation::Import))
             {
-                errors.push(Diagnostic::error("breg.access.membership-read-only", &location,
-                    "membership boundaries support get, lookup, list, revisions and snapshot only; use a separate directly authorized profile for writes and proposal application"));
+                refuse_membership_write(&location, errors);
             }
             if profile.spatial_queries.is_some() {
                 errors.push(Diagnostic::error("breg.access.membership-spatial-unsupported", &location,
                     "spatial bbox uses a separate database authority role; use a directly authorized bbox profile or ordinary membership-filtered reads"));
             }
-            if profile.membership_boundaries.len() > 8 {
-                errors.push(Diagnostic::error(
-                    "breg.access.membership-limit",
-                    &location,
-                    "declare at most eight one-hop membership boundaries",
-                ));
-            }
-            for (index, boundary) in profile.membership_boundaries.iter().enumerate() {
-                let path = format!("{location}[{index}]");
-                if profile.membership_boundaries[..index].contains(boundary) {
-                    errors.push(Diagnostic::error(
-                        "breg.access.membership-duplicate",
-                        &path,
-                        "each membership boundary must be unique",
-                    ));
-                }
-                let Some(membership) = entities.get(&boundary.membership_entity) else {
-                    errors.push(Diagnostic::error(
-                        "breg.access.membership-entity-unknown",
-                        &path,
-                        "membershipRecordType must name a governed Record type",
-                    ));
-                    continue;
-                };
-                let root_field = entity
-                    .fields
-                    .iter()
-                    .find(|field| field.id == boundary.field);
-                let key_field = membership
-                    .fields
-                    .iter()
-                    .find(|field| field.id == boundary.membership_key_field);
-                let matching = match (root_field, key_field) {
-                    (Some(root), Some(key)) => matches!((&root.field_type, &key.field_type),
-                        (FieldTypeSource::Reference { target: a, .. }, FieldTypeSource::Reference { target: b, .. }) if a == b),
-                    _ => false,
-                };
-                if !matching {
-                    errors.push(Diagnostic::error(
-                        "breg.access.membership-key-type",
-                        &path,
-                        "field and membershipKeyField must be stored references to the same entity",
-                    ));
-                }
-                if !membership.fields.iter().any(|field| {
-                    field.id == boundary.principal_field
-                        && matches!(
-                            field.field_type,
-                            FieldTypeSource::String { .. } | FieldTypeSource::Text { .. }
-                        )
-                }) {
-                    errors.push(Diagnostic::error("breg.access.membership-principal-type", &path,
-                        "principalField must be a stored string or text field matching the verified principal"));
-                }
-                // The membership predicate compares the principal column to the
-                // verified plaintext principal, so ciphertext can never match.
-                if membership
-                    .fields
-                    .iter()
-                    .any(|field| field.id == boundary.principal_field && field.encrypted)
-                {
-                    errors.push(Diagnostic::error("breg.access.membership-principal-encrypted", &path,
-                        "principalField must be a plaintext stored field; an encrypted field cannot match the verified principal"));
-                }
-                if !membership.fields.iter().any(|field| {
-                    field.id == boundary.active_field
-                        && matches!(field.field_type, FieldTypeSource::Boolean)
-                }) {
-                    errors.push(Diagnostic::error("breg.access.membership-active-type", &path,
-                        "activeField must be a stored Boolean field; only true memberships authorize access"));
-                }
-                // A membership source is a leaf authorization fact. Its own RLS must
-                // never traverse back into the protected root, even through an OR arm.
-                if membership.id == entity.id
-                    || membership
-                        .access_profiles
-                        .iter()
-                        .any(|candidate| !candidate.membership_boundaries.is_empty())
-                    || entities.values().any(|candidate| {
-                        candidate
-                            .read_paths
-                            .iter()
-                            .any(|path| path.through == membership.id || path.to == membership.id)
-                    })
-                {
-                    errors.push(Diagnostic::error("breg.access.membership-source-recursive", &path,
-                        "membership sources must be ordinary leaf entities without membership boundaries or incoming read paths; use a separate membership fact entity"));
-                }
-                if let Some(requirements) = &membership.access_requirements {
-                    let mut processing = requirements.clone();
-                    processing.row_boundaries.clear();
-                    crate::access::check_profile(&processing, profile, &path, errors);
-                    if !requirements.row_boundaries.is_empty() {
-                        errors.push(Diagnostic::error("breg.access.membership-source-row-requirement", &path,
-                            "membership source row requirements cannot be inferred from a root profile; use its mandatory scopes and purposes with the fixed principal membership predicate"));
-                    }
+            let entries = profile
+                .membership_boundaries
+                .iter()
+                .map(MembershipBoundarySource::entry)
+                .collect::<Vec<_>>();
+            let writes_rows = writes
+                || profile.operations.contains(&Operation::Batch)
+                || profile.operations.contains(&Operation::Import);
+            for source in
+                validate_entries(entity, &entries, writes_rows, entities, &location, errors)
+            {
+                if let Some(requirements) = &source.access_requirements {
+                    crate::access::check_profile_authority(
+                        requirements,
+                        &profile.required_scopes,
+                        &profile.required_purposes,
+                        &location,
+                        errors,
+                    );
                 }
             }
         }
@@ -158,53 +125,1007 @@ pub(crate) fn validate(entities: &BTreeMap<String, EntitySource>, errors: &mut V
             }
         }
     }
+    validate_target_entries(project, actions, entities, errors);
+    validate_source_writes(project, actions, entities, errors);
+    validate_source_key_writes(project, actions, entities, errors);
 }
 
-pub(crate) fn compile(entities: &mut BTreeMap<String, CompiledEntity>) {
-    let resolved = entities
-        .iter()
-        .map(|(id, entity)| {
-            let profiles = entity
-                .access_profiles
-                .iter()
-                .filter_map(|(profile_id, profile)| {
-                    if profile.membership_boundaries.is_empty() {
-                        return None;
-                    }
-                    let boundaries = profile
-                        .membership_boundaries
-                        .iter()
-                        .map(|boundary| {
-                            let source = &entities[&boundary.membership_entity];
-                            CompiledMembershipBoundary {
-                                field: boundary.field.clone(),
-                                membership_entity: source.id.clone(),
-                                membership_table: source.physical_table.clone(),
-                                membership_key_column: source.fields
-                                    [&boundary.membership_key_field]
-                                    .physical_name
-                                    .clone(),
-                                principal_column: source.fields[&boundary.principal_field]
-                                    .physical_name
-                                    .clone(),
-                                active_column: source.fields[&boundary.active_field]
-                                    .physical_name
-                                    .clone(),
-                            }
-                        })
-                        .collect();
-                    Some((profile_id.clone(), boundaries))
-                })
-                .collect();
-            (id.clone(), profiles)
+fn refuse_source_key_write(location: &str, errors: &mut Vec<Diagnostic>) {
+    errors.push(Diagnostic::error(
+        "breg.access.membership-source-key-write",
+        location,
+        "Change a membership source's key, principal or active flag through an Action whose reference target grant you scope, or through an unrestricted grant. A bounded grant can only deactivate an existing row.",
+    ));
+}
+
+/// Whether a plan can decide who a row of `source` names, or for which key,
+/// other than by a create whose key comes from a reference input: a function
+/// ceiling over the key, principal or active field, a key set any other way,
+/// a principal set on an existing row, or an existing row's active flag set
+/// to anything but a fixed `false`.
+fn plan_sets_key_unchecked(
+    action: &ActionSource,
+    source: &str,
+    declaration: &MembershipDeclarationSource,
+) -> bool {
+    let reference_input = |input: &str| {
+        action.inputs.iter().any(|candidate| {
+            candidate.id == input
+                && matches!(candidate.field_type, FieldTypeSource::Reference { .. })
         })
-        .collect::<BTreeMap<_, _>>();
-    for (id, boundaries) in resolved {
-        entities
-            .get_mut(&id)
-            .expect("compiled entity")
-            .membership_boundaries = boundaries;
+    };
+    match &action.plan {
+        ActionPlanSource::Fixed { effects } => effects
+            .iter()
+            .filter(|effect| writes_target(action, &effect.target, source))
+            .any(|effect| {
+                effect.set.iter().any(|(field, value)| {
+                    if *field == declaration.key {
+                        // Defence in depth: compiling the plan already requires
+                        // a reference field to come from a reference input or
+                        // an earlier create, so no test reaches this arm alone.
+                        !(value.from_field.as_deref().is_some_and(reference_input)
+                            || value.from_effect.is_some())
+                    } else if effect.operation == Operation::Create {
+                        false
+                    } else if *field == declaration.principal {
+                        true
+                    } else {
+                        *field == declaration.active
+                            && !(value.from_field.is_none()
+                                && value.from_effect.is_none()
+                                && value.value == Some(serde_json::Value::Bool(false)))
+                    }
+                })
+            }),
+        ActionPlanSource::Function { writes, .. } => writes
+            .iter()
+            .filter(|ceiling| writes_target(action, &ceiling.target, source))
+            .any(|ceiling| {
+                ceiling.fields.iter().any(|field| {
+                    *field == declaration.key
+                        || *field == declaration.principal
+                        || *field == declaration.active
+                })
+            }),
     }
+}
+
+/// Whether a grant is bounded, yet not on the source's key: by claims, or by
+/// a membership entry on another field. Neither checks which key it writes.
+/// A grant with no boundary at all is unrestricted by the author's choice.
+fn bounded_off_key(
+    rows: &[RowBoundarySource],
+    membership_fields: &[String],
+    declaration: &MembershipDeclarationSource,
+) -> bool {
+    (!rows.is_empty() || !membership_fields.is_empty())
+        && !bounds_key(membership_fields.iter().cloned(), declaration)
+}
+
+/// A grant bounded only by claims on a membership source's own row cannot
+/// choose which key, or for whom, that row grants authority.
+fn validate_source_key_writes(
+    project: &RegistryProject,
+    actions: &BTreeMap<String, crate::immediate_actions::CollectedActionSource>,
+    entities: &BTreeMap<String, EntitySource>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    for source in entities.values() {
+        let Some(declaration) = &source.membership else {
+            continue;
+        };
+        let fields = probe_fields(declaration);
+        for grant in &source.access_profiles {
+            let entries = grant
+                .membership_boundaries
+                .iter()
+                .map(|boundary| boundary.entry().field)
+                .collect::<Vec<_>>();
+            if !bounded_off_key(&grant.row_boundaries, &entries, declaration) {
+                continue;
+            }
+            let location = format!(
+                "recordTypes[id={}].accessProfiles[id={}]",
+                source.id, grant.id
+            );
+            if grant.operations.iter().any(|operation| {
+                matches!(
+                    operation,
+                    Operation::Create | Operation::Batch | Operation::Import
+                )
+            }) {
+                refuse_source_key_write(&format!("{location}.operations"), errors);
+            } else if grant.operations.contains(&Operation::Patch)
+                && grant
+                    .writable_fields
+                    .iter()
+                    .any(|field| fields.contains(&field.as_str()))
+            {
+                // A Patch of the active flag can set it back to true.
+                refuse_source_key_write(&format!("{location}.writableFields"), errors);
+            }
+        }
+        let target_bounded_off_key =
+            |rows: &[RowBoundarySource], entries: &[MembershipRowBoundarySource]| {
+                let fields = entries
+                    .iter()
+                    .map(|entry| entry.field.clone())
+                    .collect::<Vec<_>>();
+                bounded_off_key(rows, &fields, declaration)
+            };
+        for profile in &project.access_profiles {
+            let action_grants = profile.permissions.actions.iter().map(|grant| {
+                (
+                    "actions",
+                    grant.action.as_str(),
+                    grant
+                        .targets
+                        .iter()
+                        .find(|target| target.entity == source.id)
+                        .map(|target| {
+                            target_bounded_off_key(
+                                &target.row_boundaries,
+                                &target.membership_row_boundaries,
+                            )
+                        }),
+                )
+            });
+            let proposal_grants = profile
+                .permissions
+                .proposals
+                .iter()
+                .filter(|grant| grant.operations.iter().copied().any(is_proposal_write))
+                .map(|grant| {
+                    (
+                        "proposals",
+                        grant.action.as_str(),
+                        grant
+                            .targets
+                            .iter()
+                            .find(|target| target.record_type == source.id)
+                            .map(|target| {
+                                target_bounded_off_key(
+                                    &target.row_boundaries,
+                                    &target.membership_row_boundaries,
+                                )
+                            }),
+                    )
+                });
+            for (surface, action, bounded) in action_grants.chain(proposal_grants) {
+                if bounded == Some(true)
+                    && actions.get(action).is_some_and(|collected| {
+                        plan_sets_key_unchecked(&collected.source, &source.id, declaration)
+                    })
+                {
+                    refuse_source_key_write(
+                        &format!(
+                            "accessProfiles[id={}].permissions.{surface}[action={action}].targets[recordType={}]",
+                            profile.id, source.id
+                        ),
+                        errors,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The fields a membership probe reads on its source row besides its
+/// lifecycle, which only a tombstone changes and so only removes authority.
+fn probe_fields(declaration: &MembershipDeclarationSource) -> [&str; 3] {
+    [
+        declaration.key.as_str(),
+        declaration.principal.as_str(),
+        declaration.active.as_str(),
+    ]
+}
+
+/// The membership sources any entry of `profile` bounds it through.
+fn bounding_sources<'a>(
+    project: &'a RegistryProject,
+    entities: &'a BTreeMap<String, EntitySource>,
+    profile: &str,
+) -> BTreeSet<String> {
+    let records = entities
+        .values()
+        .flat_map(|entity| &entity.access_profiles)
+        .filter(|grant| grant.id == profile)
+        .flat_map(|grant| &grant.membership_boundaries)
+        .map(|boundary| boundary.entry().membership);
+    let targets = project
+        .access_profiles
+        .iter()
+        .filter(|candidate| candidate.id == profile)
+        .flat_map(|candidate| {
+            candidate
+                .permissions
+                .actions
+                .iter()
+                .flat_map(|grant| &grant.targets)
+                .flat_map(|target| &target.membership_row_boundaries)
+                .chain(
+                    candidate
+                        .permissions
+                        .proposals
+                        .iter()
+                        .flat_map(|grant| &grant.targets)
+                        .flat_map(|target| &target.membership_row_boundaries),
+                )
+                .map(|entry| entry.membership.clone())
+        });
+    records.chain(targets).collect()
+}
+
+/// Whether a plan can give authority on `source`: create a row, or set a
+/// field its probe reads to anything but a fixed `false` on the active flag.
+fn plan_grants_authority(
+    action: &ActionSource,
+    source: &str,
+    declaration: &MembershipDeclarationSource,
+) -> bool {
+    let fields = probe_fields(declaration);
+    let targets =
+        |target: &crate::contract::ActionTargetSource| writes_target(action, target, source);
+    match &action.plan {
+        ActionPlanSource::Fixed { effects } => effects
+            .iter()
+            .filter(|effect| targets(&effect.target))
+            .any(|effect| {
+                // Defence in depth: a create must set the key, which the
+                // field check below already refuses.
+                effect.operation == Operation::Create
+                    || effect.set.iter().any(|(field, value)| {
+                        fields.contains(&field.as_str())
+                            && !(*field == declaration.active
+                                && value.from_field.is_none()
+                                && value.from_effect.is_none()
+                                && value.value == Some(serde_json::Value::Bool(false)))
+                    })
+            }),
+        ActionPlanSource::Function { writes, .. } => writes
+            .iter()
+            .filter(|ceiling| targets(&ceiling.target))
+            .any(|ceiling| {
+                ceiling.operation == Operation::Create
+                    || ceiling
+                        .fields
+                        .iter()
+                        .any(|field| fields.contains(&field.as_str()))
+            }),
+    }
+}
+
+fn refuse_source_write(location: &str, errors: &mut Vec<Diagnostic>) {
+    errors.push(Diagnostic::error(
+        "breg.access.membership-source-write",
+        location,
+        "A profile bounded through a membership source cannot create its rows or write the key, principal or active field its probe reads, unless that write is itself bounded over a different membership source. A fixed active: false, a tombstone, or a field the probe does not read only removes authority and is admitted.",
+    ));
+}
+
+/// A profile that a membership source bounds must not be able to give
+/// itself, or anyone, authority through that source.
+fn validate_source_writes(
+    project: &RegistryProject,
+    actions: &BTreeMap<String, crate::immediate_actions::CollectedActionSource>,
+    entities: &BTreeMap<String, EntitySource>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    // A module can declare a profile on its Record types alone, so walk every
+    // profile id a grant can carry, not only the project's.
+    let profile_ids = project
+        .access_profiles
+        .iter()
+        .map(|profile| profile.id.as_str())
+        .chain(
+            entities
+                .values()
+                .flat_map(|entity| &entity.access_profiles)
+                .map(|grant| grant.id.as_str()),
+        )
+        .collect::<BTreeSet<_>>();
+    for profile_id in profile_ids {
+        let profile = project
+            .access_profiles
+            .iter()
+            .find(|profile| profile.id == profile_id);
+        for source_id in bounding_sources(project, entities, profile_id) {
+            let Some((source, declaration)) = entities.get(&source_id).and_then(|source| {
+                source
+                    .membership
+                    .as_ref()
+                    .map(|declaration| (source, declaration))
+            }) else {
+                continue;
+            };
+            let fields = probe_fields(declaration);
+            if let Some(grant) = source.access_profiles.iter().find(|grant| {
+                grant.id == profile_id
+                    && !bounds_key(
+                        grant
+                            .membership_boundaries
+                            .iter()
+                            .map(|boundary| boundary.entry().field),
+                        declaration,
+                    )
+            }) {
+                let location = format!(
+                    "recordTypes[id={}].accessProfiles[id={}]",
+                    source.id, grant.id
+                );
+                if grant.operations.iter().any(|operation| {
+                    matches!(
+                        operation,
+                        Operation::Create | Operation::Batch | Operation::Import
+                    )
+                }) {
+                    refuse_source_write(&format!("{location}.operations"), errors);
+                } else if grant.operations.contains(&Operation::Patch)
+                    && grant
+                        .writable_fields
+                        .iter()
+                        .any(|field| fields.contains(&field.as_str()))
+                {
+                    refuse_source_write(&format!("{location}.writableFields"), errors);
+                }
+            }
+            // Action and Proposal grants exist on project profiles only.
+            let Some(profile) = profile else {
+                continue;
+            };
+            let key_bounded = |entries: &[MembershipRowBoundarySource]| {
+                bounds_key(entries.iter().map(|entry| entry.field.clone()), declaration)
+            };
+            let action_grants = profile.permissions.actions.iter().map(|grant| {
+                (
+                    "actions",
+                    grant.action.as_str(),
+                    grant
+                        .targets
+                        .iter()
+                        .find(|target| target.entity == source.id)
+                        .map(|target| !key_bounded(&target.membership_row_boundaries)),
+                )
+            });
+            let proposal_grants = profile
+                .permissions
+                .proposals
+                .iter()
+                .filter(|grant| grant.operations.iter().copied().any(is_proposal_write))
+                .map(|grant| {
+                    (
+                        "proposals",
+                        grant.action.as_str(),
+                        grant
+                            .targets
+                            .iter()
+                            .find(|target| target.record_type == source.id)
+                            .map(|target| !key_bounded(&target.membership_row_boundaries)),
+                    )
+                });
+            for (surface, action, unbounded) in action_grants.chain(proposal_grants) {
+                // A target whose key is bounded over another source is
+                // governed by the one-level rule; a missing target is
+                // refused elsewhere.
+                if unbounded == Some(true)
+                    && actions.get(action).is_some_and(|collected| {
+                        plan_grants_authority(&collected.source, &source.id, declaration)
+                    })
+                {
+                    refuse_source_write(
+                        &format!(
+                            "accessProfiles[id={}].permissions.{surface}[action={action}].targets[recordType={}]",
+                            profile.id, source.id
+                        ),
+                        errors,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Whether a membership entry among `fields` sits on the source's key. Only
+/// such an entry checks which key a write sets; an entry on another field
+/// bounds that field alone.
+fn bounds_key(
+    mut fields: impl Iterator<Item = String>,
+    declaration: &MembershipDeclarationSource,
+) -> bool {
+    fields.any(|field| field == declaration.key)
+}
+
+fn validate_declaration(
+    project: &RegistryProject,
+    entity: &EntitySource,
+    entities: &BTreeMap<String, EntitySource>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let Some(declaration) = &entity.membership else {
+        return;
+    };
+    let location = format!("recordTypes[id={}].membership", entity.id);
+    let field = |id: &str| entity.fields.iter().find(|field| field.id == id);
+    if !field(&declaration.key)
+        .is_some_and(|field| matches!(field.field_type, FieldTypeSource::Reference { .. }))
+    {
+        errors.push(Diagnostic::error(
+            "breg.access.membership-key-type",
+            &location,
+            &format!(
+                "membership.key must name a stored reference field, found {}",
+                declaration.key
+            ),
+        ));
+    }
+    let principal = field(&declaration.principal);
+    if !principal.is_some_and(|field| {
+        matches!(
+            field.field_type,
+            FieldTypeSource::String { .. } | FieldTypeSource::Text { .. }
+        )
+    }) {
+        errors.push(Diagnostic::error(
+            "breg.access.membership-principal-type",
+            &location,
+            &format!(
+                "membership.principal must name a stored string or text field, found {}",
+                declaration.principal
+            ),
+        ));
+    }
+    // The membership predicate compares the principal column to the
+    // verified plaintext principal, so ciphertext can never match.
+    if principal.is_some_and(|field| field.encrypted) {
+        errors.push(Diagnostic::error(
+            "breg.access.membership-principal-encrypted",
+            &location,
+            &format!(
+                "membership.principal must name a plaintext stored field, found encrypted field {}",
+                declaration.principal
+            ),
+        ));
+    }
+    if !field(&declaration.active)
+        .is_some_and(|field| matches!(field.field_type, FieldTypeSource::Boolean))
+    {
+        errors.push(Diagnostic::error(
+            "breg.access.membership-active-type",
+            &location,
+            &format!(
+                "membership.active must name a stored Boolean field, found {}",
+                declaration.active
+            ),
+        ));
+    }
+    // A membership source's own RLS must never traverse back into the
+    // protected root, even through an OR arm. It may be bounded one level
+    // over a different source that is itself a leaf, and no further.
+    // Consent is a probe too: a source whose grant requires consent from a
+    // consent record that membership bounds could need its own probe to
+    // evaluate the consent probe.
+    let requires_bounded_consent = entity.access_profiles.iter().any(|profile| {
+        profile
+            .require_consent
+            .iter()
+            .any(|requirement| has_membership_entries(project, entities, &requirement.record))
+    });
+    if has_incoming_read_path(entities, &entity.id)
+        || requires_bounded_consent
+        || entity.access_profiles.iter().any(|profile| {
+            profile.membership_boundaries.iter().any(|boundary| {
+                !is_leaf_over(project, entities, &entity.id, &boundary.entry().membership)
+            })
+        })
+    {
+        refuse_recursive(&location, errors);
+    }
+    if entity
+        .access_requirements
+        .as_ref()
+        .is_some_and(|requirements| !requirements.row_boundaries.is_empty())
+    {
+        errors.push(Diagnostic::error("breg.access.membership-source-row-requirement", &location,
+            "Use mandatory scopes and purposes on the membership Record type. The membership predicate provides its row restriction."));
+    }
+}
+
+/// Whether `source` is a membership leaf that `root`, itself a membership
+/// source, may be bounded over: a different Record type that declares
+/// membership, has no incoming read paths, and is bounded by no membership
+/// entry anywhere, as a Record grant or as an Action or Proposal target.
+/// The `source != root` and read-path checks are defence in depth: a
+/// self-reference already puts an entry on the source, and the leaf's own
+/// declaration refuses an incoming read path. Tests reach them only through
+/// those other checks.
+fn is_leaf_over(
+    project: &RegistryProject,
+    entities: &BTreeMap<String, EntitySource>,
+    root: &str,
+    source: &str,
+) -> bool {
+    source != root
+        && entities
+            .get(source)
+            .is_some_and(|candidate| candidate.membership.is_some())
+        && !has_incoming_read_path(entities, source)
+        && !has_membership_entries(project, entities, source)
+}
+
+fn has_incoming_read_path(entities: &BTreeMap<String, EntitySource>, id: &str) -> bool {
+    entities.values().any(|candidate| {
+        candidate
+            .read_paths
+            .iter()
+            .any(|path| path.through == id || path.to == id)
+    })
+}
+
+fn has_membership_entries(
+    project: &RegistryProject,
+    entities: &BTreeMap<String, EntitySource>,
+    id: &str,
+) -> bool {
+    entities.get(id).is_some_and(|entity| {
+        entity
+            .access_profiles
+            .iter()
+            .any(|profile| !profile.membership_boundaries.is_empty())
+    }) || project.access_profiles.iter().any(|profile| {
+        profile
+            .permissions
+            .actions
+            .iter()
+            .flat_map(|grant| &grant.targets)
+            .any(|target| target.entity == id && !target.membership_row_boundaries.is_empty())
+            || profile
+                .permissions
+                .proposals
+                .iter()
+                .flat_map(|grant| &grant.targets)
+                .any(|target| {
+                    target.record_type == id && !target.membership_row_boundaries.is_empty()
+                })
+    })
+}
+
+fn refuse_recursive(location: &str, errors: &mut Vec<Diagnostic>) {
+    errors.push(Diagnostic::error(
+        "breg.access.membership-source-recursive",
+        location,
+        "A Record type declaring membership must have no incoming read paths, cannot require consent from a consent record that membership bounds, and its membership row boundaries may only name a different membership source that has no membership row boundaries or incoming read paths.",
+    ));
+}
+
+fn validate_entries<'a>(
+    entity: &EntitySource,
+    entries: &[MembershipRowBoundarySource],
+    writes_rows: bool,
+    entities: &'a BTreeMap<String, EntitySource>,
+    location: &str,
+    errors: &mut Vec<Diagnostic>,
+) -> Vec<&'a EntitySource> {
+    if entries.len() > 8 {
+        errors.push(Diagnostic::error(
+            "breg.access.membership-limit",
+            location,
+            "declare at most eight one-hop membership boundaries",
+        ));
+    }
+    let mut sources = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let site = format!(
+            "{location}[membership={}:field={}]",
+            entry.membership, entry.field
+        );
+        if entries[..index].contains(entry) {
+            errors.push(Diagnostic::error(
+                "breg.access.membership-duplicate",
+                &site,
+                "each membership boundary must be unique",
+            ));
+        }
+        let Some((source, declaration)) = entities.get(&entry.membership).and_then(|source| {
+            source
+                .membership
+                .as_ref()
+                .map(|declaration| (source, declaration))
+        }) else {
+            errors.push(Diagnostic::error(
+                "breg.access.membership-entity-unknown",
+                &site,
+                &format!(
+                    "membership must name a Record type with a membership declaration, found {}",
+                    entry.membership
+                ),
+            ));
+            continue;
+        };
+        let root = entity.fields.iter().find(|field| field.id == entry.field);
+        let key = source
+            .fields
+            .iter()
+            .find(|field| field.id == declaration.key);
+        if entry.field == CANONICAL_ID && writes_rows {
+            // A create has no identifier to probe, and a write's key checks
+            // read stored fields. The identifier bounds reads and targets an
+            // Action or Proposal only references.
+            errors.push(Diagnostic::error(
+                "breg.access.membership-key-type",
+                &site,
+                "field id can bound only reads and Action or Proposal targets the plan does not write; bound writes by a stored reference field",
+            ));
+        }
+        if let Some(FieldTypeSource::Reference { target, .. }) = key.map(|key| &key.field_type) {
+            // The canonical identifier names the protected row itself, so it
+            // matches a key that references the protected Record type.
+            let matches = if entry.field == CANONICAL_ID {
+                *target == entity.id
+            } else {
+                root.is_some_and(|root| matches!(
+                    &root.field_type,
+                    FieldTypeSource::Reference { target: field_target, .. } if field_target == target
+                ))
+            };
+            if !matches {
+                errors.push(Diagnostic::error(
+                    "breg.access.membership-key-type",
+                    &site,
+                    &format!("field {} and membership.key {} must be stored references to the same Record type, or field must be id when membership.key references this Record type", entry.field, declaration.key),
+                ));
+            }
+        }
+        sources.push(source);
+    }
+    sources
+}
+
+fn validate_target_entries(
+    project: &RegistryProject,
+    actions: &BTreeMap<String, crate::immediate_actions::CollectedActionSource>,
+    entities: &BTreeMap<String, EntitySource>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let hook_principals = entities
+        .values()
+        .flat_map(|entity| {
+            entity
+                .hooks
+                .iter()
+                .filter_map(|hook| hook.principal.as_deref())
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    let timer_actions = entities
+        .values()
+        .flat_map(|entity| entity.timers.iter().map(|timer| timer.invoke.as_str()))
+        .collect::<std::collections::BTreeSet<_>>();
+    for profile in &project.access_profiles {
+        let targets = profile
+            .permissions
+            .actions
+            .iter()
+            .flat_map(|grant| {
+                grant.targets.iter().map(move |target| {
+                    (
+                        "actions",
+                        grant.action.as_str(),
+                        target.entity.as_str(),
+                        &target.membership_row_boundaries,
+                        &target.row_boundaries,
+                        true,
+                    )
+                })
+            })
+            .chain(profile.permissions.proposals.iter().flat_map(|grant| {
+                grant.targets.iter().map(move |target| {
+                    (
+                        "proposals",
+                        grant.action.as_str(),
+                        target.record_type.as_str(),
+                        &target.membership_row_boundaries,
+                        &target.row_boundaries,
+                        grant.operations.iter().copied().any(is_proposal_write),
+                    )
+                })
+            }));
+        for (surface, action, id, entries, rows, write_grant) in targets {
+            // Invalid references receive the ordinary target diagnostics without
+            // embedding authored scalar values in admission paths.
+            if registry_platform_yaml::LocalId::new(action).is_err()
+                || registry_platform_yaml::LocalId::new(id).is_err()
+            {
+                continue;
+            }
+            let location = format!("accessProfiles[id={}].permissions.{surface}[action={action}].targets[recordType={id}].rowBoundaries", profile.id);
+            let declares_membership = entities
+                .get(id)
+                .is_some_and(|entity| entity.membership.is_some());
+            let plan_writes_target = actions
+                .get(action)
+                .is_some_and(|action| plan_writes(&action.source, id));
+            let writes_membership = write_grant && declares_membership && plan_writes_target;
+            validate_write_admission(
+                profile.required_scopes.is_empty(),
+                profile.requester_clients.is_empty(),
+                &profile.principal_claim,
+                write_grant,
+                writes_membership,
+                rows,
+                !entries.is_empty(),
+                &location,
+                errors,
+            );
+            if entries.is_empty() {
+                continue;
+            }
+            if declares_membership
+                && entries
+                    .iter()
+                    .any(|entry| !is_leaf_over(project, entities, id, &entry.membership))
+            {
+                refuse_recursive(&format!("recordTypes[id={id}].membership"), errors);
+            }
+            if surface == "actions" && hook_principals.contains(profile.id.as_str()) {
+                errors.push(Diagnostic::error(
+                    "breg.access.membership-hook-unsupported",
+                    &location,
+                    "A grant used by a hook cannot use a membership entry in rowBoundaries.",
+                ));
+            }
+            if timer_actions.contains(action) {
+                errors.push(Diagnostic::error(
+                    "breg.access.membership-timer-unsupported",
+                    &location,
+                    "A grant used by a timer cannot use a membership entry in rowBoundaries.",
+                ));
+            }
+            if let Some(entity) = entities.get(id) {
+                for source in validate_entries(
+                    entity,
+                    entries,
+                    plan_writes_target,
+                    entities,
+                    &location,
+                    errors,
+                ) {
+                    if let Some(requirements) = &source.access_requirements {
+                        crate::access::check_profile_authority(
+                            requirements,
+                            &profile.required_scopes,
+                            &profile.required_purposes,
+                            &location,
+                            errors,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn is_proposal_write(operation: ProposalOperation) -> bool {
+    match operation {
+        ProposalOperation::Answer
+        | ProposalOperation::Edit
+        | ProposalOperation::Add
+        | ProposalOperation::Submit
+        | ProposalOperation::Revise
+        | ProposalOperation::Cancel
+        | ProposalOperation::Apply
+        | ProposalOperation::Rebase
+        | ProposalOperation::Retry => true,
+        ProposalOperation::Get
+        | ProposalOperation::List
+        | ProposalOperation::GetReviewStatus
+        | ProposalOperation::GetReviewContext
+        | ProposalOperation::GetTaskGrantContext
+        | ProposalOperation::GetApplicationActor => false,
+    }
+}
+
+/// Whether an effect or write ceiling target names `entity`, directly or
+/// through a reference input.
+pub(crate) fn writes_target(
+    action: &ActionSource,
+    target: &crate::contract::ActionTargetSource,
+    entity: &str,
+) -> bool {
+    match (&target.entity, &target.from_field) {
+        (Some(record_type), None) => record_type == entity,
+        (None, Some(input)) => action.inputs.iter().any(|candidate| {
+            candidate.id == *input
+                && matches!(
+                    &candidate.field_type, FieldTypeSource::Reference { target, .. } if target == entity
+                )
+        }),
+        _ => false,
+    }
+}
+
+fn plan_writes(action: &ActionSource, entity: &str) -> bool {
+    let writes = |target: &crate::contract::ActionTargetSource, operation| {
+        is_record_write(operation) && writes_target(action, target, entity)
+    };
+    match &action.plan {
+        ActionPlanSource::Fixed { effects } => effects
+            .iter()
+            .any(|effect| writes(&effect.target, effect.operation)),
+        ActionPlanSource::Function {
+            writes: ceilings, ..
+        } => ceilings
+            .iter()
+            .any(|ceiling| writes(&ceiling.target, ceiling.operation)),
+    }
+}
+
+pub(crate) fn is_record_write(operation: Operation) -> bool {
+    matches!(
+        operation,
+        Operation::Create | Operation::Patch | Operation::Tombstone
+    )
+}
+
+fn refuse_open_membership_principal(location: &str, errors: &mut Vec<Diagnostic>) {
+    errors.push(Diagnostic::error(
+        "breg.access.open-membership-principal-not-sub",
+        location,
+        "An open profile with a membership entry must set principalClaim to sub.",
+    ));
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn validate_write_admission(
+    scopeless: bool,
+    unrestricted_clients: bool,
+    principal_claim: &str,
+    writes: bool,
+    writes_membership: bool,
+    row_boundaries: &[RowBoundarySource],
+    has_membership: bool,
+    location: &str,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let open = scopeless && unrestricted_clients;
+    if open && has_membership && principal_claim != "sub" {
+        refuse_open_membership_principal(location, errors);
+    }
+    if open
+        && writes
+        && !has_membership
+        && !row_boundaries
+            .iter()
+            .any(|row| row.claim == principal_claim)
+    {
+        errors.push(Diagnostic::error(
+            "breg.access.open-write-without-principal-boundary",
+            location,
+            "An open profile must bound each write target with a membership entry or a row boundary on its principalClaim.",
+        ));
+    }
+    if scopeless && writes_membership {
+        errors.push(Diagnostic::error(
+            "breg.access.scopeless-membership-source-write",
+            location,
+            "A profile that admits tokens without scopes cannot write a Record type that declares membership.",
+        ));
+    }
+}
+
+pub(crate) fn refuse_membership_write(location: &str, errors: &mut Vec<Diagnostic>) {
+    errors.push(Diagnostic::error(
+        "breg.access.membership-read-only",
+        location,
+        "Membership entries cannot authorize this operation. Use a separately authorized profile.",
+    ));
+}
+
+pub(crate) fn resolve_entry(
+    entry: &MembershipRowBoundarySource,
+    entities: &BTreeMap<String, CompiledEntity>,
+    location: &str,
+) -> Result<(CompiledMembershipBoundary, ExpandedMembershipBoundarySource), Diagnostic> {
+    let source = entities
+        .get(&entry.membership)
+        .and_then(|source| {
+            source
+                .membership
+                .as_ref()
+                .map(|declaration| (source, declaration))
+        })
+        .ok_or_else(|| {
+            Diagnostic::error(
+                "breg.access.membership-entity-unknown",
+                location,
+                &format!(
+                    "membership must name a Record type with a membership declaration, found {}",
+                    entry.membership
+                ),
+            )
+        })?;
+    let (source, declaration) = source;
+    let column = |name: &str, field: &str, code| {
+        source
+            .fields
+            .get(field)
+            .map(|field| field.physical_name.clone())
+            .ok_or_else(|| {
+                Diagnostic::error(
+                    code,
+                    location,
+                    &format!("membership.{name} names missing field {field}"),
+                )
+            })
+    };
+    Ok((
+        CompiledMembershipBoundary {
+            field: entry.field.clone(),
+            membership_entity: source.id.clone(),
+            membership_table: source.physical_table.clone(),
+            membership_key_column: column(
+                "key",
+                &declaration.key,
+                "breg.access.membership-key-type",
+            )?,
+            principal_column: column(
+                "principal",
+                &declaration.principal,
+                "breg.access.membership-principal-type",
+            )?,
+            active_column: column(
+                "active",
+                &declaration.active,
+                "breg.access.membership-active-type",
+            )?,
+        },
+        ExpandedMembershipBoundarySource {
+            field: entry.field.clone(),
+            membership_entity: source.id.clone(),
+            membership_key_field: declaration.key.clone(),
+            principal_field: declaration.principal.clone(),
+            active_field: declaration.active.clone(),
+        },
+    ))
+}
+
+pub(crate) fn compile(
+    entities: &mut BTreeMap<String, CompiledEntity>,
+) -> Result<(), Vec<Diagnostic>> {
+    let mut resolved = Vec::new();
+    let mut errors = Vec::new();
+    for (id, entity) in entities.iter() {
+        for (profile_id, profile) in &entity.access_profiles {
+            if profile.membership_boundaries.is_empty() {
+                continue;
+            }
+            let location =
+                format!("recordTypes[id={id}].accessProfiles[id={profile_id}].rowBoundaries");
+            let mut physical = Vec::new();
+            let mut logical = Vec::new();
+            for boundary in &profile.membership_boundaries {
+                match resolve_entry(&boundary.entry(), entities, &location) {
+                    Ok((boundary, expanded)) => {
+                        physical.push(boundary);
+                        logical.push(MembershipBoundarySource::Expanded(expanded));
+                    }
+                    Err(error) => errors.push(error),
+                }
+            }
+            resolved.push((id.clone(), profile_id.clone(), physical, logical));
+        }
+    }
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    for (id, profile_id, physical, logical) in resolved {
+        if let Some(entity) = entities.get_mut(&id) {
+            if let Some(profile) = entity.access_profiles.get_mut(&profile_id) {
+                profile.membership_boundaries = logical;
+                entity.membership_boundaries.insert(profile_id, physical);
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn boundaries<'a>(
@@ -313,10 +1234,214 @@ pub(crate) fn source_predicate(boundary: &CompiledMembershipBoundary, alias: &st
     )
 }
 
-pub(crate) fn source_guard(entity: &str, profile: &str, index: usize) -> String {
+pub(crate) fn source_guard(name: &str, profile: &str) -> String {
     format!(
         "NULLIF(current_setting('registry.membership_probe', true), '') = {} AND NULLIF(current_setting('registry.access_profile', true), '') = {}",
-        quote_literal(&function_name(entity, profile, index)),
+        quote_literal(name),
         quote_literal(profile)
     )
+}
+
+pub(crate) fn target_function_name(profile: &str, source: &str) -> String {
+    scoped_function_name("membership_target", profile, source)
+}
+
+fn scoped_function_name(namespace: &str, profile: &str, source: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(format!("breg/{namespace}/v1"));
+    for part in [profile, source] {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    format!("{namespace}_{}", hex_prefix(&hash.finalize(), 12))
+}
+
+pub(super) struct MembershipProbe<'a> {
+    pub name: String,
+    pub profile: &'a str,
+    pub boundary: &'a CompiledMembershipBoundary,
+    pub locks: bool,
+}
+
+pub(super) fn probes<'a>(
+    entities: &'a BTreeMap<String, CompiledEntity>,
+    actions: &'a CompiledActionInventory,
+) -> Vec<MembershipProbe<'a>> {
+    let mut probes = Vec::new();
+    for entity in entities.values() {
+        for (profile, boundaries) in &entity.membership_boundaries {
+            for (index, boundary) in boundaries.iter().enumerate() {
+                probes.push(MembershipProbe {
+                    name: function_name(&entity.id, profile, index),
+                    profile,
+                    boundary,
+                    locks: false,
+                });
+            }
+        }
+    }
+
+    let mut targets = BTreeSet::new();
+    for (profile, boundary, _) in target_boundaries(actions) {
+        if targets.insert((profile, boundary.membership_entity.as_str())) {
+            probes.push(MembershipProbe {
+                name: target_function_name(profile, &boundary.membership_entity),
+                profile,
+                boundary,
+                locks: false,
+            });
+        }
+    }
+    probes.extend(
+        lockable_membership_tables(entities, actions)
+            .into_iter()
+            .map(|((profile, source), boundary)| MembershipProbe {
+                name: lock_function_name(profile, source),
+                profile,
+                boundary,
+                locks: true,
+            }),
+    );
+    probes
+}
+
+fn target_boundaries(
+    actions: &CompiledActionInventory,
+) -> impl Iterator<Item = (&str, &CompiledMembershipBoundary, bool)> {
+    actions.actions.iter().flat_map(|action| {
+        let action_operation = if action.execution.is_proposal() {
+            Operation::Start
+        } else {
+            Operation::Invoke
+        };
+        let action_targets = action
+            .permissions
+            .iter()
+            .filter(move |grant| grant.operations.contains(&action_operation))
+            .flat_map(move |grant| {
+                grant.entity_target_locks().flat_map(move |target| {
+                    target.membership_boundaries.iter().map(move |boundary| {
+                        (
+                            grant.profile_id.as_str(),
+                            boundary,
+                            action_operation == Operation::Invoke,
+                        )
+                    })
+                })
+            });
+        let proposal_targets = match &action.execution {
+            CompiledActionExecution::Proposal { proposal } => proposal.permissions.as_slice(),
+            CompiledActionExecution::Immediate => &[],
+        };
+        action_targets.chain(proposal_targets.iter().flat_map(move |grant| {
+            // Caller Apply also includes an authorized external recovery actor.
+            let locks = grant.operations.contains(&ProposalOperation::Apply);
+            grant.targets.iter().flat_map(move |target| {
+                target
+                    .membership_boundaries
+                    .iter()
+                    .map(move |boundary| (grant.profile_id.as_str(), boundary, locks))
+            })
+        }))
+    })
+}
+
+pub(crate) fn lock_function_name(profile: &str, source: &str) -> String {
+    scoped_function_name("membership_lock", profile, source)
+}
+
+/// The membership sources write authority can lock, by access profile and Record type.
+pub(crate) fn lockable_membership_tables<'a>(
+    entities: &'a BTreeMap<String, CompiledEntity>,
+    actions: &'a CompiledActionInventory,
+) -> BTreeMap<(&'a str, &'a str), &'a CompiledMembershipBoundary> {
+    let mut tables = BTreeMap::new();
+    for entity in entities.values() {
+        for (profile, boundaries) in &entity.membership_boundaries {
+            if entity.access_profiles[profile]
+                .operations
+                .iter()
+                .any(|operation| {
+                    matches!(
+                        operation,
+                        Operation::Create
+                            | Operation::Patch
+                            | Operation::Tombstone
+                            | Operation::Batch
+                    )
+                })
+            {
+                for boundary in boundaries {
+                    tables.insert(
+                        (profile.as_str(), boundary.membership_entity.as_str()),
+                        boundary,
+                    );
+                }
+            }
+        }
+    }
+    for (profile, boundary, locks) in target_boundaries(actions) {
+        if locks {
+            tables.insert((profile, boundary.membership_entity.as_str()), boundary);
+        }
+    }
+    tables
+}
+
+pub(super) fn append_target_probes(
+    entity: &CompiledEntity,
+    profile: &str,
+    boundaries: &[CompiledMembershipBoundary],
+    policies: &mut [crate::generated_ddl::DdlPolicy],
+) {
+    if boundaries.is_empty() {
+        return;
+    }
+    let predicate = boundaries
+        .iter()
+        .map(|boundary| {
+            format!(
+                "registry_context.{}({})",
+                quote_identifier(&target_function_name(profile, &boundary.membership_entity)),
+                if boundary.field == CANONICAL_ID {
+                    "record_id".to_owned()
+                } else {
+                    quote_identifier(&entity.fields[&boundary.field].physical_name)
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    for policy in policies {
+        for expression in policy.using_expression.iter_mut().chain(
+            policy
+                .check_expression
+                .iter_mut()
+                .filter(|check| *check != "false"),
+        ) {
+            *expression = format!("({expression}) AND {predicate}");
+        }
+    }
+}
+
+pub(crate) fn index_statement(entity: &CompiledEntity) -> Option<(String, String, String)> {
+    let declaration = entity.membership.as_ref()?;
+    let column = |field: &str| quote_identifier(&entity.fields[field].physical_name);
+    let digest = Sha256::digest(format!("breg/membership-index/v1/{}/key", entity.id).as_bytes());
+    let name = format!("breg_membership_key_{}", hex_prefix(&digest, 5));
+    // Unique: one live row per key and principal, so a removal that
+    // deactivates one row always ends that person's access through the key.
+    let sql = format!(
+        "CREATE UNIQUE INDEX {} ON registry_data.{} ({}, {}) WHERE {} IS TRUE AND record_lifecycle = 'active'",
+        quote_identifier(&name),
+        quote_identifier(&entity.physical_table),
+        column(&declaration.key),
+        column(&declaration.principal),
+        column(&declaration.active)
+    );
+    Some((
+        format!("entity.{}.membership.key-index", entity.id),
+        name,
+        sql,
+    ))
 }

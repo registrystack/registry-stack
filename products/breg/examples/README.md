@@ -20,6 +20,9 @@ journey.
 project with live and indexed external Person and shareholding views.
 Its synthetic source and journey are acceptance fixtures for a disposable
 deployment.
+[`organisation-stewardship/`](organisation-stewardship/README.md) shows stewards
+who manage an organisation's members through two Actions, with the organisation
+each person stewards or belongs to held as a record in the registry.
 
 The `minimal/` and `facility/` shipped starters include their own development
 plans, local callers and authored journeys.
@@ -35,6 +38,7 @@ cargo run --locked -p registry-bregctl -- check products/breg/examples/minimal
 cargo run --locked -p registry-bregctl -- check products/breg/examples/reviewed-change
 cargo run --locked -p registry-bregctl -- check products/breg/examples/facility
 cargo run --locked -p registry-bregctl -- check products/breg/examples/future-activation --production
+cargo run --locked -p registry-bregctl -- check products/breg/examples/organisation-stewardship --production
 cargo run --locked -p registry-bregctl -- --format json explain actions products/breg/examples/facility
 cargo run --locked -p registry-bregctl -- --format json explain proposals products/breg/examples/facility
 ```

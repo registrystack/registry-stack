@@ -37,10 +37,12 @@ fn source(membership: bool) -> Value {
     let mut reader = json!({"recordType":"target","operations":["get","list"],"readableFields":["name"],
         "rowBoundaries":[{"field":"jurisdiction","claim":"recordJurisdiction","operator":"equals"}]});
     if membership {
-        reader["membershipBoundaries"] = json!([{"field":"organization","membershipRecordType":"membership",
-            "membershipKeyField":"organization","principalField":"principal","activeField":"active"}]);
+        reader["rowBoundaries"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"field":"organization","membership":"membership"}));
     }
-    let source = json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
+    let mut source = json!({"apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1","kind":"BRegProject",
         "project":{"id":"proposal-security","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://proposal.example.test"},
         "datasets":{"directory": {}},"recordTypes":{
             "organization": {"primaryDataset":"directory","route":"organizations","mutationMode":"mutable",
@@ -69,14 +71,36 @@ fn source(membership: bool) -> Value {
                 {"recordType":"target","operations":["create","get"],"readableFields":["name","jurisdiction","organization"],
                     "writableFields":["name","jurisdiction","organization"],"rowBoundaries":boundary}],
                 "actions":[{"action":"correct-name","operations":["start"],"targets":targets}],
-                "proposals":[{"action":"correct-name","operations":["get","edit","submit","cancel"],"ownership":"caller","readableInputs":["target","value"],"targets":targets}]}},
+                "proposals":[{"action":"correct-name","operations":["get","edit","submit","cancel"],"party":"owner","readableInputs":["target","value"],"targets":targets}]}},
             "task-reviewer": {"principalClaim":"registry_principal","actorKind":"agent","requesterClients":["agent-client"],
                 "requiredScopes":["proposal:manage"],"requiredPurposes":["registry-administration"],
                 "taskGrant":{"sourceIssuer":"https://casework.example"},"permissions":{"records":[reader],
                     "actions":[{"action":"correct-name","operations":["start"],"targets":targets}],
                     "proposals":[{"action":"correct-name","operations":["get","edit","submit","get-review-context"],
-                        "ownership":"caller","readableInputs":["target","value"],"readableContextFields":["currentName","proposedName"],"targets":targets}]}}}});
+                        "party":"owner","readableInputs":["target","value"],"readableContextFields":["currentName","proposedName"],"targets":targets}]}}}});
+    if membership {
+        source["recordTypes"]["membership"]["membership"] =
+            json!({"key":"organization","principal":"principal","active":"active"});
+        separate_membership_admin(&mut source);
+    }
     source
+}
+
+/// A profile bounded through `membership` cannot also write it, so a
+/// separate administrator with the same token keeps the membership rows.
+fn separate_membership_admin(source: &mut Value) {
+    let records = source["accessProfiles"]["clerk"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap();
+    let position = records
+        .iter()
+        .position(|grant| grant["recordType"] == "membership")
+        .unwrap();
+    let grant = records.remove(position);
+    source["accessProfiles"]["membership-admin"] = json!({
+        "principalClaim":"registry_principal","requiredScopes":["proposal:manage"],
+        "requiredPurposes":["registry-administration"],"permissions":{"records":[grant]}
+    });
 }
 
 fn compile(source: Value) -> registry_breg::CompiledRegistry {
@@ -102,6 +126,21 @@ fn clerk() -> VerifiedRequestClaims {
             "jurisdiction".into(),
             VerifiedClaimValue::direct_string("zone-a").unwrap(),
         )]),
+    )
+    .unwrap()
+}
+
+fn human_clerk() -> VerifiedRequestClaims {
+    VerifiedRequestClaims::authenticated_with_actor_kind(
+        "registry_principal",
+        "author",
+        BTreeSet::from(["proposal:manage".into()]),
+        Some("registry-administration".into()),
+        BTreeMap::from([(
+            "jurisdiction".into(),
+            VerifiedClaimValue::direct_string("zone-a").unwrap(),
+        )]),
+        registry_platform_oidc::ActorKind::Human,
     )
     .unwrap()
 }
@@ -189,11 +228,24 @@ async fn send(
     (status, response.json().await.unwrap(), etag)
 }
 
+/// Membership rows are written by their administrator, everything else by
+/// the clerk.
+fn record_profile(route: &str) -> &'static str {
+    if route == "memberships" {
+        "membership-admin"
+    } else {
+        "clerk"
+    }
+}
+
 async fn create(http: &client_http::ClientHttp, route: &str, data: Value, key: &str) -> String {
     let (status, value, _) = send(
         http,
         Method::POST,
-        &format!("/v1/records/{route}?accessProfile=clerk"),
+        &format!(
+            "/v1/records/{route}?accessProfile={}",
+            record_profile(route)
+        ),
         json!({"data":data}),
         Some(key),
         None,
@@ -219,6 +271,25 @@ async fn seed(fixture: &client_http::ClientFixture) -> (String, String) {
     )
     .await;
     (organization, target)
+}
+
+async fn set_membership_active(http: &client_http::ClientHttp, membership: &str, active: bool) {
+    let path = format!("/v1/records/memberships/{membership}?accessProfile=membership-admin");
+    let (code, _, etag) = send(http, Method::GET, &path, Value::Null, None, None).await;
+    assert_eq!(code, StatusCode::OK);
+    let response = reqwest::Client::new()
+        .patch(format!("{}{path}", http.base_url))
+        .header("content-type", "application/json-patch+json")
+        .header("if-match", etag.unwrap())
+        .header(
+            "idempotency-key",
+            format!("membership-{membership}-{active}"),
+        )
+        .json(&json!([{"op":"replace","path":"/data/active","value":active}]))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1160,7 +1231,7 @@ async fn explicit_service_assessment_preserves_scope_actor_target_and_record_dis
     service["permissions"]["proposals"][0]
         .as_object_mut()
         .unwrap()
-        .remove("ownership");
+        .remove("party");
     let mut human = service.clone();
     human["actorKind"] = json!("human");
     let mut narrow = service.clone();
@@ -1887,9 +1958,9 @@ async fn applicant_progress_rechecks_withdrawal_and_audit_before_release() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn review_status_service_reads_only_its_exact_frozen_review_binding() {
-    let mut source = source(false);
-    let proposal_targets =
-        source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["targets"].clone();
+    let mut source = source(true);
+    source["actions"]["correct-name"]["execution"]["proposal"]["reviewContext"]["fields"]
+        ["changes"] = json!({"type":"changes","recordType":"target","fields":["name"]});
     source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["operations"] = json!([
         "get",
         "edit",
@@ -1899,7 +1970,7 @@ async fn review_status_service_reads_only_its_exact_frozen_review_binding() {
         "get-review-context"
     ]);
     source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["readableContextFields"] =
-        json!(["currentName", "proposedName"]);
+        json!(["changes", "currentName", "proposedName"]);
     source["reviewAuthorities"] =
         json!({"casework": {"protocol":"id.registrystack.org/protocols/review/v1"}});
     source["actions"]["correct-name"]["execution"]["proposal"]["review"] = json!({"type":"required","authority":"casework","source":"proposal-security",
@@ -1910,15 +1981,18 @@ async fn review_status_service_reads_only_its_exact_frozen_review_binding() {
             "reviewAuthority":"casework","operations":["get-review-status"]}]}}));
     source["accessProfiles"].as_object_mut().unwrap().insert("task-context".to_owned(), json!({"principalClaim":"registry_principal",
         "actorKind":"service","requesterClients":["agent-client"],"requiredScopes":["proposal:task-context"],
-        "requiredPurposes":["registry-administration"],"permissions":{"proposals":[{"action":"correct-name",
-            "operations":["get","get-task-grant-context"],"ownership":"caller",
-            "readableContextFields":["proposedName"],"targets":proposal_targets}]}}));
+        "requiredPurposes":["registry-administration"],"permissions":{"records":[{
+            "recordType":"target","operations":["get"],"readableFields":["name"],"rowBoundaries":"unrestricted"
+        }],"proposals":[{"action":"correct-name",
+            "operations":["get","get-task-grant-context"],"party":"owner",
+            "readableContextFields":["changes","currentName","proposedName"],
+            "targets":[{"recordType":"target","rowBoundaries":[{"field":"organization","membership":"membership"}]}]}]}}));
     let fixture =
         client_http::ClientFixture::start_with_mutations(compile(source), clerk(), |service| {
             service.with_review_result_source(review_binding())
         })
         .await;
-    let (_, target) = seed(&fixture).await;
+    let (organization, target) = seed(&fixture).await;
     let (code, draft, etag) = send(
         &fixture.http,
         Method::POST,
@@ -2098,11 +2172,11 @@ async fn review_status_service_reads_only_its_exact_frozen_review_binding() {
         fixture.database.admin.execute("UPDATE registry_internal.registry_proposal_review_submissions SET authority='casework',create_request=$1,expected_policy=$2,expected_submission_digest=$3",
             &[&stored,&policy,&digest]).await.unwrap();
     }
-    let create: registry_review_client::ReviewCreateRequest =
+    let create_request: registry_review_client::ReviewCreateRequest =
         serde_json::from_value(stored).unwrap();
     let accepted = registry_review_client::ReviewRequestAccepted {
         request_id: uuid::Uuid::new_v4(),
-        subject: create.subject,
+        subject: create_request.subject,
         policy: serde_json::from_value(policy).unwrap(),
         submission_digest: registry_review_client::SubmissionDigest::parse(&digest).unwrap(),
     };
@@ -2128,6 +2202,13 @@ async fn review_status_service_reads_only_its_exact_frozen_review_binding() {
     let task_binding = metadata
         .select_proposal_task_grant_context("task-context", "correct-name")
         .unwrap();
+    let membership = create(
+        &fixture.http,
+        "memberships",
+        json!({"organization":organization,"principal":"review-service","active":true}),
+        "task-context-membership",
+    )
+    .await;
     let typed_task_request: registry_breg_client::BRegProposalTaskContextRequest =
         serde_json::from_value(task_request.clone()).unwrap();
     let task_document = task_service
@@ -2141,6 +2222,63 @@ async fn review_status_service_reads_only_its_exact_frozen_review_binding() {
         task_document.proposal.context.fields.unwrap(),
         BTreeMap::from([("proposedName".into(), json!("Proposed"))])
     );
+    let record_path = format!("/v1/records/targets/{target}?accessProfile=task-context");
+    let context_fields = [
+        ("currentName", json!("current-name-canary")),
+        (
+            "changes",
+            json!([{"recordId":target,"operation":"patch",
+                "before":{"name":"current-name-canary"},"after":{"name":"Proposed"}}]),
+        ),
+    ];
+    for (field, expected_value) in &context_fields {
+        let mut selected = task_request.clone();
+        selected["fields"] = json!([field]);
+        let selected = serde_json::from_value(selected).unwrap();
+        let document = task_service
+            .client
+            .read_proposal_task_grant_context(&task_binding, &selected)
+            .await
+            .unwrap()
+            .value;
+        assert_eq!(document.request, selected);
+        assert_eq!(
+            document.proposal.context.fields.unwrap(),
+            BTreeMap::from([(field.to_string(), expected_value.clone())])
+        );
+    }
+    set_membership_active(&fixture.http, &membership, false).await;
+    assert_eq!(
+        send(
+            &task_service,
+            Method::GET,
+            &record_path,
+            Value::Null,
+            None,
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK,
+        "the ordinary Record grant is independent of the Proposal target scope"
+    );
+    for (field, _) in context_fields {
+        let mut selected = task_request.clone();
+        selected["fields"] = json!([field]);
+        let (code, problem, _) = send(
+            &task_service,
+            Method::POST,
+            &task_path,
+            selected,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(code, StatusCode::NOT_FOUND);
+        assert_eq!(problem["code"], "resource.not-found");
+        assert!(problem.get("proposal").is_none());
+    }
+    set_membership_active(&fixture.http, &membership, true).await;
     let mut substituted_request = task_request.clone();
     substituted_request["requestId"] = json!(uuid::Uuid::new_v4());
     let (code, value, _) = send(
@@ -2647,6 +2785,734 @@ async fn frozen_changes_inspection_covers_patch_and_create_without_applying_or_r
     fixture.finish().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn review_context_checks_each_frozen_membership_and_saved_document() {
+    let mut project = source(true);
+    let profiles = project["accessProfiles"].as_object_mut().unwrap();
+    profiles.remove("task-reviewer");
+    let clerk_permissions = &mut profiles.get_mut("clerk").unwrap()["permissions"];
+    clerk_permissions["actions"][0]["targets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"recordType":"organization","rowBoundaries":"unrestricted"}));
+    clerk_permissions["proposals"][0]["targets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"recordType":"organization","rowBoundaries":"unrestricted"}));
+    clerk_permissions["proposals"][0]["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("apply"));
+    clerk_permissions["proposals"][0]["readableInputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("destination"));
+    clerk_permissions["proposals"][0]["writableAttachments"] = json!(["support"]);
+    profiles.insert("member-review".into(), json!({
+        "principalClaim":"registry_principal","actorKind":"human",
+        "requiredScopes":["proposal:manage"],"requiredPurposes":["registry-administration"],
+        "permissions":{
+            "records":[{"recordType":"target","operations":["get"],
+                "readableFields":["name"],"rowBoundaries":"unrestricted"}],
+            "proposals":[{"action":"correct-name","operations":["get-review-context"],
+                "readableContextFields":["changes","currentName","document"],"targets":[
+                    {"recordType":"target","rowBoundaries":[{"field":"organization","membership":"membership"}]},
+                    {"recordType":"organization","rowBoundaries":"unrestricted"}
+                ]}]
+        }
+    }));
+    let action = &mut project["actions"]["correct-name"];
+    action["inputs"].as_array_mut().unwrap().push(json!({
+        "id":"destination","type":"reference","target":"organization","required":true,
+        "classification":"internal"
+    }));
+    action["plan"]["effects"][0]["set"]["organization"] = json!({"fromInput":"destination"});
+    let proposal = &mut action["execution"]["proposal"];
+    proposal["attachments"] = json!([
+        {"id":"support","required":false,"maximumBytes":64,"contentTypes":["text/plain"],"classification":"restricted"}
+    ]);
+    proposal["reviewContext"]["fields"] = json!({
+        "changes":{"type":"changes","recordType":"target","fields":["name"]},
+        "currentName":{"type":"record","input":"target","field":"name"},
+        "document":{"type":"document","slot":"support"}
+    });
+    let fixture = client_http::ClientFixture::start(compile(project), human_clerk()).await;
+    let (origin, target) = seed(&fixture).await;
+    let destination = create(
+        &fixture.http,
+        "organizations",
+        json!({"name":"Destination"}),
+        "destination",
+    )
+    .await;
+    let original_membership = create(
+        &fixture.http,
+        "memberships",
+        json!({"organization":origin,"principal":"author","active":true}),
+        "original-membership",
+    )
+    .await;
+    let destination_membership = create(
+        &fixture.http,
+        "memberships",
+        json!({"organization":destination,"principal":"author","active":true}),
+        "destination-membership",
+    )
+    .await;
+    let (status, draft, etag) = send(
+        &fixture.http,
+        Method::POST,
+        "/v1/actions/correct-name/proposals?accessProfile=clerk",
+        json!({"input":{"target":target,"value":"Proposed","destination":destination}}),
+        Some("start-move"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = draft["id"].as_str().unwrap();
+    let support = format!("/v1/proposals/{id}/attachments/support?accessProfile=clerk");
+    let response = reqwest::Client::new()
+        .patch(format!("{}{support}", fixture.http.base_url))
+        .header("content-type", "text/plain")
+        .header("if-match", etag.unwrap())
+        .header("idempotency-key", "move-document")
+        .body("Synthetic review document")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let (status, submitted, etag) = send(
+        &fixture.http,
+        Method::POST,
+        &format!("/v1/proposals/{id}/submit?accessProfile=clerk"),
+        json!({}),
+        Some("submit-move"),
+        response.headers()["etag"].to_str().ok(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let scalar = format!("/v1/proposals/{id}/review-context?accessProfile=member-review");
+    let batch = format!("/v1/proposals/review-context?accessProfile=member-review&ids={id}");
+    let (status, context, _) =
+        send(&fixture.http, Method::GET, &scalar, Value::Null, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(context["effectDigest"], submitted["effectDigest"]);
+    assert_eq!(
+        context["context"]["fields"]["currentName"],
+        "current-name-canary"
+    );
+    assert_eq!(
+        context["context"]["fields"]["changes"],
+        json!([{
+            "recordId":target,"operation":"patch","before":{"name":"current-name-canary"},"after":{"name":"Proposed"}
+        }])
+    );
+    let (status, page, _) = send(&fixture.http, Method::GET, &batch, Value::Null, None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        page,
+        json!({"items":[{"id":id,"status":"visible","context":context}]})
+    );
+    let saved = context["context"]["fields"]["document"]["download"]["path"]
+        .as_str()
+        .unwrap();
+    let download = format!(
+        "{}{saved}&accessProfile=member-review",
+        fixture.http.base_url
+    );
+    let http = reqwest::Client::new();
+    let response = http.get(&download).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.bytes().await.unwrap().as_ref() == b"Synthetic review document");
+
+    for (membership, apply_after) in [
+        (&destination_membership, true),
+        (&original_membership, false),
+    ] {
+        set_membership_active(&fixture.http, membership, false).await;
+        let (status, problem, _) =
+            send(&fixture.http, Method::GET, &scalar, Value::Null, None, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(problem["code"], "resource.not-found");
+        assert!(problem.get("context").is_none());
+        let (status, page, _) =
+            send(&fixture.http, Method::GET, &batch, Value::Null, None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(page, json!({"items":[{"id":id,"status":"concealed"}]}));
+        let response = http.get(&download).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["code"],
+            "resource.not-found"
+        );
+        if apply_after {
+            set_membership_active(&fixture.http, membership, true).await;
+            let (status, value, _) = send(
+                &fixture.http, Method::POST, &format!("/v1/proposals/{id}/apply?accessProfile=clerk"),
+                json!({"submissionVersion":submitted["submissionVersion"],"effectDigest":submitted["effectDigest"]}),
+                Some("apply-move"), etag.as_deref()
+            ).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(value["state"], "applied");
+            assert_eq!(
+                send(&fixture.http, Method::GET, &scalar, Value::Null, None, None)
+                    .await
+                    .0,
+                StatusCode::OK
+            );
+        }
+    }
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn attachment_membership_accounting_requires_accepted_refusal_audit() {
+    use axum::{
+        body::{to_bytes, Body},
+        http::Request,
+    };
+    use registry_breg::metrics::{metrics_app, Metrics};
+    use registry_platform_config::Posture;
+    use tower::ServiceExt as _;
+
+    // Isolate the process-wide counter from other tests in this target.
+    const CHILD: &str = "BREG_TEST_ATTACHMENT_MEMBERSHIP_ACCOUNTING_CHILD";
+    const TEST: &str = "attachment_membership_accounting_requires_accepted_refusal_audit";
+    if std::env::var_os(CHILD).is_none() {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success()
+                && String::from_utf8_lossy(&result.stdout).contains("1 passed; 0 failed"),
+            "isolated attachment accounting check failed"
+        );
+        return;
+    }
+
+    async fn membership_refusals() -> u64 {
+        let response = metrics_app(
+            Arc::new(Metrics::without_pool_for_test()),
+            Posture::Production,
+        )
+        .oneshot(
+            Request::builder()
+                .uri("/metrics")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        let body = to_bytes(response.into_body(), 4 * 1024 * 1024)
+            .await
+            .unwrap();
+        std::str::from_utf8(&body)
+            .unwrap()
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("breg_request_refusals_total{check=\"membership\"} ")
+            })
+            .expect("membership refusal counter is present")
+            .parse()
+            .expect("membership refusal counter is numeric")
+    }
+
+    let mut project = source(true);
+    project["accessProfiles"]
+        .as_object_mut()
+        .unwrap()
+        .remove("task-reviewer");
+    // A submitted Create checks membership against the frozen after-image.
+    // Loading an existing target can return a generic 412 before that probe.
+    let action = &mut project["actions"]["correct-name"];
+    action.as_object_mut().unwrap().remove("commitGuards");
+    action["inputs"][0] = json!({"id":"organization","type":"reference","target":"organization",
+        "required":true,"classification":"internal"});
+    action["plan"]["effects"] = json!([{
+        "id":"record","target":{"recordType":"target"},"operation":"create",
+        "set":{"name":{"fromInput":"value"},"jurisdiction":{"value":"zone-a"},
+            "organization":{"fromInput":"organization"}}
+    }]);
+    let proposal = &mut action["execution"]["proposal"];
+    proposal["reviewContext"]["fields"] = json!({"proposedName":{"type":"input","input":"value"}});
+    proposal["attachments"] = json!([
+        {"id":"support","required":false,"maximumBytes":64,
+            "contentTypes":["text/plain"],"classification":"restricted"}
+    ]);
+    let permissions = &mut project["accessProfiles"]["clerk"]["permissions"];
+    let mut targets = permissions["actions"][0]["targets"].clone();
+    targets[0]["rowBoundaries"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"field":"organization","membership":"membership"}));
+    targets
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"recordType":"organization","rowBoundaries":"unrestricted"}));
+    permissions["actions"][0]["targets"] = targets.clone();
+    let grant = &mut permissions["proposals"][0];
+    grant["readableInputs"] = json!(["organization", "value"]);
+    grant["writableAttachments"] = json!(["support"]);
+    grant["targets"] = targets;
+
+    for method in [Method::PATCH, Method::DELETE] {
+        let fixture = client_http::ClientFixture::start(compile(project.clone()), clerk()).await;
+        let organization = create(
+            &fixture.http,
+            "organizations",
+            json!({"name":"Unit"}),
+            "organization",
+        )
+        .await;
+        let membership = create(
+            &fixture.http,
+            "memberships",
+            json!({"organization":organization,"principal":"author","active":true}),
+            "attachment-accounting-membership",
+        )
+        .await;
+        let (status, draft, etag) = send(
+            &fixture.http,
+            Method::POST,
+            "/v1/actions/correct-name/proposals?accessProfile=clerk",
+            json!({"input":{"organization":organization,"value":"Proposed"}}),
+            Some("attachment-accounting-start"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        let id = draft["id"].as_str().unwrap();
+        let (status, _, etag) = send(
+            &fixture.http,
+            Method::POST,
+            &format!("/v1/proposals/{id}/submit?accessProfile=clerk"),
+            json!({}),
+            Some("attachment-accounting-submit"),
+            etag.as_deref(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let etag = etag.unwrap();
+        set_membership_active(&fixture.http, &membership, false).await;
+        let url = format!(
+            "{}/v1/proposals/{id}/attachments/support?accessProfile=clerk",
+            fixture.http.base_url
+        );
+        let http = reqwest::Client::new();
+        for (reject_audit, expected_status, expected_code, expected_delta) in [
+            (
+                false,
+                StatusCode::PRECONDITION_FAILED,
+                "precondition.failed",
+                1,
+            ),
+            (
+                true,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "source.unavailable",
+                0,
+            ),
+        ] {
+            let before_count = membership_refusals().await;
+            let before_entries = fixture.audit_capture.entries().len();
+            let before_rejections = fixture.audit_capture.matched_refusal_count();
+            if reject_audit {
+                fixture
+                    .audit_capture
+                    .fail_on(registry_breg::audit::AUDIT_SCHEMA, "refusal");
+            }
+            let request = http
+                .request(method.clone(), &url)
+                .header("if-match", etag.as_str())
+                .header(
+                    "idempotency-key",
+                    format!("attachment-accounting-{reject_audit}"),
+                );
+            let request = if method == Method::PATCH {
+                request
+                    .header("content-type", "text/plain")
+                    .body("Synthetic document")
+            } else {
+                request
+            };
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), expected_status, "{method}");
+            let problem: Value = response.json().await.unwrap();
+            assert_eq!(problem["code"], expected_code, "{method}");
+            assert!(problem.get("failedCheck").is_none(), "{method}");
+            assert!(problem.get("guardReason").is_none(), "{method}");
+            let accepted = fixture.audit_capture.entries()[before_entries..]
+                .iter()
+                .any(|entry| {
+                    entry["record"]["phase"] == "refusal"
+                        && entry["record"]["method"] == method.as_str()
+                });
+            let rejected = fixture.audit_capture.matched_refusal_count() > before_rejections;
+            assert_eq!(
+                (accepted, rejected),
+                (!reject_audit, reject_audit),
+                "{method}"
+            );
+            assert_eq!(
+                membership_refusals().await - before_count,
+                expected_delta,
+                "{method}"
+            );
+        }
+        fixture.finish().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn submitted_create_membership_controls_attachments_answers_and_commands() {
+    let mut project = source(true);
+    project["accessProfiles"]
+        .as_object_mut()
+        .unwrap()
+        .remove("task-reviewer");
+    project["reviewAuthorities"] =
+        json!({"casework":{"protocol":"id.registrystack.org/protocols/review/v1"}});
+    let action = &mut project["actions"]["correct-name"];
+    action.as_object_mut().unwrap().remove("commitGuards");
+    action["inputs"][0] = json!({"id":"organization","type":"reference","target":"organization",
+        "required":true,"classification":"internal"});
+    action["plan"]["effects"] = json!([{
+        "id":"record","target":{"recordType":"target"},"operation":"create",
+        "set":{"name":{"fromInput":"value"},"jurisdiction":{"value":"zone-a"},
+            "organization":{"fromInput":"organization"}}
+    }]);
+    let proposal = &mut action["execution"]["proposal"];
+    proposal["review"] = json!({"type":"required","authority":"casework","source":"proposal-security",
+        "policy":{"id":"name-correction","version":"1","digest":format!("sha256:{}","b".repeat(64))}});
+    proposal["reviewContext"]["fields"] = json!({"proposedName":{"type":"input","input":"value"}});
+    proposal["attachments"] = json!([
+        {"id":"support","required":false,"maximumBytes":64,"contentTypes":["text/plain"],"classification":"restricted"}
+    ]);
+    proposal["additions"] = json!({"id":"other","maximumBytes":64,"maximumCount":3,
+        "contentTypes":["text/plain"],"classification":"restricted"});
+    let permissions = &mut project["accessProfiles"]["clerk"]["permissions"];
+    let targets = json!([
+        {"recordType":"target","rowBoundaries":[{"field":"organization","membership":"membership"}]},
+        {"recordType":"organization","rowBoundaries":"unrestricted"}
+    ]);
+    permissions["actions"][0]["targets"] = targets.clone();
+    permissions["proposals"][0] = json!({
+        "action":"correct-name","party":"owner","targets":targets,
+        "operations":["get","list","get-review-context","get-review-status","edit","submit","revise","rebase","cancel","retry","answer","add"],
+        "readableInputs":["organization","value"],"readableContextFields":["proposedName"],
+        "readableAttachments":["support","other"],"writableAttachments":["support","other"]
+    });
+    project["accessProfiles"]["task-context"] = json!({
+        "principalClaim":"registry_principal","actorKind":"service","requesterClients":["agent-client"],
+        "requiredScopes":["proposal:task-context"],"requiredPurposes":["registry-administration"],
+        "permissions":{"proposals":[{"action":"correct-name","operations":["get-task-grant-context"],
+            "readableContextFields":["proposedName"],"targets":targets}]}
+    });
+    let fixture = client_http::ClientFixture::start_with_mutations(
+        compile(project),
+        human_clerk(),
+        |service| service.with_review_result_source(review_binding()),
+    )
+    .await;
+    let organization = create(
+        &fixture.http,
+        "organizations",
+        json!({"name":"Unit"}),
+        "attachment-unit",
+    )
+    .await;
+    let membership = create(
+        &fixture.http,
+        "memberships",
+        json!({"organization":organization,"principal":"author","active":true}),
+        "attachment-membership",
+    )
+    .await;
+    let input = json!({"organization":organization,"value":"Proposed"});
+    let (status, draft, etag) = send(
+        &fixture.http,
+        Method::POST,
+        "/v1/actions/correct-name/proposals?accessProfile=clerk",
+        json!({"input":input}),
+        Some("start-attachments"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = uuid::Uuid::parse_str(draft["id"].as_str().unwrap()).unwrap();
+    let base = format!("/v1/proposals/{id}");
+    let attachment = format!("{base}/attachments/support?accessProfile=clerk");
+    let addition_upload = format!("{base}/additions/other?accessProfile=clerk");
+    let http = reqwest::Client::new();
+    let document = |method: Method, path: &str, key: &str, etag: &str| {
+        let sends_bytes = method != Method::DELETE;
+        let request = http
+            .request(method, format!("{}{path}", fixture.http.base_url))
+            .header("if-match", etag)
+            .header("idempotency-key", key);
+        if sends_bytes {
+            request
+                .header("content-type", "text/plain")
+                .body("Synthetic document")
+        } else {
+            request
+        }
+    };
+    let mut etag = etag.unwrap();
+    for (method, key) in [
+        (Method::PATCH, "attach-draft-file"),
+        (Method::DELETE, "remove-draft-file"),
+        (Method::PATCH, "restore-draft-file"),
+    ] {
+        let response = document(method, &attachment, key, &etag)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        etag = response.headers()["etag"].to_str().unwrap().to_owned();
+    }
+    let (status, _, submitted_etag) = send(
+        &fixture.http,
+        Method::POST,
+        &format!("{base}/submit?accessProfile=clerk"),
+        json!({}),
+        Some("submit-attachments"),
+        Some(&etag),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let response = document(
+        Method::POST,
+        &addition_upload,
+        "add-document",
+        &submitted_etag.unwrap(),
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let etag = response.headers()["etag"].to_str().unwrap().to_owned();
+    let value: Value = response.json().await.unwrap();
+    let addition = value["additions"]["other"]["items"][0]["id"]
+        .as_str()
+        .unwrap();
+    let addition_download =
+        format!("{base}/additions/{addition}?submissionVersion=1&accessProfile=clerk");
+    let attachment_download = format!("{attachment}&submissionVersion=1");
+    for path in [&attachment_download, &addition_download] {
+        let response = http
+            .get(format!("{}{path}", fixture.http.base_url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.bytes().await.unwrap().as_ref() == b"Synthetic document");
+    }
+    // Install the synthetic review acceptance and mirrored ask. The maintained
+    // review-delivery suite independently exercises their provider transport.
+    let row = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT create_request,expected_policy,expected_submission_digest
+         FROM registry_internal.registry_proposal_review_submissions WHERE proposal_id=$1",
+            &[&id],
+        )
+        .await
+        .unwrap();
+    let create: registry_review_client::ReviewCreateRequest =
+        serde_json::from_value(row.get(0)).unwrap();
+    let accepted = registry_review_client::ReviewRequestAccepted {
+        request_id: uuid::Uuid::new_v4(),
+        subject: create.subject,
+        policy: serde_json::from_value(row.get(1)).unwrap(),
+        submission_digest: registry_review_client::SubmissionDigest::parse(
+            row.get::<_, String>(2).as_str(),
+        )
+        .unwrap(),
+    };
+    fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_review_submissions
+         SET state='accepted',accepted_binding=$1 WHERE proposal_id=$2",
+            &[&serde_json::to_value(&accepted).unwrap(), &id],
+        )
+        .await
+        .unwrap();
+    let as_of = chrono::Utc::now();
+    let ask = uuid::Uuid::new_v4();
+    fixture.database.admin.execute(
+        "INSERT INTO registry_internal.registry_proposal_review_asks
+         (authority,review_request_id,ask_id,action_id,proposal_id,submission_version,text,wants,asked_at,asked_at_wire,state)
+         VALUES ('casework',$1,$2,'correct-name',$3,1,'Synthetic question',$4,$5,$6,'open')",
+        &[&accepted.request_id,&ask,&id,&json!([{"kind":"answer"}]),&as_of,&as_of.to_rfc3339()]
+    ).await.unwrap();
+    let answer = format!("{base}/asks/{ask}/answer?accessProfile=clerk");
+    let (status, _, answered_etag) = send(
+        &fixture.http,
+        Method::POST,
+        &answer,
+        json!({"text":"Synthetic answer"}),
+        Some("answer-ask"),
+        Some(&etag),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let etag = answered_etag.unwrap();
+    let (status, context, _) = send(
+        &fixture.http,
+        Method::GET,
+        &format!("{base}/review-context?accessProfile=clerk"),
+        Value::Null,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        context["context"]["fields"],
+        json!({"proposedName":"Proposed"})
+    );
+    let (status, _, _) = send(
+        &fixture.http,
+        Method::GET,
+        &format!("{base}/review-status?accessProfile=clerk"),
+        Value::Null,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let idp = MockIdp::start().await;
+    let auth = authenticator(&fixture.registry, &idp).await;
+    let task_caller = fixture.client_for(auth.authenticate(&idp.mint_token(json!({
+        "aud":"urn:example:breg","sub":"author","azp":"agent-client","registry_principal":"author",
+        "registry_actor_kind":"service","registry_purpose":"registry-administration","scope":"proposal:task-context"
+    }))).await.unwrap()).await;
+    let task_path = format!("{base}/task-grant-context?accessProfile=task-context");
+    let task_request = json!({
+        "expected":{"actionId":"correct-name","subject":context["subject"],"contract":context["context"]["contract"]},
+        "requestId":accepted.request_id,"taskId":uuid::Uuid::new_v4(),"taskRevision":1,
+        "policy":accepted.policy,"purpose":"task-grant","fields":["proposedName"]
+    });
+    let (status, task_context, _) = send(
+        &task_caller,
+        Method::POST,
+        &task_path,
+        task_request.clone(),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        task_context["proposal"]["context"]["fields"],
+        json!({"proposedName":"Proposed"})
+    );
+    set_membership_active(&fixture.http, &membership, false).await;
+    let (status, problem, _) = send(
+        &task_caller,
+        Method::POST,
+        &task_path,
+        task_request,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(problem["code"], "resource.not-found");
+    assert!(problem.get("proposal").is_none());
+    for path in [&attachment_download, &addition_download] {
+        let response = http
+            .get(format!("{}{path}", fixture.http.base_url))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["code"],
+            "resource.not-found"
+        );
+    }
+    for (method, path, key, expected, problem) in [
+        (
+            Method::PATCH,
+            &attachment,
+            "deny-attachment-replace",
+            StatusCode::PRECONDITION_FAILED,
+            "precondition.failed",
+        ),
+        (
+            Method::DELETE,
+            &attachment,
+            "remove-draft-file",
+            StatusCode::PRECONDITION_FAILED,
+            "precondition.failed",
+        ),
+        (
+            Method::POST,
+            &addition_upload,
+            "deny-addition",
+            StatusCode::NOT_FOUND,
+            "resource.not-found",
+        ),
+    ] {
+        let response = document(method, path, key, &etag).send().await.unwrap();
+        assert_eq!(response.status(), expected);
+        let body = response.json::<Value>().await.unwrap();
+        assert_eq!(body["code"], problem);
+        assert!(body.get("failedCheck").is_none());
+    }
+    let (status, problem, _) = send(
+        &fixture.http,
+        Method::POST,
+        &answer,
+        json!({"text":"Synthetic answer"}),
+        Some("answer-ask"),
+        Some(&etag),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(problem["code"], "resource.not-found");
+    for operation in ["review-context", "review-status"] {
+        let (status, problem, _) = send(
+            &fixture.http,
+            Method::GET,
+            &format!("{base}/{operation}?accessProfile=clerk"),
+            Value::Null,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(problem["code"], "resource.not-found");
+    }
+    for operation in ["revise", "rebase", "cancel", "retry"] {
+        let (status, problem, _) = send(
+            &fixture.http,
+            Method::POST,
+            &format!("{base}/{operation}?accessProfile=clerk"),
+            if matches!(operation, "revise" | "rebase") {
+                json!({"input":input})
+            } else {
+                json!({})
+            },
+            Some(operation),
+            Some(&etag),
+        )
+        .await;
+        assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+        assert_eq!(problem["code"], "precondition.failed");
+        assert!(problem.get("failedCheck").is_none());
+    }
+    fixture.finish().await;
+}
+
 fn caller(subject: &str) -> VerifiedRequestClaims {
     caller_in(subject, "zone-a")
 }
@@ -2701,6 +3567,15 @@ fn link_source() -> Value {
 /// Proposal id).
 async fn linked_history(fixture: &client_http::ClientFixture) -> (String, String, String) {
     let (organization, target) = seed(fixture).await;
+    let id = apply_and_link_history(fixture, &organization, &target).await;
+    (organization, target, id)
+}
+
+async fn apply_and_link_history(
+    fixture: &client_http::ClientFixture,
+    organization: &str,
+    target: &str,
+) -> String {
     let (code, condition, _) = send(
         &fixture.http,
         Method::POST,
@@ -2754,7 +3629,7 @@ async fn linked_history(fixture: &client_http::ClientFixture) -> (String, String
     )
     .await;
     assert_eq!(code, StatusCode::OK, "{applied}");
-    (organization, target, id)
+    id
 }
 
 async fn history(
@@ -2898,6 +3773,60 @@ async fn record_history_omits_the_proposal_from_a_profile_without_a_proposal_gra
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn record_history_rechecks_proposal_membership_without_hiding_the_revision() {
+    let mut project = link_source();
+    project["recordTypes"]["membership"]["membership"] =
+        json!({"key":"organization","principal":"principal","active":"active"});
+    let clerk_permissions = &mut project["accessProfiles"]["clerk"]["permissions"];
+    clerk_permissions["proposals"][0]["targets"][0]["rowBoundaries"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"field":"organization","membership":"membership"}));
+    clerk_permissions["actions"][0]["targets"][0]["rowBoundaries"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"field":"organization","membership":"membership"}));
+    separate_membership_admin(&mut project);
+    let fixture = client_http::ClientFixture::start(compile(project), clerk()).await;
+    let (organization, target) = seed(&fixture).await;
+    let membership = create(
+        &fixture.http,
+        "memberships",
+        json!({"organization":organization,"principal":"author","active":true}),
+        "history-membership",
+    )
+    .await;
+    let id = apply_and_link_history(&fixture, &organization, &target).await;
+    assert_link(&fixture.http, &target, "clerk", &id).await;
+    set_membership_active(&fixture.http, &membership, false).await;
+    assert_no_link(&fixture.http, &target, "clerk").await;
+    let (status, problem, _) = send(
+        &fixture.http,
+        Method::GET,
+        &format!("/v1/proposals/{id}?accessProfile=clerk"),
+        Value::Null,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(problem["code"], "resource.not-found");
+    let (status, problem, _) = send(
+        &fixture.http,
+        Method::POST,
+        "/v1/actions/correct-name/proposals?accessProfile=clerk",
+        json!({"input":{"target":target,"value":"Proposed"}}),
+        Some("start-without-membership"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(problem["code"], "precondition.failed");
+    assert!(problem.get("failedCheck").is_none());
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn record_history_omits_the_proposal_when_ownership_does_not_match() {
     let fixture = client_http::ClientFixture::start(compile(link_source()), clerk()).await;
     let (_, target, id) = linked_history(&fixture).await;
@@ -2938,7 +3867,7 @@ fn row_boundary_link_source() -> Value {
         "permissions":{"records":[
             {"recordType":"target","operations":["get","revisions"],"revisionAccess":true,
                 "readableFields":["name","jurisdiction","organization"],"rowBoundaries":"unrestricted"}],
-            "proposals":[{"action":"correct-name","operations":["get"],"ownership":"caller",
+            "proposals":[{"action":"correct-name","operations":["get"],"party":"owner",
                 "targets":[{"recordType":"target","rowBoundaries":
                     [{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]}]}]}});
     project
@@ -3359,7 +4288,7 @@ async fn proposal_target_refusals_are_identical_across_routes_and_postures() {
         .remove("records");
     alternate["permissions"]["actions"][0]["action"] = json!("alternate-name");
     alternate["permissions"]["proposals"][0] = json!({
-        "action":"alternate-name", "operations":["get"], "ownership":"caller", "targets":targets,
+        "action":"alternate-name", "operations":["get"], "party":"owner", "targets":targets,
     });
     source["accessProfiles"]["alternate"] = alternate.clone();
     alternate["permissions"]

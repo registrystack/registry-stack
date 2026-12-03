@@ -52,7 +52,7 @@ accessProfiles:
   operator:
     default: true
     principalClaim: registry_principal
-    requiredScopes: unrestricted
+    requiredScopes: [fixture:write]
     requiredPurposes: [case-management]
     permissions:
       records:

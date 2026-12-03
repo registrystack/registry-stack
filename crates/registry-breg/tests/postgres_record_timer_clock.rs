@@ -932,7 +932,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
         "accessProfiles":{"service-editor": {
             "default":true,
             "principalClaim":"registry_principal",
-            "requiredScopes":"unrestricted",
+            "requiredScopes":["records:write"],
             "requiredPurposes":["service-administration"],
             "permissions":{"records":[{
                 "recordType":"service",

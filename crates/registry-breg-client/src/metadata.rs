@@ -1052,8 +1052,12 @@ impl fmt::Debug for BRegActionAttachmentDescriptor {
 pub struct BRegProposalActionDescriptor {
     action_id: String,
     access_profile: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    party: Option<crate::BRegProposalPartyRole>,
     operations: Vec<String>,
     readable_inputs: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    writable_inputs: Option<Vec<String>>,
     readable_context_fields: Vec<String>,
 }
 
@@ -1064,11 +1068,23 @@ impl BRegProposalActionDescriptor {
     pub fn access_profile(&self) -> &str {
         &self.access_profile
     }
+    /// The Proposal party this entry is bound to; `None` for an entry bound
+    /// to no party, such as an officer's.
+    #[must_use]
+    pub const fn party(&self) -> Option<crate::BRegProposalPartyRole> {
+        self.party
+    }
     pub fn operations(&self) -> &[String] {
         &self.operations
     }
     pub fn readable_inputs(&self) -> &[String] {
         &self.readable_inputs
+    }
+    /// The inputs this entry may set through Start, Edit, Revise or Rebase.
+    /// Empty when it writes none; `None` from a server that predates the
+    /// member.
+    pub fn writable_inputs(&self) -> Option<&[String]> {
+        self.writable_inputs.as_deref()
     }
     pub fn readable_context_fields(&self) -> &[String] {
         &self.readable_context_fields
@@ -1103,6 +1119,8 @@ pub struct BRegActionDescriptor {
     attachments: Vec<BRegActionAttachmentDescriptor>,
     reference_inputs: Vec<BRegActionReferenceInputDescriptor>,
     required_condition_keys: Vec<String>,
+    subject_input: Option<String>,
+    writable_inputs: Option<Vec<String>>,
     result_effects: Vec<BRegActionResultEffectDescriptor>,
     access_profile: String,
     invoke_path: Option<String>,
@@ -1137,6 +1155,16 @@ impl BRegActionDescriptor {
     #[must_use]
     pub const fn application(&self) -> Option<&BRegActionApplication> {
         self.application.as_ref()
+    }
+    /// The input that names the person a Proposal is about. `None` when the
+    /// Action declares no subject or the selected profile cannot read it.
+    pub fn subject_input(&self) -> Option<&str> {
+        self.subject_input.as_deref()
+    }
+    /// The inputs the selected profile may set. `None` for an immediate
+    /// Action or a server that predates the member.
+    pub fn writable_inputs(&self) -> Option<&[String]> {
+        self.writable_inputs.as_deref()
     }
     #[must_use]
     pub fn identifier(&self) -> &str {
@@ -3456,6 +3484,28 @@ fn parse_actions(value: Value) -> Result<Vec<BRegActionDescriptor>, BRegMetadata
             .map(parse_action_result_effect)
             .collect::<Result<Vec<_>, _>>()?;
         ensure_unique(result_effects.iter().map(|effect| effect.effect.as_str()))?;
+        let subject_input = action
+            .remove("subject")
+            .map(|value| {
+                let mut subject = object(value)?;
+                let input = identifier(required(&mut subject, "input")?)?;
+                finish(subject)?;
+                Ok::<_, BRegMetadataError>(input)
+            })
+            .transpose()?;
+        if subject_input
+            .as_ref()
+            .is_some_and(|subject| !inputs.iter().any(|input| input.id == *subject))
+        {
+            return Err(metadata_error(BRegMetadataErrorKind::DanglingReference));
+        }
+        let writable_inputs = action
+            .remove("writableInputs")
+            .map(identifier_array)
+            .transpose()?;
+        if let Some(writable) = &writable_inputs {
+            ensure_unique(writable.iter().map(String::as_str))?;
+        }
 
         let mut access = object(required(&mut action, "access")?)?;
         let access_profile = identifier(required(&mut access, "selectedProfile")?)?;
@@ -3552,6 +3602,8 @@ fn parse_actions(value: Value) -> Result<Vec<BRegActionDescriptor>, BRegMetadata
             attachments,
             reference_inputs,
             required_condition_keys,
+            subject_input,
+            writable_inputs,
             result_effects,
             access_profile,
             invoke_path,
@@ -3573,7 +3625,14 @@ fn parse_proposal_actions(
             let mut entry = object(value)?;
             let action_id = identifier(required(&mut entry, "actionId")?)?;
             let access_profile = identifier(required(&mut entry, "accessProfile")?)?;
-            if !identities.insert((action_id.clone(), access_profile.clone())) {
+            let party = entry
+                .remove("party")
+                .map(|value| {
+                    serde_json::from_value::<crate::BRegProposalPartyRole>(value)
+                        .map_err(|_| metadata_error(BRegMetadataErrorKind::Shape))
+                })
+                .transpose()?;
+            if !identities.insert((action_id.clone(), access_profile.clone(), party)) {
                 return Err(metadata_error(BRegMetadataErrorKind::DuplicateIdentifier));
             }
             let operations = identifier_array(required(&mut entry, "operations")?)?;
@@ -3586,6 +3645,13 @@ fn parse_proposal_actions(
             if !readable_inputs.is_empty() && !operations.iter().any(|operation| operation == "get")
             {
                 return Err(metadata_error(BRegMetadataErrorKind::Shape));
+            }
+            let writable_inputs = entry
+                .remove("writableInputs")
+                .map(identifier_array)
+                .transpose()?;
+            if let Some(writable) = &writable_inputs {
+                ensure_unique(writable.iter().map(String::as_str))?;
             }
             let readable_context_fields = entry
                 .remove("readableContextFields")
@@ -3608,8 +3674,10 @@ fn parse_proposal_actions(
             Ok(BRegProposalActionDescriptor {
                 action_id,
                 access_profile,
+                party,
                 operations,
                 readable_inputs,
+                writable_inputs,
                 readable_context_fields,
             })
         })

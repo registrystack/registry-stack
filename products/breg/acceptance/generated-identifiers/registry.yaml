@@ -84,7 +84,7 @@ accessProfiles:
         - action: register-application
           operations: [get, list, edit, submit, cancel]
           readableInputs: [jurisdiction, applicant]
-          ownership: caller
+          party: owner
           targets:
             - recordType: application
               rowBoundaries:

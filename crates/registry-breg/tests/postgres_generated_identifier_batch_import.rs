@@ -156,7 +156,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
                "generate":{"type":"sequence","prefix":"REG-","minimumDigits":4,"scope":["jurisdiction"]}}
             ]
           }},
-          "accessProfiles":{"writer": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+          "accessProfiles":{"writer": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "requiredPurposes":["case-management"],
             "permissions":{"records":[{
               "recordType":"entry","operations":["create","get","batch"],
@@ -232,7 +232,7 @@ fn writer_claims() -> VerifiedRequestClaims {
     VerifiedRequestClaims::authenticated(
         "registry_principal",
         "generated-identifier-writer",
-        BTreeSet::new(),
+        BTreeSet::from(["records:write".to_owned()]),
         Some("case-management".to_owned()),
         BTreeMap::from([(
             "jurisdiction".to_owned(),

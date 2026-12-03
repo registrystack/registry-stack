@@ -1886,7 +1886,7 @@ mod tests {
             }},
             "accessProfiles": {PROFILE: {
                 "principalClaim": "principal",
-                "requiredScopes": "unrestricted",
+                "requiredScopes": ["records:write"],
                 "permissions": {"records": [{
                     "recordType": ENTITY,
                     "operations": operations,
@@ -1989,7 +1989,7 @@ mod tests {
                         json!({
                             "action": format!("review-flow-{flow}"),
                             "operations": ["get", "list", "edit", "submit", "cancel", "apply"],
-                            "ownership": "caller",
+                            "party": "owner",
                             "readableInputs": readable_inputs,
                             "targets": targets
                         })
@@ -2884,7 +2884,7 @@ mod tests {
             }},
             "accessProfiles": {PROFILE: {
                 "principalClaim": "principal",
-                "requiredScopes": "unrestricted",
+                "requiredScopes": ["records:write"],
                 "permissions": {"records": [{
                     "recordType": ENTITY,
                     "operations": ["create", "batch", "list"],

@@ -154,6 +154,7 @@ journeys:
         accessProfile: registrar
         claims:
           principal: fixture-registrar
+          scopes: [person:write]
           purpose: case-management
           directClaims: {{jurisdiction: {value}}}
         request: {{type: query, select: [personCode]}}
@@ -227,8 +228,8 @@ journeys:
     );
 
     let unknown_scope = journey("[zone-a, zone-b]").replace(
-        "purpose: case-management",
-        "purpose: case-management\n          scopes: [registry:extra]",
+        "scopes: [person:write]",
+        "scopes: [person:write, registry:extra]",
     );
     let error = validate_fixture_journeys(unknown_scope.as_bytes(), &registry)
         .expect_err("sets do not permit undeclared scopes");
@@ -251,6 +252,7 @@ journeys:
         accessProfile: registrar
         claims:
           principal: fixture-registrar
+          scopes: [person:write]
           purpose: case-management
           directClaims: {jurisdiction: zone-a}
         request:
@@ -266,6 +268,7 @@ journeys:
         accessProfile: registrar
         claims:
           principal: fixture-registrar
+          scopes: [person:write]
           purpose: case-management
           directClaims: {jurisdiction: zone-a}
         request: {type: query, select: [personCode, legalName], count: true}
@@ -275,6 +278,7 @@ journeys:
         accessProfile: registrar
         claims:
           principal: fixture-registrar
+          scopes: [person:write]
           purpose: case-management
           directClaims: {jurisdiction: zone-a}
         request:
@@ -349,6 +353,7 @@ journeys:
         accessProfile: household-seed
         claims:
           principal: fixture-seed
+          scopes: [household:write]
           purpose: case-management
           directClaims: {jurisdiction: zone-a}
         request:
@@ -800,7 +805,7 @@ fn compiled_crud_alias_fixture() -> registry_breg::CompiledRegistry {
             ],
             "constraints":[{"type":"unique","fields":["person-code"]}]
           }},
-          "accessProfiles":{"registrar": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted","requiredPurposes":["case-management"],
+          "accessProfiles":{"registrar": {"default":true,"principalClaim":"registry_principal","requiredScopes":["person:write"],"requiredPurposes":["case-management"],
             "permissions":{"records":[{
               "recordType":"person","operations":["create","get","list","patch"],
               "readableFields":["jurisdiction","person-code","legal-name"],
@@ -859,7 +864,7 @@ fn compiled_action_fixture() -> registry_breg::CompiledRegistry {
                 "set":{"contact-person":{"fromEffect":"person"}}}
             ]}
           }},
-          "accessProfiles":{"household-seed": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted","requiredPurposes":["case-management"],
+          "accessProfiles":{"household-seed": {"default":true,"principalClaim":"registry_principal","requiredScopes":["household:write"],"requiredPurposes":["case-management"],
             "permissions":{"records":[{
               "recordType":"household","operations":["create","get"],"readableFields":["jurisdiction","household-code","contact-person"],
               "writableFields":["jurisdiction","household-code"],"rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
@@ -1013,7 +1018,7 @@ fn fixture_journey_reader_reports_every_unknown_removed_and_anchored_key_with_it
             (source.line, source.column)
         })
         .collect::<Vec<_>>();
-    assert_eq!(positions, [(Some(8), Some(9)), (Some(16), Some(11))]);
+    assert_eq!(positions, [(Some(8), Some(9)), (Some(17), Some(11))]);
     assert!(
         !format!("{error:?}").contains("canary"),
         "the refusal carries no authored value: {error:?}"
@@ -1500,6 +1505,7 @@ journeys:
         accessProfile: registrar
         claims:
           principal: private-principal-canary
+          scopes: [person:write]
           purpose: case-management
           directClaims: {direct_claims}
         request: {{type: list}}

@@ -97,7 +97,7 @@ accessProfiles:
         - action: register-contact
           operations: [get, list, edit, submit, cancel]
           readableInputs: [name, email, jurisdiction]
-          ownership: caller
+          party: owner
           targets:
             - recordType: contact
               rowBoundaries:

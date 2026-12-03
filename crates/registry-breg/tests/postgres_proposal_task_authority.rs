@@ -119,7 +119,7 @@ fn registry(automatic: bool, reviewed: bool) -> registry_breg::CompiledRegistry 
                     "proposals":[{
                         "action":"correct-name",
                         "operations":["get","edit","submit","retry","cancel","apply"],
-                        "ownership":"caller",
+                        "party":"owner",
                         "readableInputs":["target","value"],
                         "targets":[{"recordType":"target","rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]}]
                     }]
@@ -141,7 +141,7 @@ fn registry(automatic: bool, reviewed: bool) -> registry_breg::CompiledRegistry 
                     "proposals":[{
                         "action":"correct-name",
                         "operations":["get","edit","submit","cancel"],
-                        "ownership":"caller",
+                        "party":"owner",
                         "readableInputs":["target","value"],
                         "targets":[{"recordType":"target","rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]}]
                     }]

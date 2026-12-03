@@ -37,6 +37,13 @@ use super::{
 
 pub(super) const REQUEST_ACTION_TIMEOUT: Duration = Duration::from_secs(30);
 
+pub(crate) enum ActionTargetMembershipObservation {
+    Authorized,
+    OutsideBoundary,
+    Withheld,
+    Missing,
+}
+
 fn action_timeout_for_http_deadline(http_request_timeout: Duration) -> Duration {
     REQUEST_ACTION_TIMEOUT.min(http_request_timeout)
 }
@@ -434,6 +441,7 @@ impl PostgresRecordMutationService {
             deadline,
             self.coordinator.execute_immediate_action(
                 guard.client(),
+                &self.pool,
                 &self.registry,
                 input,
                 &claims,
@@ -560,6 +568,96 @@ impl PostgresRecordMutationService {
             .await;
         guard.disarm();
         result
+    }
+
+    pub(crate) async fn observe_action_target_membership(
+        &self,
+        context: &AuthorizedRequestContext,
+        entity: &crate::model::CompiledEntity,
+        record: uuid::Uuid,
+        revision: i64,
+        memberships: &[crate::model::CompiledMembershipBoundary],
+        disclosed_fields: &std::collections::BTreeSet<String>,
+    ) -> Result<ActionTargetMembershipObservation, MutationError> {
+        let claims = strict_claim_context(&self.registry, context, &entity.id)?;
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+        let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
+        let guarded = super::begin_record_transaction(
+            guard.client(),
+            self.lock_key,
+            self.lock_timeout,
+            &self.expected,
+            &claims,
+        )
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+        let predicates = memberships
+            .iter()
+            .map(|boundary| {
+                let probe = crate::membership::RowProbe {
+                    function: crate::membership::target_function_name(
+                        claims.access_profile(),
+                        &boundary.membership_entity,
+                    ),
+                    field: boundary.field.clone(),
+                    form: crate::membership::RowProbeForm::PerKey,
+                };
+                if probe.field == entity.canonical_id.id {
+                    probe.sql("record_id")
+                } else {
+                    probe.sql(&format!(
+                        "\"{}\"",
+                        entity.fields[&probe.field].physical_name
+                    ))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let disclosure = crate::disclosure::plan(entity, claims.access_profile());
+        let mut withholds = disclosure
+            .conditions()
+            .iter()
+            .filter_map(|condition| {
+                let crate::model::DisclosureWithhold::Fields(fields) = &condition.withhold else {
+                    return None;
+                };
+                (!fields.is_disjoint(disclosed_fields)).then(|| {
+                    crate::disclosure::when_sql(entity, &condition.when, &|field| {
+                        format!("\"{}\"", entity.fields[field].physical_name)
+                    })
+                })
+            })
+            .collect::<Vec<_>>();
+        withholds.push("false".into());
+        let withheld = withholds.join(" OR ");
+        // Check the Action's boundary on the same revision as the ordinary
+        // GET. Evaluate field withholding only for an admitted target.
+        let sql = format!(
+            "SELECT CASE WHEN ({predicates}) IS NOT TRUE THEN false
+                         WHEN ({withheld}) IS TRUE THEN NULL
+                         ELSE true END
+               FROM registry_data.\"{}\" WHERE record_id=$1 AND record_revision=$2 AND record_lifecycle='active'",
+            entity.physical_table,
+        );
+        let row = guarded
+            .transaction()
+            .query_opt(&sql, &[&record, &revision])
+            .await
+            .map_err(|_| MutationError::Unavailable)?;
+        drop(guarded);
+        guard.disarm();
+        let Some(row) = row else {
+            return Ok(ActionTargetMembershipObservation::Missing);
+        };
+        match row.try_get(0).map_err(|_| MutationError::Unavailable)? {
+            Some(true) => Ok(ActionTargetMembershipObservation::Authorized),
+            Some(false) => Ok(ActionTargetMembershipObservation::OutsideBoundary),
+            None => Ok(ActionTargetMembershipObservation::Withheld),
+        }
     }
 
     pub async fn action_target_conditions(
@@ -1905,6 +2003,7 @@ impl PostgresRecordMutationService {
             return self
                 .finish_ingestion_submission(
                     context,
+                    correlation,
                     &input,
                     self.coordinator
                         .execute_batch_with_fault(&mut writer, request, fault)
@@ -1914,6 +2013,7 @@ impl PostgresRecordMutationService {
         }
         self.finish_ingestion_submission(
             context,
+            correlation,
             &input,
             self.coordinator.execute_batch(&mut writer, request).await,
         )
@@ -2011,6 +2111,7 @@ impl PostgresRecordMutationService {
     async fn finish_ingestion_submission(
         &self,
         context: &AuthorizedRequestContext,
+        correlation: &RequestCorrelation,
         input: &IngestionChunkSubmitInput,
         outcome: Result<MutationOutcome, MutationError>,
     ) -> Result<Value, IngestionServiceError> {
@@ -2055,6 +2156,13 @@ impl PostgresRecordMutationService {
                         IngestionAttemptOutcome::InvalidItem,
                         Some(IngestionServiceError::RequestInvalid),
                     ),
+                    MutationError::MembershipPreconditionFailed
+                    | MutationError::MembershipWriteOutsideBoundary => {
+                        crate::correlation::record_refusal_check(
+                            registry_platform_authcommon::FailedCheck::Membership, correlation,
+                        );
+                        (IngestionAttemptOutcome::Refused, Some(IngestionServiceError::PreconditionFailed))
+                    }
                     MutationError::PreconditionFailed
                     | MutationError::ProposalTargetChanged
                     | MutationError::FieldGuardFailed { .. }
@@ -2063,6 +2171,8 @@ impl PostgresRecordMutationService {
                     | MutationError::Conflict
                     | MutationError::ProposalUniqueConflict
                     | MutationError::ProposalRejected
+                    | MutationError::ProposalSubjectNotCaller
+                    | MutationError::ProposalSubjectChanged
                     | MutationError::AuthorizationRefused(_)
                     // Ingestion consumes the batch mutation outcome through
                     // its run protocol. Its item refusal remains the generic
@@ -2077,6 +2187,7 @@ impl PostgresRecordMutationService {
                     | MutationError::IdempotencyExpired
                     | MutationError::Unavailable
                     | MutationError::RetryableConflict
+                    | MutationError::MembershipKeyDrift
                     | MutationError::CommitUnresolved
                     | MutationError::MigrationLockHeld
                     | MutationError::PostureMismatch { .. }
@@ -2448,7 +2559,11 @@ fn strict_action_context(
         context.purpose().map(str::to_owned),
         context.result_effects().clone(),
     )
-    .map(|claims| claims.with_audit_context(context.audit_context().cloned()))
+    .map(|claims| {
+        claims
+            .with_target_memberships(context.target_memberships().clone())
+            .with_audit_context(context.audit_context().cloned())
+    })
     .and_then(|claims| claims.with_verified_issuer(context.caller_issuer()))
     .and_then(|claims| match context.task_grant() {
         Some(binding) => claims.with_task_grant(binding.clone()),

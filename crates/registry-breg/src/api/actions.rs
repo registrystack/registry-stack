@@ -191,6 +191,7 @@ fn authorize_action_mode<'a>(
                 Some(selected),
                 crate::postgres::ProposalAuthorityOperation::Start,
                 None,
+                proposals::PartySelection::Any,
             )
             .map_err(|err| match err {
                 proposals::ProposalAdmissionError::Refused(check) => check,
@@ -294,6 +295,18 @@ fn authorize_action_mode<'a>(
                 selected.to_owned(),
                 target_authority,
                 grant.results.clone(),
+            )
+            .with_target_memberships(
+                grant
+                    .entity_target_locks()
+                    .filter(|target| !target.membership_boundaries.is_empty())
+                    .map(|target| {
+                        (
+                            target.entity_id.clone(),
+                            target.membership_boundaries.clone(),
+                        )
+                    })
+                    .collect(),
             )
             .with_audit_context(claims)
             .with_task_grant(task_grant),
@@ -563,6 +576,9 @@ pub(super) async fn dispatch(
                         }
                     }
                 }
+                Err(MutationError::MembershipPreconditionFailed) => {
+                    membership_precondition_problem(&correlation)
+                }
                 Err(error) => mutation_problem(error),
             }
         }
@@ -580,6 +596,9 @@ pub(super) async fn dispatch(
                 Ok(response) => exact_non_record_no_store(response),
                 Err(crate::mutation::MutationError::PreconditionFailed) => {
                     concealed(FailedCheck::RowBoundary)
+                }
+                Err(MutationError::MembershipPreconditionFailed) => {
+                    concealed(FailedCheck::Membership)
                 }
                 Err(error) => mutation_problem(error),
             }

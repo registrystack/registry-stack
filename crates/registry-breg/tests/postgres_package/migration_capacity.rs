@@ -98,7 +98,7 @@ fn reviewed_flow_project(profile_count: usize, proposal_operations: &[&str]) -> 
                         json!({
                             "action": format!("review-flow-{flow}"),
                             "operations": proposal_operations,
-                            "ownership": "caller",
+                            "party": "owner",
                             "readableInputs": readable_inputs,
                             "targets": targets
                         })

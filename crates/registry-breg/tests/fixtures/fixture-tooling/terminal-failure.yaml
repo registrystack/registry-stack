@@ -8,6 +8,7 @@ journeys:
         accessProfile: operator
         claims:
           principal: fixture-operator
+          scopes: [fixture:write]
           purpose: case-management
           directClaims: {jurisdiction: zone-a}
         request:
@@ -22,6 +23,7 @@ journeys:
         accessProfile: operator
         claims:
           principal: fixture-operator
+          scopes: [fixture:write]
           purpose: case-management
           directClaims: {jurisdiction: zone-a}
         request:

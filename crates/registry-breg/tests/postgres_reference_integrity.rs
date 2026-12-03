@@ -840,13 +840,13 @@ fn event_record_registry() -> registry_breg::CompiledRegistry {
               "occurredAt":{"at":"noted-on"}
             }
           }},
-          "accessProfiles":{"subject-operator": {"default":true,"principalClaim":"principal","requiredScopes":"unrestricted","requiredPurposes":["operations"],
+          "accessProfiles":{"subject-operator": {"default":true,"principalClaim":"principal","requiredScopes":["records:write"],"requiredPurposes":["operations"],
             "permissions":{"records":[{
               "recordType":"subject","operations":["create","get","patch","tombstone"],
               "readableFields":["jurisdiction","name"],"writableFields":["jurisdiction","name"],
               "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
             }]}
-          },"recorder": {"principalClaim":"principal","requiredScopes":"unrestricted","requiredPurposes":["operations"],
+          },"recorder": {"principalClaim":"principal","requiredScopes":["records:write"],"requiredPurposes":["operations"],
             "permissions":{"records":[{
               "recordType":"decision","operations":["create","get"],
               "readableFields":["jurisdiction","subject","corrects","occurred-on"],
@@ -1125,13 +1125,13 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
               {"id":"alternate","type":"reference","target":"target","onDelete":"restrict","classification":"internal"}
             ]
           }},
-          "accessProfiles":{"target-operator": {"default":true,"principalClaim":"principal","requiredScopes":"unrestricted","requiredPurposes":["operations"],
+          "accessProfiles":{"target-operator": {"default":true,"principalClaim":"principal","requiredScopes":["records:write"],"requiredPurposes":["operations"],
             "permissions":{"records":[{
               "recordType":"target","operations":["create","get","patch","tombstone"],
               "readableFields":["jurisdiction","name","related"],"writableFields":["jurisdiction","name","related"],
               "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
             }]}
-          },"linker": {"principalClaim":"principal","requiredScopes":"unrestricted","requiredPurposes":["operations"],
+          },"linker": {"principalClaim":"principal","requiredScopes":["records:write"],"requiredPurposes":["operations"],
             "permissions":{"records":[{
               "recordType":"source","operations":["create","get","patch","tombstone","batch"],
               "readableFields":["jurisdiction","name","target","alternate"],

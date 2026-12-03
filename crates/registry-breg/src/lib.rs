@@ -155,6 +155,7 @@ mod proposal_prepare;
 pub mod proposal_retention;
 #[cfg(feature = "runtime")]
 mod proposal_store;
+pub(crate) mod proposal_subject;
 pub mod proposal_workflow;
 pub mod query;
 #[cfg(feature = "runtime")]

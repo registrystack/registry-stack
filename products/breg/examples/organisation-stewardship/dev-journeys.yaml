@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+kind: RStackJourneys
+# The authored journeys in tests/journeys.yaml carry the example's checks. This
+# HTTP journey only proves the served registry answers the registrar.
+journeys:
+  - id: registrar-lists-organisations
+    steps:
+      - id: list-organisations
+        product: breg
+        as: registrar
+        method: GET
+        path: /v1/records/organizations
+        expect: {status: 200}

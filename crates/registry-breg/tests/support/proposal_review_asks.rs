@@ -751,6 +751,61 @@ async fn ask_feed_skips_unknown_and_bad_bindings_but_transient_reads_leave_the_p
 }
 
 #[tokio::test]
+async fn matching_an_action_input_does_not_make_a_caller_the_proposal_subject() {
+    use registry_platform_oidc::ActorKind;
+
+    let authority = Authority::start(false, true).await;
+    let fixture = answer_fixture(&authority).await;
+    let id = submitted(&fixture, "plain-input-no-subject-authority").await;
+    let binding = retained_binding(&fixture, id).await;
+    accept(&fixture, id, &binding).await;
+    let (ask, _) = announce(&authority, &binding);
+    worker(&fixture, &authority).await.unwrap();
+    let path = format!("/v1/proposals/{id}");
+    let (status, headers, owner) = request(&fixture, "GET", &path, None, None, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(owner["input"]["value"], "After");
+    assert_eq!(owner["turn"], "party");
+    assert_eq!(owner["asks"][0]["id"], ask.to_string());
+
+    // Both people match the same compiled profile and row boundary. The
+    // caller's principal matches the ordinary Action value rather than the
+    // Proposal's independent ownership binding.
+    let other = || caller_claims("After", ActorKind::Human);
+    let (status, _, concealed) =
+        request_as(&fixture, other(), "GET", &path, None, None, Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_no_asks(&concealed, "the non-owner");
+    let (status, _, page) = request_as(
+        &fixture,
+        other(),
+        "GET",
+        "/v1/proposals?turn=party",
+        None,
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["items"], json!([]));
+    let (status, _, _) = request_as(
+        &fixture,
+        other(),
+        "POST",
+        &format!("{path}/asks/{ask}/answer"),
+        Some(headers["etag"].to_str().unwrap()),
+        Some("non-owner-answer"),
+        json!({"text":"Must not reach the reviewer"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, after, _) = request(&fixture, "GET", &path, None, None, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(after["etag"], headers["etag"]);
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn ask_feed_turn_uses_the_shared_awaiting_party_rule_and_lists_only_live_unanswered_asks() {
     let authority = Authority::start(false, true).await;
     let fixture = fixture(&authority).await;
@@ -829,7 +884,7 @@ fn answer_source() -> Value {
     reviewer["requiredScopes"] = json!(["proposal:review"]);
     let grant = &mut reviewer["permissions"]["proposals"][0];
     grant["operations"] = json!(["get-review-context"]);
-    grant.as_object_mut().unwrap().remove("ownership");
+    grant.as_object_mut().unwrap().remove("party");
     grant["readableAttachments"] = json!([]);
     grant["writableAttachments"] = json!([]);
     source["accessProfiles"]["reviewer"] = reviewer;
@@ -2215,7 +2270,7 @@ async fn agent_answer_fixture_with_checker(
             profile["requesterClients"] = json!(["agent-client"]);
         }
         let grant = &mut profile["permissions"]["proposals"][0];
-        grant.as_object_mut().unwrap().remove("ownership");
+        grant.as_object_mut().unwrap().remove("party");
         grant["operations"] = operations;
         grant["readableInputs"] = inputs;
         grant["readableContextFields"] = json!([]);

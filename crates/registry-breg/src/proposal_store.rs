@@ -168,6 +168,12 @@ pub(crate) async fn install(
              ON registry_internal.registry_proposal_targets (target_entity_id, target_record_id);
          CREATE INDEX IF NOT EXISTS registry_proposal_queue
              ON registry_internal.registry_proposal_state (action_id, state, proposal_id);
+         ALTER TABLE registry_internal.registry_proposal_state
+             ADD COLUMN IF NOT EXISTS subject_reference text
+                 CHECK (subject_reference IS NULL OR subject_reference <> '');
+         CREATE INDEX IF NOT EXISTS registry_proposal_subject
+             ON registry_internal.registry_proposal_state (subject_reference, proposal_id)
+             WHERE subject_reference IS NOT NULL;
          CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_applications (
              action_id text NOT NULL,
              proposal_id uuid NOT NULL,
@@ -350,6 +356,9 @@ pub(crate) async fn load_task_authority(
 #[allow(dead_code)]
 pub(crate) struct ProposalWorkflowHeader {
     pub owner_reference: String,
+    /// Bound once, at the first Submit of an Action that declares a subject.
+    /// Like `owner_reference`, an unkeyed hash that is never projected.
+    pub subject_reference: Option<String>,
     pub state: String,
     pub submission_version: i64,
     pub workflow_revision: i64,
@@ -363,6 +372,7 @@ impl std::fmt::Debug for ProposalWorkflowHeader {
         formatter
             .debug_struct("ProposalWorkflowHeader")
             .field("has_owner_reference", &!self.owner_reference.is_empty())
+            .field("has_subject_reference", &self.subject_reference.is_some())
             .field("state", &self.state)
             .field("submission_version", &self.submission_version)
             .field("workflow_revision", &self.workflow_revision)
@@ -401,6 +411,29 @@ pub(crate) async fn initialize_draft(
         )
         .await
         .map_err(|_| MutationError::Unavailable)?;
+    Ok(())
+}
+
+/// Bind the Proposal's subject. The caller holds the state lock and has
+/// compared any reference already bound; a bound subject is never replaced.
+pub(crate) async fn bind_subject(
+    transaction: &Transaction<'_>,
+    entity_id: &str,
+    record_id: Uuid,
+    subject_reference: &str,
+) -> Result<(), MutationError> {
+    let updated = transaction
+        .execute(
+            "UPDATE registry_internal.registry_proposal_state SET subject_reference=$3
+             WHERE action_id=$1 AND proposal_id=$2
+               AND (subject_reference IS NULL OR subject_reference=$3)",
+            &[&entity_id, &record_id, &subject_reference],
+        )
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+    if updated != 1 {
+        return Err(MutationError::Unavailable);
+    }
     Ok(())
 }
 
@@ -773,7 +806,7 @@ pub(crate) async fn load_header(
         "SELECT s.owner_reference, s.state, s.submission_version, s.workflow_revision,
                 COALESCE(s.detail_erased_at IS NOT NULL, false)
                     OR COALESCE(p.erased_at IS NOT NULL, false), a.applied_by,
-                a.reason_present
+                a.reason_present, s.subject_reference
            FROM registry_internal.registry_proposal_state s
            LEFT JOIN registry_internal.registry_proposal_submissions p
              ON p.action_id = s.action_id
@@ -808,6 +841,7 @@ pub(crate) async fn load_header(
         // The applications join is outer: a request without an application has
         // no reason to record.
         application_reason_present: row.get::<_, Option<bool>>(6).unwrap_or(false),
+        subject_reference: row.get(7),
     })
 }
 
@@ -1463,11 +1497,14 @@ mod tests {
             current_proposal_erased: false,
             applier_reference: Some("private-applier-reference-canary".to_owned()),
             application_reason_present: true,
+            subject_reference: Some("private-subject-reference-canary".to_owned()),
         };
         let debug = format!("{header:?}");
         assert!(!debug.contains("private-owner-reference-canary"));
         assert!(!debug.contains("private-applier-reference-canary"));
+        assert!(!debug.contains("private-subject-reference-canary"));
         assert!(debug.contains("has_owner_reference: true"));
+        assert!(debug.contains("has_subject_reference: true"));
         assert!(debug.contains("has_applier_reference: true"));
     }
 

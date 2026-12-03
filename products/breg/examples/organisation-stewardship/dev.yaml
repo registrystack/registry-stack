@@ -1,0 +1,45 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
+kind: RStackDev
+# The run signs test tokens with a throwaway local key under this logical
+# issuer. It runs tests/journeys.yaml before serving the package, then the
+# HTTP request in dev-journeys.yaml.
+issuer: https://identity.organisations.example.test
+products:
+  breg:
+    projects:
+      breg:
+        path: .
+audiences:
+  breg: "urn:example:organisation-stewardship"
+people:
+  registrar:
+    subject: synthetic-registrar
+    client: registrar
+    roles: [registrar]
+    claims:
+      breg: {jurisdiction: north-district}
+    purposes: {breg: organisation-administration}
+  south-registrar:
+    subject: synthetic-south-registrar
+    client: registrar
+    roles: [registrar]
+    claims:
+      breg: {jurisdiction: south-district}
+    purposes: {breg: organisation-administration}
+  steward:
+    subject: synthetic-steward
+    client: organisation-steward
+    roles: [organisation-steward]
+    purposes: {breg: organisation-administration}
+  second-steward:
+    subject: synthetic-second-steward
+    client: organisation-steward
+    roles: [organisation-steward]
+    purposes: {breg: organisation-administration}
+  member:
+    subject: synthetic-member
+    client: member
+    roles: [member]
+    purposes: {breg: organisation-administration}
+journeyFile: dev-journeys.yaml

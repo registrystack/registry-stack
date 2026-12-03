@@ -3,7 +3,9 @@
 //! Proposal grants are independent from Action start and record CRUD grants.
 
 use super::*;
-use crate::model::{CompiledActionExecution, ProposalOperation, ProposalOwnership};
+use crate::model::{
+    CompiledActionExecution, CompiledMembershipBoundary, ProposalOperation, ProposalParty,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ProposalAuthorityOperation {
@@ -24,15 +26,24 @@ pub(crate) enum ProposalTargetPhase {
 pub(crate) struct ProposalAuthority {
     pub(crate) common: ActionClaimContext,
     pub(crate) operation: ProposalAuthorityOperation,
-    pub(crate) ownership: Option<ProposalOwnership>,
+    /// The party the admitting entry is bound to. `None` for an entry bound
+    /// to no party and for Start.
+    pub(crate) party: Option<ProposalParty>,
+    /// Submit may name someone other than the submitter as the subject.
+    pub(crate) submits_for_anyone: bool,
     pub(crate) readable_review_progress: bool,
     pub(crate) targets: BTreeMap<String, Vec<RowBoundaryContext>>,
+    target_memberships: BTreeMap<String, Vec<CompiledMembershipBoundary>>,
     pub(crate) task_grant: Option<crate::task_grant::TaskGrantBinding>,
     pub(crate) proposal_scope: Option<BTreeSet<Uuid>>,
     /// Whether this caller may receive applicant answers to review asks and
     /// download the files they cite. Only Proposal admission of a verified
     /// human caller sets it; every other authority is built without it.
     pub(crate) receives_review_answers: bool,
+    /// The admission's human test alone: a verified person acting for no one
+    /// else and under no task grant. Only such a caller is matched as a
+    /// subject. Review reads clear the answers flag, never this one.
+    pub(crate) person: bool,
     system: Option<SystemApplyAuthority>,
 }
 
@@ -56,6 +67,7 @@ impl ProposalAuthority {
         operation: ProposalAuthorityOperation,
         principal: &str,
         profile: &str,
+        party: Option<ProposalParty>,
         purpose: Option<&str>,
         targets: BTreeMap<String, Vec<RowBoundaryContext>>,
     ) -> Result<Self> {
@@ -68,7 +80,8 @@ impl ProposalAuthority {
         let CompiledActionExecution::Proposal { proposal } = &action.execution else {
             return Err(invalid_context());
         };
-        let ownership;
+        let selected_party;
+        let submits_for_anyone;
         let readable_review_progress;
         let expected = match operation {
             ProposalAuthorityOperation::Start => {
@@ -77,26 +90,41 @@ impl ProposalAuthority {
                     .iter()
                     .find(|p| p.profile_id == profile && p.operations.contains(&Operation::Start))
                     .ok_or_else(invalid_context)?;
-                ownership = None;
+                selected_party = None;
+                submits_for_anyone = false;
                 readable_review_progress = false;
                 permission
-                    .targets
-                    .iter()
-                    .map(|t| (t.entity_id.as_str(), &t.row_boundaries))
+                    .entity_target_locks()
+                    .map(|t| {
+                        (
+                            t.entity_id.as_str(),
+                            (&t.row_boundaries, &t.membership_boundaries),
+                        )
+                    })
                     .collect::<BTreeMap<_, _>>()
             }
             ProposalAuthorityOperation::Lifecycle(operation) => {
                 let permission = proposal
                     .permissions
                     .iter()
-                    .find(|p| p.profile_id == profile && p.operations.contains(&operation))
+                    .find(|p| {
+                        p.profile_id == profile
+                            && p.party == party
+                            && p.operations.contains(&operation)
+                    })
                     .ok_or_else(invalid_context)?;
-                ownership = permission.ownership;
+                selected_party = permission.party;
+                submits_for_anyone = permission.submits_for_anyone;
                 readable_review_progress = permission.readable_review_progress;
                 permission
                     .targets
                     .iter()
-                    .map(|t| (t.entity_id.as_str(), &t.row_boundaries))
+                    .map(|t| {
+                        (
+                            t.entity_id.as_str(),
+                            (&t.row_boundaries, &t.membership_boundaries),
+                        )
+                    })
                     .collect::<BTreeMap<_, _>>()
             }
         };
@@ -110,9 +138,15 @@ impl ProposalAuthority {
                 boundaries,
                 expected
                     .get(entity_id.as_str())
-                    .ok_or_else(invalid_context)?,
+                    .ok_or_else(invalid_context)?
+                    .0,
             )?;
         }
+        let target_memberships = expected
+            .into_iter()
+            .filter(|(_, (_, memberships))| !memberships.is_empty())
+            .map(|(id, (_, memberships))| (id.to_owned(), memberships.clone()))
+            .collect();
         Ok(Self {
             common: ActionClaimContext::new(
                 action_id.to_owned(),
@@ -122,12 +156,15 @@ impl ProposalAuthority {
                 BTreeSet::new(),
             )?,
             operation,
-            ownership,
+            party: selected_party,
+            submits_for_anyone,
             readable_review_progress,
             targets,
+            target_memberships,
             task_grant: None,
             proposal_scope: None,
             receives_review_answers: false,
+            person: false,
             system: None,
         })
     }
@@ -247,12 +284,15 @@ impl ProposalAuthority {
                 BTreeSet::new(),
             )?,
             operation: ProposalAuthorityOperation::Lifecycle(ProposalOperation::Apply),
-            ownership: None,
+            party: None,
+            submits_for_anyone: false,
             readable_review_progress: false,
             targets,
+            target_memberships: BTreeMap::new(),
             task_grant: None,
             proposal_scope: Some(BTreeSet::from([proposal_id])),
             receives_review_answers: false,
+            person: false,
             system: Some(SystemApplyAuthority {
                 grant: grant.clone(),
                 proposal_id,
@@ -267,6 +307,37 @@ impl ProposalAuthority {
                 writes,
             }),
         })
+    }
+
+    /// The compiled Proposal entry this authority was admitted by. Start
+    /// authority is admitted by an Action grant, so it names the entry the
+    /// starter's draft is governed by: the profile's entry bound to no party,
+    /// or its owner entry.
+    pub(crate) fn permission<'a>(
+        &self,
+        proposal: &'a crate::model::CompiledProposalPolicy,
+    ) -> Option<&'a crate::model::CompiledProposalPermission> {
+        let profile = self.common.access_profile();
+        proposal.permissions.iter().find(|permission| {
+            permission.profile_id == profile
+                && match self.operation {
+                    ProposalAuthorityOperation::Start => {
+                        matches!(permission.party, None | Some(ProposalParty::Owner))
+                    }
+                    ProposalAuthorityOperation::Lifecycle(_) => permission.party == self.party,
+                }
+        })
+    }
+
+    pub(crate) fn target_membership(&self, entity_id: &str) -> &[CompiledMembershipBoundary] {
+        self.target_memberships
+            .get(entity_id)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn locks_membership(&self) -> bool {
+        self.operation == ProposalAuthorityOperation::Lifecycle(ProposalOperation::Apply)
+            && !self.target_memberships.is_empty()
     }
 
     pub(crate) fn is_system(&self) -> bool {
@@ -293,6 +364,23 @@ impl ProposalAuthority {
         }
         let boundaries = self.targets.get(&entity.id).ok_or_else(invalid_context)?;
         snapshot_matches_boundaries(entity, snapshot, id, boundaries)
+    }
+
+    pub(crate) fn authorizes_create_before_allocation(
+        &self,
+        entity: &crate::model::CompiledEntity,
+        id: Uuid,
+        snapshot: &serde_json::Map<String, Value>,
+    ) -> Result<bool> {
+        let boundaries = self.targets.get(&entity.id).ok_or_else(invalid_context)?;
+        snapshot_matches_selected_boundaries(
+            entity,
+            snapshot,
+            id,
+            boundaries
+                .iter()
+                .filter(|boundary| !is_allocated_field(entity, boundary)),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -453,6 +541,7 @@ impl ProposalAuthority {
             "targetEntityId": target_entity_id, "targetRecordId": target_record_id,
             "operation": match operation {Operation::Get=>"get",Operation::Create=>"create",Operation::Patch=>"patch",_=>return Err(invalid_context())},
             "selectedAccessProfile": self.common.access_profile(),
+            "party": self.party,
             "principal": self.common.principal(), "purpose": self.common.purpose(),
             "rowBoundaries": boundaries.iter().map(|b| json!({"field":b.field(),"operator":b.operator().as_str(),"values":b.values()})).collect::<Vec<_>>(),
             "fields": fields,
@@ -477,7 +566,7 @@ impl fmt::Debug for ProposalAuthority {
         f.debug_struct("ProposalAuthority")
             .field("common", &self.common)
             .field("operation", &self.operation)
-            .field("ownership", &self.ownership)
+            .field("party", &self.party)
             .field("target_count", &self.targets.len())
             .finish()
     }
@@ -492,5 +581,13 @@ pub(crate) async fn begin_proposal_transaction<'a>(
     expected: &ExpectedRegistryIdentity,
     authority: &ProposalAuthority,
 ) -> Result<GuardedTransaction<'a>> {
-    begin_action_transaction(client, lock_key, lock_timeout, expected, &authority.common).await
+    begin_action_transaction_for_write(
+        client,
+        lock_key,
+        lock_timeout,
+        expected,
+        &authority.common,
+        authority.locks_membership(),
+    )
+    .await
 }

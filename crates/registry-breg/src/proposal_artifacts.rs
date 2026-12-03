@@ -758,6 +758,13 @@ pub(super) fn append_operation_problems(operation: &mut Value, method: &str) {
     if id == "proposals.get-submission" {
         codes.push(ProblemCode::ProposalSubmissionExpired);
     }
+    // Submit binds the subject of an Action that declares one.
+    if id == "proposals.submit" {
+        codes.extend([
+            ProblemCode::ProposalSubjectNotCaller,
+            ProblemCode::ProposalSubjectChanged,
+        ]);
+    }
     append_problem_codes(operation, &codes);
 }
 

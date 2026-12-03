@@ -520,7 +520,7 @@ fn claims_with(
     VerifiedRequestClaims::authenticated(
         "registry_principal",
         principal,
-        BTreeSet::new(),
+        BTreeSet::from(["records:write".to_owned()]),
         Some("case-management".to_owned()),
         claims,
     )
@@ -555,7 +555,7 @@ fn fixture_registry(batch_maximum_bytes: u32) -> Arc<registry_breg::CompiledRegi
             ]
         }},
         "accessProfiles": {
-            "operator": { "default": true, "principalClaim": "registry_principal", "requiredScopes": "unrestricted",
+            "operator": { "default": true, "principalClaim": "registry_principal", "requiredScopes": ["records:write"],
                 "requiredPurposes": ["case-management"],
                 "permissions": {"records": [{
                     "recordType": "widget", "operations": ["create", "get", "patch", "batch"],

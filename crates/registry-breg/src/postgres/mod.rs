@@ -56,7 +56,8 @@ pub use config::{
     TlsPolicy,
 };
 pub(crate) use context::{
-    begin_action_transaction, begin_timer_action_transaction,
+    begin_action_transaction, begin_action_transaction_for_write,
+    begin_record_transaction_for_write, begin_timer_action_transaction,
     create_row_matches_request_boundaries, snapshot_matches_boundaries,
     validate_invoke_target_boundaries, ActionClaimContext, ImmediateActionLinkBinding,
     ImmediateActionLinkContext, ImmediateActionTargetBinding, ImmediateActionTargetContext,
@@ -70,7 +71,8 @@ pub use context::{
 };
 pub(crate) use context::{
     begin_registry_read_transaction_with_reason, begin_registry_transaction,
-    begin_registry_transaction_with_reason, RegistryLockFailure, RegistryTransactionError,
+    begin_registry_transaction_with_reason, set_transaction_statement_budget,
+    verify_registry_transaction_identity, RegistryLockFailure, RegistryTransactionError,
 };
 pub(crate) use context::{install_spatial_bbox_context, validate_field_value, SpatialBboxContext};
 pub use failure::PostgresFailure;
@@ -103,7 +105,7 @@ pub(crate) use migration_ledger::{
     MigrationLedgerEntry, MigrationLedgerStep, MigrationLedgerStepKind,
 };
 pub use migration_ledger::{ActivationPlanKind, RoleMode};
-pub(crate) use mutation::api_boundary;
+pub(crate) use mutation::{api_boundary, ActionTargetMembershipObservation};
 pub use mutation::{
     IngestionChunkSubmitInput, IngestionRunCreateInput, IngestionRunListQuery,
     IngestionServiceError, PostgresRecordMutationService,
@@ -231,7 +233,6 @@ pub use roles::{
     spatial_bbox_role, verify_btree_gist, verify_migration_role, verify_postgis,
     RuntimeWriteAuthority, SqlIdentifier, MIN_POSTGIS_MAJOR, MIN_POSTGIS_MINOR,
 };
-pub(crate) use schema::compiled_pattern_field;
 pub use schema::install_compiled_schema;
 #[cfg(feature = "postgres-test")]
 #[doc(hidden)]
@@ -239,6 +240,7 @@ pub use schema::reconcile_compiled_runtime_acl_for_test;
 pub(crate) use schema::verify_postgres_17_or_newer;
 #[cfg(all(feature = "runtime", feature = "tooling"))]
 pub(crate) use schema::PreparedSchemaTestCatalogVerifier;
+pub(crate) use schema::{compiled_membership_source, compiled_pattern_field};
 #[cfg(all(feature = "runtime", feature = "tooling"))]
 pub use schema::{
     prepare_schema_test_database_with_connections, PreparedSchemaTestDatabase, SchemaMeasurement,
@@ -407,6 +409,10 @@ pub enum PostgresKernelError {
     FieldPatternSyntax { entity_id: String, field_id: String },
     #[error("existing rows do not conform to a persisted field pattern")]
     FieldPatternExistingRows { entity_id: String, field_id: String },
+    /// Authored identifiers only; key and principal values never cross this
+    /// boundary.
+    #[error("existing active membership rows repeat a key and principal")]
+    MembershipDuplicateLiveRows { entity_id: String },
     /// Authored record identifiers only; field values never cross this boundary.
     #[error("field-encryption backfill would collide blind indexes of existing records")]
     FieldEncryptionBlindCollision {

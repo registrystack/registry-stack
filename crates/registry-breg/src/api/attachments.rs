@@ -143,10 +143,10 @@ async fn authorize<'a>(
         None
     };
     let slot = addition_slot.unwrap_or(slot);
-    let grant = proposal.permissions.iter().find(|grant| {
-        grant.profile_id == authority.common.access_profile()
-            && grant.operations.contains(&operation)
-    });
+    // The entry that admitted the caller, party included, decides the slot.
+    let grant = authority
+        .permission(proposal)
+        .filter(|grant| grant.operations.contains(&operation));
     let allowed = grant.is_some_and(|grant| match operation {
         ProposalOperation::Get => grant.readable_attachments.contains(slot),
         ProposalOperation::GetReviewContext => match context_source {
@@ -251,6 +251,23 @@ async fn mutate(
                     mutation_method(removal, addition),
                     &correlation,
                     concealed(FailedCheck::Visibility),
+                )
+                .await
+            }
+            MutationError::MembershipPreconditionFailed => {
+                super::proposals::admitted_http_refusal_with(
+                    mutations,
+                    &authority,
+                    mutation_method(removal, addition),
+                    &correlation,
+                    || {
+                        if addition {
+                            concealed(FailedCheck::Membership)
+                        } else {
+                            // Count the generic 412 only after audit accepts it.
+                            membership_precondition_problem(&correlation)
+                        }
+                    },
                 )
                 .await
             }
@@ -388,6 +405,12 @@ async fn mutate(
             "",
             service.field_encryption.as_deref(),
         ),
+        Err(MutationError::MembershipPreconditionFailed) if addition => {
+            concealed(FailedCheck::Membership)
+        }
+        Err(MutationError::MembershipPreconditionFailed) => {
+            membership_precondition_problem(&correlation)
+        }
         Err(MutationError::PreconditionFailed) => precondition_failed(),
         Err(error) => super::proposals::proposal_target_problem(error),
     }
@@ -510,6 +533,7 @@ async fn download_file(
             .header(VARY, "authorization")
             .body(Body::from(bytes))
             .unwrap_or_else(|_| unavailable()),
+        Err(MutationError::MembershipPreconditionFailed) => concealed(FailedCheck::Membership),
         Err(MutationError::PreconditionFailed) => concealed(FailedCheck::Visibility),
         Err(error) => super::proposals::proposal_target_problem(error),
     }

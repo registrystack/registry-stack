@@ -363,7 +363,7 @@ async fn send(app: &axum::Router, uri: &str, lookup: bool, tenant: &str) -> (Sta
         VerifiedRequestClaims::authenticated(
             "registry_principal",
             "test-principal",
-            BTreeSet::new(),
+            BTreeSet::from(["records:write".to_owned()]),
             None,
             BTreeMap::from([(
                 "tenant".to_owned(),
@@ -412,7 +412,7 @@ fn compiled_registry(
                 {"id":"population","sql":"population.sql","key":"id","execution":"live","fields":[{"id":"population","type":"int64","classification":"internal"}]}
             ]
         }},
-        "accessProfiles":{"reader": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+        "accessProfiles":{"reader": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "permissions":{"records":[{
                 "recordType":"entry","operations":["create","get","list","lookup"],
                 "readableFields":["code","active","population"],

@@ -88,10 +88,21 @@ impl ImmediateActionExecutionOutcome {
     }
 }
 
+mod membership;
+use membership::ActionMembership;
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum TargetRead {
+    Lock,
+    MembershipPreRead,
+    EvidencePreflight,
+}
+
 struct LockedActionTargets {
     guard_failure: Option<String>,
     rows: BTreeMap<(String, Uuid), CurrentRow>,
     missing_timer_link: bool,
+    missing_target: bool,
 }
 
 enum TimerActionPreflight {
@@ -270,6 +281,7 @@ impl MutationTransaction {
                 None,
                 Some(authority),
                 &[],
+                None,
             )
             .await;
         let definite_refusal = failure_is_refusal(&result) && !fault.is_enabled();
@@ -554,6 +566,7 @@ impl MutationTransaction {
     pub(crate) async fn execute_immediate_action(
         &self,
         client: &mut Client,
+        pool: &crate::postgres::RuntimePool,
         registry: &CompiledRegistry,
         input: ImmediateActionInput<'_>,
         claims: &ActionClaimContext,
@@ -602,8 +615,13 @@ impl MutationTransaction {
             },
         )?;
         let reserved_creates = reserve_action_create_ids(action)?;
-        self.stage_action_attachments(client, claims, &attachments, deadline)
-            .await?;
+        let staging_pool = if claims.locks_membership() {
+            Some(pool)
+        } else {
+            self.stage_action_attachments(client, claims, &attachments, deadline)
+                .await?;
+            None
+        };
         let mut candidate = None;
         let trusted_now = time::OffsetDateTime::now_utc();
         let application_id = Uuid::new_v4();
@@ -632,6 +650,7 @@ impl MutationTransaction {
                     None,
                     None,
                     &attachments,
+                    staging_pool,
                 )
                 .await;
             if matches!(attempt, Err(MutationError::RetryableConflict))
@@ -694,20 +713,100 @@ impl MutationTransaction {
             .set_statement_budget(deadline.saturating_duration_since(tokio::time::Instant::now()))
             .await
             .map_err(|_| MutationError::Unavailable)?;
-        for attachment in attachments_in_lock_order(attachments) {
-            crate::attachment_store::stage_external(
-                guarded.transaction(),
-                &attachment.sha256,
-                attachment.content.len() as u64,
-                &self.attachment_storage.binding_digest(),
-                &self.attachment_verification.binding_digest(),
-            )
+        self.stage_attachment_rows(guarded.transaction(), attachments)
             .await?;
-        }
         guarded
             .commit()
             .await
             .map_err(|_| MutationError::Unavailable)
+    }
+
+    async fn stage_membership_action_attachments(
+        &self,
+        pool: &crate::postgres::RuntimePool,
+        claims: &ActionClaimContext,
+        attachments: &[ActionRequestAttachment],
+        deadline: tokio::time::Instant,
+    ) -> Result<(), MutationError> {
+        if attachments.is_empty()
+            || !matches!(
+                self.attachment_storage,
+                crate::attachment_storage::AttachmentStorage::S3(_)
+            )
+        {
+            return Ok(());
+        }
+        // The parent has admitted the package and holds the target and
+        // membership locks. Holding that package lock across staging also
+        // avoids joining a queue behind a waiting exclusive activation.
+        tokio::time::timeout_at(deadline, async {
+            let mut staging = pool
+                .attachment_staging_connection()
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
+            let result = async {
+                let transaction = staging
+                    .client()
+                    .transaction()
+                    .await
+                    .map_err(map_database_error)?;
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining < Duration::from_millis(1) {
+                    return Err(MutationError::Unavailable);
+                }
+                crate::postgres::set_transaction_statement_budget(&transaction, remaining)
+                    .await
+                    .map_err(|_| MutationError::Unavailable)?;
+                transaction
+                    .execute(
+                        "SELECT set_config('lock_timeout', $1, true),
+                                set_config('registry.principal', $2, true),
+                                set_config('registry.active_package_revision', $3, true)",
+                        &[
+                            &format!("{}ms", self.lock_timeout.as_millis()),
+                            &claims.principal(),
+                            &self.expected.activation_id,
+                        ],
+                    )
+                    .await
+                    .map_err(map_database_error)?;
+                crate::postgres::verify_registry_transaction_identity(
+                    &transaction,
+                    self.lock_key,
+                    &self.expected,
+                )
+                .await
+                .map_err(|_| MutationError::Unavailable)?;
+                self.stage_attachment_rows(&transaction, attachments)
+                    .await?;
+                transaction.commit().await.map_err(map_database_error)
+            }
+            .await;
+            staging.disarm();
+            result
+        })
+        .await
+        .map_err(|_| MutationError::Unavailable)?
+    }
+
+    async fn stage_attachment_rows(
+        &self,
+        transaction: &Transaction<'_>,
+        attachments: &[ActionRequestAttachment],
+    ) -> Result<(), MutationError> {
+        let backend = self.attachment_storage.binding_digest();
+        let verification = self.attachment_verification.binding_digest();
+        for attachment in attachments_in_lock_order(attachments) {
+            crate::attachment_store::stage_external(
+                transaction,
+                &attachment.sha256,
+                attachment.content.len() as u64,
+                &backend,
+                &verification,
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     /// Fill each record slot the Action declares from its file, in the
@@ -1176,17 +1275,12 @@ impl MutationTransaction {
         };
         // A hook holds no claims, so a grant that row-boundaries its targets
         // can never be satisfied by this path and is refused outright.
-        let mut target_authority = BTreeMap::<String, Vec<RowBoundaryContext>>::new();
-        for target in grant.entity_target_locks() {
-            if target.row_boundaries.is_empty() {
-                target_authority.insert(target.entity_id.clone(), Vec::new());
-            } else {
-                return refused_proposal(
-                    "hook.proposal.boundaries-unsatisfiable",
-                    "The declared principal's grant carries row boundaries a hook holds no claims to satisfy.",
-                );
-            }
-        }
+        let Some(target_authority) = hook_target_authority(grant) else {
+            return refused_proposal(
+                "hook.proposal.boundaries-unsatisfiable",
+                "The declared principal's grant carries row boundaries a hook holds no claims to satisfy.",
+            );
+        };
         if validate_action_claims(action, &claims, Operation::Invoke).is_err() {
             return refused_proposal(
                 "hook.proposal.unauthorized",
@@ -1342,6 +1436,7 @@ impl MutationTransaction {
                     Some(&causation),
                     None,
                     &[],
+                    None,
                 )
                 .await;
             if matches!(attempt, Err(MutationError::RetryableConflict))
@@ -1383,7 +1478,11 @@ impl MutationTransaction {
                 // applies again either.
                 return conflicting_hook_answer();
             }
-            Err(MutationError::PreconditionFailed | MutationError::FieldGuardFailed { .. }) => {
+            Err(
+                MutationError::PreconditionFailed
+                | MutationError::MembershipPreconditionFailed
+                | MutationError::FieldGuardFailed { .. },
+            ) => {
                 return refused_proposal(
                     "hook.proposal.precondition-failed",
                     "The proposed mutation found its target in an unexpected state.",
@@ -1541,6 +1640,7 @@ impl MutationTransaction {
         causation: Option<&Causation>,
         timer_authority: Option<&TimerActionAuthority>,
         attachments: &[ActionRequestAttachment],
+        staging_pool: Option<&crate::postgres::RuntimePool>,
     ) -> Result<ImmediateActionExecutionOutcome, MutationError> {
         if tokio::time::Instant::now() >= deadline {
             return Err(MutationError::Unavailable);
@@ -1555,12 +1655,13 @@ impl MutationTransaction {
             )
             .await
         } else {
-            begin_action_transaction(
+            crate::postgres::begin_action_transaction_for_write(
                 client,
                 self.lock_key,
                 self.lock_timeout,
                 &self.expected,
                 claims,
+                claims.locks_membership(),
             )
             .await
         }
@@ -1635,6 +1736,7 @@ impl MutationTransaction {
                     preconditions,
                     timer_authority,
                     trusted_now,
+                    TargetRead::Lock,
                 )
                 .await?;
             let entity = registry
@@ -1737,8 +1839,38 @@ impl MutationTransaction {
             application_id,
         )?;
 
-        let guard_failure = match locked_timer_targets.take() {
-            Some(locked) => locked.guard_failure,
+        let mut membership = if claims.locks_membership() {
+            let observed = self
+                .lock_existing_action_targets(
+                    transaction.transaction(),
+                    registry,
+                    action,
+                    claims,
+                    target_authority,
+                    input_values,
+                    application_id,
+                    preconditions,
+                    None,
+                    trusted_now,
+                    TargetRead::MembershipPreRead,
+                )
+                .await?;
+            Some(
+                ActionMembership::acquire(
+                    transaction.transaction(),
+                    claims,
+                    &observed,
+                    effects,
+                    input_values,
+                    reserved_creates,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+        let locked_targets = match locked_timer_targets.take() {
+            Some(locked) => locked,
             None => {
                 self.lock_existing_action_targets(
                     transaction.transaction(),
@@ -1751,9 +1883,9 @@ impl MutationTransaction {
                     preconditions,
                     timer_authority,
                     trusted_now,
+                    TargetRead::Lock,
                 )
                 .await?
-                .guard_failure
             }
         };
 
@@ -1784,6 +1916,7 @@ impl MutationTransaction {
                 claims,
                 target_authority,
                 input_values,
+                true,
             )
             .await?;
         }
@@ -1799,8 +1932,12 @@ impl MutationTransaction {
                 preconditions,
                 application_id,
                 timer_authority,
+                true,
             )
             .await?;
+        if let Some(membership) = &membership {
+            membership.verify_current(claims, &locked_targets)?;
+        }
         if let Some(timer) = timer_authority {
             let anchor = locked_timer_anchor
                 .as_ref()
@@ -1835,16 +1972,61 @@ impl MutationTransaction {
         // Before surfacing a failed guard, finish every current-target and
         // admission precheck above and recheck the grant. Effect application and
         // proposed-value authorization below run only after guards pass.
-        if let Some(input) = guard_failure {
+        if let Some(input) = locked_targets.guard_failure {
             check_current_action_grant(claims)?;
             return Err(MutationError::FieldGuardFailed { input });
         }
         let ordered = ordered_action_effects(effects)?;
         let groups = ordered_action_effect_groups(&ordered, &patch_bases, reserved_creates)?;
-        let mut rows = BTreeMap::<String, CurrentRow>::new();
+        if let Some(membership) = &mut membership {
+            for group in &groups {
+                let effect = group[0];
+                let entity = registry
+                    .entities()
+                    .get(&effect.target.entity_id)
+                    .ok_or(MutationError::InvalidRequest)?;
+                let (_, id) = action_effect_target_key(effect, &patch_bases, reserved_creates)?;
+                let base = patch_bases.get(&effect.id);
+                let target = action_target_group_context(
+                    registry,
+                    action,
+                    group,
+                    claims,
+                    target_authority,
+                    id,
+                    base.map(|row| row.record_revision),
+                    false,
+                    Some(application_id),
+                    &self.expected.activation_id,
+                    None,
+                )?;
+                let mut preview = base.map(|row| row.data.clone()).unwrap_or_default();
+                preview.extend(action_effect_group_document(
+                    action,
+                    entity,
+                    group,
+                    input_values,
+                    reserved_creates,
+                )?);
+                membership.authorize_effect(
+                    claims.access_profile(),
+                    target.membership_boundaries(),
+                    &preview,
+                )?;
+                match effect.operation {
+                    Operation::Create => {
+                        target.authorize_create_before_allocation(entity, &preview, id)
+                    }
+                    _ => target.authorize_rows(entity, base.map(|row| &row.data), &preview, id),
+                }
+                .map_err(|_| MutationError::PreconditionFailed)?;
+            }
+        }
+        let mut rows = BTreeMap::<String, Uuid>::new();
         let mut timer_rows = BTreeMap::<(String, Uuid), CurrentRow>::new();
         let mut results = Vec::<ActionEffectResult>::new();
         for effects in groups {
+            let effect = effects[0];
             fault.fail_at(MutationFaultPoint::BeforeCurrentRow)?;
             let current = self
                 .apply_action_effect_group(
@@ -1862,7 +2044,15 @@ impl MutationTransaction {
                     timer_authority,
                 )
                 .await?;
-            let effect = effects[0];
+            if let Some(membership) = &membership {
+                if claims.is_membership_source(&effect.target.entity_id) {
+                    // The locks fence other transactions. This transaction
+                    // can change its own proof before a later effect uses it.
+                    membership
+                        .recheck_used_authority(transaction.transaction())
+                        .await?;
+                }
+            }
             let record_reference = record_reference(
                 self.audit.profile(),
                 &self.expected.activation_id,
@@ -1947,7 +2137,7 @@ impl MutationTransaction {
                     record_reference: record_reference.clone(),
                     operation: effect.operation,
                 });
-                rows.insert(effect.id.clone(), current.clone());
+                rows.insert(effect.id.clone(), current.record_uuid);
             }
             let timer_key = (entity.id.clone(), current.record_uuid);
             if let Some(previous) = timer_rows.insert(timer_key, current.clone()) {
@@ -1987,6 +2177,24 @@ impl MutationTransaction {
         )
         .await?;
 
+        // Like Proposal Apply, finish attachment work before taking the history
+        // head. Membership staging must also finish before the parent takes
+        // any attachment hash lock.
+        if let Some(pool) = staging_pool {
+            check_current_action_grant(claims)?;
+            self.stage_membership_action_attachments(pool, claims, attachments, deadline)
+                .await?;
+        }
+        self.write_action_attachments(
+            transaction.transaction(),
+            action,
+            claims,
+            binding,
+            &results,
+            attachments,
+        )
+        .await?;
+
         // Several effects may share one final record revision. Index each
         // distinct revision once, under the action transaction's one commit,
         // just as the single-record and batch mutation paths do.
@@ -2020,15 +2228,6 @@ impl MutationTransaction {
                 change_context: None,
                 members: &members,
             },
-        )
-        .await?;
-        self.write_action_attachments(
-            transaction.transaction(),
-            action,
-            claims,
-            binding,
-            &results,
-            attachments,
         )
         .await?;
 
@@ -2219,7 +2418,7 @@ impl MutationTransaction {
         input_values: &ActionInputs,
         patch_bases: &BTreeMap<String, CurrentRow>,
         reserved_creates: &BTreeMap<String, Uuid>,
-        prior_results: &BTreeMap<String, CurrentRow>,
+        prior_results: &BTreeMap<String, Uuid>,
         application_id: Uuid,
         timer_authority: Option<&TimerActionAuthority>,
     ) -> Result<CurrentRow, MutationError> {
@@ -2276,22 +2475,8 @@ impl MutationTransaction {
             )
             .await
             .map_err(map_database_error)?;
-        let mut fields = Map::new();
-        for effect in effects {
-            let effect_fields = action_effect_document(
-                action,
-                entity,
-                effect,
-                input_values,
-                prior_results,
-                before,
-            )?;
-            for (field, value) in effect_fields {
-                if fields.insert(field, value).is_some() {
-                    return Err(MutationError::InvalidRequest);
-                }
-            }
-        }
+        let mut fields =
+            action_effect_group_document(action, entity, effects, input_values, prior_results)?;
         if effect.operation == Operation::Create {
             crate::generated_identifiers::reserve_for_create(transaction, entity, &mut fields)
                 .await?;
@@ -2348,6 +2533,7 @@ impl MutationTransaction {
         preconditions: &BTreeMap<String, String>,
         timer_authority: Option<&TimerActionAuthority>,
         trusted_now: time::OffsetDateTime,
+        read: TargetRead,
     ) -> Result<LockedActionTargets, MutationError> {
         #[derive(Clone, Copy)]
         enum Role<'a> {
@@ -2363,6 +2549,7 @@ impl MutationTransaction {
         let mut guard_failure = None;
         let mut rows = BTreeMap::new();
         let mut missing_timer_link = false;
+        let mut missing_target = false;
         for effect in &action.effects {
             if let CompiledPlanTargetBinding::Existing { input } = &effect.target.binding {
                 let record_id = Uuid::parse_str(&input_record_id(input_values, input)?)
@@ -2507,17 +2694,27 @@ impl MutationTransaction {
                 )
                 .await
                 .map_err(map_database_error)?;
-            let mut current =
-                match load_action_row(transaction, entity, &record_id.to_string(), true).await {
-                    Ok(current) => current,
-                    Err(MutationError::PreconditionFailed)
-                        if timer_authority.is_some() && matches!(role, Role::Link(_)) =>
-                    {
-                        missing_timer_link = true;
-                        continue;
-                    }
-                    Err(error) => return Err(error),
-                };
+            let mut current = match load_action_row(
+                transaction,
+                entity,
+                &record_id.to_string(),
+                read == TargetRead::Lock,
+            )
+            .await
+            {
+                Ok(current) => current,
+                Err(MutationError::PreconditionFailed)
+                    if timer_authority.is_some() && matches!(role, Role::Link(_)) =>
+                {
+                    missing_timer_link = true;
+                    continue;
+                }
+                Err(MutationError::PreconditionFailed) if read == TargetRead::MembershipPreRead => {
+                    missing_target = true;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             if let (Role::Link(input), Some(timer)) = (role, timer_authority) {
                 let fields = timer.read_fields_for_input(action, input, entity_id)?;
                 timer.materialize_read_fields(
@@ -2527,18 +2724,30 @@ impl MutationTransaction {
                     self.field_encryption.as_deref(),
                 )?;
             }
-            verify_action_requirements(
-                entity,
-                action,
-                input_values,
-                record_id,
-                &current,
-                self.audit.profile(),
-                registry,
-                trusted_now,
-                preconditions,
-                &mut guard_failure,
-            )?;
+            if read == TargetRead::EvidencePreflight {
+                probe_action_memberships(
+                    transaction,
+                    claims.access_profile(),
+                    claims.target_membership(entity_id),
+                    Some(current.record_uuid),
+                    &current.data,
+                )
+                .await?;
+            }
+            if read != TargetRead::MembershipPreRead {
+                verify_action_requirements(
+                    entity,
+                    action,
+                    input_values,
+                    record_id,
+                    &current,
+                    self.audit.profile(),
+                    registry,
+                    trusted_now,
+                    preconditions,
+                    &mut guard_failure,
+                )?;
+            }
             rows.insert((entity_id.to_owned(), record_id), current);
         }
         transaction
@@ -2553,6 +2762,7 @@ impl MutationTransaction {
             guard_failure,
             rows,
             missing_timer_link,
+            missing_target,
         })
     }
 
@@ -2568,6 +2778,7 @@ impl MutationTransaction {
         preconditions: &BTreeMap<String, String>,
         application_id: Uuid,
         timer_authority: Option<&TimerActionAuthority>,
+        lock: bool,
     ) -> Result<BTreeMap<String, CurrentRow>, MutationError> {
         let mut patch_targets =
             BTreeMap::<(String, Uuid), Vec<(&str, &CompiledPlanEffect, String)>>::new();
@@ -2614,7 +2825,7 @@ impl MutationTransaction {
                 )
                 .await
                 .map_err(map_database_error)?;
-            let current = load_action_row(transaction, entity, &target_effects[0].2, true).await?;
+            let current = load_action_row(transaction, entity, &target_effects[0].2, lock).await?;
             // A `current-revision` Action sends no condition: its commit guards
             // were evaluated against this same locked row.
             if timer_authority.is_none() && action.concurrency.is_condition_required() {
@@ -2657,6 +2868,16 @@ impl MutationTransaction {
                     current.record_uuid,
                 )
                 .map_err(|_| MutationError::PreconditionFailed)?;
+            if !lock {
+                probe_action_memberships(
+                    transaction,
+                    claims.access_profile(),
+                    target_context.membership_boundaries(),
+                    Some(current.record_uuid),
+                    &current.data,
+                )
+                .await?;
+            }
             for (_, effect, _) in target_effects {
                 bases.insert(effect.id.clone(), current.clone());
             }
@@ -2739,6 +2960,14 @@ impl MutationTransaction {
                         current.record_uuid,
                     )
                     .map_err(|_| MutationError::PreconditionFailed)?;
+                probe_action_memberships(
+                    transaction.transaction(),
+                    claims.access_profile(),
+                    target_context.membership_boundaries(),
+                    Some(current.record_uuid),
+                    &current.data,
+                )
+                .await?;
                 current
             } else {
                 let link_context = action_link_context(
@@ -2760,6 +2989,14 @@ impl MutationTransaction {
                 link_context
                     .authorize_row(entity, &current.data, current.record_uuid)
                     .map_err(|_| MutationError::PreconditionFailed)?;
+                probe_action_memberships(
+                    transaction.transaction(),
+                    claims.access_profile(),
+                    link_context.membership_boundaries(),
+                    Some(current.record_uuid),
+                    &current.data,
+                )
+                .await?;
                 current
             };
             conditions.insert(
@@ -2812,6 +3049,7 @@ impl MutationTransaction {
         Ok(held)
     }
 
+    #[allow(clippy::too_many_arguments)] // The read mode and authority belong to one Action invocation.
     async fn verify_action_link_references(
         &self,
         transaction: &Transaction<'_>,
@@ -2820,6 +3058,7 @@ impl MutationTransaction {
         claims: &ActionClaimContext,
         target_authority: &BTreeMap<String, Vec<RowBoundaryContext>>,
         input_values: &ActionInputs,
+        lock: bool,
     ) -> Result<(), MutationError> {
         let mut refs = Vec::new();
         for target_use in &action.target_uses {
@@ -2863,10 +3102,20 @@ impl MutationTransaction {
                 )
                 .await
                 .map_err(map_database_error)?;
-            let current = load_action_row(transaction, entity, &record_id, true).await?;
+            let current = load_action_row(transaction, entity, &record_id, lock).await?;
             link_context
                 .authorize_row(entity, &current.data, current.record_uuid)
                 .map_err(|_| MutationError::PreconditionFailed)?;
+            if !lock {
+                probe_action_memberships(
+                    transaction,
+                    claims.access_profile(),
+                    link_context.membership_boundaries(),
+                    Some(current.record_uuid),
+                    &current.data,
+                )
+                .await?;
+            }
         }
         Ok(())
     }
@@ -2962,6 +3211,14 @@ impl MutationTransaction {
                         current.record_uuid,
                     )
                     .map_err(|_| MutationError::PreconditionFailed)?;
+                probe_action_memberships(
+                    transaction,
+                    claims.access_profile(),
+                    target_context.membership_boundaries(),
+                    Some(current.record_uuid),
+                    &current.data,
+                )
+                .await?;
             }
         }
         Ok(())
@@ -3029,6 +3286,18 @@ fn conflicting_hook_answer() -> Result<HookChangeOutcome, UncertainApply> {
         "hook.proposal.answer-conflict",
         "This delivery already applied a different answer; the first application stands.",
     )
+}
+
+fn hook_target_authority(
+    grant: &crate::model::CompiledActionPermission,
+) -> Option<BTreeMap<String, Vec<RowBoundaryContext>>> {
+    grant
+        .entity_target_locks()
+        .map(|target| {
+            (target.row_boundaries.is_empty() && target.membership_boundaries.is_empty())
+                .then(|| (target.entity_id.clone(), Vec::new()))
+        })
+        .collect()
 }
 
 fn hook_change_idempotency_key(event_id: Uuid, compiled_delivery_id: &str) -> String {
@@ -3569,12 +3838,32 @@ fn action_effect_target_key(
     Ok((effect.target.entity_id.clone(), record_uuid))
 }
 
+fn action_effect_group_document(
+    action: &CompiledAction,
+    entity: &CompiledEntity,
+    effects: &[&CompiledPlanEffect],
+    inputs: &ActionInputs,
+    references: &BTreeMap<String, Uuid>,
+) -> Result<Map<String, Value>, MutationError> {
+    let mut fields = Map::new();
+    for effect in effects {
+        for (field, value) in
+            action_effect_document(action, entity, effect, inputs, references, None)?
+        {
+            if fields.insert(field, value).is_some() {
+                return Err(MutationError::InvalidRequest);
+            }
+        }
+    }
+    Ok(fields)
+}
+
 fn action_effect_document(
     action: &CompiledAction,
     entity: &CompiledEntity,
     effect: &CompiledPlanEffect,
     input_values: &ActionInputs,
-    prior_results: &BTreeMap<String, CurrentRow>,
+    prior_results: &BTreeMap<String, Uuid>,
     _before: Option<&CurrentRow>,
 ) -> Result<Map<String, Value>, MutationError> {
     let mut data = Map::new();
@@ -3616,10 +3905,10 @@ fn action_effect_document(
                         if target_entity_id != &source.target.entity_id {
                             return Err(MutationError::InvalidRequest);
                         }
-                        let row = prior_results
+                        let id = prior_results
                             .get(effect)
                             .ok_or(MutationError::InvalidRequest)?;
-                        Value::String(row.record_id.clone())
+                        Value::String(id.to_string())
                     }
                 };
                 if !validate_field_value(FieldValue::Json(&value), &field_source.field_type)
@@ -4056,6 +4345,16 @@ impl MutationTransaction {
             context
                 .authorize_row(entity, &current.data, uuid)
                 .map_err(|_| MutationError::PreconditionFailed)?;
+            // At READ COMMITTED this read can see a different revision from
+            // the earlier Link check. Authorize the exact selector snapshot.
+            probe_action_memberships(
+                transaction,
+                claims.access_profile(),
+                context.membership_boundaries(),
+                Some(uuid),
+                &current.data,
+            )
+            .await?;
             let values = fields
                 .into_iter()
                 .map(|field| {
@@ -4258,6 +4557,7 @@ impl MutationTransaction {
                 &input.preconditions,
                 None,
                 trusted_now,
+                TargetRead::EvidencePreflight,
             )
             .await?
             .guard_failure;
@@ -4268,20 +4568,23 @@ impl MutationTransaction {
             claims,
             target_authority,
             &normalized,
+            false,
         )
         .await?;
-        self.lock_action_patch_targets(
-            transaction.transaction(),
-            registry,
-            action,
-            claims,
-            target_authority,
-            &normalized,
-            &input.preconditions,
-            application_id,
-            None,
-        )
-        .await?;
+        let patch_bases = self
+            .lock_action_patch_targets(
+                transaction.transaction(),
+                registry,
+                action,
+                claims,
+                target_authority,
+                &normalized,
+                &input.preconditions,
+                application_id,
+                None,
+                false,
+            )
+            .await?;
         let commit_requests = self
             .action_commit_evidence_requests(
                 transaction.transaction(),
@@ -4298,6 +4601,19 @@ impl MutationTransaction {
         // a guard is already false. Finalization revalidates acquired Evidence.
         if let Some(input) = guard_failure {
             return Err(MutationError::FieldGuardFailed { input });
+        }
+        if claims.locks_membership() {
+            membership::preflight_evidence(
+                transaction.transaction(),
+                registry,
+                action,
+                claims,
+                target_authority,
+                &normalized,
+                &patch_bases,
+                &reserved_creates,
+            )
+            .await?;
         }
         transaction
             .commit()
@@ -4359,6 +4675,7 @@ impl MutationTransaction {
                     None,
                     None,
                     &[],
+                    None,
                 )
                 .await;
             if matches!(result, Err(MutationError::RetryableConflict))
@@ -4498,6 +4815,56 @@ pub(crate) async fn erase_expired_action_evidence(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hooks_refuse_claim_and_membership_boundaries_on_the_same_path() {
+        use crate::model::{
+            CompiledActionPermission, CompiledActionTargetPermission,
+            CompiledActionTargetUseSource, CompiledMembershipBoundary,
+        };
+        let mut grant = CompiledActionPermission {
+            profile_id: "operator".into(),
+            default: false,
+            actor_kind: None,
+            task_grant: None,
+            requester_clients: BTreeSet::new(),
+            principal_claim: Some("sub".into()),
+            required_scopes: BTreeSet::from(["records:write".into()]),
+            required_purposes: BTreeSet::new(),
+            operations: BTreeSet::from([Operation::Invoke]),
+            targets: vec![CompiledActionTargetPermission {
+                entity_id: "target".into(),
+                operation: Operation::Create,
+                source: CompiledActionTargetUseSource::Effect {
+                    effect: "create".into(),
+                },
+                row_boundaries: Vec::new(),
+                membership_boundaries: Vec::new(),
+            }],
+            results: BTreeSet::from(["create".into()]),
+        };
+        assert!(hook_target_authority(&grant).is_some());
+        grant.targets[0]
+            .row_boundaries
+            .push(crate::contract::RowBoundarySource {
+                field: "owner".into(),
+                claim: "sub".into(),
+                operator: crate::contract::BoundaryOperator::Equals,
+            });
+        assert!(hook_target_authority(&grant).is_none());
+        grant.targets[0].row_boundaries.clear();
+        grant.targets[0]
+            .membership_boundaries
+            .push(CompiledMembershipBoundary {
+                field: "owner".into(),
+                membership_entity: "members".into(),
+                membership_table: "members".into(),
+                membership_key_column: "key".into(),
+                principal_column: "principal".into(),
+                active_column: "active".into(),
+            });
+        assert!(hook_target_authority(&grant).is_none());
+    }
 
     #[test]
     fn ordinary_action_binding_keeps_the_released_canonical_shape() {

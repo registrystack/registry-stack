@@ -5,6 +5,7 @@
 //! caller, but the author surfaces list the conditions in full.
 
 use registry_breg::access::explain_access;
+#[cfg(all(feature = "runtime", feature = "tooling"))]
 use registry_breg::access_preview::{preview_access, AccessScenario};
 use registry_breg::artifacts::inspect_registry;
 use registry_breg::odrl_export::export_odrl;
@@ -67,6 +68,7 @@ fn author_inspection_lists_the_conditions_in_full() {
     );
 }
 
+#[cfg(all(feature = "runtime", feature = "tooling"))]
 fn scenario(profile: &str) -> AccessScenario {
     serde_json::from_value(
         json!({"recordType":"person","accessProfile":profile,"operation":"get",
@@ -76,6 +78,7 @@ fn scenario(profile: &str) -> AccessScenario {
     .unwrap()
 }
 
+#[cfg(all(feature = "runtime", feature = "tooling"))]
 #[test]
 fn the_access_preview_names_the_conditions_that_bind_the_profile() {
     let registry = compiled();
@@ -213,7 +216,7 @@ fn acting(bound_by: Option<&str>) -> Value {
         {"action": "set-person-phone", "operations": ["invoke"], "targets": targets},
         {"action": "propose-person-phone", "operations": ["start"], "targets": targets}]);
     registrar["permissions"]["proposals"] = json!([
-        {"action": "propose-person-phone", "ownership": "caller",
+        {"action": "propose-person-phone", "party": "owner",
          "operations": ["get", "list", "edit", "submit", "cancel", "apply"],
          "readableInputs": ["person", "phone"], "targets": targets}]);
     value

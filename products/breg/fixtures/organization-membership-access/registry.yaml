@@ -23,6 +23,11 @@
       ]
     },
     "membership": {
+      "membership": {
+        "key": "organization",
+        "principal": "principal",
+        "active": "active"
+      },
       "primaryDataset": "test-dataset",
       "route": "memberships",
       "mutationMode": "mutable",
@@ -114,7 +119,12 @@
         "records": [
           {
             "recordType": "facility",
-            "rowBoundaries": "unrestricted",
+            "rowBoundaries": [
+              {
+                "field": "organization",
+                "membership": "membership"
+              }
+            ],
             "operations": [
               "get",
               "list",
@@ -137,15 +147,6 @@
               {
                 "selector": "label",
                 "valueOrigin": "request"
-              }
-            ],
-            "membershipBoundaries": [
-              {
-                "field": "organization",
-                "membershipRecordType": "membership",
-                "membershipKeyField": "organization",
-                "principalField": "principal",
-                "activeField": "active"
               }
             ]
           }

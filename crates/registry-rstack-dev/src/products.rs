@@ -4447,11 +4447,178 @@ fn has_run_source(plan: &Plan) -> bool {
 mod tests {
     use super::*;
     use crate::bindings::{Bindings, BregReviewAuthority, CaseworkContextProvider};
+    use registry_platform_config::service_compiler::development_plan;
+    use registry_platform_config::service_roles::{assign_roles, decode_role_document};
+    use registry_platform_yaml::{Expect, Reader};
     use std::{
         io::{BufRead, BufReader},
         os::unix::fs::PermissionsExt,
         sync::mpsc,
     };
+
+    #[test]
+    fn canonical_facility_schema_people_require_exact_scopes_and_assignments() {
+        const JOURNEY: &str = "bounded-facility-and-batch-validation";
+        const NORTH: &str = "facility-operator";
+        const SOUTH: &str = "facility-south-operator";
+        const FIRST: &str = "create-north-district-facility";
+        const CONCEALED: &str = "south-district-claim-cannot-see-north-record";
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/breg/acceptance/facility")
+            .canonicalize()
+            .unwrap();
+        let mut plan = facility_schema_plan(&root);
+
+        let bindings = schema_people(&root, &plan, true).unwrap();
+        assert_eq!(
+            bindings
+                .iter()
+                .map(|binding| (
+                    binding.journey.as_str(),
+                    binding.step.as_str(),
+                    binding.person.as_str(),
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (JOURNEY, FIRST, NORTH),
+                (JOURNEY, "get-north-district-facility", NORTH),
+                (JOURNEY, "rename-north-district-facility", NORTH),
+                (JOURNEY, "list-north-district-facilities", NORTH),
+                (JOURNEY, CONCEALED, SOUTH),
+                (JOURNEY, "batch-refuses-out-of-bounds-installation", NORTH),
+            ],
+        );
+        for (alias, district) in [(NORTH, "north-district"), (SOUTH, "south-district")] {
+            let person = &plan.people[alias];
+            assert_eq!(person.subject, "synthetic-facility-operator");
+            assert_eq!(person.client, "facility-operator");
+            let grant = &person.grants[&Product::Breg];
+            assert_eq!(grant.scopes, ["registry:facility:operate"]);
+            assert_eq!(grant.claims["administrative_boundaries"], json!([district]));
+        }
+
+        let assert_refused = |root: &Path, plan: &Plan, step| {
+            let Err(refusal) = schema_people(root, plan, true) else {
+                panic!("expected the facility schema assignment to fail for {step}");
+            };
+            assert_eq!(
+                refusal.to_string(),
+                format!(
+                    "dev.yaml /schemaTestPeople/{JOURNEY}/{step}: A BReg fixture step must resolve to exactly one test person with matching profile, scopes, and purpose. Next: Add or update a matching BReg grant, or select the matching person in schemaTestPeople."
+                )
+            );
+        };
+        for (alias, step) in [(NORTH, FIRST), (SOUTH, CONCEALED)] {
+            let mut plan = facility_schema_plan(&root);
+            let grant = plan
+                .people
+                .get_mut(alias)
+                .unwrap()
+                .grants
+                .get_mut(&Product::Breg)
+                .unwrap();
+            let scopes = std::mem::take(&mut grant.scopes);
+            assert_refused(&root, &plan, step);
+
+            let grant = plan
+                .people
+                .get_mut(alias)
+                .unwrap()
+                .grants
+                .get_mut(&Product::Breg)
+                .unwrap();
+            grant.scopes = scopes;
+            grant.scopes.push("registry:facility:extra".to_owned());
+            assert_refused(&root, &plan, step);
+        }
+
+        // The canonical journey names its actors. Remove one actor in a copy
+        // so the test can exercise the plan assignment and its absence.
+        let scratch = tempfile::tempdir().unwrap();
+        let unassigned = scratch.path().canonicalize().unwrap();
+        fs::create_dir(unassigned.join("tests")).unwrap();
+        let mut journeys = authored_document(&root.join("tests/journeys.yaml")).unwrap();
+        let journey = journeys["journeys"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|journey| journey["id"] == JOURNEY)
+            .unwrap();
+        let step = journey["steps"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|step| step["id"] == CONCEALED)
+            .unwrap();
+        assert_eq!(
+            step.as_object_mut().unwrap().remove("actor"),
+            Some(json!(SOUTH))
+        );
+        fs::write(
+            unassigned.join("tests/journeys.yaml"),
+            serde_json::to_vec(&journeys).unwrap(),
+        )
+        .unwrap();
+        assert_refused(&unassigned, &plan, CONCEALED);
+
+        plan.schema_test_people.insert(
+            JOURNEY.to_owned(),
+            BTreeMap::from([(CONCEALED.to_owned(), SOUTH.to_owned())]),
+        );
+        let bindings = schema_people(&unassigned, &plan, true).unwrap();
+        let binding = bindings
+            .iter()
+            .find(|binding| binding.step == CONCEALED)
+            .unwrap();
+        assert_eq!(binding.person, SOUTH);
+    }
+
+    fn facility_schema_plan(root: &Path) -> Plan {
+        let dev_path = root.join("dev.yaml");
+        let settings = Reader::new(dev_path.to_string_lossy())
+            .read(&fs::read(&dev_path).unwrap(), &Expect::one(&plan::FORMAT))
+            .unwrap();
+        let mut document = development_plan(root, &settings).unwrap().native;
+        let registry = authored_document(&root.join("registry.yaml")).unwrap();
+        let service = root.join("service.yaml");
+        let service =
+            decode_role_document(&service.to_string_lossy(), &fs::read(&service).unwrap()).unwrap();
+        let dev = document.as_object_mut().unwrap();
+        dev.remove("apiVersion").unwrap();
+        dev.remove("kind").unwrap();
+
+        // Supply the resolved grants consumed by schema_people using the
+        // facility's role declarations and BReg profile scopes.
+        for person in dev
+            .get_mut("people")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+        {
+            let roles: Vec<String> = serde_json::from_value(person["roles"].clone()).unwrap();
+            let assignment = assign_roles(&service.roles, &roles).unwrap();
+            let profiles = &assignment.profiles["breg"];
+            assert_eq!(profiles.len(), 1);
+            let profile = *profiles.first().unwrap();
+            let scopes = &registry["accessProfiles"][profile]["requiredScopes"];
+            let mut claims = person["claims"]["breg"]
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            if let Some(purpose) = person["tokenFixtures"]["breg"]["purpose"]
+                .as_str()
+                .or_else(|| person["purposes"]["breg"].as_str())
+            {
+                claims.insert("registry_purpose".to_owned(), json!(purpose));
+            }
+            *person = json!({
+                "subject": person["subject"], "client": person["client"],
+                "grants": {"breg": {"profile": profile, "scopes": scopes, "claims": claims}}
+            });
+        }
+        serde_json::from_value(document).unwrap()
+    }
 
     #[test]
     fn the_project_copy_is_private_to_the_owner() {

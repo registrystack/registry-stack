@@ -237,7 +237,7 @@ accessProfiles:
   registrar:
     default: true
     principalClaim: registry_principal
-    requiredScopes: unrestricted
+    requiredScopes: [records:write]
     permissions:
       records:
         - {recordType: grant, operations: [get, list], readableFields: [grant-number, status], rowBoundaries: unrestricted}

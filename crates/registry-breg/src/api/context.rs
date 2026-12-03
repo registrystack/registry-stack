@@ -626,6 +626,7 @@ pub struct AuthorizedActionContext {
     purpose: Option<String>,
     selected_profile: String,
     target_authority: BTreeMap<String, Vec<VerifiedRowBoundary>>,
+    target_memberships: BTreeMap<String, Vec<crate::model::CompiledMembershipBoundary>>,
     result_effects: BTreeSet<String>,
     audit_context: Option<crate::audit::RequestAuditContext>,
     task_grant: Option<TaskGrantBinding>,
@@ -647,11 +648,26 @@ impl AuthorizedActionContext {
             purpose,
             selected_profile,
             target_authority,
+            target_memberships: BTreeMap::new(),
             result_effects,
             audit_context: None,
             task_grant: None,
             caller_issuer: None,
         }
+    }
+
+    pub(crate) fn with_target_memberships(
+        mut self,
+        memberships: BTreeMap<String, Vec<crate::model::CompiledMembershipBoundary>>,
+    ) -> Self {
+        self.target_memberships = memberships;
+        self
+    }
+
+    pub(crate) fn target_memberships(
+        &self,
+    ) -> &BTreeMap<String, Vec<crate::model::CompiledMembershipBoundary>> {
+        &self.target_memberships
     }
 
     pub(crate) fn with_audit_context(mut self, claims: &VerifiedRequestClaims) -> Self {

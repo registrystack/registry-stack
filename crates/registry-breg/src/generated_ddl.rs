@@ -237,6 +237,7 @@ pub(crate) fn generate_ddl_with_actions(
     names: &PhysicalNameInventory,
     actions: &CompiledActionInventory,
 ) -> DdlInventory {
+    let membership_probes = crate::membership::probes(entities, actions);
     let mut statements = vec![DdlStatement {
         id: "schema.registry_data".to_owned(),
         kind: DdlStatementKind::Schema,
@@ -502,7 +503,10 @@ pub(crate) fn generate_ddl_with_actions(
         for field_id in spatial_projection_fields(entity) {
             statements.push(spatial_projection_statements(entity, &field_id).create_index);
         }
-        for (id, _, sql) in crate::consent::index_statements(entity) {
+        for (id, _, sql) in crate::consent::index_statements(entity)
+            .into_iter()
+            .chain(crate::membership::index_statement(entity))
+        {
             statements.push(DdlStatement {
                 id,
                 kind: DdlStatementKind::Index,
@@ -544,35 +548,48 @@ pub(crate) fn generate_ddl_with_actions(
     // Invoker helpers give membership facts a processing-only RLS context.
     // The exception block rolls back the local marker on errors; normal return
     // restores its prior value. No cluster-wide custom-parameter ACL is needed.
-    for entity in entities.values() {
-        for (profile_id, boundaries) in &entity.membership_boundaries {
-            for (index, boundary) in boundaries.iter().enumerate() {
-                let name = crate::membership::function_name(&entity.id, profile_id, index);
-                let body = format!(
-                    "DECLARE prior_marker text := current_setting('registry.membership_probe', true); authorized boolean; BEGIN PERFORM set_config('registry.membership_probe', {}, true); SELECT EXISTS (SELECT 1 FROM registry_data.{} AS membership WHERE {} AND membership.{} = $1) INTO authorized; PERFORM set_config('registry.membership_probe', COALESCE(prior_marker, ''), true); RETURN authorized; EXCEPTION WHEN OTHERS THEN RAISE; END",
-                    quote_literal(&name),
-                    quote_identifier(&boundary.membership_table),
-                    crate::membership::source_predicate(boundary, "membership"),
-                    quote_identifier(&boundary.membership_key_column),
-                );
-                statements.push(DdlStatement {
-                    id: format!("registry_context.{name}"),
-                    kind: DdlStatementKind::Function,
-                    sql: format!(
-                        "CREATE FUNCTION registry_context.{}(uuid) RETURNS boolean LANGUAGE plpgsql STABLE STRICT SECURITY INVOKER SET search_path = pg_catalog AS {}",
-                        quote_identifier(&name), quote_literal(&body),
-                    ),
-                });
-                functions.push(DdlFunction {
-                    id: format!("registry_context.{name}"),
-                    schema: "registry_context".to_owned(),
-                    name,
-                    arguments: "uuid".to_owned(),
-                    runtime_execute: true,
-                    spatial_bbox_execute: false,
-                });
-            }
-        }
+    for probe in &membership_probes {
+        let boundary = probe.boundary;
+        let name = probe.name.clone();
+        let scan = format!(
+            "1 FROM registry_data.{} AS membership WHERE {} AND membership.{} = $1",
+            quote_identifier(&boundary.membership_table),
+            crate::membership::source_predicate(boundary, "membership"),
+            quote_identifier(&boundary.membership_key_column),
+        );
+        let (query, volatility) = if probe.locks {
+            (
+                format!(
+                    "PERFORM {scan} ORDER BY membership.record_id FOR SHARE; authorized := FOUND"
+                ),
+                "VOLATILE",
+            )
+        } else {
+            (
+                format!("SELECT EXISTS (SELECT {scan}) INTO authorized"),
+                "STABLE",
+            )
+        };
+        let body = format!(
+            "DECLARE prior_marker text := current_setting('registry.membership_probe', true); authorized boolean; BEGIN PERFORM set_config('registry.membership_probe', {}, true); {query}; PERFORM set_config('registry.membership_probe', COALESCE(prior_marker, ''), true); RETURN authorized; EXCEPTION WHEN OTHERS THEN RAISE; END",
+            quote_literal(&name),
+        );
+        statements.push(DdlStatement {
+            id: format!("registry_context.{name}"),
+            kind: DdlStatementKind::Function,
+            sql: format!(
+                "CREATE FUNCTION registry_context.{}(uuid) RETURNS boolean LANGUAGE plpgsql {volatility} STRICT SECURITY INVOKER SET search_path = pg_catalog AS {}",
+                quote_identifier(&name), quote_literal(&body),
+            ),
+        });
+        functions.push(DdlFunction {
+            id: format!("registry_context.{name}"),
+            schema: "registry_context".to_owned(),
+            name,
+            arguments: "uuid".to_owned(),
+            runtime_execute: true,
+            spatial_bbox_execute: false,
+        });
     }
     // Consent probes share the membership security shape: an invoker helper
     // whose own marker opens the consent table's guarded policy for this
@@ -608,17 +625,20 @@ pub(crate) fn generate_ddl_with_actions(
         }
     }
     for entity in entities.values() {
-        let runtime_privileges = runtime_privileges(entity, entities, actions);
+        let runtime_privileges = runtime_privileges(entity, entities, actions, &membership_probes);
         let runtime_lock_column = !runtime_privileges.contains(&TablePrivilege::Update)
-            && actions
-                .actions
+            && (membership_probes
                 .iter()
-                .flat_map(|action| &action.target_uses)
-                .any(|target| {
-                    target.entity_id == entity.id
-                        && matches!(target.operation, Operation::Get | Operation::Invoke)
-                });
-        let policies = policies(entity, entities, actions);
+                .any(|probe| probe.locks && probe.boundary.membership_entity == entity.id)
+                || actions
+                    .actions
+                    .iter()
+                    .flat_map(|action| &action.target_uses)
+                    .any(|target| {
+                        target.entity_id == entity.id
+                            && matches!(target.operation, Operation::Get | Operation::Invoke)
+                    }));
+        let policies = policies(entity, entities, actions, &membership_probes);
         let table = quote_identifier(&entity.physical_table);
         statements.push(DdlStatement {
             id: format!("entity.{}.rls.enable", entity.id),
@@ -1508,6 +1528,7 @@ fn runtime_privileges(
     entity: &CompiledEntity,
     entities: &BTreeMap<String, CompiledEntity>,
     actions: &CompiledActionInventory,
+    membership_probes: &[crate::membership::MembershipProbe<'_>],
 ) -> BTreeSet<TablePrivilege> {
     let operations = entity
         .access_profiles
@@ -1526,16 +1547,14 @@ fn runtime_privileges(
                 | Operation::Snapshot
         )
     }) || path_select_entities(entities).contains(&entity.id)
+        || membership_probes
+            .iter()
+            .any(|probe| probe.boundary.membership_entity == entity.id)
         || entities.values().any(|root| {
-            root.membership_boundaries
+            root.consent_requirements
                 .values()
                 .flatten()
-                .any(|boundary| boundary.membership_entity == entity.id)
-                || root
-                    .consent_requirements
-                    .values()
-                    .flatten()
-                    .any(|requirement| requirement.record == entity.id)
+                .any(|requirement| requirement.record == entity.id)
         })
     {
         privileges.insert(TablePrivilege::Select);
@@ -1577,6 +1596,7 @@ fn policies(
     entity: &CompiledEntity,
     entities: &BTreeMap<String, CompiledEntity>,
     actions: &CompiledActionInventory,
+    membership_probes: &[crate::membership::MembershipProbe<'_>],
 ) -> Vec<DdlPolicy> {
     let mut policies = Vec::new();
     for profile in entity.access_profiles.values() {
@@ -1639,7 +1659,7 @@ fn policies(
             });
         }
     }
-    policies.extend(membership_source_policies(entity, entities));
+    policies.extend(membership_source_policies(entity, membership_probes));
     policies.extend(consent_source_policies(entity, entities));
     policies.extend(read_path_policies_for_table(entity, entities));
     policies.extend(immediate_action_target_policies_for_table(entity, actions));
@@ -1680,36 +1700,38 @@ pub(crate) fn disclosure_policy_name(entity_id: &str, condition_id: &str) -> Str
 
 fn membership_source_policies(
     entity: &CompiledEntity,
-    entities: &BTreeMap<String, CompiledEntity>,
+    probes: &[crate::membership::MembershipProbe<'_>],
 ) -> Vec<DdlPolicy> {
     let mut policies = Vec::new();
-    for root in entities.values() {
-        for (profile, boundaries) in &root.membership_boundaries {
-            for (index, boundary) in boundaries.iter().enumerate() {
-                if boundary.membership_entity != entity.id {
-                    continue;
-                }
-                policies.push(DdlPolicy {
-                    permissive: true,
-                    name: format!(
-                        "registry_{}",
-                        crate::membership::function_name(&root.id, profile, index)
-                    ),
-                    command: PolicyCommand::Select,
-                    access_profile: profile.clone(),
-                    applies_to: DdlPolicyRole::Runtime,
-                    using_expression: Some(format!(
-                        "({}) AND ({})",
-                        crate::membership::source_guard(&root.id, profile, index),
-                        crate::membership::source_predicate(
-                            boundary,
-                            &quote_identifier(&entity.physical_table)
-                        )
-                    )),
-                    check_expression: None,
-                });
-            }
+    for probe in probes
+        .iter()
+        .filter(|probe| probe.boundary.membership_entity == entity.id)
+    {
+        let select = DdlPolicy {
+            permissive: true,
+            name: format!("registry_{}", probe.name),
+            command: PolicyCommand::Select,
+            access_profile: probe.profile.to_owned(),
+            applies_to: DdlPolicyRole::Runtime,
+            using_expression: Some(format!(
+                "({}) AND ({})",
+                crate::membership::source_guard(&probe.name, probe.profile),
+                crate::membership::source_predicate(
+                    probe.boundary,
+                    &quote_identifier(&entity.physical_table)
+                )
+            )),
+            check_expression: None,
+        };
+        if probe.locks {
+            policies.push(DdlPolicy {
+                name: format!("{}_update", select.name),
+                command: PolicyCommand::Update,
+                check_expression: Some("false".to_owned()),
+                ..select.clone()
+            });
         }
+        policies.push(select);
     }
     policies
 }
@@ -2113,6 +2135,7 @@ fn immediate_action_target_policies_for_table(
             if !emitted_profiles.insert(grant.profile_id.as_str()) || target_effects.is_empty() {
                 continue;
             }
+            let first_policy = policies.len();
             let expressions = immediate_action_application_expressions(
                 target_entity,
                 action,
@@ -2211,6 +2234,7 @@ fn immediate_action_target_policies_for_table(
                     check_expression: Some(writable),
                 });
             }
+            append_action_target_probes(target_entity, grant, &mut policies[first_policy..]);
         }
 
         for target_use in action.target_uses.iter().filter(|target_use| {
@@ -2232,6 +2256,7 @@ fn immediate_action_target_policies_for_table(
                         .iter()
                         .any(|target| target.entity_id == target_entity.id)
             }) {
+                let first_policy = policies.len();
                 let expression = immediate_action_link_expression(
                     target_entity,
                     action,
@@ -2267,10 +2292,29 @@ fn immediate_action_target_policies_for_table(
                     using_expression: Some(format!("{expression} AND record_lifecycle = 'active'")),
                     check_expression: Some("false".to_owned()),
                 });
+                append_action_target_probes(target_entity, grant, &mut policies[first_policy..]);
             }
         }
     }
     policies
+}
+
+fn append_action_target_probes(
+    entity: &CompiledEntity,
+    grant: &crate::model::CompiledActionPermission,
+    policies: &mut [DdlPolicy],
+) {
+    if let Some(target) = grant
+        .entity_target_locks()
+        .find(|target| target.entity_id == entity.id)
+    {
+        crate::membership::append_target_probes(
+            entity,
+            &grant.profile_id,
+            &target.membership_boundaries,
+            policies,
+        );
+    }
 }
 
 fn immediate_action_application_expressions(
@@ -3431,6 +3475,13 @@ pub(crate) fn quote_literal(value: &str) -> String {
 }
 
 #[cfg(test)]
+use crate as breg_fixture_crate;
+
+#[cfg(test)]
+#[path = "../tests/support/membership_targets.rs"]
+mod membership_targets;
+
+#[cfg(test)]
 mod tests {
     use serde_json::json;
 
@@ -3442,6 +3493,147 @@ mod tests {
         spatial_projection_fields, spatial_projection_statements, DdlStatementKind,
         SPATIAL_BBOX_FUNCTION_NAME, SPATIAL_POLYGON_CONTRACT_FUNCTION_NAME,
     };
+
+    #[test]
+    fn action_target_policies_append_the_membership_probe() {
+        let (registry, mut actions) = super::membership_targets::immediate(false);
+        let mut patch = actions.actions[0].effects[0].clone();
+        patch.id = "patch-child".into();
+        patch.operation = super::Operation::Patch;
+        patch.target.binding = crate::model::CompiledPlanTargetBinding::Existing {
+            input: "child".into(),
+        };
+        actions.actions[0].effects.push(patch);
+        let ddl = super::generate_ddl_with_actions(
+            registry.entities(),
+            registry.physical_names(),
+            &actions,
+        );
+        let probe = ddl
+            .functions
+            .iter()
+            .find(|f| f.name.starts_with("membership_target_"))
+            .unwrap();
+        assert_eq!(
+            ddl.functions
+                .iter()
+                .filter(|f| f.name.starts_with("membership_target_"))
+                .count(),
+            1
+        );
+        for (entity, commands) in [
+            (
+                "child",
+                vec![
+                    super::PolicyCommand::Select,
+                    super::PolicyCommand::Insert,
+                    super::PolicyCommand::Update,
+                ],
+            ),
+            (
+                "parent",
+                vec![super::PolicyCommand::Select, super::PolicyCommand::Update],
+            ),
+        ] {
+            let table = ddl
+                .tables
+                .iter()
+                .find(|table| table.entity_id == entity)
+                .unwrap();
+            let field = if entity == "child" {
+                "parent"
+            } else {
+                "directory"
+            };
+            let suffix = format!(
+                " AND registry_context.{}({})",
+                quote_identifier(&probe.name),
+                quote_identifier(&registry.entities()[entity].fields[field].physical_name)
+            );
+            assert_eq!(
+                table
+                    .policies
+                    .iter()
+                    .map(|policy| policy.command)
+                    .collect::<Vec<_>>(),
+                commands
+            );
+            for expression in table.policies.iter().flat_map(|policy| {
+                policy
+                    .using_expression
+                    .iter()
+                    .chain(&policy.check_expression)
+            }) {
+                assert!(
+                    expression == "false" || expression.ends_with(&suffix),
+                    "{expression}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn proposal_target_policies_append_the_membership_probe() {
+        for automatic in [false, true] {
+            let source = crate::proposal_hooks::test_model::source(json!([]));
+            let (registry, actions) = super::membership_targets::proposal(source, automatic);
+            let lockable =
+                crate::membership::lockable_membership_tables(registry.entities(), &actions);
+            assert_eq!(lockable.contains_key(&("clerk", "membership")), !automatic);
+            let before = super::proposal::target_policies(
+                &registry.entities()["target"],
+                registry.actions(),
+            );
+            let after = super::proposal::target_policies(&registry.entities()["target"], &actions);
+            assert_eq!(before.len(), after.len());
+            let mut caller_checks = 0;
+            let mut system_checks = 0;
+            for (base, guarded) in before.iter().zip(&after) {
+                for (base, guarded) in base
+                    .using_expression
+                    .iter()
+                    .chain(&base.check_expression)
+                    .zip(
+                        guarded
+                            .using_expression
+                            .iter()
+                            .chain(&guarded.check_expression),
+                    )
+                {
+                    if base.contains("'actorKind' = 'caller'") {
+                        assert!(guarded.starts_with(&format!(
+                            "({base}) AND registry_context.\"membership_target_"
+                        )));
+                        caller_checks += 1;
+                    } else {
+                        assert_eq!(base, guarded);
+                        system_checks += usize::from(base.contains("'system-proposal-apply'"));
+                    }
+                }
+            }
+            assert!(caller_checks > 0);
+            assert_eq!(system_checks > 0, automatic);
+        }
+    }
+
+    #[test]
+    fn the_membership_lock_helper_is_volatile_and_takes_for_share() {
+        let (registry, actions) = super::membership_targets::immediate(false);
+        let ddl = super::generate_ddl_with_actions(
+            registry.entities(),
+            registry.physical_names(),
+            &actions,
+        );
+        let name = crate::membership::lock_function_name("registrar", "membership");
+        let mut helper = ddl
+            .statements
+            .iter()
+            .filter(|statement| statement.id == format!("registry_context.{name}"));
+        let sql = &helper.next().unwrap().sql;
+        assert!(helper.next().is_none());
+        assert!(sql.contains("(uuid) RETURNS boolean LANGUAGE plpgsql VOLATILE STRICT SECURITY INVOKER SET search_path = pg_catalog"));
+        assert!(sql.contains("ORDER BY membership.record_id FOR SHARE; authorized := FOUND"));
+    }
 
     #[cfg(feature = "runtime")]
     #[test]
