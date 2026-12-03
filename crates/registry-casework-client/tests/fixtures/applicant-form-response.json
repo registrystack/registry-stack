@@ -252,5 +252,54 @@
     "duplicate-want": "[{\"kind\":\"form\",\"form\":\"extra-details\"},{\"kind\":\"form\",\"form\":\"extra-details\",\"futureWantMember\":true}]",
     "misplaced-form-alias": "[{\"kind\":\"answer\",\"formId\":\"extra-details\"}]",
     "misplaced-form": "[{\"kind\":\"document\",\"form\":\"extra-details\"}]"
+  },
+  "mismatchedWants": {
+    "different-form": "[{\"kind\":\"answer\"},{\"kind\":\"document\"},{\"kind\":\"form\",\"form\":\"other-details\"}]",
+    "different-kind": "[{\"kind\":\"answer\"},{\"kind\":\"form\",\"form\":\"other-details\"},{\"kind\":\"form\",\"form\":\"extra-details\"}]",
+    "different-order": "[{\"kind\":\"document\"},{\"kind\":\"answer\"},{\"kind\":\"form\",\"form\":\"extra-details\"}]"
+  },
+  "invalidFormEntries": {
+    "nil-id": [
+      {
+        "id": "00000000-0000-0000-0000-000000000000",
+        "addedAt": "2026-10-14T01:00:00Z",
+        "input": {
+          "futureEntryMember": {
+            "nested": [
+              null,
+              {
+                "form": "opaque"
+              }
+            ]
+          }
+        },
+        "futureEntryMember": true
+      }
+    ],
+    "changed-with-input": [
+      {
+        "id": "00000000-0000-0000-0000-000000000015",
+        "addedAt": "2026-10-14T01:00:00Z",
+        "input": {
+          "futureEntryMember": {
+            "nested": [
+              null,
+              {
+                "form": "opaque"
+              }
+            ]
+          }
+        },
+        "futureEntryMember": true,
+        "contractChanged": true
+      }
+    ],
+    "unchanged-without-input": [
+      {
+        "id": "00000000-0000-0000-0000-000000000015",
+        "addedAt": "2026-10-14T01:00:00Z",
+        "futureEntryMember": true
+      }
+    ]
   }
 }

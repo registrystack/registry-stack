@@ -1,5 +1,6 @@
 """Public Casework operations project the shared applicant Form HTTP fixtures."""
 
+from copy import deepcopy
 import json
 import threading
 import unittest
@@ -23,6 +24,7 @@ TRACEPARENT = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
 class ApplicantFormResponseTests(unittest.TestCase):
     def test_form_response_survives_ask_and_reviewer_context(self):
         wants = FIXTURE["validWants"]
+        form_entries = None
         observations = []
 
         class Handler(BaseHTTPRequestHandler):
@@ -33,7 +35,10 @@ class ApplicantFormResponseTests(unittest.TestCase):
 
             def do_GET(self):
                 observations.append((self.command, self.path, None))
-                self.respond(FIXTURE["contextResponse"])
+                template = deepcopy(FIXTURE["contextResponse"])
+                if form_entries is not None:
+                    template["asks"][0]["answer"]["formEntries"] = form_entries
+                self.respond(template)
 
             def respond(self, template):
                 body = json.dumps(template).replace('"__WANTS__"', wants).encode()
@@ -91,13 +96,31 @@ class ApplicantFormResponseTests(unittest.TestCase):
                     ("GET", f"{TASK_PATH}/context?accessProfile=staff", None),
                 ])
 
+                def expect_body_refusal(operation):
+                    with self.assertRaises(CaseworkClientError) as caught:
+                        operation()
+                    self.assertEqual(caught.exception.kind, "protocol")
+                    self.assertEqual(caught.exception.protocol_failure, "body")
+
                 for name, wants in FIXTURE["invalidWants"].items():
                     for operation in (ask, read_context):
                         with self.subTest(case=name, operation=operation.__name__):
-                            with self.assertRaises(CaseworkClientError) as caught:
-                                operation()
-                            self.assertEqual(caught.exception.kind, "protocol")
-                            self.assertEqual(caught.exception.protocol_failure, "body")
+                            expect_body_refusal(operation)
+
+                for name, wants in FIXTURE["mismatchedWants"].items():
+                    with self.subTest(mismatched_wants=name):
+                        expect_body_refusal(ask)
+
+                wants = FIXTURE["validWants"]
+                entries = [
+                    dict(expected["formEntries"][0], id=f"00000000-0000-0000-0000-{100 + index:012x}")
+                    for index in range(33)
+                ]
+                form_entries = entries[:32]
+                self.assertEqual(len(read_context()["value"]["asks"][0]["answer"]["formEntries"]), 32)
+                for name, form_entries in {**FIXTURE["invalidFormEntries"], "over-limit": entries}.items():
+                    with self.subTest(invalid_form_entries=name):
+                        expect_body_refusal(read_context)
             finally:
                 server.shutdown()
                 thread.join()
