@@ -349,7 +349,9 @@ roster_flags=()
 if [[ -n "${nightly_tag}" ]]; then
   roster_flags+=(--nightly)
 fi
-additional_platform_builds="$(python3 "${repo_root}/release/scripts/release_roster.py" additional-platform-builds "${version}" "${roster_flags[@]}")"
+# Bash 3.2 treats an empty array as unset under set -u.
+additional_platform_builds="$(python3 "${repo_root}/release/scripts/release_roster.py" \
+  additional-platform-builds "${version}" ${roster_flags[@]+"${roster_flags[@]}"})"
 if [[ "${exclude_discovery}" -eq 1 ]]; then
   filtered_platform_builds=""
   while read -r package binary; do
