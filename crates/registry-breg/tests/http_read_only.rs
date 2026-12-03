@@ -4095,6 +4095,7 @@ fn operation_name(operation: Operation) -> &'static str {
         Operation::Start => "start",
         Operation::Snapshot => "snapshot",
         Operation::Import => "import",
+        Operation::Reference => "reference",
     }
 }
 

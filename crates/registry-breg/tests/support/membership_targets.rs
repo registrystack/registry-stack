@@ -33,7 +33,17 @@ pub fn immediate(with_steward: bool) -> (CompiledRegistry, CompiledActionInvento
     source["recordTypes"]["membership"] = fixture["recordTypes"]["membership"].clone();
     if with_steward {
         let mut steward = fixture["accessProfiles"]["steward"].clone();
-        steward["permissions"]["records"] = json!([steward["permissions"]["records"][1]]);
+        // The steward writes memberships and reads every parent one may name
+        // (the membership key targets `parent` below).
+        steward["permissions"]["records"] = json!([
+            steward["permissions"]["records"][1],
+            {"recordType":"parent","operations":["get"],"readableFields":[],
+             "rowBoundaries":"unrestricted"}
+        ]);
+        steward["requiredScopes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("registry:parent:process"));
         source["accessProfiles"]["steward"] = steward;
     }
     source["recordTypes"]["membership"]["fields"][0]["target"] = json!("parent");

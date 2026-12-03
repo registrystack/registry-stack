@@ -8,6 +8,7 @@ pub(crate) use action::erase_expired_action_evidence;
 pub(crate) use action::validate_action_attachments;
 pub(crate) use action::{HookChangeApplication, HookChangeOutcome};
 mod membership;
+mod reference_reach;
 pub(crate) use membership::probe_action_memberships;
 use membership::RecordMembership;
 mod proposal;
@@ -383,6 +384,9 @@ pub struct MutationPlan {
     /// as a direct write: an operator-opened import authority bounds it.
     imported_item: bool,
     external_refresh_enabled: bool,
+    /// The physical table of each Record type a reference field of this
+    /// Record type names, for the referenced-record read check.
+    reference_tables: BTreeMap<String, String>,
 }
 
 impl MutationPlan {
@@ -435,6 +439,22 @@ impl MutationPlan {
             return Err(MutationError::InvalidRequest);
         }
         let event_deliveries = exact_entity_event_deliveries(registry, entity)?;
+        let reference_tables = entity
+            .fields
+            .values()
+            .filter_map(|field| match &field.field_type {
+                crate::contract::FieldTypeSource::Reference { target, .. } => Some(target),
+                _ => None,
+            })
+            .map(|target| {
+                registry
+                    .entities()
+                    .get(target)
+                    .filter(|target| valid_physical_identifier(&target.physical_table))
+                    .map(|target| (target.id.clone(), target.physical_table.clone()))
+                    .ok_or(MutationError::InvalidRequest)
+            })
+            .collect::<Result<BTreeMap<_, _>, _>>()?;
         let temporal_exclusion_constraints =
             temporal_exclusion_constraints(registry, entity, inventory)?;
         Ok(Self {
@@ -446,6 +466,7 @@ impl MutationPlan {
             temporal_exclusion_constraints,
             imported_item: false,
             external_refresh_enabled: crate::postgres::external_projection::enabled(registry),
+            reference_tables,
         })
     }
 
@@ -509,6 +530,7 @@ impl MutationPlan {
             temporal_exclusion_constraints: self.temporal_exclusion_constraints.clone(),
             imported_item: self.route.operation == Operation::Import,
             external_refresh_enabled: self.external_refresh_enabled,
+            reference_tables: self.reference_tables.clone(),
         })
     }
 }
@@ -1344,6 +1366,16 @@ impl MutationTransaction {
             membership.as_ref(),
         )
         .await?;
+        // After the row's own authorisation and foreign keys, before commit:
+        // a refusal here rolls the write back, and the earlier answers keep
+        // their precedence.
+        reference_reach::require_readable_references(
+            transaction.transaction(),
+            request.plan,
+            request.claims,
+            &reference_reach::set_references(&request.plan.entity, &request.body)?,
+        )
+        .await?;
         stage_record_timer_rows(
             transaction.transaction(),
             timer_staging.as_ref(),
@@ -1996,6 +2028,16 @@ impl MutationTransaction {
                 &self.expected.activation_id,
                 self.field_encryption.as_deref(),
                 membership.as_ref(),
+            )
+            .await?;
+            // At this item, as for a single write: a missing or tombstoned
+            // reference fails at this item's row, so an unreadable one must
+            // fail here too, before any later item can answer instead.
+            reference_reach::require_readable_references(
+                transaction.transaction(),
+                request.plan,
+                request.claims,
+                &reference_reach::set_references(&request.plan.entity, &item_request.body)?,
             )
             .await?;
             if let Some(membership) = &mut membership {

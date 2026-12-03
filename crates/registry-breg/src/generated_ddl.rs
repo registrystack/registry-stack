@@ -26,6 +26,7 @@ use crate::physical_names::{
 
 const RECORD_ID_COLUMN: &str = "record_id";
 const GENERATED_TEXT_COLLATION: &str = "pg_catalog.pg_c_utf8";
+pub(crate) const REFERENCE_PROBE_ENTITY_SETTING: &str = "registry.reference_probe_entity";
 pub(crate) const REFERENCE_LIFECYCLE_COLUMN: &str = "record_reference_lifecycle";
 /// The schema the generated spatial SQL reads PostGIS from.
 pub const POSTGIS_EXTENSION_SCHEMA: &str = "registry_spatial_ext";
@@ -1545,6 +1546,7 @@ fn runtime_privileges(
                 | Operation::Batch
                 | Operation::Revisions
                 | Operation::Snapshot
+                | Operation::Reference
         )
     }) || path_select_entities(entities).contains(&entity.id)
         || membership_probes
@@ -1608,7 +1610,15 @@ fn policies(
             if !profile_supports_command(&profile.operations, command) {
                 continue;
             }
-            let authority = policy_authority_expression(entity, profile);
+            let mut authority = policy_authority_expression(entity, profile);
+            if command == PolicyCommand::Select
+                && profile.operations.contains(&Operation::Reference)
+            {
+                authority = format!(
+                    "({authority}) AND current_setting('{REFERENCE_PROBE_ENTITY_SETTING}', true) = {}",
+                    quote_literal(&entity.id),
+                );
+            }
             let (using_expression, check_expression) = match command {
                 PolicyCommand::Select => (
                     Some(format!("({authority}) AND (record_lifecycle = 'active')")),
@@ -1913,6 +1923,8 @@ fn profile_inserts(operations: &BTreeSet<Operation>) -> bool {
 
 fn profile_supports_command(operations: &BTreeSet<Operation>, command: PolicyCommand) -> bool {
     match command {
+        // A reference grant serves no read route, but a direct write naming a
+        // record reads it under this policy to check the caller's reach.
         PolicyCommand::Select => operations.iter().any(|operation| {
             matches!(
                 operation,
@@ -1922,6 +1934,7 @@ fn profile_supports_command(operations: &BTreeSet<Operation>, command: PolicyCom
                     | Operation::Batch
                     | Operation::Revisions
                     | Operation::Snapshot
+                    | Operation::Reference
             )
         }),
         PolicyCommand::Insert => profile_inserts(operations),

@@ -102,11 +102,13 @@ async fn active_references_refuse_tombstones_and_preserve_retained_links() {
     let source_batch = plan(&fixture, "records.source.batch");
     let target_claims = claims(&fixture.registry, "target", "target-operator", "zone-a");
     let source_claims = claims(&fixture.registry, "source", "linker", "zone-b");
+    // The source writer reads targets so it may name them; it holds no
+    // write on them.
     assert!(
-        !fixture.registry.entities()["target"]
-            .access_profiles
-            .contains_key("linker"),
-        "the source writer has no direct target Record grant"
+        fixture.registry.entities()["target"].access_profiles["linker"]
+            .operations
+            .iter()
+            .all(|operation| *operation == registry_breg::contract::Operation::Get)
     );
 
     let mut target_client = fixture.pool.get_for_test().await.expect("target client");
@@ -536,6 +538,10 @@ async fn event_record_references_restrict_tombstone_and_mutable_source_control()
     );
     let subject_claims = claims(&fixture.registry, "subject", "subject-operator", "zone-a");
     let recorder_claims = claims(&fixture.registry, "decision", "recorder", "zone-a");
+    let recorder_claims = recorder_claims
+        .clone()
+        .with_reference_context(&recorder_claims)
+        .expect("the recorder can name earlier decisions within its jurisdiction");
     let journal_claims = claims(&fixture.registry, "journal", "recorder", "zone-a");
     let mut client = fixture.pool.get_for_test().await.expect("client");
     let subject_fields: BTreeSet<String> = ["jurisdiction", "name"]
@@ -857,6 +863,9 @@ fn event_record_registry() -> registry_breg::CompiledRegistry {
               "readableFields":["jurisdiction","subject","noted-on"],
               "writableFields":["jurisdiction","subject","noted-on"],
               "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
+            },{
+              "recordType":"subject","operations":["get"],"readableFields":["jurisdiction"],
+              "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
             }]}
           }}
         }"#,
@@ -1137,6 +1146,9 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
               "readableFields":["jurisdiction","name","target","alternate"],
               "writableFields":["jurisdiction","name","target","alternate"],
               "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
+            },{
+              "recordType":"target","operations":["get"],"readableFields":["name"],
+              "rowBoundaries":"unrestricted"
             }]}
           }}
         }"#,
@@ -1156,7 +1168,7 @@ fn claims(
     profile: &str,
     jurisdiction: &str,
 ) -> ClaimContext {
-    ClaimContext::for_compiled(
+    let claims = ClaimContext::for_compiled(
         registry,
         entity,
         Some(PRINCIPAL.to_owned()),
@@ -1167,7 +1179,36 @@ fn claims(
             value: jurisdiction.to_owned(),
         }],
     )
-    .expect("claim context is compiler-bound")
+    .expect("claim context is compiler-bound");
+    // A write names a record only if the writer reads it: the linker reads
+    // every target, while the other writers read within their jurisdiction.
+    let reference = match profile {
+        "target-operator" => Some(("target", claims.row_boundaries().to_vec())),
+        "linker" => Some(("target", Vec::new())),
+        "recorder" => Some((
+            "subject",
+            vec![RowBoundaryContext::Equals {
+                field: "jurisdiction".to_owned(),
+                value: jurisdiction.to_owned(),
+            }],
+        )),
+        _ => None,
+    };
+    match reference {
+        Some((target, boundaries)) => {
+            let target = ClaimContext::for_compiled(
+                registry,
+                target,
+                Some(PRINCIPAL.to_owned()),
+                profile,
+                Some("operations".to_owned()),
+                boundaries,
+            )
+            .expect("the writer reads the referenced type");
+            claims.with_reference_context(&target).expect("same caller")
+        }
+        None => claims,
+    }
 }
 
 async fn create_target(

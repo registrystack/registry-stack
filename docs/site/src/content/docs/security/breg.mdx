@@ -321,6 +321,47 @@ The audit journal's `refusalReason` stays the three values it lists below.
     proposal_membership_refusals_match_the_claim_boundary_answer,
     membership_diagnostics_count_only_observed_denials. */}
 
+### Referenced records in direct writes
+
+A direct Create, Patch, Batch item or Import row that sets a reference field must name a record the caller can read.
+BReg reads each referenced record under the caller's own grant on that Record type, inside the write transaction.
+If the target grant requires an access reason, the write must supply a valid `Registry-Access-Reason` header before BReg probes the target.
+The probe requires an admitted target grant even when the target has the same Record type as the write.
+Batch-backed chunks can supply the reason for a target grant.
+BReg refuses an Import item that sets a reference under a target grant that requires a reason.
+An unavailable target grant affects only items that set a reference to that Record type.
+Actions check their reference targets against their own target grants instead.
+Direct writes return `409 mutation.conflict` for missing, tombstoned, or unauthorized references.
+Ingestion chunks return the same value-free `412 precondition.failed` for all three cases.
+Each Batch or ingestion item checks the references it sets against the transaction state at that item.
+`bregctl check` refuses a writable reference field whose profile has no `get` or `reference` grant on the referenced Record type (`breg.access.reference-target-ungranted`).
+The database policy for a `reference` grant applies during the write's explicit probe of that Record type. The probe returns only whether the named records are in reach.
+`bregctl check` refuses any read member on it, a read path included (`breg.access-profile.reference-exclusive`), and does not count it as a grant that derived SQL may read through.
+The consent module's link steward holds an unrestricted one on the subject Record type.
+It can link any active subject and still reads none.
+An unrestricted `reference` grant is not reported as `breg.access.profile-unrestricted-rows`, since it reads nothing a write could not already name before this check.
+
+Residuals:
+
+- **Point-in-time read.** The read sees the transaction's snapshot and takes no lock. A revocation that commits after the read and before the write commits does not stop the write.
+- **Timing.** A missing or tombstoned reference fails at the row's foreign key. A probe that finds no readable target fails after the row is written and three more statements. Those statements open the probe with the referenced type's boundaries, count the readable records, and restore the written type's boundaries. Refusal timing can reveal differences with repeated samples.
+- **Probe logging.** The read discloses one bit about whether the named record is in reach. The write follows the subject access logging rules of the written Record type and its grant. The probe creates no separate entry.
+
+{/* Evidence: crates/registry-breg/src/mutation/reference_reach.rs, require_readable_references;
+    crates/registry-breg/src/access.rs, validate_reference_targets;
+    crates/registry-breg/src/api/context.rs, a_reference_context_requires_its_own_access_reason;
+    crates/registry-breg/src/api/ingestion.rs, only_batch_ingestion_can_supply_a_targets_required_reason;
+    crates/registry-breg/src/postgres/mutation.rs, a_same_type_probe_requires_an_admitted_target_context,
+    an_invalid_target_context_does_not_invalidate_other_record_types;
+    crates/registry-breg/tests/reference_authority_authoring.rs, a_module_target_grant_keeps_its_own_reason_requirement;
+    crates/registry-breg/tests/support/membership_write_journeys.rs,
+    a_direct_write_names_only_records_the_writer_can_read,
+    a_reference_grant_names_records_in_reach_and_reads_none;
+    crates/registry-breg/tests/postgres_ingestion_runs.rs,
+    an_unavailable_ingestion_reference_is_a_value_free_precondition_refusal;
+    crates/registry-breg/tests/postgres_consent_examples.rs,
+    the_link_steward_names_subjects_it_cannot_read. */}
+
 ### Membership boundaries
 
 A membership boundary limits a grant to target keys for which the authenticated principal has an active membership Record.
@@ -498,10 +539,12 @@ profile can read.
 An automatic Proposal is checked against the profile that submitted its version, but it reads and
 writes under `system-proposal-apply`, which no condition can exempt.
 
-A profile with `requireAccessReason` must send a `Registry-Access-Reason` header on each Record read
-and direct write.
+A caller must send a `Registry-Access-Reason` header on each Record read or direct write whose
+route grant sets `requireAccessReason`.
 BReg refuses a missing or invalid header with `400 request.access-reason-required` before any Record
 is read, and stores the reason on the subject access log entry of a Record type with `accessLog`.
+The same precondition applies to Batch-backed ingestion requests under a grant that requires it.
+BReg discards the reason text after validating it for ingestion.
 The compiler refuses the key on a profile that grants an operation that does not check the header.
 BReg writes no subject-log entry for a Proposal attachment download or a Proposal review read, even
 when the review shows fields of a Record type with `accessLog`.
@@ -516,6 +559,7 @@ See obligation 22 and `BREG-RES-27` for what remains.
     crates/registry-breg/src/postgres/revision_read.rs, withholds_history;
     crates/registry-breg/src/compiler/disclosure/reach.rs, validate_read_paths;
     crates/registry-breg/src/api/context.rs, bind_access_reason;
+    crates/registry-breg/src/api/ingestion.rs, admit_ingestion(), batch_ingestion_requires_a_valid_reason_when_its_grant_does;
     crates/registry-breg/tests/disclosure/records.rs,
     the_record_guard_hides_a_protected_row_from_every_profile_but_the_exempt_and_the_timer;
     crates/registry-breg/tests/disclosure/fields.rs, a_list_nulls_withheld_members_row_by_row;

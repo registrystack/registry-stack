@@ -733,9 +733,13 @@ fn with_clerk(grant: Value) -> Value {
         grant["rowBoundaries"] =
             json!([{"field":"private-note","claim":"team","operator":"equals"}]);
     }
+    // The clerk administers memberships, so it reads every organisation a
+    // membership may name.
     project["accessProfiles"][CLERK] = json!({
         "principalClaim":"principal","requiredScopes":["records:manage","membership:use"],
-        "permissions":{"records":[grant]}
+        "permissions":{"records":[grant,
+            {"recordType":"organization","operations":["get"],"readableFields":["name"],
+             "rowBoundaries":"unrestricted"}]}
     });
     project
 }

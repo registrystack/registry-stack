@@ -4295,6 +4295,105 @@ async fn an_outside_boundary_ingestion_item_remains_a_value_free_precondition_re
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unavailable_ingestion_reference_is_a_value_free_precondition_refusal() {
+    let mut source: Value = serde_json::from_str(&format!("{FIXTURE_HEAD}{FIXTURE_TAIL}")).unwrap();
+    source["recordTypes"]["widget"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"id":"ledger","type":"reference","target":"ledger","classification":"public"}),
+        );
+    let grants = source["accessProfiles"]["operator"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap();
+    grants[0]["writableFields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("ledger"));
+    grants.push(json!({
+        "recordType":"ledger","operations":["reference"],
+        "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
+    }));
+    let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+    let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
+    let harness = IngestionHarness::from_registry(Arc::new(registry)).await;
+    let claims = operator_claims(PRINCIPAL, "zone-a");
+    let outside = Uuid::new_v4().to_string();
+    let inside = Uuid::new_v4().to_string();
+    let ledger = &harness.registry.entities()["ledger"];
+    harness
+        .database
+        .admin
+        .execute(
+            &format!(
+                "INSERT INTO registry_data.\"{}\" (record_id, active_package_revision, \"{}\", \"{}\")
+             VALUES ($1::text::uuid, $3, 'zone-b', 'ledger-canary'),
+                    ($2::text::uuid, $3, 'zone-a', 'in-reach')",
+                ledger.physical_table,
+                ledger.fields["jurisdiction"].physical_name,
+                ledger.fields["memo"].physical_name,
+            ),
+            &[&outside, &inside, &harness.identity.activation_id],
+        )
+        .await
+        .expect("seed synthetic ledgers inside and outside the run's boundary");
+
+    let chunk_plan = |target: &str| {
+        let items = [json!({"operation":"create","data":{
+            "jurisdiction":"zone-a","label":"reference-canary","quantity":1,"ledger":target
+        }})];
+        plan_chunks(&items, 3)
+    };
+    for target in [Uuid::new_v4().to_string(), outside] {
+        let chunks = chunk_plan(&target);
+        let run_id = harness.create_run(&claims, &chunks).await;
+        let refused = harness
+            .post_json(
+                &format!("/v1/records/widgets/ingestion-runs/{run_id}/chunks"),
+                &claims,
+                chunk_body(&chunks, 0),
+            )
+            .await;
+        assert_eq!(refused.status(), StatusCode::PRECONDITION_FAILED);
+        let problem = body_json(refused).await;
+        assert_eq!(
+            problem
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from(["type", "title", "status", "detail", "code", "traceId"])
+        );
+        assert_eq!(problem["code"], "precondition.failed");
+        assert_eq!(problem["detail"], "The mutation precondition failed.");
+        for concealed in [target.as_str(), "reference-canary", "ledger-canary"] {
+            assert!(!problem.to_string().contains(concealed), "{problem}");
+        }
+        let run = harness.read_run(&claims, &run_id).await;
+        assert_eq!(run["status"], "open");
+        assert_eq!(run["nextChunkIndex"], 0);
+        assert_eq!(run["committedItems"], 0);
+        assert_eq!(run["lastAttempt"]["outcome"], "refused");
+        assert_eq!(durable_widget_count(&harness).await, 0);
+    }
+    let chunks = chunk_plan(&inside);
+    let run_id = harness.create_run(&claims, &chunks).await;
+    let committed = harness
+        .post_json(
+            &format!("/v1/records/widgets/ingestion-runs/{run_id}/chunks"),
+            &claims,
+            chunk_body(&chunks, 0),
+        )
+        .await;
+    assert_eq!(committed.status(), StatusCode::OK);
+    let committed = body_json(committed).await;
+    assert_eq!(committed["run"]["committedItems"], 1);
+    assert_eq!(durable_widget_count(&harness).await, 1);
+    harness.database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn listing_runs_filters_by_status_and_input_digest() {
     let harness = IngestionHarness::create().await;
     let claims = operator_claims(PRINCIPAL, "zone-a");

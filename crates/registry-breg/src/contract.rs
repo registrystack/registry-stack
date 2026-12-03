@@ -5647,6 +5647,10 @@ pub enum Operation {
     /// for the entity and profile. It declares no item route and no raw batch
     /// route, and change control does not count it as a direct write.
     Import,
+    /// Let the profile's direct writes name records of this Record type, and
+    /// nothing else. A write naming a record reads it under this grant's row
+    /// reach; the grant serves no route and reads no field.
+    Reference,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
