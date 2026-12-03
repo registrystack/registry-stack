@@ -1878,6 +1878,8 @@ mod tests {
                 .collect();
             assert_eq!(entries.len(), IngestionApiOperation::ALL.len());
             for entry in entries {
+                assert_eq!(entry["x-registry-record-type"], "entry");
+                assert!(entry.get("x-registry-entity").is_none());
                 let is_chunk = entry["x-registry-operation"] == "ingestionSubmitChunk";
                 let header = entry["parameters"]
                     .as_array()
