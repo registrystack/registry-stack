@@ -213,9 +213,12 @@ An empty field and another person's identifier both answer `403 proposal.subject
 
 Whoever writes that field chooses who may follow Proposals about the Record, so the compiler treats it as authority.
 A direct Create, Batch, Import or Patch grant that may write it is refused with `breg.proposal.subject-field-write` when its row boundaries let the writer name anyone.
-So is an Action grant whose plan sets it with no person deciding: an immediate Action, or a Proposal Action without required review that is applied automatically.
+The same check applies to the target grant of an immediate Action whose Plan can set the field.
+For a Proposal Action whose Plan can set the field, the same check applies when `review.type: none` and application is automatic.
+It covers both the Action target grant and the separate target grant under `permissions.proposals` that allows `submit`.
 An unrestricted grant stays admitted, for staff who may decide who a Record is about.
-So does a grant bounded on that field by the profile's own principal claim, and a Proposal Action that a reviewer decides or a person applies.
+So does a grant bounded on that field by the profile's own principal claim.
+This Plan-based check permits Proposal Actions with required review or manual application.
 
 BReg binds the subject once, at the first Submit, not at Start.
 A draft binds no one, so the person it names cannot see it.
@@ -288,11 +291,11 @@ Nothing here records a mandate or lets a party delegate.
 The filer keeps the owner access their own profile gives, and BReg does not check that they had the right to act for the subject.
 That is the job of the profile that says `submitsFor: anyone`.
 
-{/* Evidence: crates/registry-breg/tests/proposal_party_compiler.rs;
+{/* Evidence: crates/registry-breg/tests/proposal_party_compiler.rs a_proposal_applied_with_no_one_in_the_loop_cannot_set_a_subject_field;
     crates/registry-breg/tests/postgres_proposal_subject.rs;
     crates/registry-breg/src/api/proposals.rs select_proposal_grant;
     crates/registry-breg/src/mutation/proposal.rs bind_proposal_subject;
-    crates/registry-breg/src/proposal_subject.rs validate_field_writes. */}
+    crates/registry-breg/src/proposal_subject.rs validate_field_writes, plan_targets_include_action_and_proposal_write_permissions. */}
 
 ### Access after a target leaves the row boundary
 
