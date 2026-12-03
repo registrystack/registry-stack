@@ -609,7 +609,7 @@ fn property_label(
     concepts: &[String],
 ) -> Result<String, Diagnostic> {
     let mut label = format!("{}: {}", slot.name, shape(model, slot, concepts));
-    match resolve::effective_sensitivity(class, slot)
+    match publicschema::sensitivity_in_class(model, class, slot)
         .map_err(|error| resolve::convention_error("model", &error))?
     {
         Some(Sensitivity::Sensitive) => label.push_str(", sensitive"),

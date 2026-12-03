@@ -51,9 +51,8 @@ const ABSOLUTE_URI_SCHEMES: &[&str] = &["urn", "did", "mailto", "tag", "data", "
 /// class's induced shape.
 const UNSUPPORTED_CLASS_KEYS: &[&str] = &["attributes", "union_of"];
 
-/// The keys a `slot_usage` refinement may carry. They only document the slot
-/// in the context of one class, so the reader can ignore them without changing
-/// the class's shape; any other key is refused.
+/// Documentation refinements can be ignored without changing the slot shape.
+/// The only annotation refinement the reader consumes is sensitivity.
 const DOCUMENTATION_SLOT_USAGE_KEYS: &[&str] = &["description", "comments", "examples", "see_also"];
 
 /// Slot keys the reader refuses because ignoring them would change the
@@ -185,7 +184,6 @@ pub fn read_bundle(files: &[(&str, &str)]) -> Result<Model, ReadError> {
             .unwrap_or_else(|| "string".to_owned());
         for (name, class) in &schema.classes {
             refuse_unsupported(file, "class", name, &class.rest, UNSUPPORTED_CLASS_KEYS)?;
-            refuse_shape_changing_slot_usage(file, name, &class.slot_usage)?;
             let definition = ClassDef {
                 name: name.clone(),
                 uri: definition_uri(
@@ -201,6 +199,7 @@ pub fn read_bundle(files: &[(&str, &str)]) -> Result<Model, ReadError> {
                 mixins: class.mixins.clone(),
                 is_abstract: class.is_abstract,
                 slots: class.slots.clone(),
+                slot_sensitivity: read_slot_sensitivity(file, name, &class.slot_usage)?,
                 annotations: scalar_annotations(file, "class", name, &class.annotations)?,
                 schema: schema_name.clone(),
             };
@@ -451,24 +450,44 @@ impl HasSchema for EnumDef {
     }
 }
 
-fn refuse_shape_changing_slot_usage(
+fn read_slot_sensitivity(
     file: &str,
     owner: &str,
-    slot_usage: &BTreeMap<String, Option<BTreeMap<String, serde_norway::Value>>>,
-) -> Result<(), ReadError> {
-    for (slot, refinement) in slot_usage {
-        for key in refinement.iter().flat_map(BTreeMap::keys) {
-            if !DOCUMENTATION_SLOT_USAGE_KEYS.contains(&key.as_str()) {
-                return Err(ReadError::Unsupported {
-                    file: file.to_owned(),
-                    kind: "class",
-                    owner: owner.to_owned(),
-                    key: format!("slot_usage.{slot}.{key}"),
-                });
-            }
+    slot_usage: &BTreeMap<String, Option<RawSlotUsage>>,
+) -> Result<BTreeMap<String, String>, ReadError> {
+    let mut sensitivities = BTreeMap::new();
+    for (slot, usage) in slot_usage {
+        let Some(usage) = usage else { continue };
+        let unsupported = |key| ReadError::Unsupported {
+            file: file.to_owned(),
+            kind: "class",
+            owner: owner.to_owned(),
+            key,
+        };
+        if let Some(key) = usage
+            .rest
+            .keys()
+            .find(|key| !DOCUMENTATION_SLOT_USAGE_KEYS.contains(&key.as_str()))
+        {
+            return Err(unsupported(format!("slot_usage.{slot}.{key}")));
+        }
+        if let Some(key) = usage
+            .annotations
+            .keys()
+            .find(|key| key.as_str() != "sensitivity")
+        {
+            return Err(unsupported(format!("slot_usage.{slot}.annotations.{key}")));
+        }
+        if let Some(value) = usage.annotations.get("sensitivity") {
+            let Some(value) = value.as_str() else {
+                return Err(unsupported(format!(
+                    "slot_usage.{slot}.annotations.sensitivity"
+                )));
+            };
+            sensitivities.insert(slot.clone(), value.to_owned());
         }
     }
-    Ok(())
+    Ok(sensitivities)
 }
 
 fn refuse_unsupported(
@@ -618,7 +637,15 @@ struct RawClass {
     #[serde(default)]
     slots: Vec<String>,
     #[serde(default)]
-    slot_usage: BTreeMap<String, Option<BTreeMap<String, serde_norway::Value>>>,
+    slot_usage: BTreeMap<String, Option<RawSlotUsage>>,
+    #[serde(default)]
+    annotations: BTreeMap<String, serde_norway::Value>,
+    #[serde(flatten)]
+    rest: BTreeMap<String, serde_norway::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawSlotUsage {
     #[serde(default)]
     annotations: BTreeMap<String, serde_norway::Value>,
     #[serde(flatten)]
@@ -1093,6 +1120,58 @@ slots:
         assert_eq!(slots.len(), 1);
         assert_eq!(slots[0].range, Range::Type("uri".into()));
         assert_eq!(slots[0].description, None);
+    }
+
+    #[test]
+    fn slot_usage_sensitivity_respects_class_context_and_inheritance() {
+        let source = r#"name: r
+default_prefix: ex
+prefixes: {ex: https://example.org/}
+classes:
+  Base:
+    slots: [subject]
+  RestrictedContext:
+    is_a: Base
+    slot_usage:
+      subject:
+        annotations: {sensitivity: sensitive}
+  InheritedContext:
+    is_a: RestrictedContext
+  MixedContext:
+    mixins: [RestrictedContext]
+  NarrowerContext:
+    is_a: RestrictedContext
+    slot_usage:
+      subject:
+        annotations: {sensitivity: restricted}
+  OtherContext:
+    is_a: Base
+slots:
+  subject:
+    range: uri
+"#;
+        let model = read_bundle(&[("r.yaml", source)]).expect("read sensitivity metadata");
+        let slots = model.induced_slots("RestrictedContext").unwrap();
+        let slot = slots[0];
+        assert_eq!(slot.uri, "https://example.org/subject");
+        assert_eq!(slot.range, Range::Type("uri".into()));
+        assert_eq!(crate::publicschema::sensitivity(slot).unwrap(), None);
+        use crate::publicschema::{sensitivity_in_class, Sensitivity};
+        for class in ["RestrictedContext", "InheritedContext", "MixedContext"] {
+            assert_eq!(
+                sensitivity_in_class(&model, &model.classes[class], slot).unwrap(),
+                Some(Sensitivity::Sensitive),
+                "{class}",
+            );
+        }
+        assert_eq!(
+            sensitivity_in_class(&model, &model.classes["NarrowerContext"], slot).unwrap(),
+            Some(Sensitivity::Restricted),
+        );
+        assert_eq!(
+            sensitivity_in_class(&model, &model.classes["OtherContext"], slot).unwrap(),
+            None,
+        );
     }
 
     #[test]

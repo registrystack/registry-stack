@@ -33,11 +33,11 @@ Keys whose absence would change a class's shape are refused rather than
 dropped: `attributes` and `union_of` on a class; `any_of`, `exactly_one_of`,
 `all_of`, and `none_of` on a slot; `inherits`, `include`, `minus`, and
 `reachable_from` on an enum. A bundle that relies on them fails to read
-instead of reading wrong. A class's `slot_usage` is read only when it
-documents a slot the class already carries (`description`, `comments`,
-`examples`, `see_also`); the reader ignores those refinements, and refuses a
-refinement with any other key or of a slot the class does not carry. Other
-LinkML keys are ignored.
+instead of reading wrong. For a slot the class already carries, `slot_usage`
+can refine `annotations.sensitivity` for that class and its inheritors. The reader also accepts
+documentation refinements in `description`, `comments`, `examples` and
+`see_also`. It refuses other refinements and any refinement of a slot the
+class does not carry. Other LinkML keys are ignored.
 
 ## The PublicSchema snapshot
 
