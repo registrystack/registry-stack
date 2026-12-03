@@ -60,6 +60,13 @@ export declare class BaseRegistryClient {
   readProposalReviewContext(proposal: BRegProposal, cancellation?: ReadCancellation | undefined | null): Promise<CompleteOutcome>
   readProposalReviewContextBatch(binding: BRegProposalReviewBinding, ids: Array<string>, cancellation?: ReadCancellation | undefined | null): Promise<CompleteOutcome>
   answerProposalAsk(proposal: BRegProposal, askId: string, body: any, key: string): Promise<BRegProposal>
+  sendProposalMessage(proposal: BRegProposal, text: string, key: string): Promise<BRegProposal>
+  listProposalMessages(proposal: BRegProposal, after?: string | undefined | null, limit?: number | undefined | null): Promise<CompleteOutcome>
+  markProposalMessagesRead(proposal: BRegProposal, through: string): Promise<BRegProposal>
+  sendProposalMessageFromReview(binding: BRegProposalReviewBinding, context: any, text: string, key: string): Promise<CompleteOutcome>
+  listProposalMessagesFromReview(binding: BRegProposalReviewBinding, context: any, after?: string | undefined | null, limit?: number | undefined | null): Promise<CompleteOutcome>
+  markProposalMessagesReadFromReview(binding: BRegProposalReviewBinding, context: any, through: string): Promise<CompleteOutcome>
+  addProposalFormEntry(proposal: BRegProposal, formId: string, input: Record<string, unknown>, key: string): Promise<BRegProposal>
   addProposalAddition(proposal: BRegProposal, slot: string, contentType: string, bytes: Buffer, key: string): Promise<BRegProposal>
   downloadProposalAddition(proposal: BRegProposal, addition: string): Promise<RawOutcome>
   uploadProposalAttachment(proposal: BRegProposal, slot: string, contentType: string, bytes: Buffer, key: string): Promise<BRegProposal>
