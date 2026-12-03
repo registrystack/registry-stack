@@ -1,0 +1,215 @@
+[
+  {
+    "name": "additive-search",
+    "status": 200,
+    "mediaType": "application/json",
+    "body": "{\"catalogRevision\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"items\":[{\"recordId\":\"record-a\",\"serviceId\":\"urn:example:service:a\",\"serviceKind\":\"evidence\",\"title\":\"Evidence service\",\"description\":\"Issues minimum-disclosure evidence\",\"endpointUrl\":\"https://provider.example/evidence\",\"publisherId\":\"urn:example:publisher\",\"legalIssuerId\":\"urn:example:legal-issuer\",\"technicalProviderId\":\"urn:example:technical-provider\",\"jurisdictions\":[\"urn:example:jurisdiction\"],\"conformsTo\":[\"urn:example:profile\"],\"evidenceTypeIds\":[\"urn:example:evidence-type\"],\"semanticClassIds\":[],\"operationFamilyIds\":[],\"originId\":\"origin-a\",\"originUrl\":\"https://provider.example/catalog.jsonld\",\"originContentDigest\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"originFetchedAt\":\"2026-08-15T00:00:00Z\",\"bindingId\":\"urn:registrystack:discovery:binding:sha256:3a316636cd4b722c008a02dcf61633c7be64aa85bc9d3c20d932a0a2e8e06129\",\"futureServiceMetadata\":{\"label\":\"ignored\"}}],\"futureSearchMetadata\":{\"label\":\"ignored\"}}",
+    "kind": "success"
+  },
+  {
+    "name": "future",
+    "status": 409,
+    "mediaType": "application/problem+json",
+    "body": "{\"type\":\"https://id.registrystack.org/problems/registry-discovery/future-conflict\",\"status\":409,\"code\":\"future-conflict\",\"traceId\":\"11111111111111111111111111111111\",\"title\":\"service-text-canary\",\"detail\":\"service-detail-canary\",\"futureRecovery\":{\"retry\":false}}",
+    "traceparents": [
+      "00-11111111111111111111111111111111-2222222222222222-01"
+    ],
+    "kind": "problem",
+    "problemType": "https://id.registrystack.org/problems/registry-discovery/future-conflict",
+    "code": "future-conflict",
+    "traceId": "11111111111111111111111111111111"
+  },
+  {
+    "name": "missing-trace",
+    "status": 409,
+    "mediaType": "application/problem+json",
+    "body": "{\"type\":\"https://id.registrystack.org/problems/registry-discovery/future-conflict\",\"status\":409,\"code\":\"future-conflict\",\"traceId\":\"11111111111111111111111111111111\",\"title\":\"service-text-canary\",\"detail\":\"service-detail-canary\",\"futureRecovery\":{\"retry\":false}}",
+    "traceparents": [],
+    "kind": "problem",
+    "problemType": "https://id.registrystack.org/problems/registry-discovery/future-conflict",
+    "code": "future-conflict"
+  },
+  {
+    "name": "malformed-trace",
+    "status": 409,
+    "mediaType": "application/problem+json",
+    "body": "{\"type\":\"https://id.registrystack.org/problems/registry-discovery/future-conflict\",\"status\":409,\"code\":\"future-conflict\",\"traceId\":\"11111111111111111111111111111111\",\"title\":\"service-text-canary\",\"detail\":\"service-detail-canary\",\"futureRecovery\":{\"retry\":false}}",
+    "traceparents": [
+      "invalid"
+    ],
+    "kind": "problem",
+    "problemType": "https://id.registrystack.org/problems/registry-discovery/future-conflict",
+    "code": "future-conflict"
+  },
+  {
+    "name": "duplicate-trace",
+    "status": 409,
+    "mediaType": "application/problem+json",
+    "body": "{\"type\":\"https://id.registrystack.org/problems/registry-discovery/future-conflict\",\"status\":409,\"code\":\"future-conflict\",\"traceId\":\"11111111111111111111111111111111\",\"title\":\"service-text-canary\",\"detail\":\"service-detail-canary\",\"futureRecovery\":{\"retry\":false}}",
+    "traceparents": [
+      "00-11111111111111111111111111111111-2222222222222222-01",
+      "00-11111111111111111111111111111111-2222222222222222-01"
+    ],
+    "kind": "problem",
+    "problemType": "https://id.registrystack.org/problems/registry-discovery/future-conflict",
+    "code": "future-conflict"
+  },
+  {
+    "name": "mismatched-trace",
+    "status": 409,
+    "mediaType": "application/problem+json",
+    "body": "{\"type\":\"https://id.registrystack.org/problems/registry-discovery/future-conflict\",\"status\":409,\"code\":\"future-conflict\",\"traceId\":\"11111111111111111111111111111111\",\"title\":\"service-text-canary\",\"detail\":\"service-detail-canary\",\"futureRecovery\":{\"retry\":false}}",
+    "traceparents": [
+      "00-33333333333333333333333333333333-2222222222222222-01"
+    ],
+    "kind": "problem",
+    "problemType": "https://id.registrystack.org/problems/registry-discovery/future-conflict",
+    "code": "future-conflict"
+  },
+  {
+    "name": "refined",
+    "status": 400,
+    "mediaType": "application/problem+json",
+    "body": "{\"type\":\"https://id.registrystack.org/problems/registry-discovery/invalid-request\",\"status\":400,\"code\":\"request.query-too-long\",\"traceId\":\"11111111111111111111111111111111\",\"title\":\"service-text-canary\",\"detail\":\"service-detail-canary\",\"futureRecovery\":{\"retry\":false}}",
+    "traceparents": [
+      "00-11111111111111111111111111111111-2222222222222222-01"
+    ],
+    "kind": "problem",
+    "problemType": "https://id.registrystack.org/problems/registry-discovery/invalid-request",
+    "code": "request.query-too-long",
+    "traceId": "11111111111111111111111111111111"
+  },
+  {
+    "name": "contradictory-code",
+    "status": 400,
+    "mediaType": "application/problem+json",
+    "body": "{\"type\": \"https://id.registrystack.org/problems/registry-discovery/invalid-request\", \"status\": 400, \"code\": \"service.unavailable\", \"traceId\": \"11111111111111111111111111111111\", \"title\": \"service-text-canary\", \"detail\": \"service-detail-canary\", \"futureRecovery\": {\"retry\": false}}",
+    "kind": "protocol"
+  },
+  {
+    "name": "duplicate-problem-member",
+    "status": 409,
+    "mediaType": "application/problem+json",
+    "body": "{\"type\": \"https://id.registrystack.org/problems/registry-discovery/future-conflict\", \"status\": 409, \"code\": \"future-conflict\", \"traceId\": \"11111111111111111111111111111111\", \"title\": \"service-text-canary\", \"detail\": \"service-detail-canary\", \"futureRecovery\": {\"retry\": false},\"code\":\"future-conflict\"}",
+    "kind": "protocol",
+    "traceparents": [
+      "00-11111111111111111111111111111111-2222222222222222-01"
+    ]
+  },
+  {
+    "name": "wrong-required-shape",
+    "status": 200,
+    "mediaType": "application/json",
+    "body": "{\"catalogRevision\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"items\":{}}",
+    "kind": "protocol"
+  },
+  {
+    "name": "duplicate-search-member",
+    "status": 200,
+    "mediaType": "application/json",
+    "body": "{\"catalogRevision\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"items\":[],\"items\":[]}",
+    "kind": "protocol"
+  },
+  {
+    "name": "reworded-title",
+    "status": 400,
+    "mediaType": "application/problem+json",
+    "body": "{\"type\":\"https://id.registrystack.org/problems/registry-discovery/invalid-request\",\"status\":400,\"code\":\"request.invalid\",\"traceId\":\"11111111111111111111111111111111\",\"title\":\"service-text-canary\",\"detail\":\"service-detail-canary\",\"futureRecovery\":{\"retry\":false}}",
+    "kind": "problem",
+    "traceparents": [
+      "00-11111111111111111111111111111111-2222222222222222-01"
+    ],
+    "problem": "invalid-request",
+    "code": "request.invalid"
+  },
+  {
+    "name": "missing-title",
+    "status": 400,
+    "mediaType": "application/problem+json",
+    "body": "{\"type\":\"https://id.registrystack.org/problems/registry-discovery/invalid-request\",\"status\":400,\"code\":\"request.invalid\",\"traceId\":\"11111111111111111111111111111111\",\"detail\":\"service-detail-canary\",\"futureRecovery\":{\"retry\":false}}",
+    "kind": "protocol",
+    "traceparents": [
+      "00-11111111111111111111111111111111-2222222222222222-01"
+    ]
+  },
+  {
+    "name": "mistyped-title",
+    "status": 400,
+    "mediaType": "application/problem+json",
+    "body": "{\"type\":\"https://id.registrystack.org/problems/registry-discovery/invalid-request\",\"status\":400,\"code\":\"request.invalid\",\"traceId\":\"11111111111111111111111111111111\",\"title\":7,\"detail\":\"service-detail-canary\",\"futureRecovery\":{\"retry\":false}}",
+    "kind": "protocol",
+    "traceparents": [
+      "00-11111111111111111111111111111111-2222222222222222-01"
+    ]
+  },
+  {
+    "name": "status-mismatch",
+    "status": 409,
+    "mediaType": "application/problem+json",
+    "body": "{\"type\":\"https://id.registrystack.org/problems/registry-discovery/invalid-request\",\"status\":400,\"code\":\"request.invalid\",\"traceId\":\"11111111111111111111111111111111\",\"title\":\"service-text-canary\",\"detail\":\"service-detail-canary\",\"futureRecovery\":{\"retry\":false}}",
+    "kind": "protocol",
+    "traceparents": [
+      "00-11111111111111111111111111111111-2222222222222222-01"
+    ]
+  },
+  {
+    "name": "missing-search-items",
+    "status": 200,
+    "mediaType": "application/json",
+    "body": "{\"catalogRevision\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\"}",
+    "kind": "protocol"
+  },
+  {
+    "name": "positional-search",
+    "status": 200,
+    "mediaType": "application/json",
+    "body": "[\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",[]]",
+    "kind": "protocol"
+  },
+  {
+    "name": "positional-service",
+    "status": 200,
+    "mediaType": "application/json",
+    "body": "{\"catalogRevision\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"items\":[[\"record-a\",\"urn:registrystack:discovery:binding:sha256:3a316636cd4b722c008a02dcf61633c7be64aa85bc9d3c20d932a0a2e8e06129\",\"urn:example:service:a\",\"evidence\",\"Evidence service\",\"Issues minimum-disclosure evidence\",\"https://provider.example/evidence\",\"urn:example:publisher\",null,null,\"urn:example:legal-issuer\",\"urn:example:technical-provider\",[\"urn:example:jurisdiction\"],[\"urn:example:profile\"],[\"urn:example:evidence-type\"],[],[],\"origin-a\",\"https://provider.example/catalog.jsonld\",\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"2026-08-15T00:00:00Z\"]]}",
+    "kind": "protocol"
+  },
+  {
+    "name": "missing-service-id",
+    "status": 200,
+    "mediaType": "application/json",
+    "body": "{\"catalogRevision\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"items\":[{\"recordId\":\"record-a\",\"serviceKind\":\"evidence\",\"title\":\"Evidence service\",\"description\":\"Issues minimum-disclosure evidence\",\"endpointUrl\":\"https://provider.example/evidence\",\"publisherId\":\"urn:example:publisher\",\"legalIssuerId\":\"urn:example:legal-issuer\",\"technicalProviderId\":\"urn:example:technical-provider\",\"jurisdictions\":[\"urn:example:jurisdiction\"],\"conformsTo\":[\"urn:example:profile\"],\"evidenceTypeIds\":[\"urn:example:evidence-type\"],\"semanticClassIds\":[],\"operationFamilyIds\":[],\"originId\":\"origin-a\",\"originUrl\":\"https://provider.example/catalog.jsonld\",\"originContentDigest\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"originFetchedAt\":\"2026-08-15T00:00:00Z\",\"bindingId\":\"urn:registrystack:discovery:binding:sha256:3a316636cd4b722c008a02dcf61633c7be64aa85bc9d3c20d932a0a2e8e06129\",\"futureServiceMetadata\":{\"label\":\"ignored\"}}]}",
+    "kind": "protocol"
+  },
+  {
+    "name": "positional-resolution",
+    "status": 200,
+    "mediaType": "application/json",
+    "body": "[\"urn:example:requirement\",null,\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",[]]",
+    "kind": "protocol",
+    "resolve": true
+  },
+  {
+    "name": "positional-alternative",
+    "status": 200,
+    "mediaType": "application/json",
+    "body": "{\"requirementId\":\"urn:example:requirement\",\"mappingRevision\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\",\"alternatives\":[[\"urn:example:list\",[\"urn:example:evidence-type\"],\"urn:example:mapping\",\"urn:example:authority\"]]}",
+    "kind": "protocol",
+    "resolve": true
+  },
+  {
+    "name": "missing-resolve-alternatives",
+    "status": 200,
+    "mediaType": "application/json",
+    "body": "{\"requirementId\":\"urn:example:requirement\",\"mappingRevision\":\"sha256:1111111111111111111111111111111111111111111111111111111111111111\"}",
+    "kind": "protocol",
+    "resolve": true
+  },
+  {
+    "name": "duplicate-alternative-member",
+    "status": 200,
+    "mediaType": "application/json",
+    "body": "{\"requirementId\": \"urn:example:requirement\", \"mappingRevision\": \"sha256:1111111111111111111111111111111111111111111111111111111111111111\", \"alternatives\": [{\"evidenceTypeListId\":\"urn:list\",\"evidenceTypeListId\":\"urn:list\",\"evidenceTypeIds\":[\"urn:evidence\"],\"mappingId\":\"urn:mapping\",\"mappingAuthorityId\":\"urn:authority\"}]}",
+    "kind": "protocol",
+    "resolve": true
+  }
+]

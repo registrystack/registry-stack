@@ -6,6 +6,9 @@
 - The Rust, Node, Python, and TypeScript Discovery clients classify a problem by its status, `type`, and `code`, and no longer refuse a known problem whose `title` was reworded.
 - A known Discovery problem type that carries a newer code is reported as an unrecognized problem with its `type` and `code` instead of a protocol failure, in the Rust, Node, Python, and TypeScript clients. A code that names a different known problem is still a protocol failure.
 - The Node and Python Discovery errors set `code` for a known problem too, from `DiscoveryProblem::code()` in Rust.
+- Rust, Node, and Python Discovery errors retain the correlated trace identifier for unrecognized problems when both the body and response header provide it.
+- Discovery clients require a string Problem title and classify the response by status, type, and code. Native diagnostics redact unfamiliar identifiers, which callers can still read as structured fields.
+- Discovery response records and persisted selection records require named objects. Persisted matched capabilities accept only kind and id.
 
 ## 0.49.0 - 2026-12-01
 
