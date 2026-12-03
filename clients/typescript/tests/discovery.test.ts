@@ -104,7 +104,7 @@ test('Discovery classifies a problem by type, status and code, never by its pros
   problem.code = 'request.query-too-long'
   await assert.rejects(client.call('getV1Services'), (error: unknown) =>
     error instanceof RegistryError && error.kind === 'refused' && error.code === 'request.query-too-long'
-      && error.problem?.type === prefix + 'invalid-request')
+      && error.problem?.type === prefix + 'invalid-request' && error.traceId === traceId)
   for (const code of ['service.unavailable', 'Not A Code', 7]) {
     problem.code = code
     await assert.rejects(client.call('getV1Services'), (error: unknown) =>
