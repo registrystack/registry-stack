@@ -1195,3 +1195,88 @@ async fn display_passes_the_live_message_thread_through_and_preflight_never_requ
     );
     assert_eq!(observed["fields"], json!({"reference":"REF-42"}));
 }
+
+#[tokio::test]
+async fn inbox_count_uses_office_thread_authority_from_the_admitted_batch_read() {
+    let server = MockServer::start().await;
+    let export = export();
+    let identity = identity(&export);
+    let provider = provider(&server, export.clone());
+    let cases = [
+        ("office-bearer", json!(null), json!("official"), Some(2)),
+        ("owner-bearer", json!("owner"), json!("party"), None),
+        // Permissions may change between metadata and the Proposal read.
+        ("cutover-to-party", json!(null), json!("party"), None),
+        (
+            "cutover-to-office",
+            json!("owner"),
+            json!("official"),
+            Some(2),
+        ),
+        ("legacy-bearer", json!(null), json!(null), None),
+    ];
+    for (bearer, metadata_party, reader_side, expected) in cases {
+        let mut action = json!({
+            "actionId": "correct-address", "accessProfile": "reviewer",
+            "operations": ["get-review-context", "message"], "readableInputs": []
+        });
+        if !metadata_party.is_null() {
+            action["party"] = metadata_party;
+        }
+        let mut messages = json!({"count": 4, "unread": 2});
+        if !reader_side.is_null() {
+            messages["readerSide"] = reader_side;
+        }
+        let auth = format!("Bearer {bearer}");
+        Mock::given(method("GET"))
+            .and(path("/v1/registry"))
+            .and(query_param("accessProfile", "reviewer"))
+            .and(header("authorization", auth.as_str()))
+            .respond_with(response(json!({
+                "metadataVersion": "2", "id": "registry", "version": "1", "revision": DIGEST,
+                "recordTypes": [], "operations": [],
+                "proposals": {"method": "GET", "path": "/v1/proposals", "accessProfiles": [],
+                    "get": {"method": "GET", "path": "/v1/proposals/{proposal_id}", "accessProfiles": []},
+                    "actions": [action]}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/proposals/review-context"))
+            .and(query_param("accessProfile", "reviewer"))
+            .and(query_param("ids", ID))
+            .and(header("authorization", auth.as_str()))
+            .respond_with(response(json!({"items": [{
+                "id": ID, "status": "visible", "context": {
+                    "id": ID, "actionId": "correct-address", "actionRevision": DIGEST,
+                    "submissionVersion": 1, "revision": 1, "effectDigest": DIGEST,
+                    "subject": {"source": "source", "subjectType": "proposal", "id": ID,
+                        "version": "1", "digest": DIGEST},
+                    "context": {"reference": "native-proposal", "contract": export.contract,
+                        "fields": {"reference": "REF-42"}, "messages": messages},
+                    "reviewable": true
+                }
+            }]})))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let mut batch = provider
+            .human_display_batch(
+                std::slice::from_ref(&identity),
+                "reviewer",
+                EphemeralCredential::new(bearer),
+            )
+            .await;
+        let observation = serde_json::to_value(batch.pop().unwrap().unwrap()).unwrap();
+        assert_eq!(
+            observation
+                .get("officeUnreadMessages")
+                .and_then(Value::as_u64),
+            expected,
+            "{bearer}"
+        );
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 10);
+}

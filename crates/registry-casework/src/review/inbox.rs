@@ -281,6 +281,17 @@ impl InboxObservations {
         }
         Ok(view.display_reference.clone())
     }
+
+    /// Read only the office count attested by the provider, after `display`
+    /// has admitted the record.
+    pub(super) fn unread_messages(&self, record: &ReviewRequestRecord) -> Option<u32> {
+        self.human
+            .get(&record.request_id)?
+            .as_ref()
+            .ok()?
+            .office_unread_messages
+            .map(std::num::NonZeroU32::get)
+    }
 }
 
 impl PostgresStore {

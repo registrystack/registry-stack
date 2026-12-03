@@ -337,6 +337,7 @@ impl PostgresStore {
             decided_by_caller: None,
             decision_receipt: None,
             marker: task_marker(metadata.get::<_, Option<String>>(4))?,
+            unread_messages: None,
         };
         let ask = ReviewAsk {
             ask_id,
