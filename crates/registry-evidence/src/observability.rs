@@ -954,7 +954,9 @@ mod tests {
             .filter(|line| line.starts_with("evidence_request_refusals_total{"))
             .collect();
         assert!(series.contains(&"evidence_request_refusals_total{check=\"scope\"} 0"));
-        assert!(!series.iter().any(|line| line.contains("check=\"membership\"")));
+        assert!(!series
+            .iter()
+            .any(|line| line.contains("check=\"membership\"")));
         assert_eq!(series.len(), 45);
     }
 

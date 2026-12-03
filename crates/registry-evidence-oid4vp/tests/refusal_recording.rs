@@ -54,7 +54,9 @@ fn count(service: &VerifierService, check: FailedCheck) -> u64 {
 }
 
 fn total(service: &VerifierService) -> u64 {
-    FailedCheck::shared().map(|check| count(service, check)).sum()
+    FailedCheck::shared()
+        .map(|check| count(service, check))
+        .sum()
 }
 
 /// What a caller sent that must never reach a log line.
