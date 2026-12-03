@@ -40,6 +40,12 @@ const MAXIMUM_ENGINE_VERSION_BYTES: usize = 64;
 const X_CONTENT_TYPE_OPTIONS: reqwest::header::HeaderName =
     reqwest::header::HeaderName::from_static("x-content-type-options");
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProblemContext {
+    Default,
+    ProposalThreadList,
+}
+
 /// A validated, per-request reason for BReg Batch and ingestion exchanges.
 ///
 /// The header carries the original UTF-8 bytes as unpadded base64url. Supply
@@ -1472,7 +1478,9 @@ impl BaseRegistryClient {
             self.send_keyed(
                 builder.header("idempotency-key", key.as_str()),
                 move |response| async move {
-                    let wire = self.proposal_wire(response).await?;
+                    let wire = self
+                        .proposal_wire(response, StatusCode::OK, ProblemContext::Default)
+                        .await?;
                     Ok(BRegComplete {
                         value: BRegRawDocument::new(wire.media_type, wire.body),
                         metadata: wire.metadata,
@@ -1497,14 +1505,57 @@ impl BaseRegistryClient {
         if let Some(key) = key {
             self.send_keyed(
                 builder.header("idempotency-key", key.as_str()),
-                |response| self.decode_proposal_response(response),
+                |response| self.decode_proposal_response(response, StatusCode::OK),
             )
             .await
         } else {
             let builder = self.authorize(builder, Credential::Optional).await?;
-            self.decode_proposal_response(self.transport.send(builder).await?)
+            self.decode_proposal_response(self.transport.send(builder).await?, StatusCode::OK)
                 .await
         }
+    }
+
+    pub(crate) async fn proposal_mark_read_exchange(
+        &self,
+        link: &BRegProposalLink,
+        body: Vec<u8>,
+    ) -> Result<BRegComplete<Option<BRegRawDocument>>, BaseRegistryClientError> {
+        let builder = self.proposal_request(link, Some(body))?;
+        let builder = self.authorize(builder, Credential::Optional).await?;
+        let response = self.transport.send(builder).await?;
+        let status = response.status();
+        if status != StatusCode::NO_CONTENT {
+            let complete = self
+                .decode_proposal_response(response, StatusCode::OK)
+                .await?;
+            return Ok(BRegComplete {
+                value: Some(complete.value),
+                metadata: complete.metadata,
+            });
+        }
+
+        let headers = response.headers();
+        let trace_id = breg_trace_id(status, headers)?;
+        validate_no_store(status, headers, &trace_id)?;
+        if headers.contains_key(CONTENT_TYPE) {
+            return Err(BaseRegistryClientError::protocol(
+                status.as_u16(),
+                BRegProtocolFailure::MediaType,
+                Some(trace_id),
+            ));
+        }
+        // HTTP stacks may discard an illegal 204 payload. Check its framing
+        // before asking the transport to verify the bounded empty body.
+        if headers.contains_key(reqwest::header::CONTENT_LENGTH)
+            || headers.contains_key(reqwest::header::TRANSFER_ENCODING)
+            || !self.transport.read(response, 1).await?.is_empty()
+        {
+            return Err(body_failure(status.as_u16(), trace_id));
+        }
+        Ok(BRegComplete {
+            value: None,
+            metadata: BRegResponseMetadata::new(trace_id, None),
+        })
     }
 
     pub(crate) async fn proposal_review_progress_exchange(
@@ -1552,7 +1603,7 @@ impl BaseRegistryClient {
                 Credential::Optional,
             )
             .await?;
-        self.decode_proposal_response(self.transport.send(builder).await?)
+        self.decode_proposal_response(self.transport.send(builder).await?, StatusCode::OK)
             .await
     }
 
@@ -1588,10 +1639,11 @@ impl BaseRegistryClient {
     async fn decode_proposal_response(
         &self,
         response: Response,
+        expected_status: StatusCode,
     ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
-        let wire = self.proposal_wire(response).await?;
-        crate::strict_json::from_slice(&wire.body)
-            .map_err(|_| body_failure(wire.status, wire.metadata.trace_id().clone()))?;
+        let wire = self
+            .proposal_wire(response, expected_status, ProblemContext::Default)
+            .await?;
         Ok(BRegComplete {
             value: BRegRawDocument::new(wire.media_type, wire.body),
             metadata: wire.metadata,
@@ -1602,6 +1654,7 @@ impl BaseRegistryClient {
         &self,
         path: &str,
         pairs: &[(String, String)],
+        problem_context: ProblemContext,
     ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
         let segments = fixed_operation_segments(path)?;
         let url = self.url_with_query(&segments, pairs)?;
@@ -1615,7 +1668,11 @@ impl BaseRegistryClient {
             )
             .await?;
         let wire = self
-            .proposal_wire(self.transport.send(builder).await?)
+            .proposal_wire(
+                self.transport.send(builder).await?,
+                StatusCode::OK,
+                problem_context,
+            )
             .await?;
         Ok(BRegComplete {
             value: BRegRawDocument::new(wire.media_type, wire.body),
@@ -1642,7 +1699,9 @@ impl BaseRegistryClient {
             .header("idempotency-key", key.as_str())
             .body(body);
         self.send_keyed(builder, move |response| async move {
-            let wire = self.proposal_wire(response).await?;
+            let wire = self
+                .proposal_wire(response, StatusCode::CREATED, ProblemContext::Default)
+                .await?;
             Ok(BRegComplete {
                 value: BRegRawDocument::new(wire.media_type, wire.body),
                 metadata: wire.metadata,
@@ -1651,12 +1710,17 @@ impl BaseRegistryClient {
         .await
     }
 
-    async fn proposal_wire(&self, response: Response) -> Result<BRegWire, BaseRegistryClientError> {
+    async fn proposal_wire(
+        &self,
+        response: Response,
+        expected_status: StatusCode,
+        problem_context: ProblemContext,
+    ) -> Result<BRegWire, BaseRegistryClientError> {
         let status = response.status();
         if !status.is_success() {
-            return Err(breg_problem(response, &self.transport).await);
+            return Err(breg_problem_in_context(response, &self.transport, problem_context).await);
         }
-        if !matches!(status, StatusCode::OK | StatusCode::CREATED) {
+        if status != expected_status {
             return Err(BaseRegistryClientError::protocol(
                 status.as_u16(),
                 BRegProtocolFailure::Status,
@@ -2306,14 +2370,12 @@ struct BRegWire {
 fn decode_breg_json<T: serde::de::DeserializeOwned>(
     wire: BRegWire,
 ) -> Result<BRegComplete<T>, BaseRegistryClientError> {
-    let status = wire.status;
-    let value = serde_json::from_slice(&wire.body).map_err(|_| {
-        BaseRegistryClientError::protocol(
-            status,
-            BRegProtocolFailure::Body,
-            Some(wire.metadata.trace_id().clone()),
-        )
-    })?;
+    let invalid = || body_failure(wire.status, wire.metadata.trace_id().clone());
+    let json = crate::strict_json::from_slice(&wire.body).map_err(|_| invalid())?;
+    if !json.is_object() {
+        return Err(invalid());
+    }
+    let value = serde_json::from_value(json).map_err(|_| invalid())?;
     Ok(BRegComplete {
         value,
         metadata: wire.metadata,
@@ -2899,6 +2961,14 @@ fn breg_response_location(
 }
 
 async fn breg_problem(response: Response, transport: &Transport) -> BaseRegistryClientError {
+    breg_problem_in_context(response, transport, ProblemContext::Default).await
+}
+
+async fn breg_problem_in_context(
+    response: Response,
+    transport: &Transport,
+    context: ProblemContext,
+) -> BaseRegistryClientError {
     let status = response.status();
     let headers = response.headers().clone();
     let trace_id = match breg_trace_id(status, &headers) {
@@ -2947,9 +3017,12 @@ async fn breg_problem(response: Response, transport: &Transport) -> BaseRegistry
         {
             return problem_failure(status, trace_id);
         }
+        let retain_identifiers = document.code != LEGACY_PLAN_REFUSAL_CODE;
         return BaseRegistryClientError::UnrecognizedProblem {
             status: status.as_u16(),
             trace_id,
+            code: retain_identifiers.then_some(document.code),
+            problem_type: retain_identifiers.then_some(document.type_uri),
         };
     };
     if (extensions.declared_field || extensions.constraint.is_some())
@@ -2957,7 +3030,15 @@ async fn breg_problem(response: Response, transport: &Transport) -> BaseRegistry
         || extensions
             .field_path
             .as_ref()
-            .is_some_and(|(path, _)| !path.permits(code))
+            .is_some_and(|(category, path)| {
+                let thread_list_location = context == ProblemContext::ProposalThreadList
+                    && matches!(
+                        (code, path.as_str()),
+                        (BRegProblemCode::RequestInvalid, "limit" | "cursor")
+                            | (BRegProblemCode::QueryCursorInvalid, "cursor")
+                    );
+                !(category.permits(code) || thread_list_location)
+            })
         || extensions.refusal_code.is_some()
             != matches!(
                 code,
@@ -3004,8 +3085,18 @@ fn valid_problem_text(value: &str, maximum_chars: usize) -> bool {
     value.chars().count() <= maximum_chars && !value.chars().any(char::is_control)
 }
 
+const LEGACY_PLAN_REFUSAL_CODE: &str = "request.plan_refused";
+
 fn valid_unrecognized_problem(document: &ProblemDocument) -> bool {
-    !document.code.is_empty()
+    // The historical plan refusal already has generic fallback semantics.
+    (document.code == LEGACY_PLAN_REFUSAL_CODE
+        || (document.code.len() <= 128
+            && document.code.contains('.')
+            && document.code.split('.').all(|segment| {
+                let mut bytes = segment.bytes();
+                bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
+                    && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            })))
         // Retired registered codes do not get the unknown problem fallback.
         && !matches!(
             document.code.as_str(),
@@ -3032,9 +3123,6 @@ fn valid_unrecognized_problem(document: &ProblemDocument) -> bool {
                 | "statistical_dataset.version_withdrawn"
                 | "unsupported.media_type"
         )
-        && valid_problem_text(&document.code, 128)
-        && valid_problem_text(&document.title, 128)
-        && valid_problem_text(&document.detail, 256)
         && valid_problem_text(&document.type_uri, 256)
         && document.type_uri
             == format!(

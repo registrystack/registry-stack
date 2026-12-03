@@ -49,7 +49,10 @@ test('Proposal response boundaries preserve disclosure and exact Action revision
     }
     response.writeHead(replyStatus, {'content-type': replyContentType, 'cache-control': 'no-store', 'vary': 'authorization, accept',
       traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01'});
-    response.end(JSON.stringify(request.url.startsWith('/v1/registry') ? metadata : value));
+    const isProposalGet = request.method === 'GET' && request.url.split('?')[0] === `/v1/proposals/${id}`;
+    const turn = {draft: 'party', submitted: 'official', applied: 'nobody', rejected: 'nobody', cancelled: 'nobody'}[value.state];
+    const served = isProposalGet && turn && value.turn === undefined ? {...value, turn} : value;
+    response.end(JSON.stringify(request.url.startsWith('/v1/registry') ? metadata : served));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
@@ -93,7 +96,7 @@ test('Proposal response boundaries preserve disclosure and exact Action revision
         value.links.apply.availability.reason = reason;
         value.applicationStatus.recovery = recovery;
         value.links.apply.availability.recovery = recovery;
-        await assert.rejects(client.getProposal(binding, id), error => error.kind === 'invalid-request', `${reason}/${recovery}`);
+        await assert.rejects(client.getProposal(binding, id), error => error.kind === 'protocol', `${reason}/${recovery}`);
       }
     });
 
@@ -146,13 +149,17 @@ test('Proposal response boundaries preserve disclosure and exact Action revision
       item => {item.application.effectDigest = 'sha256:UPPERCASE';},
       item => {item.application.resultLinks[0].revision = 0;},
       item => {item.application.resultLinks[0].recordId = 'not-a-uuid';},
-      item => {item.application.actorReference = 'private-canary';},
-      item => {item.application.reason = 'private-canary';},
-      item => {item.application.resultLinks[0].href = 'https://elsewhere.invalid/private';},
     ]) {
       value = document(); mutate(value);
       await assert.rejects(client.getProposal(binding, id), error => ['invalid-request', 'protocol'].includes(error.kind));
     }
+
+    value = document();
+    value.application.actorReference = 'private-canary';
+    value.application.reason = 'private-canary';
+    value.application.resultLinks[0].href = 'https://elsewhere.invalid/private';
+    const projected = JSON.parse((await client.getProposal(binding, id)).documentJson);
+    assert.deepEqual(projected.application, document().application);
 
     await t.test('application identity is canonical and exact receipt recovery survives validation', async () => {
       value = document(); value.state = 'submitted'; delete value.application;
@@ -166,7 +173,7 @@ test('Proposal response boundaries preserve disclosure and exact Action revision
       receipt.links.apply.availability = {available: false, observedRevision: 9, reason: 'already-applied', recovery: 'receipt-only'};
       for (const applicationId of [canonical.toUpperCase(), canonical.replaceAll('-', ''), '00000000-0000-0000-0000-000000000000']) {
         value = structuredClone(receipt); value.application.applicationId = applicationId;
-        await assert.rejects(client.getProposal(binding, id), error => error.kind === 'invalid-request');
+        await assert.rejects(client.getProposal(binding, id), error => error.kind === 'protocol');
         await assert.rejects(client.executeProposal(attempt), error => error.kind === 'protocol' && error.outcomeUnknown);
       }
       value = receipt;
@@ -192,7 +199,7 @@ test('Proposal response boundaries preserve disclosure and exact Action revision
         const availability = {available: false, observedRevision: 8, reason: 'stale-revision', recovery: 'receipt-only'};
         delete availability[missing];
         value.attachments.support.links.upload.availability = availability;
-        await assert.rejects(client.getProposal(binding, id), error => error.kind === 'invalid-request');
+        await assert.rejects(client.getProposal(binding, id), error => error.kind === 'protocol');
         value.revision = availability.observedRevision = 9;
         await assert.rejects(client.executeProposal(attempt), error => error.kind === 'protocol' && error.outcomeUnknown);
       }
@@ -212,7 +219,7 @@ test('Proposal response boundaries preserve disclosure and exact Action revision
       for (const recordId of [canonical.toUpperCase(), canonical.replaceAll('-', '')]) {
         value = document(); value.application.resultLinks[0].recordId = recordId;
         const count = requests.length;
-        await assert.rejects(client.getProposal(binding, id), error => error.kind === 'invalid-request');
+        await assert.rejects(client.getProposal(binding, id), error => error.kind === 'protocol');
         assert.equal(requests.length, count + 1, 'validate the actual received result reference');
       }
     });
@@ -243,16 +250,16 @@ test('Proposal response boundaries preserve disclosure and exact Action revision
         value = document(); value.state = state; value.submissionVersion = 0;
         delete value.application;
         if (state === 'draft') delete value.effectDigest;
-        await assert.rejects(client.getProposal(binding, id), error => error.kind === 'invalid-request');
+        await assert.rejects(client.getProposal(binding, id), error => error.kind === 'protocol');
       }
       value = document(); value.state = 'submitted'; delete value.application; delete value.effectDigest;
-      await assert.rejects(client.getProposal(binding, id), error => error.kind === 'invalid-request');
+      await assert.rejects(client.getProposal(binding, id), error => error.kind === 'protocol');
       value = document(); value.state = 'draft'; delete value.application;
-      await assert.rejects(client.getProposal(binding, id), error => error.kind === 'invalid-request');
+      await assert.rejects(client.getProposal(binding, id), error => error.kind === 'protocol');
       delete value.effectDigest;
       assert.equal(JSON.parse((await client.getProposal(binding, id)).documentJson).state, 'draft');
       value = document(); delete value.application;
-      await assert.rejects(client.getProposal(binding, id), error => error.kind === 'invalid-request');
+      await assert.rejects(client.getProposal(binding, id), error => error.kind === 'protocol');
     });
     await t.test('Review status preserves pending, terminal and expired evidence and Context excludes results', async () => {
       value = document(); value.state = 'submitted'; delete value.application;
@@ -471,7 +478,7 @@ test('Proposal response boundaries preserve disclosure and exact Action revision
       const disclosed = structuredClone(value);
       for (const uploadedAt of [undefined, 'private-canary', '2026-10-15']) {
         value = structuredClone(disclosed); value.attachments.support.value.uploadedAt = uploadedAt;
-        await assert.rejects(client.getProposal(binding, id), error => error.kind === 'invalid-request' && !error.message.includes('private-canary'));
+        await assert.rejects(client.getProposal(binding, id), error => error.kind === 'protocol' && !error.message.includes('private-canary'));
       }
       value = disclosed;
       const retained = await client.getProposal(binding, id);
@@ -538,10 +545,10 @@ test('Proposal turn, decision and the submission read decode exactly', async () 
       error => error.kind === 'problem' && error.code === 'proposal.submission-expired');
     await assert.rejects(client.readProposalSubmission(current, 0), error => error.kind === 'invalid-request');
     proposal.decision = {...proposal.decision, publicReason: 'x'.repeat(2001)};
-    await assert.rejects(client.getProposal(binding, id), error => error.kind === 'invalid-request');
+    await assert.rejects(client.getProposal(binding, id), error => error.kind === 'protocol');
     proposal.decision = {status: 'rejected', decidedAt: '2026-10-01T10:00:00.000000Z'};
     proposal.turn = 'someone';
-    await assert.rejects(client.getProposal(binding, id), error => error.kind === 'invalid-request');
+    await assert.rejects(client.getProposal(binding, id), error => error.kind === 'protocol');
   } finally {
     server.close();
   }

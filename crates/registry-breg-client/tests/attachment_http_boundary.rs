@@ -367,7 +367,7 @@ async fn selected_with_document(
         MockResponse::json(StatusCode::OK, metadata)
             .with_header("cache-control", "no-store")
             .with_header("vary", "authorization, accept"),
-        MockResponse::json(StatusCode::OK, document)
+        MockResponse::json(StatusCode::CREATED, document)
             .with_header("cache-control", "no-store")
             .with_header("vary", "authorization, accept"),
     ];

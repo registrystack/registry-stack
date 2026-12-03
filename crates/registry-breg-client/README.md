@@ -325,18 +325,21 @@ Unknown object members are
 ignored after duplicate rejection; recognized extensions on known codes retain
 their existing validation.
 
-A valid unrecognized Problem code returns `UnrecognizedProblem` with only its
-HTTP status and trace identifier. Node.js and Python expose kind `problem` with
-no code or typed extensions, including for an unknown `404`. Known
-`resource.not-found` still exposes `not-found`. Unknown `4xx` outcomes are known
-refusals; unknown `5xx` outcomes may have committed and use the existing bounded
-same-key retry rules. Malformed envelopes and mismatched status, trace, or BReg
-type/code URI still fail as protocol errors. Malformed known codes cannot fall
-back to unknown-code handling.
+An unfamiliar Problem with a valid code and type returns `UnrecognizedProblem`.
+Rust exposes the identifiers through `problem_code_str()` and `problem_type()`.
+Node.js exposes `code` and `problemType`, and Python exposes `code` and
+`problem_type`. The client retains the actual HTTP status and correlated trace
+and omits the unfamiliar identifiers from default error formatting. It uses
+kind `problem` for unfamiliar codes, including on an HTTP 404. Registered
+`resource.not-found` uses kind `not-found`. An unfamiliar 4xx indicates refusal.
+An unfamiliar 5xx can leave the outcome unknown and follows the bounded same-key
+retry rules. Malformed envelopes and mismatched status, trace, or BReg type and
+code pairs fail as protocol errors. The historical `request.plan_refused`
+response keeps its status and trace fallback.
 
 Errors retain fixed local reasons, public status or problem codes, validated
 trace identifiers, bounded problem locations, and bounded retry guidance. They
-do not retain credentials, selectors, response bodies, header values, URLs, or
+do not retain credentials, selectors, response bodies, header values, request URLs, or
 transport error chains.
 
 ### Explicit recovery across process restarts

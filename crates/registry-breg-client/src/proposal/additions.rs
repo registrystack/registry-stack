@@ -48,8 +48,8 @@ impl BaseRegistryClient {
                 Some(response.metadata.trace_id().clone()),
             )
         };
-        let current =
-            BRegProposal::from_slice(response.value.as_bytes()).map_err(|_| invalid_receipt())?;
+        let current = BRegProposal::from_response(response.value.as_bytes())
+            .map_err(|_| invalid_receipt())?;
         use sha2::{Digest, Sha256};
         let hash = Sha256::digest(bytes)
             .iter()

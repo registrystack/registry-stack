@@ -11,7 +11,7 @@ const metadata = {id: 'proposal-json', version: '1', revision, metadataVersion: 
   proposals: {method: 'GET', path: '/v1/proposals', accessProfiles: ['author'],
     actions: [{actionId: 'correct', accessProfile: 'author', operations: ['get', 'list'], readableInputs: [], readableContextFields: []}],
     get: {method: 'GET', path: '/v1/proposals/{proposal_id}', accessProfiles: ['author']}}};
-const proposal = {id, actionId: 'correct', actionRevision: revision, submissionVersion: 1, revision: 1, state: 'draft', links: {
+const proposal = {id, actionId: 'correct', actionRevision: revision, submissionVersion: 1, revision: 1, state: 'draft', turn: 'party', links: {
   self: {method: 'GET', path: `/v1/proposals/${id}`, accessProfile: 'author', operation: 'get'},
   edit: {method: 'POST', path: `/v1/proposals/${id}/edit`, accessProfile: 'author', operation: 'edit', ifMatch: '"draft-condition"'},
 }};

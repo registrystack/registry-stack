@@ -13,7 +13,7 @@ test('additions preserve the submitted version and use exact binary exchanges', 
   const metadata = { id: 'additions', version: '1', revision, metadataVersion: '2', recordTypes: [], operations: [], actions: [],
     proposals: {actions: [{actionId: 'correct', accessProfile: 'writer', operations: ['get'], readableInputs: [], readableContextFields: []}],
       get: {method: 'GET', path: '/v1/proposals/{proposal_id}', accessProfiles: ['writer']}} };
-  const document = {id, actionId: 'correct', actionRevision: revision, submissionVersion: 1, revision: 2, state: 'submitted', effectDigest: revision, links: {},
+  const document = {id, actionId: 'correct', actionRevision: revision, submissionVersion: 1, revision: 2, state: 'submitted', turn: 'official', effectDigest: revision, links: {},
     additions: {other: {id: 'other', maximumBytes: 64, maximumCount: 2, contentTypes: ['text/plain'], classification: 'restricted', items: [],
       links: {add: {method: 'POST', path: `/v1/proposals/${id}/additions/other`, accessProfile: 'writer', operation: 'add', ifMatch: '"condition"'}}}}};
   const formId = 'details';
@@ -34,7 +34,7 @@ test('additions preserve the submitted version and use exact binary exchanges', 
     }
     if (request.url.includes(threadPath)) {
       response.setHeader('content-type', 'application/json'); response.setHeader('vary', 'authorization, accept');
-      if (request.method === 'GET') return response.end(JSON.stringify({items: document.messages.items}));
+      if (request.method === 'GET') return response.end(JSON.stringify({items: document.messages.items, links: {}}));
       if (!request.url.includes(threadPath + '/read')) {
         const {text} = JSON.parse(requests.at(-1).body.toString());
         document.revision++;
@@ -107,7 +107,9 @@ test('additions preserve the submitted version and use exact binary exchanges', 
     const delivered = await client.sendProposalMessage(current, '<b>literal</b>', 'send-one');
     assert.equal(JSON.parse(delivered.documentJson).messages.items[0].text, '<b>literal</b>');
     assert.equal(requests.at(-1).headers['idempotency-key'], 'send-one');
-    const page = await client.listProposalMessages(delivered, null, 2);
+    const page = await client.listProposalMessages(delivered, '7', 2);
+    assert.deepEqual(Object.fromEntries(new URL(requests.at(-1).url, 'http://localhost').searchParams),
+      {accessProfile: 'writer', limit: '2', cursor: '7'});
     assert.equal(page.value.items[0].id, messageId);
     await client.markProposalMessagesRead(delivered, messageId);
     assert.deepEqual(JSON.parse(requests.at(-1).body.toString()), {through: messageId});

@@ -23,6 +23,7 @@ async function harness(mutateReceipt) {
    else delete value.attachments[slot].value;
    if(mutateReceipt)mutateReceipt(value,request.method);
   }
+  if(request.method==='POST'&&request.url.startsWith('/v1/actions/'))response.statusCode=201;
   response.setHeader('content-type','application/json');response.setHeader('vary','authorization, accept');response.end(JSON.stringify(value));
  });
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));

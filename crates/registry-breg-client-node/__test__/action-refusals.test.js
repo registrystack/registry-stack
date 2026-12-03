@@ -137,7 +137,10 @@ test('the typed idempotency key reuse problem uses the current wire code', async
     code: 'idempotency.conflict', traceId: TRACE_ID,
   });
   assert.equal(retired.kind, 'problem');
-  assert.equal(retired.code, undefined);
+  assert.equal(retired.code, 'idempotency.conflict');
+  assert.equal(retired.problemType, 'https://id.registrystack.org/problems/registry-breg/idempotency/conflict');
+  assert.equal(retired.status, 409);
+  assert.equal(retired.outcomeUnknown, false);
 });
 
 test('row-local constraints expose bounded identifiers without default rendering', async () => {

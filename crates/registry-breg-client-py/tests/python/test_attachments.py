@@ -29,7 +29,7 @@ class AttachmentTests(unittest.TestCase):
      else:value['attachments'][SLOT].pop('value',None)
      if owner.mutate_receipt:owner.mutate_receipt(value)
     payload=CONTENT if binary else json.dumps(value).encode()
-    self.send_response(200);self.send_header('content-type','application/pdf' if binary else 'application/json');self.send_header('cache-control','no-store');self.send_header('vary','authorization' if binary else 'authorization, accept');self.send_header('traceparent','00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01');self.send_header('content-length',str(len(payload)))
+    self.send_response(201 if self.command=='POST' and self.path.startswith('/v1/actions/') else 200);self.send_header('content-type','application/pdf' if binary else 'application/json');self.send_header('cache-control','no-store');self.send_header('vary','authorization' if binary else 'authorization, accept');self.send_header('traceparent','00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01');self.send_header('content-length',str(len(payload)))
     if binary:self.send_header('content-disposition','attachment');self.send_header('x-content-type-options','nosniff')
     self.end_headers();self.wfile.write(payload)
    do_GET=respond

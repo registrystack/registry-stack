@@ -26,7 +26,7 @@ class AdditionTests(unittest.TestCase):
                         'actions': [{'actionId': 'correct', 'accessProfile': 'writer', 'operations': ['get'], 'readableInputs': [], 'readableContextFields': []}],
                         'get': {'method': 'GET', 'path': '/v1/proposals/{proposal_id}', 'accessProfiles': ['writer']}}}
         document = {'id': proposal_id, 'actionId': 'correct', 'actionRevision': revision, 'submissionVersion': 1,
-                    'revision': 2, 'state': 'submitted', 'effectDigest': revision, 'links': {}, 'additions': {'other': {
+                    'revision': 2, 'state': 'submitted', 'turn': 'official', 'effectDigest': revision, 'links': {}, 'additions': {'other': {
                         'id': 'other', 'maximumBytes': 64, 'maximumCount': 2, 'contentTypes': ['text/plain'],
                         'classification': 'restricted', 'items': [], 'links': {'add': {'method': 'POST',
                             'path': f'/v1/proposals/{proposal_id}/additions/other', 'accessProfile': 'writer', 'operation': 'add', 'ifMatch': '"condition"'}}}}}
@@ -35,7 +35,7 @@ class AdditionTests(unittest.TestCase):
             def do_GET(self):
                 requests.append(('GET', self.path, dict(self.headers), b''))
                 if thread_path in self.path:
-                    self.respond(json.dumps({'items': document['messages']['items']}).encode())
+                    self.respond(json.dumps({'items': document['messages']['items'], 'links': {}}).encode())
                 elif f'/additions/{addition_id}?' in self.path:
                     self.respond(content, 'text/plain', True)
                 else:
@@ -141,7 +141,8 @@ class AdditionTests(unittest.TestCase):
             current = client.get_proposal(contract.select_proposal_get('writer'), proposal_id)
             delivered = client.send_proposal_message(current, '<b>literal</b>', 'send-one')
             self.assertEqual(delivered.document['messages']['items'][0]['text'], '<b>literal</b>')
-            page = client.list_proposal_messages(delivered, limit=2)
+            page = client.list_proposal_messages(delivered, cursor='7', limit=2)
+            self.assertEqual(requests[-1][1], f'/tenant{thread_path}?accessProfile=writer&limit=2&cursor=7')
             self.assertEqual(page['value']['items'][0]['id'], message_id)
             client.mark_proposal_messages_read(delivered, message_id)
             self.assertEqual(json.loads(requests[-1][3]), {'through': message_id})

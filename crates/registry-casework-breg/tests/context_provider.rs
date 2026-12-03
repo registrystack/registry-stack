@@ -833,6 +833,7 @@ async fn batch_refuses_substitution_and_preserves_per_item_concealment() {
         "wrong-action",
         "wrong-subject",
         "unknown-status",
+        "malformed-known-member",
         "extra-member",
     ] {
         let server = MockServer::start().await;
@@ -863,6 +864,7 @@ async fn batch_refuses_substitution_and_preserves_per_item_concealment() {
                 items[0]["context"]["submissionVersion"] = json!(2);
             }
             "unknown-status" => items[0]["status"] = json!("future"),
+            "malformed-known-member" => items[0]["context"]["reviewable"] = json!("true"),
             "extra-member" => items[0]["private-canary"] = json!(true),
             _ => unreachable!(),
         }
@@ -875,7 +877,7 @@ async fn batch_refuses_substitution_and_preserves_per_item_concealment() {
             .await;
         let values = provider
             .human_display_batch(
-                &[first, second],
+                &[first.clone(), second.clone()],
                 "reviewer",
                 EphemeralCredential::new("human-bearer"),
             )
@@ -889,6 +891,16 @@ async fn batch_refuses_substitution_and_preserves_per_item_concealment() {
             "wrong-subject" => {
                 assert_eq!(values[0], Err(ReviewContextError::BindingMoved));
                 assert!(values[1].is_ok());
+            }
+            "extra-member" => {
+                for (value, identity) in values.iter().zip([first, second]) {
+                    let display = value.as_ref().unwrap();
+                    assert_eq!(display.identity, identity);
+                    assert_eq!(
+                        serde_json::to_value(&display.fields).unwrap(),
+                        json!({"reference": "REF-42"})
+                    );
+                }
             }
             _ => assert!(
                 values
@@ -1279,4 +1291,103 @@ async fn inbox_count_uses_office_thread_authority_from_the_admitted_batch_read()
         );
     }
     assert_eq!(server.received_requests().await.unwrap().len(), 10);
+}
+
+async fn assert_review_read_failures(
+    reply: ResponseTemplate,
+    display_error: ReviewContextError,
+    status_error: ReviewContextError,
+) {
+    let server = MockServer::start().await;
+    let export = export();
+    let identity = identity(&export);
+    let client = BaseRegistryClient::new(
+        BaseRegistryClientConfig::new_without_peer_policy(server.uri().parse().unwrap())
+            .with_attempt_timeout(std::time::Duration::from_secs(1))
+            .with_token_provider(Arc::new(StaticToken::new("status-bearer").unwrap())),
+    )
+    .unwrap();
+    let provider =
+        BregContextProvider::new("provider".into(), export, client, "status".into()).unwrap();
+    mocks(&server, "reviewer", "human-bearer", true, DIGEST).await;
+    mocks(&server, "status", "status-bearer", false, DIGEST).await;
+    for route in [
+        format!("/v1/proposals/{ID}/review-context"),
+        "/v1/proposals/review-context".to_owned(),
+        format!("/v1/proposals/{ID}/review-status"),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(reply.clone())
+            .with_priority(1)
+            .mount(&server)
+            .await;
+    }
+    for include_answers in [false, true] {
+        assert_eq!(
+            provider
+                .human_display(HumanDisplayRequest {
+                    include_answers,
+                    identity: &identity,
+                    source_profile_id: "reviewer",
+                    credential: EphemeralCredential::new("human-bearer"),
+                })
+                .await
+                .unwrap_err(),
+            display_error,
+            "scalar display with include_answers={include_answers}",
+        );
+    }
+    assert_eq!(
+        provider.service_status(&identity).await.unwrap_err(),
+        status_error,
+        "scalar service status",
+    );
+    assert_eq!(
+        provider
+            .human_display_batch(
+                &[identity],
+                "reviewer",
+                EphemeralCredential::new("human-bearer"),
+            )
+            .await,
+        vec![Err(display_error)],
+        "batch display",
+    );
+}
+
+#[tokio::test]
+async fn review_reads_preserve_raw_wire_failure_classification() {
+    for (body, media) in [
+        ("{", "application/json"),
+        (r#"{"items":[],"items":[]}"#, "application/json"),
+        ("{}", "text/plain"),
+    ] {
+        assert_review_read_failures(
+            response(json!({})).set_body_raw(body, media),
+            ReviewContextError::Invalid,
+            ReviewContextError::Invalid,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn review_reads_preserve_typed_contract_failure_classification() {
+    assert_review_read_failures(
+        response(json!({"reviewable":"yes","items":[{"id":ID,"status":"unknown"}]})),
+        ReviewContextError::ContractChanged,
+        ReviewContextError::Invalid,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn review_reads_preserve_transport_failure_classification() {
+    assert_review_read_failures(
+        response(json!({})).set_delay(std::time::Duration::from_secs(3)),
+        ReviewContextError::Unavailable,
+        ReviewContextError::Unavailable,
+    )
+    .await;
 }

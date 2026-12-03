@@ -55,6 +55,7 @@ struct MappedError {
     kind: &'static str,
     message: String,
     code: Option<String>,
+    problem_type: Option<String>,
     refusal_code: Option<String>,
     reason_code: Option<String>,
     guard_reason: Option<String>,
@@ -85,6 +86,9 @@ fn to_py_err(py: Python<'_>, mapped: MappedError) -> PyErr {
         .expect("fresh exception accepts attributes");
     instance
         .setattr("code", mapped.code)
+        .expect("fresh exception accepts attributes");
+    instance
+        .setattr("problem_type", mapped.problem_type)
         .expect("fresh exception accepts attributes");
     instance
         .setattr("refusal_code", mapped.refusal_code)
@@ -150,7 +154,8 @@ fn sdk_error(py: Python<'_>, error: RustClientError) -> PyErr {
     let outcome_unknown = error.is_outcome_unknown();
     let mut mapped = MappedError::binding(error.kind(), error.to_string());
     mapped.status = error.status();
-    mapped.code = error.problem_code().map(|value| value.code().to_owned());
+    mapped.code = error.problem_code_str().map(str::to_owned);
+    mapped.problem_type = error.problem_type().map(str::to_owned);
     mapped.refusal_code = error.refusal_code().map(|value| value.as_str().to_owned());
     mapped.reason_code = error.reason_code().map(str::to_owned);
     mapped.guard_reason = error.guard_reason().map(str::to_owned);
@@ -505,6 +510,9 @@ fn review_message_result<'py>(
         }
         breg_client_sdk::BRegProposalMessageOutcome::Thread(thread) => {
             complete_value(py, &*thread, &result.metadata)
+        }
+        breg_client_sdk::BRegProposalMessageOutcome::NoContent => {
+            complete_value(py, &Value::Null, &result.metadata)
         }
     }
 }
@@ -3150,12 +3158,12 @@ impl BaseRegistryClient {
         proposal_message_result(py, result)
     }
 
-    #[pyo3(signature = (proposal, after=None, limit=20))]
+    #[pyo3(signature = (proposal, cursor=None, limit=20))]
     fn list_proposal_messages<'py>(
         &self,
         py: Python<'py>,
         proposal: PyRef<'_, Proposal>,
-        after: Option<&str>,
+        cursor: Option<&str>,
         limit: u8,
     ) -> PyResult<Bound<'py, PyAny>> {
         let proposal = proposal.inner.clone();
@@ -3163,7 +3171,7 @@ impl BaseRegistryClient {
             .detach(|| {
                 self.runtime.block_on(self.inner.list_proposal_messages(
                     breg_client_sdk::BRegProposalMessageTarget::Proposal(&proposal),
-                    after,
+                    cursor,
                     limit,
                 ))
             })
@@ -3176,7 +3184,7 @@ impl BaseRegistryClient {
         py: Python<'_>,
         proposal: PyRef<'_, Proposal>,
         through: &str,
-    ) -> PyResult<Proposal> {
+    ) -> PyResult<Option<Proposal>> {
         let proposal = proposal.inner.clone();
         let result = py
             .detach(|| {
@@ -3187,7 +3195,13 @@ impl BaseRegistryClient {
                     ))
             })
             .map_err(|error| sdk_error(py, error))?;
-        proposal_message_result(py, result)
+        if matches!(
+            result.value,
+            breg_client_sdk::BRegProposalMessageOutcome::NoContent
+        ) {
+            return Ok(None);
+        }
+        proposal_message_result(py, result).map(Some)
     }
 
     fn send_proposal_message_from_review<'py>(
@@ -3214,13 +3228,13 @@ impl BaseRegistryClient {
         review_message_result(py, result)
     }
 
-    #[pyo3(signature = (binding, context, after=None, limit=20))]
+    #[pyo3(signature = (binding, context, cursor=None, limit=20))]
     fn list_proposal_messages_from_review<'py>(
         &self,
         py: Python<'py>,
         binding: PyRef<'_, ProposalReviewBinding>,
         context: &Bound<'_, PyAny>,
-        after: Option<&str>,
+        cursor: Option<&str>,
         limit: u8,
     ) -> PyResult<Bound<'py, PyAny>> {
         let document = review_message_document(py, context)?;
@@ -3232,7 +3246,7 @@ impl BaseRegistryClient {
         let result = py
             .detach(|| {
                 self.runtime
-                    .block_on(self.inner.list_proposal_messages(target, after, limit))
+                    .block_on(self.inner.list_proposal_messages(target, cursor, limit))
             })
             .map_err(|error| sdk_error(py, error))?;
         complete_value(py, &result.value, &result.metadata)
