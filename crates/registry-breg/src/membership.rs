@@ -733,7 +733,7 @@ fn validate_entries<'a>(
                 .map(|declaration| (source, declaration))
         }) else {
             errors.push(Diagnostic::error(
-                "breg.access.membership-entity-unknown",
+                "breg.access.membership-record-type-unknown",
                 &site,
                 &format!(
                     "membership must name a Record type with a membership declaration, found {}",
@@ -1036,7 +1036,7 @@ pub(crate) fn resolve_entry(
         })
         .ok_or_else(|| {
             Diagnostic::error(
-                "breg.access.membership-entity-unknown",
+                "breg.access.membership-record-type-unknown",
                 location,
                 &format!(
                     "membership must name a Record type with a membership declaration, found {}",

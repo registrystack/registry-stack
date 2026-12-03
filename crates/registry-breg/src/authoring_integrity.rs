@@ -778,7 +778,7 @@ pub(crate) fn project_diagnostics(
                 ),
             ),
             (
-                "breg.manifest.entity-id-collision",
+                "breg.manifest.record-type-id-collision",
                 indexed_ids(&format!("{base}/entities"), &projection.entities, |item| {
                     &item.id
                 }),
@@ -1061,7 +1061,7 @@ fn add_project_display_warnings(
                 .collect::<Vec<_>>(),
         ),
         (
-            "breg.manifest-entity.duplicate-title",
+            "breg.manifest-record-type.duplicate-title",
             "manifest entities",
             projection
                 .entities
