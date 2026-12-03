@@ -4567,6 +4567,26 @@ async fn source_batch_requires_a_reason_on_each_ingestion_exchange() {
     )
     .await;
     assert_eq!(submitted["run"]["nextChunkIndex"], 1);
+
+    // Read the bare receipt through the SDK while the run has a committed prefix.
+    let http = ClientHttp::start(harness.app.clone(), claims.clone()).await;
+    let reason = BRegAccessReason::new("Verify the announced input 🧭").unwrap();
+    let typed_receipt = http
+        .client
+        .ingestion_chunk_receipt_with_access_reason(
+            "widgets",
+            Uuid::parse_str(run_id).unwrap(),
+            0,
+            "operator",
+            Some(&reason),
+        )
+        .await
+        .expect("the SDK accepts the committed receipt from the public endpoint")
+        .value;
+    assert_eq!(typed_receipt.chunk_index(), 0);
+    assert_eq!(typed_receipt.digest(), chunks.digests[0]);
+    assert!(typed_receipt.replayed());
+    drop(http);
     let receipt = exchange(
         &harness.app,
         &claims,
