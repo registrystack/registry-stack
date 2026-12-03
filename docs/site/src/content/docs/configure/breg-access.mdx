@@ -198,6 +198,64 @@ standing agents, and `bregctl check` reports `breg.access-profile.task-grant-row
     products/breg/fixtures/multi-reference-array-claim/dev.yaml;
     crates/registry-breg/tests/postgres_multi_reference_action_authority.rs. */}
 
+### Name referenced records
+
+A direct Create, Patch, Batch item or Import row that sets a reference field must name a record
+the same profile can read. BReg reads the referenced record inside the write transaction, under
+the profile's own grant on that Record type. Actions check their reference targets against their
+own target grants. An out-of-reach, missing, or tombstoned reference returns
+`409 mutation.conflict` on Create, Patch, and Batch. Ingestion returns the value-free
+`412 precondition.failed` for the same cases. Each Batch or ingestion item checks the
+references it sets against the transaction state at that item.
+
+A Patch checks only the references it sets. A Patch that sends a reference again is checked
+again, even when the value is unchanged. A client that replaces whole records therefore gets
+`409` once the record it names leaves its reach.
+
+The profile's grant on the referenced type may not admit the caller. For example, the token may
+lack a claim its row boundaries name. Every write naming that type then receives the route's
+unavailable-reference response. BReg logs `reference-target-unauthorized` with the Record type and profile, never the record.
+
+Give each profile that writes a reference field a `get` grant on the referenced Record type,
+bounded to the records it may name. Without one, `bregctl check` refuses the grant with
+`breg.access.reference-target-ungranted`. A profile that should name records without reading
+them takes a `reference` grant instead.
+
+```yaml
+    - recordType: person
+      rowBoundaries: unrestricted
+      operations: [reference]
+      readableFields: []
+```
+
+A `reference` grant serves no route. Its row boundaries and membership entries decide which
+records the profile's writes may name. A GET under the profile answers as it does for a Record
+type the profile holds no grant on. An unrestricted `reference` grant lets the profile's writes
+name any active record of the type. Every write could do that before writes checked their
+references. It grants no other operation, field, read path, lookup, filter, count, revision,
+export or spatial access (`breg.access-profile.reference-exclusive`). A derived field cannot read
+its Record type through it either, so derived SQL over that type still needs a grant that reads.
+A grant that no writable reference field of its profile uses is refused with
+`breg.access.reference-grant-unused`. A reference to the written
+Record type itself needs `get`, since a profile holds one grant per Record type. A `reference`
+grant is bounded by row boundaries and membership entries only, not by consent: to let writes
+name only subjects with recorded consent, use a consent-gated `get` with no readable fields.
+
+{/* Evidence: crates/registry-breg/src/access.rs, validate_reference_targets;
+    crates/registry-breg/src/mutation/reference_reach.rs, require_readable_references;
+    crates/registry-breg/tests/reference_authority_authoring.rs,
+    a_writable_reference_without_a_get_grant_on_its_target_is_refused,
+    a_reference_grant_grants_nothing_else,
+    a_reference_grant_no_write_of_the_profile_uses_is_refused,
+    a_reference_grant_serves_no_read_path;
+    crates/registry-breg/src/compiler/disclosure/reach.rs, reading_grant;
+    crates/registry-breg/tests/disclosure_compile.rs,
+    a_reference_grant_does_not_let_a_derived_field_read_its_record_type;
+    crates/registry-breg/src/api/mod.rs, reference_grant_context;
+    crates/registry-breg/tests/support/membership_write_journeys.rs,
+    a_direct_write_names_only_records_the_writer_can_read,
+    a_reference_grant_names_records_in_reach_and_reads_none. */}
+
 ## Disclose related Records
 
 A Record type can declare a read path to related Records. The facility reaches its operators
@@ -857,11 +915,13 @@ before any record is read. The reason is stored on the subject access log entry 
 read alert, so a reviewer can ask why. See
 [Record why a record was read or written](../../operate/breg-access-log/#record-why-a-record-was-read-or-written).
 
-The reason is checked on record reads and direct writes only. A direct Create, Patch, Batch or
-Tombstone under the profile must carry the header. On a Record type with `accessLog`, each record it
+The reason is checked on Record reads, direct writes and Batch-backed ingestion requests.
+A direct Create, Patch, Batch or Tombstone under the profile must carry the header.
+On a Record type with `accessLog`, each record it
 changes gets a subject access log entry with `accessKind: write` and the reason, written in the same
 transaction. On a Record type without `accessLog` the header is still required, but nothing stores
-the reason. `bregctl check` refuses the key on a profile that grants import, invoke or start
+the reason. BReg discards the reason text after validating it for ingestion.
+`bregctl check` refuses the key on a profile that grants import, invoke or start
 operations, bulk data export, or an action, proposal, dataset, external view or projection-refresh
 permission, because those paths do not check it
 (`breg.access-profile.access-reason-operation-unsupported`). Bulk export is refused even though it
@@ -870,6 +930,7 @@ export omits every grant of such a profile, with the reason `access-reason`, bec
 term for the header.
 
 {/* Evidence: crates/registry-breg/src/api/context.rs bind_access_reason;
+    crates/registry-breg/src/api/ingestion.rs, validate_ingestion_access_reason();
     crates/registry-breg/src/subject_access_log.rs access_reason;
     crates/registry-breg/src/compiler/disclosure.rs, validate_access_reason_operations and
     validate_module_access_reason_operations;

@@ -109,6 +109,76 @@ pub(crate) fn validate_access_requirements(
     }
 }
 
+/// A direct write that sets a reference field must name a record the same
+/// profile can read. Without a `get` or `reference` grant on the target
+/// Record type every such write would be refused at run time, so the grant
+/// is required here. A `reference` grant serves nothing else, so one that no
+/// write of its profile uses is refused too.
+pub(crate) fn validate_reference_targets(
+    entities: &BTreeMap<String, EntitySource>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    let mut named = BTreeSet::new();
+    for entity in entities.values() {
+        for grant in &entity.access_profiles {
+            if !grant.operations.iter().any(|operation| {
+                matches!(
+                    operation,
+                    Operation::Create | Operation::Patch | Operation::Batch | Operation::Import
+                )
+            }) {
+                continue;
+            }
+            for field_id in &grant.writable_fields {
+                let Some(crate::contract::FieldTypeSource::Reference { target, .. }) = entity
+                    .fields
+                    .iter()
+                    .find(|field| field.id == *field_id)
+                    .map(|field| &field.field_type)
+                else {
+                    continue;
+                };
+                // An unknown target has its own diagnostic.
+                let Some(target) = entities.get(target) else {
+                    continue;
+                };
+                named.insert((target.id.as_str(), grant.id.as_str()));
+                let readable = target.access_profiles.iter().any(|candidate| {
+                    candidate.id == grant.id
+                        && (candidate.operations.contains(&Operation::Get)
+                            || candidate.operations.contains(&Operation::Reference))
+                });
+                if !readable {
+                    errors.push(Diagnostic::error(
+                        "breg.access.reference-target-ungranted",
+                        format!(
+                            "recordTypes[id={}].accessProfiles[id={}].writableFields[field={field_id}]",
+                            entity.id, grant.id
+                        ),
+                        "a direct write names a referenced record only if the same profile can read it; grant this profile get, or reference to name records without reading them, on the referenced Record type, bounded to the records it may name",
+                    ));
+                }
+            }
+        }
+    }
+    for entity in entities.values() {
+        for grant in &entity.access_profiles {
+            if grant.operations.contains(&Operation::Reference)
+                && !named.contains(&(entity.id.as_str(), grant.id.as_str()))
+            {
+                errors.push(Diagnostic::error(
+                    "breg.access.reference-grant-unused",
+                    format!(
+                        "recordTypes[id={}].accessProfiles[id={}].operations",
+                        entity.id, grant.id
+                    ),
+                    "no direct write of this profile names a record of this Record type, so the reference grant admits nothing; remove it, or make the profile's reference field to this Record type writable",
+                ));
+            }
+        }
+    }
+}
+
 pub(crate) fn check_profile(
     requirements: &AccessRequirementsSource,
     profile: &AccessProfileSource,
@@ -172,10 +242,14 @@ pub(crate) fn access_findings(entities: &BTreeMap<String, EntitySource>) -> Vec<
                 findings.push(Diagnostic::finding("breg.access.profile-unrestricted-collection", format!("{path}.rowBoundaries"),
                     "this profile lists rows without claim-bound or membership restrictions; configured consent and other disclosure checks still apply. Caller filters are not authorization. Review this broad access and restrict the profile to intended callers. Statistical release publishers require unrestricted reads of their dataset dependencies"));
             }
+            // A reference grant serves no read: an unrestricted one lets the
+            // profile's writes name any active record, as every write could
+            // before writes checked their references.
             if entity.classification != Classification::Public
                 && profile.row_boundaries.is_empty()
                 && profile.membership_boundaries.is_empty()
                 && !profile.operations.contains(&Operation::List)
+                && !profile.operations.contains(&Operation::Reference)
                 && !caller_is_bounded
             {
                 findings.push(Diagnostic::finding("breg.access.profile-unrestricted-rows", format!("{path}.rowBoundaries"),
@@ -629,13 +703,16 @@ fn ungated_client_findings(entity: &CompiledEntity, findings: &mut Vec<Diagnosti
         .collect::<Vec<_>>()
         .join(", ");
     for profile in entity.access_profiles.values() {
-        // A create answers with the row the caller just wrote, and an action
-        // target only lets the action reference a row, so neither reads an
-        // existing row without consent.
-        let reads_existing_rows = profile
-            .operations
-            .iter()
-            .any(|operation| !matches!(operation, Operation::Create | Operation::Invoke));
+        // A create answers with the row the caller just wrote, an action
+        // target only lets the action reference a row, and a reference grant
+        // only lets a direct write name one, so none reads an existing row
+        // without consent.
+        let reads_existing_rows = profile.operations.iter().any(|operation| {
+            !matches!(
+                operation,
+                Operation::Create | Operation::Invoke | Operation::Reference
+            )
+        });
         if profile.readable_fields.is_empty()
             || !reads_existing_rows
             || !crate::consent::requirements(entity, &profile.id).is_empty()
@@ -1052,7 +1129,8 @@ fn row_reach(
                                     | Operation::Revisions
                                     | Operation::Snapshot
                                     | Operation::Invoke
-                                    | Operation::Start => "existing_target",
+                                    | Operation::Start
+                                    | Operation::Reference => "existing_target",
                                 },
                                 operation: use_.operation,
                                 source: use_.source.clone(),

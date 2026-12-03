@@ -6628,6 +6628,7 @@ fn operation_method(operation: Operation) -> HttpMethod {
         }
         Operation::Patch => HttpMethod::Patch,
         Operation::Tombstone => HttpMethod::Delete,
+        Operation::Reference => unreachable!("a fixture step never names a reference grant"),
     }
 }
 

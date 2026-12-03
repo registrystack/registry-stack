@@ -2162,6 +2162,11 @@ async fn timer_action_locks_a_same_type_non_anchor_get_target() {
         .await
         .expect("same-type guard target is created");
     let target_id = response_id(&target);
+    let claims = harness
+        .claims
+        .clone()
+        .with_reference_context(&harness.claims)
+        .expect("the editor can read the referenced service within its jurisdiction");
     let anchor = harness
         .coordinator
         .execute(
@@ -2169,7 +2174,7 @@ async fn timer_action_locks_a_same_type_non_anchor_get_target() {
             MutationRequest {
                 plan: &create_plan,
                 idempotency_key: "create-same-type-get-anchor",
-                claims: &harness.claims,
+                claims: &claims,
                 record_id: None,
                 expected_etag: None,
                 body: MutationBody::Create(Map::from_iter([
@@ -6443,6 +6448,34 @@ struct EffectCounts {
     action_receipts: i64,
 }
 
+/// The service editor's authority, with its read of approvals: a service
+/// write names an approval only if the editor reads it, under the same
+/// jurisdiction.
+fn service_editor_claims(registry: &registry_breg::CompiledRegistry) -> ClaimContext {
+    let context = |entity_id: &str| {
+        ClaimContext::for_compiled(
+            registry,
+            entity_id,
+            Some("timer-test-operator".to_owned()),
+            "service-editor",
+            Some("service-administration".to_owned()),
+            vec![RowBoundaryContext::Equals {
+                field: "jurisdiction".to_owned(),
+                value: "zone-a".to_owned(),
+            }],
+        )
+        .expect("ordinary mutation authority is compiler-bound")
+    };
+    let claims = context("service");
+    if registry.entities().contains_key("approval") {
+        claims
+            .with_reference_context(&context("approval"))
+            .expect("same caller")
+    } else {
+        claims
+    }
+}
+
 struct TimerOutcomeHarness {
     database: TestDatabase,
     registry: Arc<registry_breg::CompiledRegistry>,
@@ -6505,18 +6538,7 @@ async fn timer_outcome_harness(
         INSTANCE_ID,
         audit,
     );
-    let claims = ClaimContext::for_compiled(
-        &registry,
-        "service",
-        Some("timer-test-operator".to_owned()),
-        "service-editor",
-        Some("service-administration".to_owned()),
-        vec![RowBoundaryContext::Equals {
-            field: "jurisdiction".to_owned(),
-            value: "zone-a".to_owned(),
-        }],
-    )
-    .expect("ordinary mutation authority is compiler-bound");
+    let claims = service_editor_claims(&registry);
     TimerOutcomeHarness {
         database,
         registry,
@@ -6862,18 +6884,7 @@ async fn encrypted_timer_harness(label: &'static str, audit_seed: u8) -> TimerOu
         audit,
     )
     .with_field_encryption(field_encryption);
-    let claims = ClaimContext::for_compiled(
-        &registry,
-        "service",
-        Some("timer-test-operator".to_owned()),
-        "service-editor",
-        Some("service-administration".to_owned()),
-        vec![RowBoundaryContext::Equals {
-            field: "jurisdiction".to_owned(),
-            value: "zone-a".to_owned(),
-        }],
-    )
-    .expect("ordinary mutation authority is compiler-bound");
+    let claims = service_editor_claims(&registry);
     TimerOutcomeHarness {
         database,
         registry,

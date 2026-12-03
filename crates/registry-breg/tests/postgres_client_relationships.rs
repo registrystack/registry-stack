@@ -12,8 +12,8 @@ mod postgres_harness;
 use std::collections::{BTreeMap, BTreeSet};
 
 use registry_breg::api::VerifiedRequestClaims;
-use registry_breg::compiler::{compile_project, CompileProfile};
-use registry_breg::contract::parse_project_json;
+use registry_breg::compiler::{compile_project, compile_project_with_assets, CompileProfile};
+use registry_breg::contract::{parse_project_json, ModuleAssetSource};
 use registry_breg_client::{
     BRegCreateRequest, BRegDirectWrite, BRegIdempotencyKey, BRegListRequest, BRegProblemCode,
     BRegRecordFormat, BRegRecordOptions, BRegRelationshipListRequest,
@@ -259,7 +259,7 @@ async fn read_path_answers_when_the_profile_has_no_entry_for_its_target_entity()
         .unwrap();
     client
         .create_record(
-            &create_binding(&operator.value, "records.membership.create", "operator"),
+            &create_binding(&writer.value, "records.membership.create", "writer"),
             &create(json!({
                 "household": household.value.data.record_id,
                 "person": person.value.data.record_id
@@ -374,8 +374,7 @@ const UNGRANTED_TARGET_PROJECT: &str = r#"{"datasets":{"test-dataset": {}},
             "recordType":"household","rowBoundaries":"unrestricted","operations":["create","get","list"],
             "readableFields":["household-code"],"writableFields":["household-code"],
             "readPaths":[{"path":"people","readableFields":["person-code"]}]
-          },
-          {"recordType":"membership","rowBoundaries":"unrestricted","operations":["create"],"readableFields":["household","person"],"writableFields":["household","person"]}
+          }
         ]
       }
     },
@@ -383,7 +382,9 @@ const UNGRANTED_TARGET_PROJECT: &str = r#"{"datasets":{"test-dataset": {}},
       "requiredScopes":["registry.read"],"requiredPurposes":["case-management"],
       "permissions":{
         "records":[
-          {"recordType":"person","rowBoundaries":"unrestricted","operations":["create","get","list"],"readableFields":["person-code"],"writableFields":["person-code"]}
+          {"recordType":"person","rowBoundaries":"unrestricted","operations":["create","get","list"],"readableFields":["person-code"],"writableFields":["person-code"]},
+          {"recordType":"household","rowBoundaries":"unrestricted","operations":["get"],"readableFields":[]},
+          {"recordType":"membership","rowBoundaries":"unrestricted","operations":["create"],"readableFields":["household","person"],"writableFields":["household","person"]}
         ]
       }
     },
@@ -452,6 +453,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
               ]
             },
             "person": {"primaryDataset":"test-dataset","route":"people","mutationMode":"mutable","classification":"restricted",
+              "derived":[{"id":"population","sql":"population.sql","key":"id","execution":"live","fields":[{"id":"population","type":"int64","classification":"restricted"}]}],
               "fields":[
                 {"id":"person-code","type":"string","required":true,"maximumLength":64,"classification":"internal"},
                 {"id":"sensitive-note","type":"string","required":true,"maximumLength":64,"classification":"restricted"}
@@ -478,6 +480,13 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
         }"#,
     )
     .expect("relationship SDK project parses");
-    compile_project(&project, &[], CompileProfile::Authoring)
+    // The relationship projection, ordering, and count only need stored
+    // columns. An unrelated derived relation must not run its cardinality check.
+    let assets = [ModuleAssetSource {
+        module: None,
+        path: "population.sql".to_owned(),
+        bytes: b"SELECT p.id AS id, 1::bigint AS population FROM registry_source.person p CROSS JOIN registry_source.person AS other".to_vec(),
+    }];
+    compile_project_with_assets(&project, &[], &assets, CompileProfile::Authoring)
         .expect("relationship SDK project compiles")
 }

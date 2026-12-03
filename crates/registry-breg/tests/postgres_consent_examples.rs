@@ -152,6 +152,71 @@ async fn in_production_an_unknown_and_an_uncovered_subject_get_the_same_refusal_
     );
 }
 
+/// The link steward names the subject of each link it writes, so its grant
+/// on persons lets a write name any active person. That grant serves no
+/// read: a GET of an existing person answers as a GET of an unknown one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_link_steward_names_subjects_it_cannot_read() {
+    let fixture = RunningFixture::start("consent-person-registry", &[]).await;
+    let app = fixture.prepared.app();
+    let operator = fixture.token(json!({
+        "registry_principal": "synthetic-registry-operator",
+        "registry_actor_kind": "human",
+        "azp": "person-registry-console",
+        "scope": "registry:person:operate",
+    }));
+    let link_steward = fixture.token(json!({
+        "registry_principal": "synthetic-link-steward",
+        "scope": "consent:person:link",
+    }));
+    let person = create(
+        &app,
+        "persons",
+        "person-registry-operator",
+        &operator,
+        json!({"personCode": "P-LINKED", "legalName": "Linked Person", "district": "north"}),
+    )
+    .await;
+    create(
+        &app,
+        "person-consent-links",
+        "person-consent-link-steward",
+        &link_steward,
+        json!({"subject": person, "principal": "linked-self", "active": true}),
+    )
+    .await;
+    let unknown = "7f3c9a52-4f0e-4d8b-9a61-2b5e8c1d0f47";
+    let (status, body) = send(
+        app.clone(),
+        Method::POST,
+        "/v1/records/person-consent-links?accessProfile=person-consent-link-steward".to_owned(),
+        json!({"data": {"subject": unknown, "principal": "unknown-self", "active": true}}),
+        Some("link-unknown-subject".to_owned()),
+        link_steward.clone(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let read = |id: &str| {
+        send(
+            app.clone(),
+            Method::GET,
+            format!("/v1/records/persons/{id}?accessProfile=person-consent-link-steward"),
+            Value::Null,
+            None,
+            link_steward.clone(),
+        )
+    };
+    let (unknown_status, unknown_body) = read(unknown).await;
+    let (status, body) = read(&person).await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        status, unknown_status,
+        "linked: {body} unknown: {unknown_body}"
+    );
+    assert_eq!(without_trace(body), without_trace(unknown_body));
+    fixture.finish().await;
+}
+
 /// Under `posture`, the bodies of a self action for an unknown subject and
 /// for an existing subject the caller's link does not cover, both 412, after
 /// checking that the subject the link covers succeeds.

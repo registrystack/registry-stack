@@ -379,12 +379,18 @@ another caller's run and an unknown run answer the same 404. Run responses carry
 metadata only, never source rows or record values. Every ingestion response carries
 `Cache-Control: no-store`.
 
+Send a valid [`Registry-Access-Reason`](#access-reason) header on each Batch-backed ingestion
+request when its grant requires a reason. A Batch-backed chunk can also supply the header for a
+referenced Record type whose grant requires one. Import-backed ingestion ignores the header.
+BReg discards the reason text after validation for ingestion.
+
 The ingestion routes refuse an `Idempotency-Key` header with `400 request.invalid`. The server
 derives each chunk's attempt key from the run ID, input digest, chunk index, and chunk digest, so
 resubmitting the exact chunk is always safe. For the procedure, see
 [load records through an import window](../../operate/breg-data/#load-records-through-an-import-window).
 
-{/* Evidence: crates/registry-breg/src/api/ingestion.rs, create_run(), submit_chunk(), ingestion_response();
+{/* Evidence: crates/registry-breg/src/api/ingestion.rs, create_run(), submit_chunk(), ingestion_response(),
+    admit_ingestion(), ingestion_openapi_publishes_the_selected_grants_reason_precondition;
     crates/registry-breg/src/ingestion_store.rs, IngestionRunRecord created_issuer and created_subject;
     crates/registry-breg/src/data.rs, ingestion_route() and ingestion_chunk_idempotency_key(). */}
 
@@ -474,10 +480,10 @@ when its `digest` and `prefixDigest` equal the stored ones, the answer is the st
 `replayed: true` and nothing is written. Any other mismatch of index, digest, prefix digest, count,
 or operation answers `409 ingestion.chunk-mismatch` and writes nothing.
 
-An item whose prospective row falls outside the run profile's row boundary answers the run
-protocol's value-free `412 precondition.failed`, records `lastAttempt.outcome` as `refused`, and
-leaves the checkpoint unchanged. An ingestion item never answers the distinct
-`403 write.outside-boundary`.
+An item whose prospective row falls outside the run profile's row boundary, or whose reference
+target is missing, tombstoned, or outside the profile's reach, answers with a value-free
+`412 precondition.failed`. The run records `lastAttempt.outcome` as `refused` and keeps its
+checkpoint unchanged.
 
 | Receipt member | Meaning |
 | --- | --- |
@@ -495,6 +501,8 @@ chunk's counts stay in the run.
     crates/registry-breg/src/data.rs, plan_chunks() and canonical_chunk_body();
     crates/registry-breg/src/mutation.rs, terminal-chunk check chunk_binding.prefix_digest != run.input_digest;
     crates/registry-breg/src/postgres/mutation.rs, submit_ingestion_chunk_in() and receipt_json();
+    crates/registry-breg/tests/postgres_ingestion_runs.rs,
+    an_unavailable_ingestion_reference_is_a_value_free_precondition_refusal;
     crates/registry-breg-client/src/ingestion.rs, BREG_INGESTION_CHUNK_ALGORITHM_VERSION. */}
 
 ### List, read, and cancel

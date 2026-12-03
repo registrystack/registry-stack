@@ -351,6 +351,9 @@ pub struct ClaimContext {
     recipients: BTreeSet<String>,
     write_attribution: Option<crate::subject_access_log::WriteAttribution>,
     caller_issuer: Option<String>,
+    /// The caller's canonical row boundaries for each Record type a direct
+    /// write may reference, resolved from the same verified claims.
+    reference_row_boundaries: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -444,6 +447,36 @@ impl ClaimContext {
     #[must_use]
     pub fn recipients(&self) -> &BTreeSet<String> {
         &self.recipients
+    }
+
+    /// Add the caller's context for a Record type this write may reference.
+    /// It must be the same caller: principal, profile and purpose match.
+    pub fn with_reference_context(mut self, reference: &ClaimContext) -> Result<Self> {
+        if reference.principal != self.principal
+            || reference.access_profile != self.access_profile
+            || reference.purpose != self.purpose
+        {
+            return Err(invalid_context());
+        }
+        self.reference_row_boundaries.insert(
+            reference.entity_id.clone(),
+            reference.canonical_row_boundaries.clone(),
+        );
+        Ok(self)
+    }
+
+    /// The caller's canonical row boundaries on an explicitly admitted
+    /// reference target, including when it is the written Record type.
+    #[must_use]
+    pub fn reference_row_boundaries(&self, entity_id: &str) -> Option<&str> {
+        self.reference_row_boundaries
+            .get(entity_id)
+            .map(String::as_str)
+    }
+
+    #[must_use]
+    pub fn canonical_row_boundaries(&self) -> &str {
+        &self.canonical_row_boundaries
     }
 
     pub(crate) fn with_task_grant(
@@ -540,6 +573,7 @@ impl ClaimContext {
             recipients: BTreeSet::new(),
             write_attribution: None,
             caller_issuer: None,
+            reference_row_boundaries: BTreeMap::new(),
         })
     }
 
@@ -576,6 +610,7 @@ impl ClaimContext {
             recipients: BTreeSet::new(),
             write_attribution: None,
             caller_issuer: None,
+            reference_row_boundaries: BTreeMap::new(),
         })
     }
 

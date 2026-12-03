@@ -351,6 +351,7 @@ Not enforced:
 
 - A profile without `requireConsent` bypasses consent entirely.
   `bregctl check` reports `breg.access.consent-ungated-client` for a profile that reads a gated Record type's rows without consent while it admits any client, or while it shares a client with a gated profile.
+  A `reference` grant reads no row through any route, so it is not reported: the link steward's grant on the subject only lets its link writes name a subject, and a GET under it answers as for a subject the steward holds no grant on.
   Give each gated profile's recipients their own clients, and give an ungated reader clients no gated profile admits.
 - The feed discloses unsolicited withdrawals and invalidations.
   A recipient learns of every non-refusal decision addressed to it, including a withdrawal for a subject it never received a give for.
@@ -375,7 +376,8 @@ The self Actions answer an unknown subject exactly like a subject the caller's l
     crates/registry-breg/tests/consent_access.rs evidence_source_export_refuses_a_gated_profile;
     crates/registry-breg/tests/consent_access.rs breg.access.consent-ungated-client;
     crates/registry-breg/tests/postgres_consent_access.rs real_postgres_consent_refusals_reach_no_recipient_through_an_authored_selector;
-    crates/registry-breg/src/access.rs breg.access.consent-ungated-client. */}
+    crates/registry-breg/src/access.rs breg.access.consent-ungated-client;
+    crates/registry-breg/tests/postgres_consent_examples.rs the_link_steward_names_subjects_it_cannot_read. */}
 
 ## How the probe runs
 

@@ -4847,6 +4847,9 @@ async fn a_current_member_replays_a_stored_patch_and_a_create_only_create() {
             "recordType":"facility","operations":["create"],
             "rowBoundaries":[{"field":"organization","membership":"membership"}],
             "readableFields":["organization","label"],"writableFields":["organization","label"]
+        },{
+            "recordType":"organization","operations":["get"],"readableFields":["name"],
+            "rowBoundaries":[{"field":"id","membership":"membership"}]
         }]}
     });
     let fixture =
@@ -4920,5 +4923,534 @@ async fn a_current_member_replays_a_stored_patch_and_a_create_only_create() {
         replayed.body
     );
     assert_eq!(replayed.body, stored.body);
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_direct_write_names_only_records_the_writer_can_read() {
+    // `related` names another facility. The member reads facilities of its
+    // own organisations only, so naming one elsewhere answers as naming a
+    // missing or tombstoned one does.
+    let fixture = Fixture::create(Duration::from_secs(2)).await;
+    let member = fixture.member();
+    let own = fixture
+        .seed(Some(&fixture.keys.allowed), "own-related")
+        .await;
+    let foreign = fixture
+        .seed(Some(&fixture.keys.foreign), "foreign-related")
+        .await;
+    let gone = request(
+        &fixture.app,
+        &member,
+        Method::POST,
+        RECORDS,
+        MEMBER,
+        json!({"data":{"organization":fixture.keys.allowed,"label":"gone-related"}}),
+        None,
+    )
+    .await
+    .success(StatusCode::CREATED);
+    request(
+        &fixture.app,
+        &member,
+        Method::DELETE,
+        &record(&gone.record_id()),
+        MEMBER,
+        Value::Null,
+        Some(gone.etag()),
+    )
+    .await
+    .success(StatusCode::OK);
+    let create = |label: &str, related: String| {
+        let app = fixture.app.clone();
+        let member = member.clone();
+        let body =
+            json!({"data":{"organization":fixture.keys.allowed,"label":label,"related":related}});
+        async move { request(&app, &member, Method::POST, RECORDS, MEMBER, body, None).await }
+    };
+    create("names-own", own.record_id())
+        .await
+        .success(StatusCode::CREATED);
+    let row = create("patched", own.record_id())
+        .await
+        .success(StatusCode::CREATED);
+    let before = fixture.durable_state().await;
+    let unreachable = create("names-foreign", foreign.record_id()).await;
+    unreachable.problem(StatusCode::CONFLICT, "mutation.conflict");
+    unreachable.assert_same_problem(&create("names-missing", Uuid::new_v4().to_string()).await);
+    unreachable.assert_same_problem(&create("names-tombstoned", gone.record_id()).await);
+    // A patch that sets the reference is checked the same way, and a Batch
+    // item is refused with the whole batch.
+    request(
+        &fixture.app,
+        &member,
+        Method::PATCH,
+        &record(&row.record_id()),
+        MEMBER,
+        patch("related", foreign.record_id().as_str()),
+        Some(row.etag()),
+    )
+    .await
+    .assert_same_problem(&unreachable);
+    request(
+        &fixture.app,
+        &member,
+        Method::POST,
+        &format!("{RECORDS}:batch"),
+        MEMBER,
+        json!({"items":[
+            {"operation":"create","data":{"organization":fixture.keys.allowed,"label":"batch-own","related":own.record_id()}},
+            {"operation":"create","data":{"organization":fixture.keys.allowed,"label":"batch-foreign","related":foreign.record_id()}}
+        ]}),
+        None,
+    )
+    .await
+    .problem(StatusCode::CONFLICT, "mutation.conflict");
+    assert_eq!(
+        fixture.durable_state().await,
+        before,
+        "refused writes leave nothing behind"
+    );
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_batch_answers_an_unreachable_reference_before_its_later_items() {
+    // Each item's references are checked at that item, as a missing or
+    // tombstoned reference fails at its own row. A later refusing item then
+    // cannot tell the three apart.
+    let fixture = Fixture::create(Duration::from_secs(2)).await;
+    let member = fixture.member();
+    let foreign = fixture
+        .seed(Some(&fixture.keys.foreign), "foreign-related")
+        .await;
+    let own = fixture
+        .seed(Some(&fixture.keys.allowed), "own-related")
+        .await;
+    let gone = request(
+        &fixture.app,
+        &member,
+        Method::POST,
+        RECORDS,
+        MEMBER,
+        json!({"data":{"organization":fixture.keys.allowed,"label":"gone-related"}}),
+        None,
+    )
+    .await
+    .success(StatusCode::CREATED);
+    request(
+        &fixture.app,
+        &member,
+        Method::DELETE,
+        &record(&gone.record_id()),
+        MEMBER,
+        Value::Null,
+        Some(gone.etag()),
+    )
+    .await
+    .success(StatusCode::OK);
+    let before = fixture.durable_state().await;
+    let batch = |probe: String| {
+        let app = fixture.app.clone();
+        let member = member.clone();
+        let body = json!({"items":[
+            {"operation":"create","data":{"organization":fixture.keys.allowed,"label":"probe","related":probe}},
+            {"operation":"create","data":{"organization":fixture.keys.foreign,"label":"second-item-refused"}}
+        ]});
+        async move {
+            request(
+                &app,
+                &member,
+                Method::POST,
+                &format!("{RECORDS}:batch"),
+                MEMBER,
+                body,
+                None,
+            )
+            .await
+        }
+    };
+    let missing = batch(Uuid::new_v4().to_string()).await;
+    missing.problem(StatusCode::CONFLICT, "mutation.conflict");
+    missing.assert_same_problem(&batch(gone.record_id()).await);
+    missing.assert_same_problem(&batch(foreign.record_id()).await);
+    // A readable reference passes, so the second item's refusal answers.
+    batch(own.record_id())
+        .await
+        .problem(StatusCode::FORBIDDEN, "write.outside-boundary");
+    assert_eq!(fixture.durable_state().await, before);
+    fixture.database.cleanup().await;
+}
+
+/// The membership write project with `partner`, a facility reference to an
+/// organisation, and organisations the steward may tombstone. The member
+/// reads organisations only where it is a member; the claim-bounded writer
+/// reads any.
+fn partner_project() -> Value {
+    let mut project = membership_write_project::project();
+    project["recordTypes"]["organization"]["tombstone"] = json!(true);
+    project["recordTypes"]["facility"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"partner","type":"reference","target":"organization","classification":"internal"}));
+    for profile in [MEMBER, "claimed"] {
+        for grant in project["accessProfiles"][profile]["permissions"]["records"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if grant["recordType"] == "facility" {
+                for list in ["readableFields", "writableFields"] {
+                    grant[list].as_array_mut().unwrap().push(json!("partner"));
+                }
+            }
+        }
+    }
+    for grant in project["accessProfiles"][MEMBERSHIP_WRITER]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if grant["recordType"] == "organization" {
+            grant["operations"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("tombstone"));
+        }
+    }
+    project
+}
+
+#[tokio::test]
+async fn a_direct_write_names_only_records_of_another_type_the_writer_can_read() {
+    let fixture = Fixture::configured(
+        Duration::from_secs(2),
+        partner_project(),
+        Vec::new(),
+        |service| service,
+    )
+    .await;
+    let member = fixture.member();
+    let steward = fixture.steward();
+    let gone = request(
+        &fixture.app,
+        &steward,
+        Method::POST,
+        "/v1/records/organizations",
+        MEMBERSHIP_WRITER,
+        json!({"data":{"name":"gone","owner":MEMBER}}),
+        None,
+    )
+    .await
+    .success(StatusCode::CREATED);
+    request(
+        &fixture.app,
+        &steward,
+        Method::DELETE,
+        &format!("/v1/records/organizations/{}", gone.record_id()),
+        MEMBERSHIP_WRITER,
+        Value::Null,
+        Some(gone.etag()),
+    )
+    .await
+    .success(StatusCode::OK);
+    let create = |label: &str, partner: &str| {
+        let app = fixture.app.clone();
+        let member = member.clone();
+        let body =
+            json!({"data":{"organization":fixture.keys.allowed,"label":label,"partner":partner}});
+        async move { request(&app, &member, Method::POST, RECORDS, MEMBER, body, None).await }
+    };
+    create("names-second", &fixture.keys.second)
+        .await
+        .success(StatusCode::CREATED);
+    let row = create("patched", &fixture.keys.allowed)
+        .await
+        .success(StatusCode::CREATED);
+    let before = fixture.durable_state().await;
+    // The member writes facilities of `allowed` and is no member of `foreign`.
+    let unreachable = create("names-foreign", &fixture.keys.foreign).await;
+    unreachable.problem(StatusCode::CONFLICT, "mutation.conflict");
+    unreachable.assert_same_problem(&create("names-missing", &Uuid::new_v4().to_string()).await);
+    unreachable.assert_same_problem(&create("names-tombstoned", &gone.record_id()).await);
+    request(
+        &fixture.app,
+        &member,
+        Method::PATCH,
+        &record(&row.record_id()),
+        MEMBER,
+        patch("partner", fixture.keys.foreign.as_str()),
+        Some(row.etag()),
+    )
+    .await
+    .assert_same_problem(&unreachable);
+    request(
+        &fixture.app,
+        &member,
+        Method::POST,
+        &format!("{RECORDS}:batch"),
+        MEMBER,
+        json!({"items":[
+            {"operation":"create","data":{"organization":fixture.keys.allowed,"label":"batch-own","partner":fixture.keys.allowed}},
+            {"operation":"create","data":{"organization":fixture.keys.allowed,"label":"batch-foreign","partner":fixture.keys.foreign}}
+        ]}),
+        None,
+    )
+    .await
+    .assert_same_problem(&unreachable);
+    assert_eq!(
+        fixture.durable_state().await,
+        before,
+        "refused writes leave nothing behind"
+    );
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_reference_type_the_caller_cannot_read_answers_as_missing_and_logs_why() {
+    // The member's organisation read is bounded by a claim its token lacks, so
+    // it can read no organisation. A write naming one answers as a missing
+    // record does, and the log names the Record type and profile, never the
+    // record.
+    let mut project = partner_project();
+    for grant in project["accessProfiles"][MEMBER]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if grant["recordType"] == "organization" {
+            grant["rowBoundaries"] =
+                json!([{"field":"id","claim":"partner_organizations","operator":"in"}]);
+        }
+    }
+    let fixture = Fixture::configured(Duration::from_secs(2), project, Vec::new(), |service| {
+        service
+    })
+    .await;
+    let member = fixture.member();
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_writer(logs.clone())
+        .finish();
+    let label = "names-unreadable-type";
+    let reply = tracing::instrument::WithSubscriber::with_subscriber(
+        request(
+            &fixture.app,
+            &member,
+            Method::POST,
+            RECORDS,
+            MEMBER,
+            json!({"data":{"organization":fixture.keys.allowed,"label":label,"partner":fixture.keys.allowed}}),
+            None,
+        ),
+        subscriber,
+    )
+    .await;
+    reply.problem(StatusCode::CONFLICT, "mutation.conflict");
+    let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let line = output
+        .lines()
+        .find(|line| line.contains("reference-target-unauthorized"))
+        .unwrap_or_else(|| panic!("the refusal is logged: {output}"));
+    assert!(line.contains("\"record_type\":\"organization\""), "{line}");
+    assert!(line.contains("\"access_profile\":\"member\""), "{line}");
+    for value in [fixture.keys.allowed.as_str(), label] {
+        assert!(
+            !output.contains(value),
+            "the log carries no record values: {output}"
+        );
+    }
+    fixture.database.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_reference_grant_names_records_in_reach_and_reads_none() {
+    // The member's organisation grant only lets its writes name the
+    // organisations it is a member of. Its row reach still decides which
+    // records a write may name, and no GET answers under it.
+    let mut project = partner_project();
+    for grant in project["accessProfiles"][MEMBER]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if grant["recordType"] == "organization" {
+            grant["operations"] = json!(["reference"]);
+            grant["readableFields"] = json!([]);
+        }
+    }
+    let fixture = Fixture::configured(Duration::from_secs(2), project, Vec::new(), |service| {
+        service
+    })
+    .await;
+    // The database boundary must also refuse an ordinary read under the
+    // profile, independently of the GET route's refusal.
+    let pool = fixture.database.runtime_config.build_pool().unwrap();
+    let mut client = pool.get_for_test().await.unwrap();
+    let claims = registry_breg::postgres::ClaimContext::for_compiled(
+        &fixture.registry,
+        "organization",
+        Some(MEMBER.to_owned()),
+        MEMBER,
+        None,
+        Vec::new(),
+    )
+    .unwrap();
+    let transaction = registry_breg::postgres::begin_record_transaction(
+        &mut client,
+        RegistryLockKey::derive(PACKAGE).unwrap(),
+        Duration::from_secs(2),
+        &fixture.identity,
+        &claims,
+    )
+    .await
+    .unwrap();
+    let table = &fixture.registry.entities()["organization"].physical_table;
+    let visible: i64 = transaction
+        .transaction_for_test()
+        .query_one(
+            &format!("SELECT count(*) FROM registry_data.\"{table}\""),
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        visible, 0,
+        "ordinary queries must have no reference-only reach"
+    );
+    transaction.commit().await.unwrap();
+    drop(client);
+    drop(pool);
+    let member = fixture.member();
+    let create = |label: &str, partner: &str| {
+        let app = fixture.app.clone();
+        let member = member.clone();
+        let body =
+            json!({"data":{"organization":fixture.keys.allowed,"label":label,"partner":partner}});
+        async move { request(&app, &member, Method::POST, RECORDS, MEMBER, body, None).await }
+    };
+    create("names-second", &fixture.keys.second)
+        .await
+        .success(StatusCode::CREATED);
+    let before = fixture.durable_state().await;
+    let unreachable = create("names-foreign", &fixture.keys.foreign).await;
+    unreachable.problem(StatusCode::CONFLICT, "mutation.conflict");
+    unreachable.assert_same_problem(&create("names-missing", &Uuid::new_v4().to_string()).await);
+    assert_eq!(
+        fixture.durable_state().await,
+        before,
+        "refused writes leave nothing behind"
+    );
+    let get = |id: String| {
+        let app = fixture.app.clone();
+        let member = member.clone();
+        async move {
+            request(
+                &app,
+                &member,
+                Method::GET,
+                &format!("/v1/records/organizations/{id}"),
+                MEMBER,
+                Value::Null,
+                None,
+            )
+            .await
+        }
+    };
+    let missing = get(Uuid::new_v4().to_string()).await;
+    assert!(missing.status.is_client_error(), "{}", missing.body);
+    for id in [fixture.keys.allowed.clone(), fixture.keys.second.clone()] {
+        let reply = get(id).await;
+        assert_ne!(reply.status, StatusCode::OK, "{}", reply.body);
+        reply.assert_same_problem(&missing);
+    }
+    fixture.database.cleanup().await;
+}
+
+#[derive(Clone, Default)]
+struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
+    type Writer = Self;
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+#[tokio::test]
+async fn a_batch_item_after_a_reference_read_runs_under_the_written_types_boundaries() {
+    // The claim-bounded writer reads every organisation but writes facilities
+    // of its claimed organisations only. Reading a referenced organisation
+    // sets the organisation's row boundaries for that read alone, so the next
+    // item reaches exactly the facilities it would reach without that read.
+    let fixture = Fixture::configured(
+        Duration::from_secs(2),
+        partner_project(),
+        Vec::new(),
+        |service| service,
+    )
+    .await;
+    let claimed = fixture.claimed();
+    // A row's ETag is per profile, so the writer creates the row it renames.
+    let own = request(
+        &fixture.app,
+        &claimed,
+        Method::POST,
+        RECORDS,
+        "claimed",
+        json!({"data":{"organization":fixture.keys.allowed,"label":"own"}}),
+        None,
+    )
+    .await
+    .success(StatusCode::CREATED);
+    let foreign = fixture.seed(Some(&fixture.keys.foreign), "foreign").await;
+    let batch = |first: Value, then: &Reply, label: &str| {
+        let app = fixture.app.clone();
+        let claimed = claimed.clone();
+        let body = json!({"items":[
+            {"operation":"create","data":first},
+            {"operation":"patch","recordId":then.record_id(),"ifMatch":then.etag(),"patch":patch("label", label)}
+        ]});
+        async move {
+            request(
+                &app,
+                &claimed,
+                Method::POST,
+                &format!("{RECORDS}:batch"),
+                "claimed",
+                body,
+                None,
+            )
+            .await
+        }
+    };
+    let names_partner = |label: &str| json!({"organization":fixture.keys.allowed,"label":label,"partner":fixture.keys.allowed});
+    let plain = |label: &str| json!({"organization":fixture.keys.allowed,"label":label});
+    let before = fixture.durable_state().await;
+    let refused = batch(plain("plain-first"), &foreign, "taken").await;
+    assert!(refused.status.is_client_error(), "{}", refused.body);
+    refused.assert_same_problem(&batch(names_partner("partner-first"), &foreign, "taken").await);
+    assert_eq!(fixture.durable_state().await, before);
+    batch(names_partner("partner-then-own"), &own, "renamed")
+        .await
+        .success(StatusCode::OK);
+    let read = request(
+        &fixture.app,
+        &claimed,
+        Method::GET,
+        &record(&own.record_id()),
+        "claimed",
+        Value::Null,
+        None,
+    )
+    .await
+    .success(StatusCode::OK);
+    assert_eq!(read.body["data"]["domainData"]["label"], "renamed");
     fixture.database.cleanup().await;
 }
