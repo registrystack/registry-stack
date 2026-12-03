@@ -54,7 +54,7 @@ use axum::{
     Router,
 };
 
-use registry_platform_authcommon::RefusalRecorder;
+use registry_platform_authcommon::{FailedCheck, RefusalRecorder};
 use registry_platform_metrics::{
     sample_error_class, Exposition, HistogramSnapshot, MetricKind, ScrapeDeadline, SumCountOrder,
     CLASS_NO_TIME_LEFT, CLASS_POOL, CONTENT_TYPE as METRICS_MEDIA_TYPE,
@@ -185,15 +185,16 @@ pub struct Metrics {
 
 /// The process-wide refusal recorder: the one counter family and the one log
 /// budget that every refused request in this process shares, whichever router
-/// served it. It is built once, from a closed label space the enum owns, so
-/// construction cannot fail.
+/// served it. It is built once with the shared checks and BReg's membership
+/// check, so the closed label space is valid by construction.
 pub(crate) fn process_refusal_recorder() -> &'static Arc<RefusalRecorder> {
     static RECORDER: OnceLock<Arc<RefusalRecorder>> = OnceLock::new();
     RECORDER.get_or_init(|| Arc::new(new_refusal_recorder()))
 }
 
 fn new_refusal_recorder() -> RefusalRecorder {
-    RefusalRecorder::new("breg").expect("the refusal counter's closed label space is valid")
+    RefusalRecorder::with_additional_checks("breg", &[FailedCheck::Membership])
+        .expect("the refusal counter's closed label space is valid")
 }
 
 impl Default for Metrics {
@@ -1334,7 +1335,6 @@ mod tests {
 
     #[test]
     fn the_refusal_counter_declares_every_check_and_publishes_it_at_zero() {
-        use registry_platform_authcommon::FailedCheck;
         let rendered = Metrics::default().render(None);
         for check in FailedCheck::ALL {
             assert!(

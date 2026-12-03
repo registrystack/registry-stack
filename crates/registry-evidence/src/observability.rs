@@ -947,6 +947,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn startup_exposition_keeps_the_shared_refusal_series() {
+        let rendered = Metrics::default().render();
+        let series: Vec<_> = rendered
+            .lines()
+            .filter(|line| line.starts_with("evidence_request_refusals_total{"))
+            .collect();
+        assert!(series.contains(&"evidence_request_refusals_total{check=\"scope\"} 0"));
+        assert!(!series.iter().any(|line| line.contains("check=\"membership\"")));
+        assert_eq!(series.len(), 45);
+    }
+
+    #[test]
     fn every_status_class_is_kebab_case() {
         assert_eq!(StatusCategory::of(StatusCode::OK).as_str(), "success");
         assert_eq!(

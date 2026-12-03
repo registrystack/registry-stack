@@ -677,6 +677,18 @@ mod tests {
         response.assert_text_contains("evidence_oid4vci_store_capacity 256");
     }
 
+    #[test]
+    fn startup_exposition_keeps_the_shared_refusal_series() {
+        let rendered = Metrics::new(256).render();
+        let series: Vec<_> = rendered
+            .lines()
+            .filter(|line| line.starts_with("evidence_oid4vci_request_refusals_total{"))
+            .collect();
+        assert!(series.contains(&"evidence_oid4vci_request_refusals_total{check=\"scope\"} 0"));
+        assert!(!series.iter().any(|line| line.contains("check=\"membership\"")));
+        assert_eq!(series.len(), 45);
+    }
+
     #[tokio::test]
     async fn metrics_mark_matches_the_declared_posture() {
         use registry_platform_config::Posture;

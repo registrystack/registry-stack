@@ -1076,7 +1076,7 @@ series and one refusal counter are published:
 | `evidence_http_request_duration_seconds` | histogram | Duration of those requests |
 | `evidence_request_refusals_total{check}` | counter | Requests refused with `401`, `403` or `429`, by the check that refused them |
 
-The refusal counter has one label, `check`. Its values are the closed set of 46
+The refusal counter has one label, `check`. Its values are the closed set of 45
 failed-check names (for example `credential-missing`, `token-signature`, `scope`,
 `access-profile`, `purpose`, `revision-pin` and `rate-limit`), and every value is
 published at zero from startup. No caller value becomes a label. Each refusal
