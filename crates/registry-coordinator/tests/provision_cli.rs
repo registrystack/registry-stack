@@ -269,12 +269,20 @@ fn a_runtime_url_user_that_is_not_the_deployment_runtime_role_is_refused_before_
 }
 
 #[test]
-fn a_runtime_url_that_names_no_user_is_refused_as_missing_its_user() {
+fn invalid_runtime_urls_and_runtime_urls_without_a_user_have_distinct_refusals() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = runtime_file(directory.path());
-    for url in [
-        "postgres://db.example.org:5432/coordinator",
-        "not a postgresql url",
+    for (url, code, message) in [
+        (
+            "postgres://db.example.org:5432/coordinator",
+            "coordinator.runtime-config.runtime-role-mismatch",
+            "the runtime database URL names no user",
+        ),
+        (
+            "not a postgresql url",
+            "platform.database.invalid-url",
+            "the PostgreSQL connection URL is invalid",
+        ),
     ] {
         let output = provision_with(
             &runtime,
@@ -282,19 +290,20 @@ fn a_runtime_url_that_names_no_user_is_refused_as_missing_its_user() {
             Some(database_url("coordinator_migration", MIGRATION_PASSWORD)),
             Some(url.to_owned()),
         );
-        assert_refused(
-            &output,
-            "coordinator.runtime-config.runtime-role-mismatch",
-            "/database/runtimeUrlRef",
-        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            stderr.contains("names no user"),
-            "the refusal says the URL has no user: {stderr}"
+            !stdout.contains(url) && !stderr.contains(url),
+            "the refusal leaked the configured input for {code}"
+        );
+        assert_refused(&output, code, "/database/runtimeUrlRef");
+        assert!(
+            stderr.contains(message),
+            "the refusal for {code} omits the expected message"
         );
         assert!(
             !stderr.contains("does not log in as"),
-            "a missing user is not reported as another user: {stderr}"
+            "the refusal for {code} describes a different runtime user"
         );
     }
 }
