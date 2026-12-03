@@ -2032,7 +2032,7 @@ fn validate_cross_file_duplicate_display_labels(
                 &distributions,
             ),
             (
-                "breg.manifest-entity.duplicate-title",
+                "breg.manifest-record-type.duplicate-title",
                 "manifest entities",
                 &entities,
             ),
@@ -2660,7 +2660,7 @@ fn validate_manifest_projection(
         let path = format!("project.recordTypes[{}].primaryDataset", entity.id);
         let Some(dataset_id) = entity.primary_dataset.as_deref() else {
             errors.push(Diagnostic::error(
-                "breg.manifest-projection.entity-primary-dataset-required",
+                "breg.manifest-projection.record-type-primary-dataset-required",
                 path,
                 "every exposed entity must name one primaryDataset",
             ));
@@ -2671,7 +2671,7 @@ fn validate_manifest_projection(
         }
         if !datasets.contains_key(dataset_id) {
             errors.push(Diagnostic::error(
-                "breg.manifest-projection.entity-dataset-dangling",
+                "breg.manifest-projection.record-type-dataset-dangling",
                 path,
                 "entity primaryDataset must reference manifestProjection.datasets[]",
             ));
@@ -2682,7 +2682,7 @@ fn validate_manifest_projection(
     for (index, dataset) in projection.datasets.iter().enumerate() {
         if !members.contains_key(dataset.id.as_str()) {
             errors.push(Diagnostic::error(
-                "breg.manifest-projection.dataset-entities-empty",
+                "breg.manifest-projection.dataset-record-types-empty",
                 format!("project.manifestProjection.datasets[{index}]"),
                 "every dataset must contain at least one exposed entity",
             ));
@@ -2829,7 +2829,7 @@ fn validate_manifest_projection(
         let path = format!("project.manifestProjection.entities[{}]", metadata.id);
         if !entity_ids.insert(metadata.id.as_str()) {
             errors.push(Diagnostic::error(
-                "breg.manifest-projection.entity-duplicate",
+                "breg.manifest-projection.record-type-duplicate",
                 path,
                 "Registry Manifest entity metadata must be unique",
             ));
@@ -2837,7 +2837,7 @@ fn validate_manifest_projection(
         }
         let Some((entity, visible_fields)) = visible.get(metadata.id.as_str()) else {
             errors.push(Diagnostic::error(
-                "breg.manifest-projection.entity-not-visible",
+                "breg.manifest-projection.record-type-not-visible",
                 path,
                 "Registry Manifest metadata may describe only an entity visible through the selected access profile",
             ));
@@ -4468,7 +4468,7 @@ fn validate_entities(
         nonempty(
             &entity.primary_dataset,
             "recordTypes[].primaryDataset",
-            "breg.manifest-projection.entity-primary-dataset-required",
+            "breg.manifest-projection.record-type-primary-dataset-required",
             errors,
         );
         validate_id(&entity.route, "recordTypes[].route", errors);
