@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{HeaderName, HeaderValue, Method, Request, StatusCode};
-use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use client_http::ClientHttp;
 use postgres_harness::TestDatabase;
@@ -25,7 +25,7 @@ use registry_breg::api::{
 };
 use registry_breg::audit::RegistryAudit;
 use registry_breg::compiler::{compile_project, CompileProfile};
-use registry_breg::contract::parse_project_json;
+use registry_breg::contract::{parse_module_json, parse_project_json};
 use registry_breg::cursor::CursorCodec;
 use registry_breg::field_encryption::{FieldEncryptionProvider, FieldEncryptionService};
 use registry_breg::import_authority::{
@@ -4296,47 +4296,20 @@ async fn an_outside_boundary_ingestion_item_remains_a_value_free_precondition_re
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unavailable_ingestion_reference_is_a_value_free_precondition_refusal() {
-    let mut source: Value = serde_json::from_str(&format!("{FIXTURE_HEAD}{FIXTURE_TAIL}")).unwrap();
-    source["recordTypes"]["widget"]["fields"]
+    let mut source = widget_project_with_ledger_reference();
+    source["accessProfiles"]["operator"]["permissions"]["records"]
         .as_array_mut()
         .unwrap()
-        .push(
-            json!({"id":"ledger","type":"reference","target":"ledger","classification":"public"}),
-        );
-    let grants = source["accessProfiles"]["operator"]["permissions"]["records"]
-        .as_array_mut()
-        .unwrap();
-    grants[0]["writableFields"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("ledger"));
-    grants.push(json!({
-        "recordType":"ledger","operations":["reference"],
-        "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
-    }));
+        .push(json!({
+            "recordType":"ledger","operations":["reference"],
+            "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
+        }));
     let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
     let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
     let harness = IngestionHarness::from_registry(Arc::new(registry)).await;
     let claims = operator_claims(PRINCIPAL, "zone-a");
-    let outside = Uuid::new_v4().to_string();
-    let inside = Uuid::new_v4().to_string();
-    let ledger = &harness.registry.entities()["ledger"];
-    harness
-        .database
-        .admin
-        .execute(
-            &format!(
-                "INSERT INTO registry_data.\"{}\" (record_id, active_package_revision, \"{}\", \"{}\")
-             VALUES ($1::text::uuid, $3, 'zone-b', 'ledger-canary'),
-                    ($2::text::uuid, $3, 'zone-a', 'in-reach')",
-                ledger.physical_table,
-                ledger.fields["jurisdiction"].physical_name,
-                ledger.fields["memo"].physical_name,
-            ),
-            &[&outside, &inside, &harness.identity.activation_id],
-        )
-        .await
-        .expect("seed synthetic ledgers inside and outside the run's boundary");
+    let outside = harness.seed_ledger("zone-b", "ledger-canary").await;
+    let inside = harness.seed_ledger("zone-a", "in-reach").await;
 
     let chunk_plan = |target: &str| {
         let items = [json!({"operation":"create","data":{
@@ -4391,6 +4364,143 @@ async fn an_unavailable_ingestion_reference_is_a_value_free_precondition_refusal
     assert_eq!(committed["run"]["committedItems"], 1);
     assert_eq!(durable_widget_count(&harness).await, 1);
     harness.database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn direct_batch_requires_the_reference_targets_reason_atomically() {
+    let (harness, items) = reason_required_reference_batch().await;
+    let claims = operator_claims(PRINCIPAL, "zone-a");
+    let mut headers = vec![
+        ("content-type", "application/json"),
+        ("idempotency-key", "direct-reason-batch"),
+    ];
+    let body = serde_json::to_vec(&json!({"items":items})).unwrap();
+    let response = send(
+        &harness.app,
+        Method::POST,
+        "/v1/records/widgets:batch",
+        Some(claims.clone()),
+        &headers,
+        body.clone(),
+    )
+    .await;
+    let status = response.status();
+    let problem = body_json(response).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{problem}");
+    assert_eq!(problem["code"], "mutation.conflict");
+    assert_no_reference_batch_commit(&harness).await;
+
+    let reason = URL_SAFE_NO_PAD.encode("Link the authorized ledger");
+    headers.push(("registry-access-reason", &reason));
+    let response = send(
+        &harness.app,
+        Method::POST,
+        "/v1/records/widgets:batch",
+        Some(claims),
+        &headers,
+        body,
+    )
+    .await;
+    let status = response.status();
+    let committed = body_json(response).await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    assert_eq!(committed["results"].as_array().unwrap().len(), 2);
+    assert_eq!(durable_widget_count(&harness).await, 2);
+    harness.database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ingestion_batch_requires_the_reference_targets_reason_atomically() {
+    let (harness, items) = reason_required_reference_batch().await;
+    let claims = operator_claims(PRINCIPAL, "zone-a");
+    let chunks = plan_chunks(&items, 3);
+    let run_id = harness.create_run(&claims, &chunks).await;
+    let path = format!("/v1/records/widgets/ingestion-runs/{run_id}/chunks");
+    let chunk = chunk_body(&chunks, 0);
+    let response = harness.post_json(&path, &claims, chunk.clone()).await;
+    let status = response.status();
+    let problem = body_json(response).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{problem}");
+    assert_eq!(problem["code"], "precondition.failed");
+    assert_eq!(problem["detail"], "The mutation precondition failed.");
+    let run = harness.read_run(&claims, &run_id).await;
+    assert_eq!(run["status"], "open");
+    assert_eq!(run["nextChunkIndex"], 0);
+    assert_eq!(run["committedItems"], 0);
+    assert_eq!(run["lastAttempt"]["outcome"], "refused");
+    assert_no_reference_batch_commit(&harness).await;
+
+    let reason = URL_SAFE_NO_PAD.encode("Link the authorized ledger");
+    let response = send(
+        &harness.app,
+        Method::POST,
+        &path,
+        Some(claims),
+        &[
+            ("content-type", "application/json"),
+            ("registry-access-reason", &reason),
+        ],
+        serde_json::to_vec(&chunk).unwrap(),
+    )
+    .await;
+    let status = response.status();
+    let committed = body_json(response).await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    assert_eq!(committed["run"]["status"], "complete");
+    assert_eq!(committed["run"]["nextChunkIndex"], 1);
+    assert_eq!(committed["run"]["committedItems"], 2);
+    assert_eq!(committed["receipt"]["replayed"], false);
+    assert_eq!(durable_widget_count(&harness).await, 2);
+    harness.database.cleanup().await;
+}
+
+async fn reason_required_reference_batch() -> (IngestionHarness, Vec<Value>) {
+    let project =
+        parse_project_json(&serde_json::to_vec(&widget_project_with_ledger_reference()).unwrap())
+            .expect("reference fixture parses");
+    // The target's module grant owns the reason requirement. The widget's
+    // Batch grant has no reason precondition of its own.
+    let ledger = parse_module_json(
+        &serde_json::to_vec(&json!({
+            "apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1",
+            "kind":"BRegModule","id":"ledger-authority","version":"1",
+            "extendRecordTypes":{"ledger":{"accessProfiles":{"operator":{
+                "principalClaim":"registry_principal","requiredScopes":["records:write"],
+                "requiredPurposes":["case-management","case-review"],
+                "operations":["reference"],"requireAccessReason":true,
+                "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
+            }}}}
+        }))
+        .unwrap(),
+    )
+    .expect("ledger module parses");
+    let registry = compile_project(&project, &[ledger], CompileProfile::Authoring)
+        .expect("reason-required reference fixture compiles");
+    let harness = IngestionHarness::from_registry(Arc::new(registry)).await;
+    let target = harness.seed_ledger("zone-a", "in-reach").await;
+    let mut items = announce_items("reason-batch", 2);
+    // A reference-free first item must roll back if the second is refused.
+    items[1]["data"]["ledger"] = json!(target);
+    (harness, items)
+}
+
+async fn assert_no_reference_batch_commit(harness: &IngestionHarness) {
+    assert_eq!(durable_widget_count(harness).await, 0);
+    let durable = harness
+        .database
+        .admin
+        .query_one(
+            "SELECT
+                (SELECT count(*) FROM registry_internal.registry_revisions WHERE entity_id = 'widget'),
+                (SELECT count(*) FROM registry_internal.registry_idempotency),
+                (SELECT count(*) FROM registry_internal.registry_ingestion_run_chunks)",
+            &[],
+        )
+        .await
+        .expect("durable mutation state is inspectable");
+    assert_eq!(durable.get::<_, i64>(0), 0, "no widget revision");
+    assert_eq!(durable.get::<_, i64>(1), 0, "no idempotency receipt");
+    assert_eq!(durable.get::<_, i64>(2), 0, "no chunk receipt");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -4949,6 +5059,26 @@ impl IngestionHarness {
         Self::from_registry(Arc::new(compiled_registry())).await
     }
 
+    async fn seed_ledger(&self, jurisdiction: &str, memo: &str) -> String {
+        let target = Uuid::new_v4();
+        let ledger = &self.registry.entities()["ledger"];
+        self.database
+            .admin
+            .execute(
+                &format!(
+                    "INSERT INTO registry_data.\"{}\" (record_id, active_package_revision, \"{}\", \"{}\")
+                     VALUES ($1, $2, $3, $4)",
+                    ledger.physical_table,
+                    ledger.fields["jurisdiction"].physical_name,
+                    ledger.fields["memo"].physical_name,
+                ),
+                &[&target, &self.identity.activation_id, &jurisdiction, &memo],
+            )
+            .await
+            .expect("seed an active synthetic ledger");
+        target.to_string()
+    }
+
     /// Build the same harness around one caller-chosen compiled registry, so a
     /// test can pin authored shapes the shared fixture does not carry.
     async fn from_registry(registry: Arc<registry_breg::CompiledRegistry>) -> Self {
@@ -5503,6 +5633,22 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
         .expect("ingestion fixture parses");
     compile_project(&project, &[], CompileProfile::Authoring)
         .expect("ingestion fixture compiles to trusted inventories")
+}
+
+fn widget_project_with_ledger_reference() -> Value {
+    let mut project: Value =
+        serde_json::from_str(&format!("{FIXTURE_HEAD}{FIXTURE_TAIL}")).unwrap();
+    project["recordTypes"]["widget"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"id":"ledger","type":"reference","target":"ledger","classification":"public"}),
+        );
+    project["accessProfiles"]["operator"]["permissions"]["records"][0]["writableFields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("ledger"));
+    project
 }
 
 fn compiled_registry_with_created_webhook() -> registry_breg::CompiledRegistry {
