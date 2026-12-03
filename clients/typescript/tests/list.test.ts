@@ -1,10 +1,7 @@
 import test from 'node:test'
 import { make } from './helpers.ts'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { readFileSync } from 'node:fs'
 import { generate } from '../generate.ts'
 import { Client } from './fixtures/breg-list.ts'
 import { Client as FacilityClient } from '../generated/breg-facility.ts'
@@ -27,7 +24,7 @@ test('the generator types list options from each query profile', () => {
   assert.match(output, /^export interface ListOptions \{$/mu)
   assert.match(output, /accessProfile\?: "licence-holder"; where: \(\{ "holderId": FieldValue<ListRows\["licence"\], "holderId"> \} \| \{ "licenceNumber": FieldValue<[^>]+>; "status": FieldValue<[^>]+> \}\) & \{/u)
   assert.match(output, /accessProfile\?: "licence-officer"; where\?: \{ "expiresOn"\?: Filter<FieldValue<ListRows\["licence"\], "expiresOn">, "range">/u)
-  assert.match(output, /orderBy\?: "expiresOn" \| "holderName" \| "holderName desc"; select\?: ReadonlyArray<"expiresOn" \| "fee" \| "holderName" \| "licenceNumber" \| "region" \| "status">; count\?: boolean; top\?: number/u)
+  assert.match(output, /orderBy\?: "expiresOn" \| "holderName" \| "holderName desc"; select\?: ReadonlyArray<"expiresOn" \| "fee" \| "holderName" \| "licenceNumber" \| "region" \| "status">; count\?: boolean; limit\?: number/u)
   assert.match(output, /"site": \(CallOptions & \{ accessProfile\?: never; where\?: \{ "siteCode"\?: /u)
 })
 
@@ -82,7 +79,7 @@ for (const [name, change, pointer] of [
   })
 }
 
-test('list builds the query from where, orderBy, select, top and count', async () => {
+test('list builds the query from where, orderBy, select, limit and count', async () => {
   const { urls, client } = recording()
   const page = await client.list('licence', {
     accessProfile: 'licence-officer',
@@ -90,7 +87,7 @@ test('list builds the query from where, orderBy, select, top and count', async (
       status: ['active', 'suspended'], region: 'north', holderName: { startsWith: "O'Br" },
       expiresOn: { lt: '2028-01-01', ge: '2027-01-01' }, suspendedOn: { isNull: true }, fee: 25.5,
     },
-    orderBy: 'holderName desc', select: ['licenceNumber', 'status'], top: 25, count: true,
+    orderBy: 'holderName desc', select: ['licenceNumber', 'status'], limit: 25, count: true,
   })
   assert.deepEqual(page, { items: [{ id: licence.recordId, revision: licence.revisionId, data: licence.domainData }], nextCursor: 'next-1', count: 7 })
   assert.equal(urls[0]!.pathname, '/v1/records/licences')
@@ -98,7 +95,7 @@ test('list builds the query from where, orderBy, select, top and count', async (
     accessProfile: 'licence-officer',
     $filter: "status in ('active','suspended') and region eq 'north' and startswith(holderName,'O''Br')" +
       " and expiresOn ge '2027-01-01' and expiresOn lt '2028-01-01' and suspendedOn eq null and fee eq 25.5",
-    $orderby: 'holderName desc', $select: 'licenceNumber,status', $top: '25', $count: 'true',
+    $orderby: 'holderName desc', $select: 'licenceNumber,status', limit: '25', $count: 'true',
   })
 })
 
@@ -110,57 +107,42 @@ test('a call profile beats the default on a list, and a list without a profile p
   assert.deepEqual(urls.map(url => url.searchParams.get('accessProfile')), ['licence-holder', 'licence-officer', null])
 })
 
-test('a continuation sends only the access profile and the cursor', async () => {
-  const { urls, client } = recording(() => Response.json({ items: [], pageInfo: { nextCursor: null } }))
-  const options = { accessProfile: 'licence-officer', after: 'next-1' } as const
-  assert.deepEqual(await client.list('licence', options), { items: [], nextCursor: null })
-  assert.deepEqual(query(urls[0]!), { accessProfile: 'licence-officer', $skiptoken: 'next-1' })
-})
-
-test('a generated BReg client uses declared limit and cursor keys', async t => {
-  const doc = fixture()
-  doc.components.parameters.top.name = 'limit'
-  doc.components.parameters.skiptoken.name = 'cursor'
-  const directory = mkdtempSync(join(tmpdir(), 'registry-list-pagination-'))
-  t.after(() => rmSync(directory, { recursive: true, force: true }))
-  const file = join(directory, 'client.ts')
-  writeFileSync(file, generate(JSON.stringify(doc), {
-    breg: true,
-    coreImport: fileURLToPath(new URL('../core.ts', import.meta.url)),
-    schemaImport: fileURLToPath(new URL('../schema.ts', import.meta.url)),
+test('list and generated page methods preserve the returned cursor and send only it and the profile', async () => {
+  const opaque = 'opaque+/='
+  const { urls, client } = recording(() => Response.json({
+    items: [],
+    pageInfo: { nextCursor: opaque },
   }))
-  const { Client } = await import(file) as typeof import('./fixtures/breg-list.ts')
-  const urls: URL[] = []
-  const fetch: typeof globalThis.fetch = async url => {
-    urls.push(new URL(String(url)))
-    return Response.json({ items: [], pageInfo: { nextCursor: null } })
-  }
-  const client = make(Client, { baseUrl, token: () => 'fixture', fetch })
-  await Reflect.apply(client.list, client, ['licence', { accessProfile: 'licence-officer', where: { status: 'active' }, limit: 3 }])
-  await Reflect.apply(client.list, client, ['licence', { accessProfile: 'licence-officer', cursor: 'opaque+/=' }])
-  await assert.rejects(Reflect.apply(client.list, client, ['licence', {
-    accessProfile: 'licence-officer', cursor: 'opaque+/=', limit: 3,
-  }]), /Use cursor without first-page query options/u)
-  // The generated call signature follows the synthetic OpenAPI's query names.
+  const first = await client.list('licence', {
+    accessProfile: 'licence-officer', where: { status: 'active' }, limit: 3,
+  })
+  assert.equal(first.nextCursor, opaque)
+  await client.list('licence', { accessProfile: 'licence-officer', cursor: first.nextCursor! })
+
   const options = { query: { accessProfile: 'licence-officer', limit: 3, $filter: "status eq 'active'" } } as const
-  await client.records_licence_listPage(options)
-  await client.records_licence_listPage(options, 'opaque+/=')
+  const page = await client.records_licence_listPage(options)
+  assert.equal(page.nextCursor, opaque)
+  await client.records_licence_listPage(options, page.nextCursor!)
   assert.deepEqual(urls.map(query), [
     { accessProfile: 'licence-officer', $filter: "status eq 'active'", limit: '3' },
-    { accessProfile: 'licence-officer', cursor: 'opaque+/=' },
+    { accessProfile: 'licence-officer', cursor: opaque },
     { accessProfile: 'licence-officer', limit: '3', $filter: "status eq 'active'" },
-    { accessProfile: 'licence-officer', cursor: 'opaque+/=' },
+    { accessProfile: 'licence-officer', cursor: opaque },
   ])
+  for (const index of [1, 3]) {
+    assert.equal(urls[index]!.searchParams.size, 2)
+    assert.match(urls[index]!.search, /cursor=opaque%2B%2F%3D/u)
+  }
 })
 
 test('a single-profile route sends no access profile', async () => {
   const { urls, client } = recording(() => Response.json({ items: [], pageInfo: { nextCursor: null } }))
   await client.list('site', { where: { siteCode: 'S-1' }, orderBy: 'label' })
   await client.list('site')
-  await client.list('site', { after: 'next-2' })
-  await client.records_site_listPage({ query: { $top: 3 } }, 'next-3')
-  assert.deepEqual(urls.map(query), [{ $filter: "siteCode eq 'S-1'", $orderby: 'label' }, {}, { $skiptoken: 'next-2' },
-    { $skiptoken: 'next-3' }])
+  await client.list('site', { cursor: 'next-2' })
+  await client.records_site_listPage({ query: { limit: 3 } }, 'next-3')
+  assert.deepEqual(urls.map(query), [{ $filter: "siteCode eq 'S-1'", $orderby: 'label' }, {}, { cursor: 'next-2' },
+    { cursor: 'next-3' }])
 })
 
 test('a profile with required filters lists only with one of its alternatives', async () => {
@@ -198,9 +180,9 @@ test('list explains a refusal from the profile and never repeats a value', async
     [{ ...officer, select: [] }, '`select` needs at least one property'],
     [{ ...officer, select: ['fee', 'fee'] }, '`select` names a property twice'],
     [{ ...officer, select: ['suspendedOn'] }, '`suspendedOn` cannot be selected under profile `licence-officer`'],
-    [{ ...officer, top: 0 }, '`top` must be a whole number from 1 to 50 under profile `licence-officer`'],
-    [{ ...officer, top: 51 }, '`top` must be a whole number from 1 to 50 under profile `licence-officer`'],
-    [{ ...officer, top: 1.5 }, '`top` must be a whole number from 1 to 50 under profile `licence-officer`'],
+    [{ ...officer, limit: 0 }, '`limit` must be a whole number from 1 to 50 under profile `licence-officer`'],
+    [{ ...officer, limit: 51 }, '`limit` must be a whole number from 1 to 50 under profile `licence-officer`'],
+    [{ ...officer, limit: 1.5 }, '`limit` must be a whole number from 1 to 50 under profile `licence-officer`'],
     [{ accessProfile: 'licence-holder', where: { holderId, region: 'private' } }, '`region` cannot be filtered under profile `licence-holder`'],
     [{ accessProfile: 'licence-holder', where: { holderId }, count: true }, 'Profile `licence-holder` does not allow count'],
     [{ ...officer, count: 'yes' }, '`count` must be true or false'],
@@ -265,12 +247,20 @@ function typeChecks(client: Client, facility: FacilityClient) {
   client.list('missing')
   client.list('licence', { accessProfile: 'licence-officer', where: {
     expiresOn: { ge: '2027-01-01' }, suspendedOn: { isNull: false }, holderName: { contains: 'Br' }, fee: 3,
-  }, orderBy: 'holderName desc', count: true, top: 10 }).then(page => page.count)
+  }, orderBy: 'holderName desc', count: true, limit: 10 }).then(page => page.count)
   client.list('site').then(page => {
     const code: string | undefined = page.items[0]?.data.siteCode
     // @ts-expect-error rows are typed.
     return page.items[0]?.data.missing ?? code
   })
+  // @ts-expect-error page size is exposed as limit.
+  client.list('licence', { accessProfile: 'licence-officer', top: 3 })
+  // @ts-expect-error continuation is exposed as cursor.
+  client.list('licence', { accessProfile: 'licence-officer', after: 'opaque' })
+  // @ts-expect-error the raw BReg query exposes limit.
+  client.records_licence_listPage({ query: { accessProfile: 'licence-officer', $top: 3 } })
+  // @ts-expect-error the raw BReg query exposes cursor.
+  client.call('records.licence.list', { query: { accessProfile: 'licence-officer', $skiptoken: 'opaque' } })
   // @ts-expect-error facility-assignment filters facility by equality, in and null checks only.
   facility.list('facility-assignment', { accessProfile: 'facility-reader', where: { facility: { startsWith: 'a' } } })
 }
@@ -278,14 +268,14 @@ void typeChecks
 
 test('continuation skips required filters and refuses new query options before dispatch', async () => {
   const { urls, client } = recording()
-  await client.list('licence', { accessProfile: 'licence-holder', after: 'cursor' })
-  for (const extra of [{ where: { holderId } }, { orderBy: 'expiresOn' }, { select: ['status'] }, { count: false }, { top: 5 }]) {
-    await assert.rejects(client.list('licence', { accessProfile: 'licence-holder', after: 'private', ...extra } as never),
-      { name: 'TypeError', message: 'Use after without where, orderBy, select, count or top.' })
+  await client.list('licence', { accessProfile: 'licence-holder', cursor: 'cursor' })
+  for (const extra of [{ where: { holderId } }, { orderBy: 'expiresOn' }, { select: ['status'] }, { count: false }, { limit: 5 }]) {
+    await assert.rejects(client.list('licence', { accessProfile: 'licence-holder', cursor: 'private', ...extra } as never),
+      { name: 'TypeError', message: 'Use cursor without first-page query options.' })
   }
-  await assert.rejects(client.list('licence', { accessProfile: 'licence-holder', after: '' }),
-    { name: 'TypeError', message: 'Use a nonempty cursor for after.' })
-  assert.deepEqual(urls.map(query), [{ accessProfile: 'licence-holder', $skiptoken: 'cursor' }])
+  await assert.rejects(client.list('licence', { accessProfile: 'licence-holder', cursor: '' }),
+    { name: 'TypeError', message: 'Use a nonempty cursor.' })
+  assert.deepEqual(urls.map(query), [{ accessProfile: 'licence-holder', cursor: 'cursor' }])
 })
 
 test('a list that requires its profile refuses without one, even when it publishes only one', async () => {
@@ -300,7 +290,7 @@ test('a client default the record type does not publish is refused with a messag
   const unpublished = { name: 'TypeError', message: "The client's default access profile is not one this record type publishes, so name one on the call." }
   const { client, urls } = recording(undefined, 'licence-officer')
   await assert.rejects(client.list('permit', {} as never), unpublished)
-  await assert.rejects(client.list('permit', { after: 'cursor' } as never), unpublished)
+  await assert.rejects(client.list('permit', { cursor: 'cursor' } as never), unpublished)
   assert.equal(urls.length, 0)
   const facility = make(FacilityClient, { baseUrl, token: () => 'fixture', profile: 'facility-reader', fetch: async () => { throw new Error('nothing is sent') } })
   await assert.rejects(facility.list('directory-entry'), unpublished)
@@ -331,9 +321,14 @@ test('list and read return the same facility row and preserve the sub-collection
   assert.deepEqual((await client.call('records.facility.path.operators', {
     path: { record_id: holderId }, query: { accessProfile: 'facility-reader' },
   })).data.items, [])
-  assert.deepEqual((await client.records_facility_path_operatorsPage({
-    path: { record_id: holderId }, query: { accessProfile: 'facility-reader' },
-  })).items, [])
+  const options = { path: { record_id: holderId }, query: { accessProfile: 'facility-reader', limit: 3 } } as const
+  assert.deepEqual((await client.records_facility_path_operatorsPage(options)).items, [])
+  assert.deepEqual((await client.records_facility_path_operatorsPage(options, 'opaque+/=')).items, [])
+  assert.deepEqual(urls.slice(2).map(query), [
+    { accessProfile: 'facility-reader' },
+    { accessProfile: 'facility-reader', limit: '3' },
+    { accessProfile: 'facility-reader', cursor: 'opaque+/=' },
+  ])
 })
 
 test('read refuses a private profile locally and preserves a 404 refusal', async () => {
@@ -360,9 +355,9 @@ function readTypeChecks(client: FacilityClient, licence: Client) {
   // @ts-expect-error sub-collections use call or their generated page method
   void client.list('records.facility.path.operators')
   // @ts-expect-error a continuation carries the original filters
-  void licence.list('licence', { accessProfile: 'licence-officer', after: 'cursor', count: false })
-  // @ts-expect-error a continuation keeps the first page's size, so it takes no top
-  void licence.list('licence', { accessProfile: 'licence-officer', after: 'cursor', top: 50 })
+  void licence.list('licence', { accessProfile: 'licence-officer', cursor: 'cursor', count: false })
+  // @ts-expect-error a continuation keeps the first page's size, so it takes no limit
+  void licence.list('licence', { accessProfile: 'licence-officer', cursor: 'cursor', limit: 50 })
   void client.read('facility', holderId, { accessProfile: 'proposal-reviewer' }).then(row => {
     const name: string | undefined = row.data.name
     // @ts-expect-error the facility row only exposes declared domain fields
@@ -372,15 +367,15 @@ function readTypeChecks(client: FacilityClient, licence: Client) {
 void readTypeChecks
 
 
-test('list checks filters against the default profile and reuses it for after', async () => {
+test('list checks filters against the default profile and reuses it for continuation', async () => {
   const { client, urls } = recording(undefined, 'licence-officer')
   const page = await client.list('licence', { where: { region: 'north' } })
   await assert.rejects(client.list('licence', { where: { licenceNumber: 'L-1' } } as never),
     { name: 'TypeError', message: '`licenceNumber` cannot be filtered under profile `licence-officer`' })
-  await client.list('licence', { after: page.nextCursor! })
+  await client.list('licence', { cursor: page.nextCursor! })
   assert.deepEqual(urls.map(query), [
     { accessProfile: 'licence-officer', $filter: "region eq 'north'" },
-    { accessProfile: 'licence-officer', $skiptoken: 'next-1' },
+    { accessProfile: 'licence-officer', cursor: 'next-1' },
   ])
 })
 

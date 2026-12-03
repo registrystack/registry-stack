@@ -46,9 +46,9 @@
           "maxLength": 128
         }
       },
-      "top": {
+      "limit": {
         "in": "query",
-        "name": "$top",
+        "name": "limit",
         "required": false,
         "explode": false,
         "schema": {
@@ -66,9 +66,9 @@
           "type": "boolean"
         }
       },
-      "skiptoken": {
+      "cursor": {
         "in": "query",
-        "name": "$skiptoken",
+        "name": "cursor",
         "required": false,
         "explode": false,
         "schema": {
@@ -461,13 +461,13 @@
             "$ref": "#/components/parameters/orderby"
           },
           {
-            "$ref": "#/components/parameters/top"
+            "$ref": "#/components/parameters/limit"
           },
           {
             "$ref": "#/components/parameters/count"
           },
           {
-            "$ref": "#/components/parameters/skiptoken"
+            "$ref": "#/components/parameters/cursor"
           }
         ],
         "responses": {
@@ -556,10 +556,10 @@
             "$ref": "#/components/parameters/orderby"
           },
           {
-            "$ref": "#/components/parameters/top"
+            "$ref": "#/components/parameters/limit"
           },
           {
-            "$ref": "#/components/parameters/skiptoken"
+            "$ref": "#/components/parameters/cursor"
           }
         ],
         "responses": {
@@ -626,10 +626,10 @@
             "$ref": "#/components/parameters/orderby"
           },
           {
-            "$ref": "#/components/parameters/top"
+            "$ref": "#/components/parameters/limit"
           },
           {
-            "$ref": "#/components/parameters/skiptoken"
+            "$ref": "#/components/parameters/cursor"
           }
         ],
         "responses": {

@@ -179,6 +179,16 @@ const bregPatchValue = new RegExp(
   'u',
 )
 
+const bregPatchOperationValue = new RegExp(
+  '^/paths/~1v1~1records~1' + record +
+  '(?:~1\\{record_id\\}/patch/requestBody/content/application~1json-patch\\+json/schema/items' +
+  '|(?::batch|~1ingestion-runs~1\\{run_id\\}~1chunks)/post/requestBody/content/application~1json/schema' +
+    '/properties/items/items/oneOf/[01]/properties/patch/items)' +
+  '/oneOf/[0-3]/properties/value$',
+  'u',
+)
+const bregAsOfRoute = new RegExp('^/v1/records/' + record + ':as-of$', 'u')
+
 const isJson = (media: string) => /(?:\/json|\+json)(?:;|$)/u.test(media)
 const members = (value: Node | undefined): [string, any][] => Object.entries(value ?? {})
 const identifier = (value: string) => value.replace(/[^a-zA-Z0-9_]/gu, '_')
@@ -287,6 +297,22 @@ export function generate(source: string, settings: Settings = {}): string {
     lookup(target)
     return target
   }
+  function allowsBregPatchValue(pointer: string): boolean {
+    if (bregPatchValue.test(pointer)) return true
+    if (!bregPatchOperationValue.test(pointer)) return false
+    const branchPointer = pointer.slice(0, -'/properties/value'.length)
+    const batchEnd = branchPointer.indexOf('/properties/patch/items/')
+    if (batchEnd !== -1) {
+      const item = lookup(branchPointer.slice(0, batchEnd))
+      if (item.properties?.operation?.const !== 'patch'
+          || !Array.isArray(item.required) || !item.required.includes('operation')) return false
+    }
+    const branch = lookup(branchPointer)
+    const operation = branch.properties?.op?.const
+    return (operation === 'add' || operation === 'replace' || operation === 'test')
+      && branch.properties?.path?.type === 'string'
+      && Array.isArray(branch.required) && ['op', 'path', 'value'].every(name => branch.required.includes(name))
+  }
   function audit(schema: Node | boolean, pointer: string): void {
     if (rules.has(pointer)) return
     if (schema === false) { rules.set(pointer, false); return }
@@ -300,7 +326,7 @@ export function generate(source: string, settings: Settings = {}): string {
       }
     }
     if (!keys.some(key => keywords.has(key))) {
-      if (!allowed.has(pointer) && !(breg && bregPatchValue.test(pointer))) {
+      if (!allowed.has(pointer) && !(breg && allowsBregPatchValue(pointer))) {
         fail(pointer, 'unconstrained schema is outside the reviewed allowlist')
       }
       used.add(pointer)
@@ -613,10 +639,14 @@ export function generate(source: string, settings: Settings = {}): string {
           parameterMap.set(value.in + ':' + value.name, { value, pointer: at })
         })
       }
+      const exclusiveAsOf = breg && method === 'get' && bregAsOfRoute.test(path)
+        && parameterMap.has('query:asOf') && parameterMap.has('query:cursor')
       const args: Node = {}
       let requiredOptions = false
       for (const [location, group] of [['path', 'path'], ['query', 'query'], ['header', 'headers']] as const) {
         const fields: string[] = []
+        const continuationFields: string[] = []
+        const asOfQuery = exclusiveAsOf && location === 'query'
         let required = false
         for (const { value, pointer: at } of parameterMap.values()) {
           if (value.in !== location) continue
@@ -629,12 +659,19 @@ export function generate(source: string, settings: Settings = {}): string {
           }
           const declaredType = describe(value.schema, child(at, 'schema'))
           const profileType = breg && value.name === 'accessProfile' && profiles?.length ? profile : undefined
-          const requiredParameter = value.required === true && !(location === 'query' && value.name === 'accessProfile')
-          fields.push(quote(value.name) + (requiredParameter ? '' : '?') + ': ' + (profileType ?? declaredType))
+          const field = quote(value.name)
+          const type = profileType ?? declaredType
+          const requiredParameter = (asOfQuery && value.name === 'asOf') ||
+            (value.required === true && !(location === 'query' && value.name === 'accessProfile'))
+          fields.push(asOfQuery && value.name === 'cursor' ? field + '?: never'
+            : field + (requiredParameter ? '' : '?') + ': ' + type)
+          if (asOfQuery) continuationFields.push(value.name === 'cursor' ? field + ': ' + type
+            : field + '?: ' + (value.name === 'accessProfile' ? type : 'never'))
           required ||= requiredParameter
         }
         if (fields.length) {
           args[group] = '{ ' + fields.join('; ') + ' }'
+          if (asOfQuery) args[group] += ' | { ' + continuationFields.join('; ') + ' }'
           inputs.push('{ ' + group + (required ? '' : '?') + ': ' + args[group] + ' }')
           requiredOptions ||= required
         }
