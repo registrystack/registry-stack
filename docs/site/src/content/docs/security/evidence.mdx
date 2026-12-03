@@ -71,7 +71,7 @@ authorisation. Watch for them in operational logs and metrics instead.
 
 Evidence counts every refused request by the check that refused it, in
 `evidence_request_refusals_total{check}` on the private metrics listener. The `check` label is a
-closed set of 46 names such as `credential-missing`, `token-signature`, `scope`, `access-profile`,
+closed set of 45 names such as `credential-missing`, `token-signature`, `scope`, `access-profile`,
 `purpose`, `revision-pin` and `rate-limit`, every one published at zero, and no caller value becomes
 a label. An issuer key set that cannot be reached answers `503`, and counts under
 `key-source-unavailable`. Each refusal also writes one `request refused` log line with

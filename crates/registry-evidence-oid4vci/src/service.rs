@@ -6235,7 +6235,7 @@ mod tests {
 
         let (cases, services) = refusal_cases().await;
         for (index, service) in services.iter().enumerate() {
-            for check in FailedCheck::ALL {
+            for check in FailedCheck::shared() {
                 let expected = cases
                     .iter()
                     .filter(|(_, case_check, _, case_index)| {

@@ -3782,7 +3782,7 @@ pub(crate) mod tests {
         assert!(text.contains(
             "# HELP render_request_refusals_total Requests refused, by the check that failed.\n# TYPE render_request_refusals_total counter\n"
         ));
-        for check in registry_platform_authcommon::FailedCheck::ALL {
+        for check in FailedCheck::shared() {
             assert!(
                 text.contains(&format!(
                     "render_request_refusals_total{{check=\"{}\"}} 0",

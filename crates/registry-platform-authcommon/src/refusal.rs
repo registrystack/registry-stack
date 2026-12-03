@@ -153,7 +153,7 @@ failed_checks! {
     TaskGrantStatus => "task-grant-status",
     /// The target row is outside the caller's row boundary.
     RowBoundary => "row-boundary",
-    /// The target key failed a membership check.
+    /// The target key failed a BReg membership check.
     Membership => "membership",
     /// The target exists and belongs to another caller.
     Ownership => "ownership",
@@ -166,6 +166,15 @@ failed_checks! {
 }
 
 impl FailedCheck {
+    /// The checks published by every refusal recorder, in declaration order.
+    pub fn shared() -> impl Iterator<Item = Self> {
+        Self::ALL.into_iter().filter(|check| check.is_shared())
+    }
+
+    fn is_shared(self) -> bool {
+        self != Self::Membership
+    }
+
     /// The refusal class of this check. Exhaustive, so a new member cannot
     /// compile without a class.
     #[must_use]
@@ -388,8 +397,8 @@ mod recorder {
     /// State is one counter family and a fixed array of slots, one per
     /// [`FailedCheck`]. Nothing is keyed by a value a caller sends.
     ///
-    /// The counter, not the log line, is the alert and diagnosis signal. Every
-    /// refusal is counted. The log admits at most
+    /// The counter is the alert and diagnosis signal. The recorder counts
+    /// every refusal under its declared checks. The log admits at most
     /// [`REFUSAL_LOG_LINES_PER_WINDOW`] lines per check per
     /// [`REFUSAL_LOG_WINDOW`], process-wide, so unauthenticated traffic can
     /// spend a check's lines before an honest client's refusal arrives. The
@@ -401,11 +410,19 @@ mod recorder {
     }
 
     impl RefusalRecorder {
-        /// `product` is the metric prefix, for example "breg" or
-        /// "evidence_oid4vci".
+        /// Publish the shared checks, using `product` as the metric prefix.
         pub fn new(product: &'static str) -> Result<Self, MetricsError> {
+            Self::with_additional_checks(product, &[])
+        }
+
+        /// Publish the shared checks and the checks owned by this product.
+        pub fn with_additional_checks(
+            product: &'static str,
+            additional_checks: &[FailedCheck],
+        ) -> Result<Self, MetricsError> {
             let labels: Vec<[&str; 1]> = FailedCheck::ALL
-                .iter()
+                .into_iter()
+                .filter(|check| check.is_shared() || additional_checks.contains(check))
                 .map(|check| [check.as_str()])
                 .collect();
             let declared: Vec<&[&str]> = labels.iter().map(<[&str; 1]>::as_slice).collect();
@@ -419,8 +436,9 @@ mod recorder {
             })
         }
 
-        /// Count the refusal. Returns the line to write when the limiter
-        /// admits one.
+        /// Count the refusal under a declared check. Returns the line to write
+        /// when the limiter admits one. An undeclared check reports a wiring
+        /// error at most once per window.
         #[must_use]
         pub fn record(&self, check: FailedCheck) -> Option<RefusalLine> {
             self.record_at(check, Instant::now())
@@ -432,22 +450,21 @@ mod recorder {
             // The slot state is plain counters, so a poisoned lock is safe to reuse.
             let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
             let slot = &mut slots[check as usize];
+            let expired = slot
+                .window_start
+                .is_none_or(|start| now.saturating_duration_since(start) >= REFUSAL_LOG_WINDOW);
             if counted.is_err() {
-                // Labels come from the closed enum, so this is a defect. It is
-                // reported once per window, not swallowed.
-                if slot
-                    .window_start
-                    .is_none_or(|start| now.saturating_duration_since(start) >= REFUSAL_LOG_WINDOW)
-                {
+                // A check outside this recorder's declared label set is a
+                // wiring error. Report it once per window.
+                if expired {
+                    slot.window_start = Some(now);
                     tracing::error!(
                         failed_check = label,
                         "a refusal was rejected by its closed label space"
                     );
                 }
+                return None;
             }
-            let expired = slot
-                .window_start
-                .is_none_or(|start| now.saturating_duration_since(start) >= REFUSAL_LOG_WINDOW);
             if expired {
                 let suppressed = slot.suppressed;
                 *slot = Slot {
@@ -739,8 +756,38 @@ mod recorder_tests {
     impl crate::RefusalTraceId for ServerTraceId {}
 
     #[test]
-    fn a_new_recorder_exposes_every_check_at_zero() {
+    fn a_default_recorder_only_exposes_shared_checks() {
         let recorder = RefusalRecorder::new("breg").unwrap();
+        let mut out = Exposition::new();
+        recorder.counter().write(&mut out).unwrap();
+        let text = out.finish();
+        assert!(text.contains("breg_request_refusals_total{check=\"scope\"} 0"));
+        assert!(!text.contains("check=\"membership\""));
+        assert_eq!(text.lines().filter(|l| l.starts_with("breg_")).count(), 45);
+    }
+
+    #[test]
+    fn an_unregistered_check_reports_a_wiring_error_once_per_window() {
+        let recorder = RefusalRecorder::new("evidence").unwrap();
+        let now = Instant::now();
+        let output = captured(|| {
+            for time in [now, now, now + REFUSAL_LOG_WINDOW] {
+                assert!(recorder.record_at(FailedCheck::Membership, time).is_none());
+            }
+        });
+        assert_eq!(
+            output
+                .matches("a refusal was rejected by its closed label space")
+                .count(),
+            2
+        );
+        assert_eq!(recorder.counter().get(&["membership"]), None);
+    }
+
+    #[test]
+    fn a_recorder_with_product_checks_exposes_them_at_zero() {
+        let recorder =
+            RefusalRecorder::with_additional_checks("breg", &[FailedCheck::Membership]).unwrap();
         let mut out = Exposition::new();
         recorder.counter().write(&mut out).unwrap();
         let text = out.finish();
@@ -852,7 +899,8 @@ mod recorder_tests {
 
     #[test]
     fn every_member_is_counted_and_logged_under_its_own_label() {
-        let recorder = RefusalRecorder::new("breg").unwrap();
+        let recorder =
+            RefusalRecorder::with_additional_checks("breg", &[FailedCheck::Membership]).unwrap();
         for check in FailedCheck::ALL {
             let label = check.as_str();
             let output = captured(|| {

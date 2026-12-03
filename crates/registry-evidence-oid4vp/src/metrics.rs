@@ -203,7 +203,7 @@ mod tests {
         let metrics = Metrics::new().expect("the metrics declare");
         let store = SessionStore::new(4, 1024, system_clock());
         let scrape = metrics.render(&store).expect("the scrape renders");
-        for check in FailedCheck::ALL {
+        for check in FailedCheck::shared() {
             let series = format!(
                 "evidence_oid4vp_request_refusals_total{{check=\"{}\"}} ",
                 check.as_str()
