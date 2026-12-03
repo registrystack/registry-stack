@@ -1806,6 +1806,48 @@ class CheckAndReaderTests(ConventionsTestCase):
         )
 
 
+class SettingSummaryTests(ConventionsTestCase):
+    def test_check_refuses_lowercase_and_trailing_period(self) -> None:
+        self.repo.write(PLATFORM_RS, """
+static LOWER: ExplicitProductionSetting = ExplicitProductionSetting {
+    code: "platform.posture.lower",
+    key: "lower",
+    summary: "admits an example",
+};
+static PERIOD: DevelopmentSetting = registry_platform_config::DevelopmentSetting {
+    code: "platform.posture.period",
+    key: "period",
+    summary: "Admits an example.",
+    production: "Use the default.",
+};
+""")
+        report = self.repo.run()
+        self.assertError(report, f"{PLATFORM_RS}:5: Setting summary must start with an uppercase letter")
+        self.assertError(report, f"{PLATFORM_RS}:10: Setting summary must start with an uppercase letter")
+        self.assertTrue(report.failed)
+
+    def test_check_accepts_sentences_and_ignores_comments_and_test_settings(self) -> None:
+        self.repo.write(PLATFORM_RS, """
+struct ExplicitProductionSetting { key: &'static str, summary: &'static str }
+static SETTING: ExplicitProductionSetting = ExplicitProductionSetting {
+    code: "platform.posture.valid",
+    key: "valid",
+    // summary: "commented out",
+    summary: r#"Admits access tokens typed JWT. ID tokens stay refused"#,
+};
+// static COMMENT: ExplicitProductionSetting = ExplicitProductionSetting {
+//     key: "comment", summary: "ignored",
+// };
+#[cfg(test)]
+mod tests {
+    static TEST: ExplicitProductionSetting = ExplicitProductionSetting {
+        code: "platform.posture.fixture", key: "fixture", summary: "ignored",
+    };
+}
+""")
+        self.assertEqual(self.repo.run().errors, [])
+
+
 class SourceLintTests(ConventionsTestCase):
     def plant(self, text: str) -> None:
         self.repo.write(CONFIG_RS, CONFIG_RS_TEXT + text)

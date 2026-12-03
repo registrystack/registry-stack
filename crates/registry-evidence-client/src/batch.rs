@@ -21,7 +21,9 @@
 use registry_evidence_verifier::redacted_debug;
 use serde::Deserialize;
 
-use crate::{error::EvidenceClientError, prepare::MAXIMUM_HOLDER_KEYS};
+use crate::{
+    error::EvidenceClientError, prepare::MAXIMUM_HOLDER_KEYS, wire::decode_response_object,
+};
 
 /// The exact media type that selects a batch issuance envelope. No other
 /// negotiation reaches this format, and no other format reaches this type.
@@ -64,10 +66,10 @@ impl SdJwtVcBatchResponse {
     ///
     /// This is a wire-shape check and nothing more. It refuses a body past the
     /// contract's byte ceiling, a document that is not this envelope version,
-    /// one carrying a member this version does not declare, and a member list
-    /// that is empty, past the contract's ceiling, or carrying an empty
-    /// credential. It makes no judgement whatsoever about the credentials
-    /// themselves.
+    /// duplicate members, and a credential list that is missing, empty, past
+    /// the contract's ceiling, or contains an empty credential. It ignores
+    /// additive envelope members. Credentials still require individual
+    /// verification.
     ///
     /// Every refusal is the same
     /// [`EvidenceClientError::Protocol`](crate::EvidenceClientError::Protocol),
@@ -79,10 +81,8 @@ impl SdJwtVcBatchResponse {
         if body.len() > MAX_SD_JWT_VC_BATCH_RESPONSE_BYTES {
             return Err(refusal());
         }
-        let value =
-            registry_platform_canonical_json::parse_json_strict(body).map_err(|_| refusal())?;
         let document: SdJwtVcBatchEnvelopeDocument =
-            serde_json::from_value(value).map_err(|_| refusal())?;
+            decode_response_object(body).map_err(|_| refusal())?;
         if document.schema != SD_JWT_VC_BATCH_SCHEMA_V1
             || document.envelope_type != SD_JWT_VC_BATCH_ENVELOPE_TYPE
         {

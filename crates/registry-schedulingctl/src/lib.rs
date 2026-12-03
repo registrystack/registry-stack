@@ -1092,7 +1092,7 @@ fn classify_failure(error: &anyhow::Error) -> (u8, Value) {
                 "severity": "error",
                 "code": error.code(),
                 "artifact": "database",
-                "path": "/database/transport",
+                "path": error.database_pointer(),
                 "message": error.to_string(),
                 "suggestedAction": error.suggested_action(),
             }),

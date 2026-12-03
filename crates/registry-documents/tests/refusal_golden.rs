@@ -670,6 +670,20 @@ async fn every_refusal_is_counted_and_logged_under_the_check_it_failed() {
                 "{}",
                 fixture.name
             );
+            let expected_remedy = match fixture.name {
+                "foreign-audience" => Some("aud claim"),
+                "expired" => Some("exp claim"),
+                _ => None,
+            };
+            if let Some(claim) = expected_remedy {
+                assert!(
+                    fields["remedy"]
+                        .as_str()
+                        .is_some_and(|remedy| remedy.contains(claim)),
+                    "{}: the operator diagnostic names the token claim",
+                    fixture.name
+                );
+            }
             *logged.entry(fixture.check.as_str()).or_default() += 1;
         }
     }

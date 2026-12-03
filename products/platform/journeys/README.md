@@ -34,7 +34,7 @@ identity provider.
 | File | Holds |
 |---|---|
 | `products.yaml` | The product column: the sixteen runtimes that load a runtime file, with their crate, binary, tool, and whether they use PostgreSQL or verify tokens. Ten are primary and six are supporting. A supporting runtime starts beside its parent, so a journey records it as unreached. |
-| `first-hour-pass-rule.yaml` | What counts as a pass for a first hour: six hard conditions, ten counters with a threshold for each path, and the model that turns effort into reader time. |
+| `first-hour-pass-rule.yaml` | Six hard conditions, ten counter definitions and per-path reference values, and the reader-time model. |
 | `concepts.yaml` | The closed list of concepts that counter 6 counts. |
 | `expected-failures.yaml` | The ratchet table for Keycloak (`own-provider`), `rstack-dev`, and `promote`. Every cell (a journey and a product) is listed once, as an expected failure, as unreached, or as a pass. |
 | `expected-failures-thunderid.yaml` | The separate same-schema ratchet table for `--issuer thunderid` (`own-provider-thunderid`). Every primary token-verifying product is covered; intentional exclusions (`discovery` and the six supporting runtimes) are recorded under `unreached`. |
@@ -162,20 +162,72 @@ change that fixes a cell deletes the row in the same commit and adds the
 cell to `passes`. A fix that is not recorded fails the run, and so does a new
 failure that the table does not list.
 
-On the own-provider and rstack-dev paths, each completed cell reports a
-first-hour comparison against all ten thresholds. ThunderID uses the
-own-provider limits. The comparison is **NOT MET** if any value is missing,
-unreadable, or outside its threshold. The log shows the comparison and the
-functional outcome. The sanitized `public-cell-receipts/<product>/cell.json`
-lists the outcome, verdict, and each counter's value, threshold, direction,
-and status. An unrecorded planted-error measurement is missing. A recorded
-zero is compared against the minimum.
+Own-provider and rstack-dev cells report adopter effort, actionable diagnostics,
+and machine time. Both own-provider issuers use the 30-minute T1 and 60-minute
+T2 budgets. The managed path uses 10 and 30 modeled minutes. The sanitized
+`public-cell-receipts/<product>/cell.json` includes the functional outcome and
+the three results, plus the units, measured values and statuses of the ten
+counters. Each cell in `summary.json` carries the same projection in
+`firstHour`.
 
-T1 is captured at the first successful authenticated read. If the local
-journey's first operation is a write, its authenticated readback can provide
-T1. T2 is captured after the runner has verified the write across a restart
-and checked delivery for paths that exercise a hook. The current local T2
-receipts cover BReg, Coordinator, Documents, and Messaging.
+- Effort compares counters 1–8 and checks all six hard conditions. A breached
+  condition or an exceeded effort limit yields **NOT MET**. When the evidence
+  needed to decide effort is missing, the verdict is **UNAVAILABLE** unless a
+  measured failure already decides it.
+- Diagnostics compare counter 10 against the required number of distinct
+  controls. The receipt names the live issuer or isolated test that supplied
+  each credit. A checked control without actionable guidance remains visible
+  in `liveChecks`. Older raw receipts can preserve a live count without a
+  control identifier. The projection displays it as `unattributedLiveCount`.
+- Machine time (counter 9) is informational. The receipt reports elapsed
+  minutes to T1 with the existing reference value.
+
+Each product cell reads the maintained prose in
+[first-hour-reading.md](first-hour-reading.md). Its raw counters record the
+section IDs as `readingSections` alongside `documentationWords`, with the
+source revision in `run.json`. This is a fixed recipe input for modeled
+reading effort. A live harness run measures machine behavior without measuring
+a human reader. Explicit `--typed ''` marks a harness-only command or HTTP
+control whose output is still recorded but whose command and characters are
+excluded from reader effort. Generated fixture contents carry no typing charge.
+
+Managed retention charges the JSON request syntax as
+`curl -H @HEADER_FILE -H 'Idempotency-Key:journey-keep' --json @keep-body.json URL`.
+`HEADER_FILE` stands for the path reported by `rstack dev token`. `--json`
+sends the named body file with `Content-Type: application/json`. Document Store reserves with
+`curl -H @HEADER_FILE -H 'Idempotency-Key:journey-document-reservation' --json @document-reserve.json DOCUMENTS_URL`
+and uploads with
+`curl -X PUT -H @HEADER_FILE -H 'Content-Type: application/pdf' --data-binary @retained.pdf UPLOAD_URL`
+at the returned upload path. The fixture sink reads verify that the expected
+events arrived and carry no typing charge. Own-provider T1 snapshots machine
+time at the successful GET. Later diagnostic controls contribute to the cell's
+total machine time and any measured counter 10 credit.
+
+The ThunderID wrong-audience control earns live credit when the refusal log
+names the `aud` claim and audience configuration. The runner matches the trace
+where both sides expose one. On Adapter and Documents the live control must add
+exactly one matching line between snapshots. The managed Casework scope
+control remains opt-in and requires its correlated scope claim and required
+scope.
+
+The product table records verified isolated checks for wrong audience, missing
+scope and expired token. The scoped suites verify ordinary product refusals and
+operator guidance in fixtures. These credits carry the check name and can be
+reused across issuer paths. Live issuer credit comes from the current journey.
+When both sources verify one control, the receipt shows both sources for a
+single credit. [Product table](products.yaml)
+
+T1 is captured at the first successful authenticated read. If the first
+operation is a write, its authenticated readback can provide T1. T2 requires
+an accepted write, a restart, a readback and, on paths that exercise a hook,
+delivery. The product table gives the T2 recipe status for each path.
+Managed BReg, Coordinator, Documents and Messaging have a recipe. A path
+marked `recipe-gap` still needs the documented sequence. A path marked
+`recipe` without a snapshot has unavailable measurement evidence. Render's
+stateless rendering and Discovery's public index mark T2 as inapplicable on
+both paths. Discovery's public read also makes authenticated T1 and the
+bearer diagnostics inapplicable. Supporting runtimes share their parent's
+journey and have no standalone first-hour assessment.
 
 Threshold outcomes are report-only in CI. The functional ratchet controls
 journey acceptance, and comparison code errors fail the harness. Promote
@@ -225,8 +277,10 @@ It checks that:
   that exist in `crates/`
 - the `rstackDevPlan` flag matches the products `rstack dev` can plan
 - the Keycloak image equals the pin in the portability journey
-- the pass rule has the six hard conditions, ten numbered counters with both
-  thresholds, and the full reader-time model
+- the threshold table has the six hard conditions, ten numbered counters
+  with both path values, and the full reader-time model
+- the product table records T2 applicability and recipe coverage per path
+  and points each isolated diagnostic credit to its scoped check
 - the concept list has unique, well-formed entries
 - every journey and product cell appears exactly once, every step belongs to its
   journey, every code is valid, every failure row names a listed change,

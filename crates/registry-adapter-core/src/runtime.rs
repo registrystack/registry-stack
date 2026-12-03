@@ -597,7 +597,7 @@ pub fn record_endpoint_posture(
     static ANONYMOUS_HTTPS: ExplicitProductionSetting = ExplicitProductionSetting {
         code: "adapter.posture.anonymous-https",
         key: "anonymousHttps",
-        summary: "a fixed HTTPS source is reached without an application credential",
+        summary: "A fixed HTTPS source is reached without an application credential",
     };
     for (index, endpoint) in endpoints.iter().enumerate() {
         if endpoint.anonymous_https.is_some() {

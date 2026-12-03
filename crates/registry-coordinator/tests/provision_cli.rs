@@ -21,7 +21,11 @@ fn runtime_file(directory: &Path) -> std::path::PathBuf {
     fs::create_dir(&secrets).unwrap();
     fs::set_permissions(&secrets, fs::Permissions::from_mode(0o700)).unwrap();
     let root_pem = secrets.join("postgres-root.pem");
-    fs::write(&root_pem, "unused in print mode").unwrap();
+    fs::write(
+        &root_pem,
+        registry_platform_provision::test_support::ca_bundle_pem(),
+    )
+    .unwrap();
     fs::set_permissions(&root_pem, fs::Permissions::from_mode(0o600)).unwrap();
     let path = root.join("runtime.yaml");
     fs::write(
@@ -265,12 +269,20 @@ fn a_runtime_url_user_that_is_not_the_deployment_runtime_role_is_refused_before_
 }
 
 #[test]
-fn a_runtime_url_that_names_no_user_is_refused_as_missing_its_user() {
+fn invalid_runtime_urls_and_runtime_urls_without_a_user_have_distinct_refusals() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = runtime_file(directory.path());
-    for url in [
-        "postgres://db.example.org:5432/coordinator",
-        "not a postgresql url",
+    for (url, code, message) in [
+        (
+            "postgres://db.example.org:5432/coordinator",
+            "coordinator.runtime-config.runtime-role-mismatch",
+            "the runtime database URL names no user",
+        ),
+        (
+            "not a postgresql url",
+            "platform.database.invalid-url",
+            "the PostgreSQL connection URL is invalid",
+        ),
     ] {
         let output = provision_with(
             &runtime,
@@ -278,19 +290,20 @@ fn a_runtime_url_that_names_no_user_is_refused_as_missing_its_user() {
             Some(database_url("coordinator_migration", MIGRATION_PASSWORD)),
             Some(url.to_owned()),
         );
-        assert_refused(
-            &output,
-            "coordinator.runtime-config.runtime-role-mismatch",
-            "/database/runtimeUrlRef",
-        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            stderr.contains("names no user"),
-            "the refusal says the URL has no user: {stderr}"
+            !stdout.contains(url) && !stderr.contains(url),
+            "the refusal leaked the configured input for {code}"
+        );
+        assert_refused(&output, code, "/database/runtimeUrlRef");
+        assert!(
+            stderr.contains(message),
+            "the refusal for {code} omits the expected message"
         );
         assert!(
             !stderr.contains("does not log in as"),
-            "a missing user is not reported as another user: {stderr}"
+            "the refusal for {code} describes a different runtime user"
         );
     }
 }
@@ -370,7 +383,7 @@ fn an_unreadable_runtime_url_secret_is_refused_without_a_password() {
     );
     assert_refused(
         &output,
-        "coordinator.runtime-config.refused",
+        "platform.provision.secret-unavailable",
         "/database/runtimeUrlRef",
     );
     assert_unavailable_reason_and_fix(&output);
@@ -388,14 +401,14 @@ fn an_unreadable_migration_url_secret_is_refused_without_a_password() {
     );
     assert_refused(
         &output,
-        "coordinator.runtime-config.refused",
+        "platform.provision.secret-unavailable",
         "/database/migrationUrlRef",
     );
     assert_unavailable_reason_and_fix(&output);
 }
 
 #[test]
-fn a_certificate_authority_file_that_is_not_text_is_refused() {
+fn a_certificate_authority_file_without_a_certificate_is_refused() {
     let directory = tempfile::tempdir().unwrap();
     let runtime = runtime_file(directory.path());
     let root_pem = directory.path().join("secrets/postgres-root.pem");
@@ -404,11 +417,11 @@ fn a_certificate_authority_file_that_is_not_text_is_refused() {
     let output = provision(&runtime, &["--print-sql"]);
     assert_refused(
         &output,
-        "coordinator.runtime-config.refused",
+        "platform.provision.ca-bundle-no-certificate",
         "/database/caBundleRef",
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("not UTF-8 text"), "{stderr}");
+    assert!(stderr.contains("holds no PEM certificate"), "{stderr}");
 }
 
 #[test]
@@ -419,7 +432,7 @@ fn a_missing_certificate_authority_file_is_refused() {
     let output = provision(&runtime, &["--print-sql"]);
     assert_refused(
         &output,
-        "coordinator.runtime-config.refused",
+        "platform.provision.secret-unavailable",
         "/database/caBundleRef",
     );
 }

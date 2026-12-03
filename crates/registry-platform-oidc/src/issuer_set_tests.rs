@@ -749,6 +749,41 @@ async fn the_kind_claim_is_read_with_the_set_s_claim_names() {
 }
 
 #[tokio::test]
+async fn a_wrong_audience_or_expired_token_carries_the_remedy_that_names_its_claim() {
+    let set = issuers(vec![IssuerEntry::new(
+        "staff",
+        verifier(ISSUER_A, "a-key", SECRET_A, "at+jwt", vec![]).await,
+        DeclaredKinds::None,
+    )])
+    .unwrap();
+    let other_audience = sign(
+        "a-key",
+        SECRET_A,
+        Some("at+jwt"),
+        claims(ISSUER_A, json!({"aud": "another-service"})),
+    );
+    let refused = set.verify(&other_audience).await.unwrap_err();
+    assert!(matches!(refused.error, OidcError::AudienceMismatch));
+    let remedy = refused.remedy.expect("a wrong audience names its fix");
+    assert!(
+        remedy.contains("aud") && remedy.contains("audience"),
+        "{remedy}"
+    );
+    assert!(!remedy.contains("another-service") && !remedy.contains("registry-api"));
+
+    let expired = sign(
+        "a-key",
+        SECRET_A,
+        Some("at+jwt"),
+        claims(ISSUER_A, json!({"exp": 1_700_000_100_i64})),
+    );
+    let refused = set.verify(&expired).await.unwrap_err();
+    assert!(matches!(refused.error, OidcError::TokenExpired));
+    let remedy = refused.remedy.expect("an expired token names its fix");
+    assert!(remedy.contains("exp"), "{remedy}");
+}
+
+#[tokio::test]
 async fn a_refusal_carries_the_remedy_for_the_entry_that_refused() {
     let set = issuers(vec![
         IssuerEntry::new(

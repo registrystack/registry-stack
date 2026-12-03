@@ -80,8 +80,8 @@ pub struct CallerRefusal {
     /// The refusal. Its [`OidcError::failed_check`] is the check to count and
     /// log.
     pub error: OidcError,
-    /// The sentence for the operator's log line that names the setting
-    /// involved, from [`OidcError::remedy`]. It names keys, never values, and
+    /// The sentence for the operator's log line that names the setting or
+    /// claim involved, from [`OidcError::remedy`]. It names keys, never values, and
     /// never enters a response body.
     pub remedy: Option<&'static str>,
 }

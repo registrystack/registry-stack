@@ -8,11 +8,18 @@ into the platform just to remove superficially similar code.
 
 Platform owns the session service's runtime file, in-memory sessions,
 browser sign-in and sign-out, private per-call gateway check and Envoy
-fragments. `registry-session` depends on `registry-platform-*` workspace
-crates only. No product crate depends on it. It issues no tokens and owns no
-product authorisation. Keep its check listener private to the gateway and
-run one replica. `SESSION_FIRST_RELEASE` in `release/scripts/release_roster.py`
-adds its binary to numbered releases from v0.51.0.
+fragments. Among workspace crates and every other `registry-*` package,
+`registry-session` reaches only `registry-platform-*` crates. Only
+`registry-cli-docs` may reach Session, to read its command tree. The
+[`check-session-dependencies.py`](scripts/check-session-dependencies.py) gate
+enforces both directions over normal and build dependencies and each package's
+own dev-dependencies, so a test cannot link what the package may not, and
+names the path of every reach it refuses. Session issues no tokens and owns no
+product authorisation. Keep its check listener private to
+the gateway and run one replica. `SESSION_FIRST_RELEASE` in
+`release/scripts/release_roster.py` adds its binary to numbered releases from
+v0.51.0.
+`SESSION_IMAGE_FIRST_RELEASE` adds its container image from v0.52.0.
 
 Platform also owns [the configuration conventions](CONFIG-CONVENTIONS.md),
 the rules every product's configuration formats follow, and the shared reader

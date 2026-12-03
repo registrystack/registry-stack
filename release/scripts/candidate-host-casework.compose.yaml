@@ -1,0 +1,15 @@
+# Apply after the reference host's Casework overlay in candidate mode.
+services:
+  casework:
+    image: ${CANDIDATE_CASEWORK_IMAGE:?Set the verified Casework candidate image reference}
+    entrypoint: [/usr/local/bin/casework]
+    volumes: !override
+      - ${REFERENCE_CONFIG}/casework/runtime:/run/casework:ro
+      - ${REFERENCE_CONFIG}/casework/audit:/var/lib/casework
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro
+  casework-admin:
+    image: ${CANDIDATE_CASEWORK_IMAGE:?Set the verified Casework candidate image reference}
+    entrypoint: [/usr/local/bin/caseworkctl]
+    volumes: !override
+      - ${REFERENCE_CONFIG}/casework/admin:/run/casework:ro
+      - ${REFERENCE_CONFIG}/casework/audit:/var/lib/casework

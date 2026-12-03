@@ -752,7 +752,7 @@ fn try_start_server(fixture: &Fixture) -> Option<Server> {
             }
             panic!("server exited early with {status}:\n{output}");
         }
-        if answers_render_health(port) && logged_health_request(&stderr) {
+        if answers_render_health(("127.0.0.1", port)) && logged_health_request(&stderr) {
             return Some(Server {
                 child,
                 port,

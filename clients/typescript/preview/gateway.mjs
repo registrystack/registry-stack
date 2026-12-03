@@ -103,6 +103,15 @@ export function previewPolicy(preview) {
     || new Set(preview.functions).size !== preview.functions.length) {
     throw new Error('Expected distinct preview function IDs.')
   }
+  const coordinatorFunctions = preview.coordinatorFunctions === undefined ? [] : preview.coordinatorFunctions
+  if (!Array.isArray(coordinatorFunctions)
+    || coordinatorFunctions.some(name => typeof name !== 'string' || !localId.test(name) || preview.functions.includes(name))
+    || new Set(coordinatorFunctions).size !== coordinatorFunctions.length) {
+    throw new Error('Expected distinct Coordinator-only function IDs outside the page selection.')
+  }
+  if (preview.functions.length + coordinatorFunctions.length > 64) {
+    throw new Error('The preview exceeds the 64-function limit.')
+  }
   if ((preview.actors === undefined) === (preview.breg === undefined)) {
     throw new Error('Expected either one actor with BReg routes or an actors map.')
   }
@@ -122,6 +131,7 @@ export function previewPolicy(preview) {
   return {
     page,
     functions: new Set(preview.functions),
+    coordinatorFunctions: new Set(coordinatorFunctions),
     actors,
     allowsBreg,
   }
@@ -232,8 +242,8 @@ export async function startPreviewGateway({
   functionKey,
 }) {
   const products = gatewayProducts({ productId, profile, breg, authorization, preview, products: declaredProducts })
-  const applicationOrigin = loopbackOrigin(application)
   const policy = previewPolicy(preview)
+  const applicationOrigin = application === undefined && !policy.functions.size ? null : loopbackOrigin(application)
   if (typeof functionAuthorization !== 'function' && functionAuthorization !== null) {
     throw new Error('The preview needs the actor credential for its functions, or null to serve none.')
   }
@@ -313,7 +323,7 @@ export async function startPreviewGateway({
       || (method === 'POST' && headers.origin !== origin)) {
       throw new RequestError(403, 'Open the service page to make this request')
     }
-    if (functionAuthorization && method === 'POST' && rawPath.startsWith('/api/functions/') && !url.search) {
+    if (applicationOrigin && functionAuthorization && method === 'POST' && rawPath.startsWith('/api/functions/') && !url.search) {
       const name = rawPath.slice('/api/functions/'.length)
       if (policy.functions.has(name)) {
         await relay(request, response, applicationOrigin + '/functions/' + name, functionAuthorization, true)

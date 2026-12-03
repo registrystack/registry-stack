@@ -644,7 +644,7 @@ fn classify_failure(kind: CommandKind, error: &anyhow::Error) -> (u8, Value) {
             json!({
                 "severity": "error",
                 "code": transport.code(),
-                "path": "runtime.yaml:/database/transport",
+                "path": format!("runtime.yaml:{}", transport.database_pointer()),
                 "message": transport.to_string(),
                 "suggestedAction": transport.suggested_action(),
             }),

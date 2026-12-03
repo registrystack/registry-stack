@@ -380,6 +380,15 @@ Session gateway, on a listener nothing else can reach. The binding's path is
 the browser-facing `/api/functions/<name>`. If your gateway relays to
 `/functions/<name>`, hand the handler a request with the browser-facing path.
 
+Pass `{ onOutcome }` as the third argument to hear one outcome per answer:
+its class (`succeeded`, `unauthenticated`, `request-refused`,
+`preparation-failed`, `preparation-refused`, `preparation-deadline`,
+`cancelled`, `product-refused` or `unresolved`), the attempt key once the
+handler has checked it, and the HTTP status. An outcome carries no submitted
+or prepared value and no credential, so a host can log it whole. The hook may
+be async. A hook that throws or rejects is logged as `The holder outcome hook
+failed.` and leaves the answer unchanged.
+
 An answer with code `holder-action.outcome-unresolved` means BReg may have
 acted. Keep the original attempt key and body until a matching receipt
 arrives, including through an ordinary refusal of a retry such as an expired

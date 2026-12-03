@@ -1,7 +1,8 @@
 # Business registration on the Compose reference host
 
 Run the business-registration preview's compiled function and static page with
-Registry Session, Envoy, ThunderID, BReg and PostgreSQL. The application opens
+Registry Session, Envoy, ThunderID, BReg and PostgreSQL. The Node host serves
+the function as a holder binding from `@registrystack/client/holder-function`. The application opens
 at `https://127.0.0.1:8443/apply/`. Use a disposable project and synthetic
 registrars. The example uses production posture and loopback host bindings.
 Product, Session and database connections use verified TLS. Two issuer hops on
@@ -10,9 +11,28 @@ internal Docker networks are plain HTTP, as described in
 
 The browser receives an opaque Session cookie. Envoy checks it and supplies
 the registrar's access token on the private function and registry routes.
-The function uses that token for the existing BReg Action. BReg applies its
-own access profile, issuer, scope and row rules. The Node host has read-only
+The Node host checks the request against its binding and runs only the
+bundle's `prepare` export, over the two registration fields. The host then
+calls the existing `register-business` Action with the registrar's token,
+through a client generated from the sealed project. The function never
+receives the token, the Request or a product client, and its result may name
+only the two fields, so it cannot choose another Action or target, or name
+who registers the business. The Action declares only those two inputs. Its
+plan writes the registering office, `central`, and BReg refuses a registrar
+whose verified `registry_office` claim names another office. BReg also applies
+its own access profile, issuer and scope rules. The Node host has read-only
 bundle files and no database or issuer credentials.
+
+The binding minimises the function's arguments. It does not isolate the
+function: `prepare` runs in the host's process, and the bundle's top-level
+code runs when the host imports it, before the host loads its client. Such
+code could read the token on its way to BReg. Serve only reviewed function
+code this way.
+
+For each answer the host logs one line with the outcome class, the attempt key
+and the HTTP status, for example
+`{"event":"holder-outcome","class":"succeeded","attemptKey":"...","status":200}`.
+The line carries no submitted value, Record value or token.
 
 ## Plain HTTP issuer hops
 
@@ -41,23 +61,94 @@ Other reach is wider than the function needs:
   `postgres` superuser, from any address on the database network.
 - The `ingress` network is not internal, so the Session and gateway namespace
   has outbound internet access.
-- The Node host accepts any well-formed bearer token on its private function
-  route. Any host process running as `REFERENCE_UID` can connect to the relay
-  sockets directly. BReg still verifies every token, so such a caller gains no
-  registry authority.
+- The gateway check for the function route is the network path, not a shared
+  secret. The host's function listener binds private loopback inside the
+  upstream namespace. From outside that namespace, only Session's Envoy
+  reaches it, through the owner-only relay socket. The host serves only
+  `POST /functions/register-business`, hands it to the binding as
+  `/api/functions/register-business`, and refuses every other path and method.
+  It checks only the token's shape: BReg verifies the token when the Action is
+  called, after `prepare` has run. Any host process running as `REFERENCE_UID`
+  can connect to the relay sockets directly and make the host run `prepare`.
+  The other members of the upstream namespace, `breg`, `issuer-ready` and,
+  with the Casework overlay, `casework` and `casework-seed`, can call the
+  listener directly too. BReg still verifies every token, so such a caller
+  gains no registry authority. Session cannot yet add a secret header on an upstream
+  route, which would let the host tell Envoy's requests from others.
 
-## Prepare the deployment inputs
+## Run the browser smoke on a disposable host
+
+Use the automated runner when you want to verify this recipe from a source
+checkout. It exports the business preview with the matching client and starts
+the host with the exported directory and the digest rstack prints. It runs the
+BReg schema test against its own TLS-backed database, and activates the
+sealed package in a second database. It generates temporary certificates and
+synthetic identities, starts the reference host, checks the browser receipt,
+and tears down its uniquely named Compose project and volumes. The fixed
+loopback ports require you to run one profile at a time.
+
+Use Node.js 24, Python 3 and the Linux prerequisites below. Run the recipe as a
+non-root user with passwordless sudo (`sudo -n true` must succeed). Build from
+the repository root on Ubuntu 24.04 to match the native runner image.
+
+```bash
+cargo build --locked --release --bins --features registry-breg/runtime \
+  -p registry-rstack -p registry-session -p registry-breg -p registry-bregctl \
+  -p registry-casework -p registry-caseworkctl
+client="$PWD/clients/typescript"
+npm --prefix "$client" ci --ignore-scripts --no-audit --no-fund
+npm --prefix "$client" run build
+node "$client/node_modules/playwright-core/cli.js" install --with-deps chromium
+
+recipe="$PWD/deploy/examples/business-registration"
+bash "$recipe/tests/run-reference.sh" casework "$PWD/target/release" \
+  "$client/node_modules/playwright-core/index.mjs" \
+  "$client/node_modules/yaml/dist/index.js" "$PWD/reference-casework-receipt.json"
+```
+
+With `breg` as the first argument, the driver checks the original
+two-registrar BReg sign-ins, exact reads, logout, and stale-cookie refusal.
+With `casework`, the [Compose overlay](casework/compose.yaml) adds Casework to
+the private upstream namespace with its own database roles and package.
+The browser checks that a reviewer can read a newly registered business and
+the exact seeded review task through one Session sign-in. It compares the
+Session subject and cookie across both reads, requires Casework to refuse
+the reviewer on an administrator route and the BReg-only citizen on a staff
+route, and checks browser requests for Authorization headers. A separate
+administrator staffs the queue and a machine client seeds the synthetic work.
+
+The runner writes only the checked receipt to the path you supply. On a
+failure it prints the disposable scratch directory for diagnosis. Keep that
+directory private because it holds the fixture credentials and TLS keys.
+
+## Prepare the BReg deployment inputs manually
+
+Use the automated runner above for the Casework profile. These manual steps
+cover BReg.
 
 Use Linux amd64 with Docker Engine, the Compose v2 plugin, `openssl`, `curl`,
-`jq` and root access through `sudo` for the ownership step. The host test also
-needs Node.js 24 with npm, and the two-person browser check needs Playwright.
+`jq` and root access through `sudo` for the ownership step. Exporting the
+preview and generating the host client require Node.js 24 with npm. The
+two-person browser check needs Playwright.
 Set `RECIPE` to the absolute path of this directory and prepare a fresh private
 directory for `REFERENCE_CONFIG`.
 
-Use Registry Stack v0.51.0 or later. From v0.51.0, numbered releases ship
-`registry-session` as a standalone asset beside the `rstack` installer. Stage
-`breg`, `bregctl` and `registry-session` from the same release in
-`REFERENCE_ARTIFACTS`, and verify each against the release manifest.
+Use Registry Stack v0.52.0 or later. Stage `breg`, `bregctl` and the
+standalone `registry-session` executable from the same release in
+`REFERENCE_ARTIFACTS`, and verify each against the release manifest. The
+standalone Session executable generates and checks the Envoy configuration.
+
+Set `REFERENCE_SESSION_DIGEST` to the Session image digest from the same
+verified release manifest. To extract the digest, run
+`jq -er '.images[] | select(.name == "registry-session") | .digest' < "$RELEASE_MANIFEST"`,
+where `RELEASE_MANIFEST` points to the verified release manifest JSON.
+Compose requires the digest and uses it to pull the image.
+
+For development with a locally built Session executable, add
+`--file "$RECIPE/compose.local.yaml"` after `compose.yaml` in the Compose
+command below. For this overlay, set `REFERENCE_SESSION_DIGEST` to
+`sha256:` followed by 64 zeros to satisfy interpolation and prevent the base
+recipe from pulling a real image if the overlay is omitted.
 
 Set these inputs in your shell and in a Compose environment file. Use absolute
 paths. Set `REFERENCE_UID` and `REFERENCE_GID` if the nonroot owner of these
@@ -68,38 +159,67 @@ per host: the host ports 8443 and 9443 are fixed.
 | --- | --- |
 | `REFERENCE_CONFIG` | Private directory with the layout below |
 | `REFERENCE_ARTIFACTS` | Directory with the verified executables |
+| `REFERENCE_SESSION_DIGEST` | `sha256:` digest of the `registry-session` image in the verified release manifest |
 | `BUSINESS_BUNDLE` | Build output of the business-registration preview |
-| `BUSINESS_BUNDLE_SHA256` | Runtime file digest of the reviewed preview build |
+| `BUSINESS_BUNDLE_SHA256` | Bundle digest `rstack dev export-preview` printed for the reviewed export |
+| `REFERENCE_HOST_CLIENT` | Generated `host-client.mjs` and its `host-client.json` record |
 
-Build the preview bundle by starting the preview with `rstack dev`. Set
-`PREVIEW` to the `products/platform/examples/service-previews/business-registration`
-directory of the release source and `BUSINESS_BUNDLE` to a new empty directory.
-The run writes its compiled preview into an `application-preview` directory
-under its state directory. Copy the files before you stop the run.
+Export the preview bundle with `rstack dev export-preview`. Set `PREVIEW` to the
+`products/platform/examples/service-previews/business-registration` directory
+of the release source. Place the matching client archive pinned by the
+preview's `package-lock.json` there as `registry-preview-client.tgz`. Set
+`BUSINESS_BUNDLE` to a path that does not exist yet. Set `RSTACK_BREGCTL_BIN`
+to `$REFERENCE_ARTIFACTS/bregctl` when running without a managed rstack
+installation. The command checks and builds the preview without starting a
+service, and refuses an existing output path.
 
 ```bash
-RSTACK_DEV_STATE_DIR=$(mktemp -d)
-export RSTACK_DEV_STATE_DIR
-(cd "$PREVIEW" && rstack dev start . --ttl 30m) | tee "$RSTACK_DEV_STATE_DIR/run.txt"
-run=$(awk '$1 == "Run" {print $2}' "$RSTACK_DEV_STATE_DIR/run.txt")
-built=$(find "$RSTACK_DEV_STATE_DIR" -type d -path "*$run*" -name application-preview)
-static=$(jq -r .staticOutput "$built/manifest.json")
-install -d "$BUSINESS_BUNDLE/functions" "$BUSINESS_BUNDLE/$static"
-install -m 0644 "$built/manifest.json" "$BUSINESS_BUNDLE/"
-install -m 0644 "$built/functions/register-business.mjs" "$BUSINESS_BUNDLE/functions/"
-install -m 0644 "$built/$static/"{index.html,app.js,service.css} "$BUSINESS_BUNDLE/$static/"
-rstack dev stop --clean "$run"
+npm --prefix "$PREVIEW" ci
+rstack --format json dev export-preview "$PREVIEW" --output "$BUSINESS_BUNDLE" \
+  | tee export.json
+BUSINESS_BUNDLE_SHA256=$(jq -r .bundleDigest export.json)
 ```
 
-The recipe uses the bundle's `manifest.json`, `functions/register-business.mjs`, and the three files in
-the manifest's `staticOutput` directory, `index.html`, `app.js` and
-`service.css`. The page loads its assets by relative URL, so the same page
-runs at `/` under `rstack dev` and at `/apply/` here. The digest covers each of
-these five files and its relative path. Derive it once from the reviewed build,
-then include that value in the instance's input file.
+Generate the host's `register-business` client. The host image copies it in,
+so the image digest binds its bytes, but it never comes from the function
+bundle. `tests/build-host-client.mjs` runs `registry-generate` from the
+`@registrystack/client` package the preview's `package-lock.json` pins, over
+the sealed project in `$PREVIEW/project`, using `bregctl` from the same release
+as the serving BReg. It bundles the server client and the holder binding into
+`host-client.mjs`. It writes `host-client.json` beside it. The record holds
+the client version with the lock's source and integrity, a digest of the
+installed client files that ran, the project's file-tree digest, the
+`bregctl --version` line and the output digest. Set `REFERENCE_HOST_CLIENT` to
+a new private directory.
 
 ```bash
-bundle_host=$(docker build --quiet "$RECIPE")
+export RSTACK_BREGCTL_BIN="$REFERENCE_ARTIFACTS/bregctl"
+node "$RECIPE/tests/build-host-client.mjs" "$PREVIEW" "$REFERENCE_HOST_CLIENT"
+node "$RECIPE/tests/build-host-client.mjs" --check "$PREVIEW" "$REFERENCE_HOST_CLIENT"
+```
+
+The `--check` run regenerates into a scratch directory and refuses a missing or
+stale `host-client.mjs` or `host-client.json`. It proves the client is what
+this install, project and `bregctl` generate now. It does not prove where the
+install came from beyond the lock's integrity check at `npm ci`, and nothing
+compares the image's copy with the record. Run the check again immediately
+before every image build. Compose passes the directory to the image build as
+the `host-client` build context.
+
+The bundle holds exactly the preview's `manifest.json`, the compiled
+`functions/register-business.mjs` and every file of the manifest's
+`staticOutput` directory, including `index.html`, `app.js` and `service.css`.
+The page loads its assets by relative URL, so the same page runs at `/` under
+`rstack dev` and at `/apply/` here. Two exports of the same source give the same
+bytes. The bundle digest is the SHA-256 of a compact UTF-8 JSON array of
+`["path","sha256"]` pairs, one per bundle file, sorted by the bytes of the path,
+and the manifest carries the `declarationDigest` of the checked `service.yaml`.
+Derive the digest once from the reviewed export, then include that value in
+the instance's input file. The host recomputes the same digest and refuses a
+bundle that differs from it:
+
+```bash
+bundle_host=$(docker build --quiet --build-context host-client="$REFERENCE_HOST_CLIENT" "$RECIPE")
 docker run --rm --network none \
   --mount "type=bind,source=$BUSINESS_BUNDLE,target=/run/bundle,readonly" \
   "$bundle_host" --digest /run/bundle
@@ -204,7 +324,7 @@ distinct private first hops.
 | Session route | Upstream | Rewrite |
 | --- | --- | --- |
 | `/registry/businesses/` | `registry=127.0.0.1:8100` | `/` |
-| `/api/functions/` | `functions=127.0.0.1:8300` | `/functions/` |
+| `/api/functions/register-business` | `functions=127.0.0.1:8300` | `/functions/register-business` |
 | `/apply/` | `pages=127.0.0.1:8200` | `/` |
 
 ```bash
@@ -218,6 +338,21 @@ session=("$REFERENCE_ARTIFACTS/registry-session" --runtime-config "$RECIPE/sessi
   --verify-assembled "$REFERENCE_CONFIG/gateway/envoy.json" \
   --route-inventory-out "$REFERENCE_CONFIG/gateway/route-inventory.json" --checked-route businesses
 ```
+
+The gateway forwards only the browser function the preview declares: the
+`functions` module carries exactly `register-business`, the list in the
+preview's `dev.yaml` that the development gateway relays.
+`tests/prepare-inputs.mjs` refuses to stage a `session.yaml` that forwards any
+other function, and `tests/routes.test.mjs` checks the two files against each
+other. An undeclared function path answers 404.
+
+The `businesses` module stays at the BReg product root (`/registry/businesses/`
+rewritten to `/`), so it forwards more BReg routes than the browser uses (the
+two record reads the preview declares). Session's checked product-client
+binding requires a BReg module that rewrites to the product root, and Session
+modules match path prefixes, not methods or exact routes. BReg still decides
+every request through the registrar's access profile. The module narrows to
+the declared reads when Session can carry exact routes on a checked module.
 
 Only the `businesses` module supplies the browser's product-client route
 inventory. At startup, Compose runs the strict export for `businesses` against
@@ -337,8 +472,29 @@ under `breg/audit/` and `session/audit/`, relay sockets under `relay/`, the
 checked `gateway-checked/envoy.json`, and the staged `postgres/schema/` files.
 Keep the audit files if you need them, then delete `REFERENCE_CONFIG` with root,
 because some files belong to UIDs 999 and 10001. Also delete `REFERENCE_CA`,
-`BUSINESS_BUNDLE`, the identity work directory and the preview run's
-`RSTACK_DEV_STATE_DIR`.
+`BUSINESS_BUNDLE` and the identity work directory.
 
-Release-candidate smoke wiring, published Session and Coordinator images,
-and the `rstack dev` route-parity gate are v0.52 work.
+To replay the BReg or Casework proof with an attested candidate, follow the
+[candidate reference-host replay](../../../release/OPERATIONS.md#replay-the-candidate-reference-host-locally).
+
+## Check browser route parity
+
+The preview CI check probes the declared development gateway routes. It compares
+them with the browser API contract mounted through the checked Session and Envoy
+configuration. Session and Envoy supply the modules, prefixes and rewrites.
+The test's upstream fixtures supply methods, path templates and parameter names.
+After Session authorises the caller, Envoy forwards requests that match each
+module's prefix. The function module uses the declared registration path as
+its prefix. The host accepts POST on the exact relayed path.
+
+Run the check from the repository root:
+
+```bash
+npm --prefix clients/typescript ci
+cargo build --locked -p registry-session
+node --test clients/typescript/preview/tests/route-parity.mjs
+```
+
+The check uses `target/debug/registry-session` by default. Set
+`REGISTRY_SESSION_BIN` to an absolute path to use a matching binary from another
+build directory.

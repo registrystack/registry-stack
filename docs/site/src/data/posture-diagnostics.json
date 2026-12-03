@@ -88,7 +88,7 @@
     {
       "code": "casework.posture.unrestricted-clients",
       "key": "allowedClients",
-      "condition": "this issuer entry admits a token from every client the issuer signs for",
+      "condition": "This issuer entry admits a token from every client the issuer signs for",
       "remedy": "List the OAuth clients whose access tokens this issuer entry admits.",
       "crates": [
         "registry-casework"
@@ -97,7 +97,7 @@
     {
       "code": "discovery.posture.loopback-catalog-url",
       "key": "catalogUrl",
-      "condition": "the index advertises an address on the reader's own machine",
+      "condition": "The index advertises an address on the reader's own machine",
       "remedy": "Publish HTTPS URLs on non-loopback hosts.",
       "crates": [
         "registry-discovery"
@@ -115,7 +115,7 @@
     {
       "code": "evidence.posture.credential-free-source",
       "key": "authentication",
-      "condition": "a credential-free source connection provides no client authentication",
+      "condition": "A credential-free source connection provides no client authentication",
       "remedy": "Bind an mtlsIdentity or configure an authenticated endpoint.",
       "crates": [
         "registry-evidence"
@@ -124,7 +124,7 @@
     {
       "code": "evidence.posture.local-assurance",
       "key": "assuranceProfile",
-      "condition": "local assurance permits locally held signing keys",
+      "condition": "Local assurance permits locally held signing keys",
       "remedy": "Build a production or evidence-grade package with a Transit signer.",
       "crates": [
         "registry-evidence",
@@ -134,7 +134,7 @@
     {
       "code": "evidence.posture.supervised-validation",
       "key": "validationMode",
-      "condition": "supervised validation permits a published loopback HTTP credential issuer",
+      "condition": "Supervised validation permits a published loopback HTTP credential issuer",
       "remedy": "Use validationMode: strict and publish an HTTPS credential issuer.",
       "crates": [
         "registry-evidence-oid4vci"
@@ -143,7 +143,7 @@
     {
       "code": "evidence.posture.unrestricted-offer-gate",
       "key": "allowedClients",
-      "condition": "an unrestricted offer gate admits all values vouched for by the issuer",
+      "condition": "An unrestricted offer gate admits all values vouched for by the issuer",
       "remedy": "List the required clients and scopes explicitly.",
       "crates": [
         "registry-evidence-oid4vci"
@@ -215,7 +215,7 @@
     {
       "code": "render.posture.local-assurance",
       "key": "assuranceProfile",
-      "condition": "seals use a local key file and are marked as test seals",
+      "condition": "Seals use a local key file and are marked as test seals",
       "remedy": "Configure assuranceProfile: production and sign through Transit.",
       "crates": [
         "registry-render"
@@ -224,8 +224,17 @@
     {
       "code": "render.posture.seals-not-served",
       "key": "signing",
-      "condition": "the bundle declares seals, but this runtime has no signing block and renders those document types unsealed",
+      "condition": "The bundle declares seals, but this runtime has no signing block and renders those document types unsealed",
       "remedy": "Configure signing.seals for the bundle's seals, or deploy a bundle whose documents do not declare seals.",
+      "crates": [
+        "registry-render"
+      ]
+    },
+    {
+      "code": "render.posture.shared-api-key",
+      "key": "apiKeyRef",
+      "condition": "Render accepts a shared bearer key for rendering",
+      "remedy": "Replace authentication.apiKeyRef with authentication.oidc and configure callers to obtain Render access tokens.",
       "crates": [
         "registry-render"
       ]
@@ -235,7 +244,7 @@
     {
       "code": "adapter.posture.anonymous-https",
       "key": "anonymousHttps",
-      "condition": "a fixed HTTPS source is reached without an application credential",
+      "condition": "A fixed HTTPS source is reached without an application credential",
       "crates": [
         "registry-adapter-core"
       ]
@@ -243,7 +252,7 @@
     {
       "code": "breg.posture.scopeless-without-subject-rule",
       "key": "accessProfiles",
-      "condition": "a profile admits declared-kind tokens with no scope and no row rule keyed on the subject",
+      "condition": "A profile admits declared-kind tokens with no scope and no row rule keyed on the subject",
       "crates": [
         "registry-breg"
       ]
@@ -251,7 +260,7 @@
     {
       "code": "platform.posture.client-actor-kinds",
       "key": "clientActorKinds",
-      "condition": "tokens from the named clients are treated as the declared kinds",
+      "condition": "Tokens from the named clients are treated as the declared kinds",
       "crates": [
         "registry-platform-config"
       ]
@@ -275,7 +284,7 @@
     {
       "code": "platform.posture.issuer-actor-kind",
       "key": "actorKind",
-      "condition": "every token from this issuer is treated as the declared kind",
+      "condition": "Every token from this issuer is treated as the declared kind",
       "crates": [
         "registry-platform-config"
       ]
@@ -291,7 +300,7 @@
     {
       "code": "platform.posture.jwt-access-token",
       "key": "accessTokenType",
-      "condition": "admits access tokens typed JWT. ID tokens stay refused",
+      "condition": "This setting admits access tokens typed JWT. ID tokens stay refused",
       "crates": [
         "registry-platform-config"
       ]
@@ -299,7 +308,7 @@
     {
       "code": "platform.posture.scope-claim",
       "key": "scopeClaim",
-      "condition": "reads scopes from a claim other than scope",
+      "condition": "The service reads scopes from a claim other than scope",
       "crates": [
         "registry-platform-config"
       ]
@@ -307,7 +316,7 @@
     {
       "code": "platform.posture.unrestricted-clients",
       "key": "allowedClients",
-      "condition": "admits a token from every client this issuer signs for",
+      "condition": "This issuer entry admits a token from every client this issuer signs for",
       "crates": [
         "registry-platform-config"
       ]

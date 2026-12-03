@@ -117,6 +117,14 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
     ),
     ("MCP dependency boundary", "python3 products/platform/scripts/check-mcp-dependencies.py"),
     ("MCP configuration schema drift", "run: cargo test --locked -p registry-mcp --features schema --lib schema::tests"),
+    (
+        "Session dependency boundary",
+        "run: python3 products/platform/scripts/check-session-dependencies.py",
+    ),
+    (
+        "Session dependency boundary tests",
+        "run: python3 -m unittest products/platform/scripts/test_check_session_dependencies.py",
+    ),
     ("Cargo deny", "run: cargo deny check"),
     (
         "Standalone Cargo lockfiles",

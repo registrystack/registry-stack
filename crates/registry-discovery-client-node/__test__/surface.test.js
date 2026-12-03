@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const http = require('node:http');
 const test = require('node:test');
+const { inspect } = require('node:util');
 const {
   AcceptedServiceSelection,
   DiscoveryClient,
@@ -215,13 +216,13 @@ test('search, resolve, and inert exact selection accept a development peer unles
   assert.equal(JSON.parse(JSON.stringify(selection)).recordId, 'record-a');
 });
 
-test('a Discovery problem names its kind in kebab-case', async () => {
+test('a Discovery problem names its kind in kebab-case and its code', async () => {
   const problems = [
-    ['not-found', 404, 'Not found'],
-    ['invalid-request', 400, 'Invalid request'],
-    ['result-bound-exceeded', 422, 'Result bound exceeded'],
+    ['not-found', 404, 'Not found', 'request.not-found'],
+    ['invalid-request', 400, 'Invalid request', 'request.invalid'],
+    ['result-bound-exceeded', 422, 'Result bound exceeded', 'request.result-bound-exceeded'],
   ];
-  for (const [name, status, title] of problems) {
+  for (const [name, status, title, code] of problems) {
     const server = http.createServer((_request, response) => {
       response.statusCode = status;
       response.setHeader('content-type', 'application/problem+json');
@@ -238,36 +239,79 @@ test('a Discovery problem names its kind in kebab-case', async () => {
       (error) => error instanceof DiscoveryClientError
         && error.kind === 'problem'
         && error.status === status
-        && error.problem === name,
+        && error.problem === name
+        && error.code === code
+        && error.problemType === undefined,
     );
     await new Promise((resolve) => server.close(resolve));
   }
 });
 
-test('an unrecognized problem uses only HTTP status semantics', async () => {
-  const server = http.createServer((_request, response) => {
-    response.statusCode = 409;
-    response.setHeader('content-type', 'application/problem+json');
-    response.end(JSON.stringify({
-      type: 'https://id.registrystack.org/problems/registry-discovery/future-conflict',
-      title: 'Future conflict',
-      status: 409,
-      code: 'future-conflict',
-      futureRecovery: { retry: false },
-    }));
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const client = new DiscoveryClient(`http://127.0.0.1:${server.address().port}/`);
-  await assert.rejects(
-    client.searchEvidenceServices({ evidenceTypeId: 'urn:example:evidence-type' }),
-    (error) => error instanceof DiscoveryClientError
-      && error.kind === 'problem'
-      && error.status === 409
-      && error.problem === undefined
-      && !error.message.includes('future-conflict')
-      && !error.message.includes('Future conflict'),
-  );
-  await new Promise((resolve) => server.close(resolve));
+test('shared raw HTTP responses preserve the reader contract', async (t) => {
+  const fixtures = require('../../registry-discovery-client/tests/fixtures/http-responses.json');
+  for (const fixture of fixtures) {
+    await t.test(fixture.name, async (t) => {
+      const server = http.createServer((_request, response) => {
+        response.statusCode = fixture.status;
+        response.setHeader('content-type', fixture.mediaType);
+        if (fixture.traceparents?.length) response.setHeader('traceparent', fixture.traceparents);
+        response.end(fixture.body);
+      });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      t.after(() => new Promise((resolve) => server.close(resolve)));
+      const client = new DiscoveryClient(`http://127.0.0.1:${server.address().port}/`);
+      const result = fixture.resolve
+        ? client.resolveEvidenceTypes({ requirementId: 'urn:example:requirement' })
+        : client.searchEvidenceServices({ evidenceTypeId: 'urn:example:evidence-type' });
+      if (fixture.kind === 'success') {
+        const found = await result;
+        assert.equal(found.items[0].recordId, 'record-a');
+        assert.equal(Object.hasOwn(found, 'futureSearchMetadata'), false);
+        assert.equal(Object.hasOwn(found.items[0], 'futureServiceMetadata'), false);
+      } else {
+        await assert.rejects(result, (error) => {
+          assert.ok(error instanceof DiscoveryClientError);
+          assert.equal(error.kind, fixture.kind);
+          if (fixture.kind === 'problem') {
+            assert.equal(error.status, fixture.status);
+            assert.equal(error.problem, fixture.problem);
+            assert.equal(error.problemType, fixture.problemType);
+            assert.equal(error.code, fixture.code);
+            assert.equal(error.traceId, fixture.traceId);
+            assert.doesNotMatch(error.message, /service-(text|detail)-canary/u);
+            assert.doesNotMatch(JSON.stringify(error), /futureRecovery/u);
+            if (fixture.problemType) {
+              for (const rendered of [String(error), error.stack, inspect(error), JSON.stringify(error)]) {
+                assert.equal(rendered.includes(fixture.problemType), false);
+                assert.equal(rendered.includes(fixture.code), false);
+              }
+            }
+          }
+          return true;
+        });
+      }
+    });
+  }
+});
+
+test('persisted selection rejects positional and extended capability objects before acceptance', () => {
+  const valid = require('../../../products/discovery/fixtures/compatibility/pre-retirement-evidence-selection.json');
+  const positional = [
+    valid.recordId, valid.bindingId, valid.serviceId, valid.serviceKind, valid.endpointUrl,
+    valid.publisherId, null, null, null, null, valid.jurisdictions, valid.conformsTo,
+    valid.evidenceTypeIds, valid.semanticClassIds, valid.operationFamilyIds,
+    valid.matchedCapability, null, valid.originId, valid.originUrl, valid.originContentDigest,
+    valid.originFetchedAt, valid.catalogRevision, null,
+  ];
+  for (const invalid of [
+    positional,
+    { ...valid, matchedCapability: { ...valid.matchedCapability, unexpected: true } },
+    { ...valid, matchedCapability: ['evidence-type', valid.matchedCapability.id] },
+  ]) {
+    assert.throws(() => acceptSelection(invalid, () => assert.fail('invoked acceptance')),
+      (error) => error.kind === 'query');
+  }
+  assert.deepEqual(validateSelectionStructure(valid), valid);
 });
 
 test('adopter acceptance is explicit and precedes credentials or native traffic', () => {

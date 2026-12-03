@@ -5,7 +5,7 @@ status: current
 owner: registry-docs
 source_repos:
   - registry-stack
-last_reviewed: "2026-11-19"
+last_reviewed: "2026-12-02"
 doc_type: reference
 locale: en
 standards_referenced: []
@@ -149,6 +149,7 @@ release without deprecation:
 
 Registry Document Store is held out of the 1.0 release.
 Numbered releases ship the session service binary, `registry-session`, from v0.51.0.
+The Session container image joins numbered releases from v0.52.0.
 
 Before `v1.0.0`, one breaking release moves the promised products' version strings from
 `v1alpha1` to stable versions, so a `v1alpha1` version string that a 1.x release reads or writes
@@ -247,6 +248,16 @@ removal.
 A client must ignore response members it does not recognise, and must not fail on a problem `code`
 it does not recognise; it handles that problem by its HTTP status. That rule is what lets a minor
 release add members and codes.
+
+Where a published response schema is closed, it describes the members emitted by a given release.
+This applies to closed schemas in OpenAPI documents and in published JSON Schema files.
+Several response schemas are open by design.
+If you validate responses against a closed schema, have your client ignore unknown members so it
+can accept responses with members added in later minor releases.
+
+{/* Evidence: crates/registry-evidence/src/contracts.rs, RESPONSE_EMISSION_NOTE and
+    RESPONSE_SCHEMA_FILES; products/evidence/generated/jwks-v1.schema.json, $comment;
+    products/coordinator/generated/openapi/coordinator.openapi.json. */}
 
 Signed payloads and governed, digest-verified artifacts keep their own closed formats. Casework clients
 keep review policy closures and their dependencies intact for digest verification before use.

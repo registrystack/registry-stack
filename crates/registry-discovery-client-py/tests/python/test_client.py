@@ -6,6 +6,7 @@ import http.server
 import json
 import threading
 import unittest
+from pathlib import Path
 
 from bootstrap import ensure_built
 
@@ -208,32 +209,15 @@ class ProblemHandler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-class UnknownProblemHandler(http.server.BaseHTTPRequestHandler):
-    def do_GET(self) -> None:
-        body = json.dumps({
-            "type": (
-                "https://id.registrystack.org/problems/registry-discovery/"
-                "future-conflict"
-            ),
-            "title": "Future conflict",
-            "status": 409,
-            "code": "future-conflict",
-            "futureRecovery": {"retry": False},
-        }).encode()
-        self.send_response(409)
-        self.send_header("Content-Type", "application/problem+json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, format: str, *args: object) -> None:
-        pass
-
-
 PROBLEMS = {
     "not-found": (404, "Not found"),
     "invalid-request": (400, "Invalid request"),
     "result-bound-exceeded": (422, "Result bound exceeded"),
+}
+CODES = {
+    "not-found": "request.not-found",
+    "invalid-request": "request.invalid",
+    "result-bound-exceeded": "request.result-bound-exceeded",
 }
 
 
@@ -254,6 +238,8 @@ class DiscoveryClientTests(unittest.TestCase):
                 self.assertEqual(caught.exception.kind, "problem")
                 self.assertEqual(caught.exception.status, status)
                 self.assertEqual(caught.exception.problem, name)
+                self.assertEqual(caught.exception.code, CODES[name])
+                self.assertIsNone(caught.exception.problem_type)
             finally:
                 server.shutdown()
                 server.server_close()
@@ -328,28 +314,87 @@ class DiscoveryClientTests(unittest.TestCase):
 
         self.assertEqual(json.loads(json.dumps(selection))["recordId"], "record-a")
 
-    def test_an_unrecognized_problem_uses_only_http_status_semantics(self) -> None:
-        server = http.server.ThreadingHTTPServer(
-            ("127.0.0.1", 0),
-            UnknownProblemHandler,
+    def test_persisted_selection_refuses_positional_and_extended_capability_objects(self) -> None:
+        fixture = (
+            Path(__file__).resolve().parents[4]
+            / "products/discovery/fixtures/compatibility/pre-retirement-evidence-selection.json"
         )
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            client = DiscoveryClient(f"http://127.0.0.1:{server.server_port}/")
+        valid = json.loads(fixture.read_text())
+        fields = (
+            "recordId bindingId serviceId serviceKind endpointUrl publisherId operatorId "
+            "registryAuthorityId legalIssuerId technicalProviderId jurisdictions conformsTo "
+            "evidenceTypeIds semanticClassIds operationFamilyIds matchedCapability evidenceResolution "
+            "originId originUrl originContentDigest originFetchedAt catalogRevision mappingRevision"
+        )
+        for invalid in (
+            [valid.get(field) for field in fields.split()],
+            {**valid, "matchedCapability": {**valid["matchedCapability"], "unexpected": True}},
+            {**valid, "matchedCapability": ["evidence-type", valid["matchedCapability"]["id"]]},
+        ):
             with self.assertRaises(DiscoveryClientError) as caught:
-                client.search_evidence_services({
-                    "evidenceTypeId": "urn:example:evidence-type",
-                })
-            self.assertEqual(caught.exception.kind, "problem")
-            self.assertEqual(caught.exception.status, 409)
-            self.assertIsNone(caught.exception.problem)
-            self.assertNotIn("future-conflict", str(caught.exception))
-            self.assertNotIn("Future conflict", str(caught.exception))
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join()
+                accept_selection(invalid, lambda _: self.fail("invoked acceptance"))
+            self.assertEqual(caught.exception.kind, "query")
+        self.assertEqual(validate_selection_structure(valid), valid)
+
+    def test_shared_raw_http_responses(self) -> None:
+        fixtures = (
+            Path(__file__).resolve().parents[3]
+            / "registry-discovery-client/tests/fixtures/http-responses.json"
+        )
+        for case in json.loads(fixtures.read_text()):
+            with self.subTest(case=case["name"]):
+                class FixtureHandler(Handler):
+                    def do_GET(self) -> None:
+                        self.respond()
+
+                    def do_POST(self) -> None:
+                        self.respond()
+
+                    def respond(self) -> None:
+                        body = case["body"].encode()
+                        self.send_response(case["status"])
+                        self.send_header("Content-Type", case["mediaType"])
+                        self.send_header("Content-Length", str(len(body)))
+                        for header in case.get("traceparents", []):
+                            self.send_header("traceparent", header)
+                        self.end_headers()
+                        self.wfile.write(body)
+
+                with http.server.ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler) as server:
+                    thread = threading.Thread(target=server.serve_forever, daemon=True)
+                    thread.start()
+                    try:
+                        client = DiscoveryClient(f"http://127.0.0.1:{server.server_port}/")
+                        filters = {"evidenceTypeId": "urn:example:evidence-type"}
+                        if case["kind"] == "success":
+                            result = client.search_evidence_services(filters)
+                            self.assertEqual(result["items"][0]["recordId"], "record-a")
+                            self.assertNotIn("futureSearchMetadata", result)
+                            self.assertNotIn("futureServiceMetadata", result["items"][0])
+                        else:
+                            with self.assertRaises(DiscoveryClientError) as caught:
+                                if case.get("resolve"):
+                                    client.resolve_evidence_types({"requirementId": "urn:example:requirement"})
+                                else:
+                                    client.search_evidence_services(filters)
+                            error = caught.exception
+                            self.assertEqual(error.kind, case["kind"])
+                            if case["kind"] == "problem":
+                                self.assertEqual(error.status, case["status"])
+                                self.assertEqual(error.problem, case.get("problem"))
+                                self.assertEqual(error.problem_type, case.get("problemType"))
+                                self.assertEqual(error.code, case["code"])
+                                self.assertEqual(error.trace_id, case.get("traceId"))
+                                self.assertNotIn("service-text-canary", str(error))
+                                self.assertNotIn("service-detail-canary", str(error))
+                                self.assertNotIn("futureRecovery", vars(error))
+                                if case.get("problemType"):
+                                    for diagnostic in (str(error), repr(error)):
+                                        self.assertNotIn(case["problemType"], diagnostic)
+                                        self.assertNotIn(case["code"], diagnostic)
+                    finally:
+                        server.shutdown()
+                        thread.join()
 
     def test_exact_local_acceptance_precedes_credentials_and_native_io(self) -> None:
         selection = evidence_selection()

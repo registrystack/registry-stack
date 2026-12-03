@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 
 mod common;
 use common::{
-    answers_render_health, free_port, logged_health_request, move_to_fresh_port, server_output,
+    answers_render_health, free_port, listener_address, logged_health_request, move_to_fresh_port,
+    server_output,
 };
 
 const API_KEY: &str = "test-key-0123456789abcdef0123456789abcdef";
@@ -26,6 +27,7 @@ const DEFAULT_LIMITS: &str = "limits:\n  renderTimeoutSeconds: 20\n  maximumOutp
 
 struct Server {
     child: Child,
+    stderr: File,
     port: u16,
     #[allow(dead_code)]
     home: PathBuf,
@@ -96,6 +98,191 @@ fn deployment(limits: &str, bundle_source: &Path) -> (PathBuf, PathBuf, u16) {
     (home, runtime_path, port)
 }
 
+#[test]
+fn shared_key_requires_explicit_loopback_development() {
+    let (home, runtime, port) = deployment(
+        DEFAULT_LIMITS,
+        &repo_root().join("products/render/bundles/receipt"),
+    );
+    let original = std::fs::read_to_string(&runtime).unwrap();
+    let with_bind = |address: &str| {
+        original.replace(
+            &format!("127.0.0.1:{port}"),
+            &format!("\"{address}:{port}\""),
+        )
+    };
+    // A missing file must not replace the posture or bind diagnostic.
+    std::fs::remove_file(home.join("api.key")).unwrap();
+    for (posture, bind, code) in [
+        (None, "127.0.0.1", "render.posture.shared-api-key"),
+        (
+            Some("production"),
+            "127.0.0.1",
+            "render.posture.shared-api-key",
+        ),
+        (
+            Some("development"),
+            "10.0.0.7",
+            "render.runtime.shared-key-requires-loopback",
+        ),
+        (
+            Some("development"),
+            "0.0.0.0",
+            "render.runtime.shared-key-requires-loopback",
+        ),
+        (
+            Some("development"),
+            "[::]",
+            "render.runtime.shared-key-requires-loopback",
+        ),
+        (
+            Some("development"),
+            "[::ffff:127.0.0.1]",
+            "render.runtime.public-bind",
+        ),
+    ] {
+        let mut text = with_bind(bind);
+        if matches!(bind, "0.0.0.0" | "[::]") {
+            text = text.replace(
+                "listener:\n",
+                "listener:\n  networkExposure: container-private\n",
+            );
+        }
+        std::fs::write(&runtime, text).unwrap();
+        for action in ["check", "serve"] {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_registry-render"));
+            command
+                .env_remove("REGISTRY_STACK_POSTURE")
+                .arg(action)
+                .arg("--runtime-config")
+                .arg(&runtime);
+            if let Some(posture) = posture {
+                command.args(["--posture", posture]);
+            }
+            let output = command.output().unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(!output.status.success());
+            assert!(
+                stderr.contains(code) || stdout.contains(code),
+                "{action}: {stderr}{stdout}"
+            );
+        }
+    }
+
+    std::fs::write(&runtime, &original).unwrap();
+    let bundle = home.join("bundle");
+    let facts = home.join("identity-facts.json");
+    for action in [
+        vec!["healthcheck"],
+        vec![
+            "generate",
+            "identity-facts",
+            bundle.to_str().unwrap(),
+            "--output",
+            facts.to_str().unwrap(),
+        ],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_registry-render"))
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .args(&action)
+            .arg("--runtime-config")
+            .arg(&runtime)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("render.posture.shared-api-key"),
+            "{action:?}: {stderr}"
+        );
+    }
+    assert!(!facts.exists());
+
+    std::fs::write(&runtime, with_bind("[::1]")).unwrap();
+    let ipv6 = Command::new(env!("CARGO_BIN_EXE_registry-render"))
+        .env("REGISTRY_STACK_POSTURE", "development")
+        .args(["check", "--runtime-config"])
+        .arg(&runtime)
+        .output()
+        .unwrap();
+    assert!(ipv6.status.success(), "{ipv6:?}");
+    assert!(
+        String::from_utf8_lossy(&ipv6.stdout).contains("warning[render.posture.shared-api-key]")
+    );
+
+    write_secret(&home.join("api.key"), API_KEY);
+    move_to_fresh_port(&runtime);
+    drop(start_development_server(&runtime));
+    std::fs::write(&runtime, original).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_registry-render"))
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .args(["check", "--posture", "development", "--runtime-config"])
+        .arg(&runtime)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("warning[render.posture.shared-api-key]")
+    );
+    let server = start_development_server(&runtime);
+    let startup = server_output(&server.stderr);
+    assert!(
+        startup
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .any(|entry| entry["fields"]["message"] == "posture declared"
+                && entry["fields"]["posture"] == "development"
+                && entry["fields"]["development_settings"] == 1),
+        "{startup}"
+    );
+    assert_eq!(
+        startup
+            .lines()
+            .filter(|line| line.contains("development-only setting in use")
+                && line.contains("render.posture.shared-api-key"))
+            .count(),
+        1,
+        "{startup}"
+    );
+    let response = request(server.port, "GET", "/ready", &[], None);
+    let ready: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+    assert_eq!(
+        ready["developmentSettings"],
+        serde_json::json!([{"code": "render.posture.shared-api-key", "pointer": "/authentication/apiKeyRef"}])
+    );
+    let response = request(
+        server.port,
+        "GET",
+        "/v1/document-types",
+        &[("Authorization", &format!("Bearer {API_KEY}"))],
+        None,
+    );
+    assert_eq!(response.status, 200);
+}
+
+#[test]
+fn production_shared_key_refusal_precedes_package_loading() {
+    let (home, runtime, _) = deployment(
+        DEFAULT_LIMITS,
+        &repo_root().join("products/render/bundles/receipt"),
+    );
+    let text = std::fs::read_to_string(&runtime).unwrap().replace(
+        &format!("root: {}", home.join("bundle").display()),
+        &format!("root: {}", home.join("missing-package").display()),
+    );
+    std::fs::write(&runtime, text).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_registry-render"))
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .args(["serve", "--runtime-config"])
+        .arg(&runtime)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("render.posture.shared-api-key"), "{stderr}");
+}
+
 fn audit_file(home: &Path) -> PathBuf {
     home.join("audit").join("render.jsonl")
 }
@@ -111,12 +298,8 @@ fn audit_to_stdout(home: &Path, runtime_path: &Path) {
     std::fs::write(runtime_path, text).unwrap();
 }
 
-fn start_server(runtime_path: &Path) -> Server {
-    start_server_at(runtime_path, None)
-}
-
-fn start_server_at(runtime_path: &Path, current_dir: Option<&Path>) -> Server {
-    spawn_server(runtime_path, current_dir, Stdio::null)
+fn start_development_server(runtime_path: &Path) -> Server {
+    spawn_server(runtime_path, None, "development", Stdio::null)
 }
 
 /// The audit stream of a `stdout` destination: a socket pair whose server end
@@ -145,7 +328,7 @@ fn start_server_with_stdout(runtime_path: &Path) -> (Server, AuditStream) {
     reading_end
         .set_read_timeout(Some(Duration::from_secs(60)))
         .expect("audit stream read timeout");
-    let server = spawn_server(runtime_path, None, || {
+    let server = spawn_server(runtime_path, None, "development", || {
         Stdio::from(OwnedFd::from(
             server_end.try_clone().expect("server audit stream handle"),
         ))
@@ -160,12 +343,13 @@ fn start_server_with_stdout(runtime_path: &Path) -> (Server, AuditStream) {
 fn spawn_server(
     runtime_path: &Path,
     current_dir: Option<&Path>,
+    posture: &str,
     mut stdout: impl FnMut() -> Stdio,
 ) -> Server {
     // Another socket can take the port before the child binds it, so retry on a fresh one.
     let mut retries = 0;
     loop {
-        if let Some(server) = try_spawn_server(runtime_path, current_dir, stdout()) {
+        if let Some(server) = try_spawn_server(runtime_path, current_dir, posture, stdout()) {
             return server;
         }
         retries += 1;
@@ -188,6 +372,7 @@ fn fail_unless_port_taken(status: ExitStatus, stderr: &File, context: &str) {
 fn try_spawn_server(
     runtime_path: &Path,
     current_dir: Option<&Path>,
+    posture: &str,
     stdout: Stdio,
 ) -> Option<Server> {
     let stderr = tempfile::tempfile().expect("server stderr file");
@@ -202,24 +387,20 @@ fn try_spawn_server(
     if let Some(dir) = current_dir {
         command.current_dir(dir);
     }
+    command.args(["--posture", posture]);
     let mut child = command.spawn().expect("spawn registry-render serve");
-    let port: u16 = std::fs::read_to_string(runtime_path)
-        .unwrap()
-        .lines()
-        .find(|l| l.contains("bind:"))
-        .and_then(|l| l.rsplit(':').next())
-        .and_then(|p| p.trim().parse().ok())
-        .expect("port from runtime");
+    let address = listener_address(&std::fs::read_to_string(runtime_path).unwrap());
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         if let Some(status) = child.try_wait().expect("server status") {
             fail_unless_port_taken(status, &stderr, "server exited early");
             return None;
         }
-        if answers_render_health(port) && logged_health_request(&stderr) {
+        if answers_render_health(address) && logged_health_request(&stderr) {
             return Some(Server {
                 child,
-                port,
+                stderr,
+                port: address.port(),
                 home: PathBuf::from("/tmp"),
             });
         }
@@ -345,7 +526,7 @@ fn serve_health_and_ready() {
         ),
     )
     .unwrap();
-    let server = start_server(&runtime);
+    let server = start_development_server(&runtime);
     let health = request(server.port, "GET", "/health", &[], None);
     assert_eq!(health.status, 200);
     let body: serde_json::Value = serde_json::from_slice(&health.body).expect("health json");
@@ -406,7 +587,7 @@ fn the_metrics_listener_serves_the_series_and_the_api_listener_does_not() {
         ),
     )
     .unwrap();
-    let server = start_server(&runtime);
+    let server = start_development_server(&runtime);
     let refused = request(
         server.port,
         "POST",
@@ -458,7 +639,7 @@ fn another_process_of_the_serving_user_cannot_read_the_serving_environment() {
         DEFAULT_LIMITS,
         &repo_root().join("products/render/bundles/receipt"),
     );
-    let server = start_server(&runtime);
+    let server = start_development_server(&runtime);
     // Startup has finished, and with it the mark, once health answers.
     assert_eq!(
         request(server.port, "GET", "/health", &[], None).status,
@@ -493,7 +674,7 @@ fn a_fixture_port_taken_before_the_bind_moves_to_a_fresh_port() {
     )
     .unwrap();
     std::thread::spawn(move || holder.incoming().for_each(drop));
-    let server = start_server(&runtime);
+    let server = start_development_server(&runtime);
     assert_ne!(server.port, port);
     assert_eq!(
         request(server.port, "GET", "/health", &[], None).status,
@@ -529,7 +710,12 @@ fn the_runtime_file_serves_the_same_from_any_working_directory() {
     )
     .unwrap();
     let elsewhere = tempfile::tempdir().expect("unrelated working directory");
-    let server = start_server_at(&deploy.join("runtime.yaml"), Some(elsewhere.path()));
+    let server = spawn_server(
+        &deploy.join("runtime.yaml"),
+        Some(elsewhere.path()),
+        "development",
+        Stdio::null,
+    );
     let health = request(server.port, "GET", "/health", &[], None);
     assert_eq!(health.status, 200);
     let reply = request(
@@ -567,7 +753,7 @@ fn api_key_file_with_one_trailing_newline_is_trimmed() {
     // count: bare LF is what a Linux deployment writes.
     for ending in ["\n", "\r\n"] {
         write_secret(&home.join("api.key"), &format!("{API_KEY}{ending}"));
-        let server = start_server(&runtime);
+        let server = start_development_server(&runtime);
         let reply = request(
             server.port,
             "POST",
@@ -598,7 +784,13 @@ fn api_key_with_stray_whitespace_is_refused_at_startup() {
     write_secret(&home.join("api.key"), &format!(" {API_KEY}"));
     let mut child = Command::new(env!("CARGO_BIN_EXE_registry-render"))
         .env_remove("REGISTRY_STACK_POSTURE")
-        .args(["serve", "--runtime-config", runtime.to_str().unwrap()])
+        .args([
+            "serve",
+            "--posture",
+            "development",
+            "--runtime-config",
+            runtime.to_str().unwrap(),
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -617,7 +809,7 @@ fn problem_details_are_bounded() {
         DEFAULT_LIMITS,
         &repo_root().join("products/render/bundles/receipt"),
     );
-    let server = start_server(&runtime);
+    let server = start_development_server(&runtime);
     // HTTP remediation is fixed and value-free even when the refused locale
     // is large. Detailed diagnostics remain with local operator commands.
     let locale = "x".repeat(50_000);
@@ -670,7 +862,13 @@ fn a_refused_bind_is_caught_before_startup_touches_the_filesystem() {
     std::fs::write(&runtime, text).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_registry-render"))
         .env_remove("REGISTRY_STACK_POSTURE")
-        .args(["serve", "--runtime-config", runtime.to_str().unwrap()])
+        .args([
+            "serve",
+            "--posture",
+            "development",
+            "--runtime-config",
+            runtime.to_str().unwrap(),
+        ])
         .stdin(Stdio::null())
         .output()
         .unwrap();
@@ -720,7 +918,13 @@ fn serve_startup_package_digest_mismatch_uses_common_expected_and_found_shape() 
     std::fs::write(&runtime, text).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_registry-render"))
         .env_remove("REGISTRY_STACK_POSTURE")
-        .args(["serve", "--runtime-config", runtime.to_str().unwrap()])
+        .args([
+            "serve",
+            "--posture",
+            "development",
+            "--runtime-config",
+            runtime.to_str().unwrap(),
+        ])
         .output()
         .unwrap();
     assert_eq!(
@@ -761,7 +965,7 @@ fn unauthorized_requests_are_refused_and_audited() {
         DEFAULT_LIMITS,
         &repo_root().join("products/render/bundles/receipt"),
     );
-    let server = start_server(&runtime);
+    let server = start_development_server(&runtime);
     let body = receipt_body();
     let no_key = request(
         server.port,
@@ -805,7 +1009,7 @@ fn render_returns_pdf_with_hash_headers_matching_golden() {
         DEFAULT_LIMITS,
         &repo_root().join("products/render/bundles/receipt"),
     );
-    let server = start_server(&runtime);
+    let server = start_development_server(&runtime);
     let body = receipt_body();
     let reply = request(
         server.port,
@@ -863,7 +1067,7 @@ fn json_variant_serves_openfn_clients() {
         DEFAULT_LIMITS,
         &repo_root().join("products/render/bundles/receipt"),
     );
-    let server = start_server(&runtime);
+    let server = start_development_server(&runtime);
     let body = receipt_body();
     let reply = request(
         server.port,
@@ -901,7 +1105,7 @@ fn the_openapi_document_declares_what_the_render_route_answers() {
         DEFAULT_LIMITS,
         &repo_root().join("products/render/bundles/receipt"),
     );
-    let server = start_server(&runtime);
+    let server = start_development_server(&runtime);
     let body = receipt_body();
     let render = |accept: &str| {
         request(
@@ -1057,7 +1261,7 @@ fn a_render_with_warnings_reports_the_same_count_in_pdf_and_json() {
     )
     .unwrap();
     let (_home, runtime, _) = deployment(DEFAULT_LIMITS, &bundle);
-    let server = start_server(&runtime);
+    let server = start_development_server(&runtime);
     let body = r#"{"issuedAt":"2026-01-01T00:00:00Z","data":{}}"#;
     let mut replies = Vec::new();
     for accept in ["application/pdf", "application/json"] {
@@ -1103,7 +1307,7 @@ fn missing_issued_at_and_bad_data_are_named_problems() {
         DEFAULT_LIMITS,
         &repo_root().join("products/render/bundles/receipt"),
     );
-    let server = start_server(&runtime);
+    let server = start_development_server(&runtime);
     let missing = request(
         server.port,
         "POST",
@@ -1140,7 +1344,7 @@ fn a_render_writes_a_request_entry_then_a_response_entry_sharing_correlation() {
         DEFAULT_LIMITS,
         &repo_root().join("products/render/bundles/receipt"),
     );
-    let server = start_server(&runtime);
+    let server = start_development_server(&runtime);
     let body = receipt_body();
     for key in [Some("effect-1234"), None] {
         let bearer = format!("Bearer {API_KEY}");
@@ -1343,7 +1547,7 @@ fn audit_events_are_value_free() {
         DEFAULT_LIMITS,
         &repo_root().join("products/render/bundles/receipt"),
     );
-    let server = start_server(&runtime);
+    let server = start_development_server(&runtime);
     // Canary in the data must never reach the audit, even though the
     // rendered document itself carries it.
     let body = receipt_body().replace("RCP-2026-W03-000123", "CANARY-DO-NOT-LOG");
@@ -1405,7 +1609,13 @@ fn package_changed_missing_and_extra_files_refuse_startup_by_name() {
         }
         let output = Command::new(env!("CARGO_BIN_EXE_registry-render"))
             .env_remove("REGISTRY_STACK_POSTURE")
-            .args(["serve", "--runtime-config", runtime.to_str().unwrap()])
+            .args([
+                "serve",
+                "--posture",
+                "development",
+                "--runtime-config",
+                runtime.to_str().unwrap(),
+            ])
             .output()
             .unwrap();
         assert_eq!(
@@ -1428,7 +1638,7 @@ fn bundle_drift_after_serve_starts_is_refused_per_render() {
         DEFAULT_LIMITS,
         &repo_root().join("products/render/bundles/receipt"),
     );
-    let server = start_server(&runtime);
+    let server = start_development_server(&runtime);
     let bearer = format!("Bearer {API_KEY}");
     let auth = [
         ("Authorization", bearer.as_str()),
@@ -1523,7 +1733,7 @@ fn oversized_bodies_are_refused_after_auth_as_problems() {
         "limits:\n  renderTimeoutSeconds: 20\n  maximumOutputBytes: 8388608\n  maximumRequestBytes: 1024\n  maximumConcurrentRenders: 2\n",
         &repo_root().join("products/render/bundles/receipt"),
     );
-    let server = start_server(&runtime);
+    let server = start_development_server(&runtime);
     let oversized = "x".repeat(2048);
     // Unauthenticated oversized bodies are 401s: auth runs first, and no
     // unauthenticated body is ever buffered.
@@ -1581,7 +1791,7 @@ fn chunked_bodies_are_refused_upfront_as_problems() {
         "limits:\n  renderTimeoutSeconds: 20\n  maximumOutputBytes: 8388608\n  maximumRequestBytes: 1024\n  maximumConcurrentRenders: 2\n",
         &repo_root().join("products/render/bundles/receipt"),
     );
-    let server = start_server(&runtime);
+    let server = start_development_server(&runtime);
     // Chunked framing, oversized payload: once a chunked stream trips the
     // limit mid-body the connection is broken and NO response can be
     // delivered, so chunked must be refused up front — as an audited
@@ -1627,7 +1837,7 @@ fn wrong_method_on_render_is_a_problem_and_audited() {
         DEFAULT_LIMITS,
         &repo_root().join("products/render/bundles/receipt"),
     );
-    let server = start_server(&runtime);
+    let server = start_development_server(&runtime);
     let reply = request(
         server.port,
         "GET",
@@ -1691,7 +1901,7 @@ fn pathological_renders_are_bounded_and_the_service_recovers() {
         "limits:\n  renderTimeoutSeconds: 2\n  maximumOutputBytes: 8388608\n  maximumRequestBytes: 8388608\n  maximumConcurrentRenders: 2\n",
         &bundle,
     );
-    let server = start_server(&runtime);
+    let server = start_development_server(&runtime);
     let slow = request(
         server.port,
         "POST",
@@ -1812,7 +2022,13 @@ fn shutdown_is_bounded_by_grace_even_with_renders_in_flight() {
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_registry-render"))
         .env_remove("REGISTRY_STACK_POSTURE")
-        .args(["serve", "--runtime-config", runtime.to_str().unwrap()])
+        .args([
+            "serve",
+            "--posture",
+            "development",
+            "--runtime-config",
+            runtime.to_str().unwrap(),
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -1896,7 +2112,7 @@ fn maintained_sdk_uses_the_real_oidc_adapter_for_render_and_typed_refusals() {
         "  oidc:\n    issuers:\n      main:\n        issuer: https://issuer.example.test\n        audience: urn:render:test\n        allowedClients: [portal]\n        jwksSource:\n          type: static\n          documentRef: secret:file/jwks.json"
     );
     std::fs::write(&runtime_path, runtime_text).unwrap();
-    let server = start_server(&runtime_path);
+    let server = spawn_server(&runtime_path, None, "production", Stdio::null);
     let client = RenderClient::new_without_peer_policy(RenderClientConfig::new(format!(
         "http://127.0.0.1:{}",
         server.port

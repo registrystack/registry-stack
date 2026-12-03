@@ -6843,6 +6843,7 @@ dependencies = [
  "registry-evidence-verifier",
  "registry-platform-canonical-json",
  "registry-platform-crypto",
+ "registry-platform-httpsec",
  "registry-platform-httputil",
  "reqwest 0.12.28",
  "serde",
@@ -8053,7 +8054,11 @@ dependencies = [
 name = "registry-platform-postgres"
 version = "0.52.0"
 dependencies = [
+ "base64 0.23.1",
+ "percent-encoding",
+ "rcgen",
  "registry-platform-config",
+ "rustls",
  "serde",
  "tokio-postgres",
 ]
@@ -8066,9 +8071,11 @@ version = "0.52.0"
 name = "registry-platform-provision"
 version = "0.52.0"
 dependencies = [
+ "base64 0.23.1",
  "clap",
  "getrandom 0.4.3",
  "postgres-protocol",
+ "rcgen",
  "registry-cli-report",
  "registry-platform-activation",
  "registry-platform-config",

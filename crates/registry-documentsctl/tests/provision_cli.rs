@@ -359,7 +359,10 @@ fn a_missing_database_secret_is_refused_at_its_member() {
     let runtime = write_runtime(directory.path());
     std::fs::remove_file(directory.path().join("secrets/runtime-database-url")).unwrap();
     let diagnostic = loader_refusal(&runtime);
-    assert_eq!(diagnostic["code"], "config.refused", "{diagnostic}");
+    assert_eq!(
+        diagnostic["code"], "platform.provision.secret-unavailable",
+        "{diagnostic}"
+    );
     assert_eq!(
         diagnostic["path"], "/database/runtimeUrlRef",
         "{diagnostic}"
@@ -373,7 +376,10 @@ fn a_database_secret_that_is_not_text_is_refused_at_its_member() {
     let secret = directory.path().join("secrets/migration-database-url");
     std::fs::write(&secret, [0xff, 0xfe, 0xfd]).unwrap();
     let diagnostic = loader_refusal(&runtime);
-    assert_eq!(diagnostic["code"], "config.refused", "{diagnostic}");
+    assert_eq!(
+        diagnostic["code"], "platform.provision.secret-value-invalid",
+        "{diagnostic}"
+    );
     assert_eq!(
         diagnostic["path"], "/database/migrationUrlRef",
         "{diagnostic}"
@@ -392,8 +398,142 @@ fn a_missing_ca_bundle_secret_is_refused_at_its_member() {
         );
     std::fs::write(&runtime, text).unwrap();
     let diagnostic = loader_refusal(&runtime);
-    assert_eq!(diagnostic["code"], "config.refused", "{diagnostic}");
+    assert_eq!(
+        diagnostic["code"], "platform.provision.secret-unavailable",
+        "{diagnostic}"
+    );
     assert_eq!(diagnostic["path"], "/database/caBundleRef", "{diagnostic}");
+}
+
+/// Name `secrets/database-ca` as the runtime file's `database.caBundleRef`.
+fn add_ca_bundle(runtime: &str) {
+    let text = std::fs::read_to_string(runtime).unwrap().replace(
+        "  migrationUrlRef: secret:file/migration-database-url\n",
+        "  migrationUrlRef: secret:file/migration-database-url\n  caBundleRef: secret:file/database-ca\n",
+    );
+    std::fs::write(runtime, text).unwrap();
+}
+
+#[test]
+fn a_refused_secret_or_public_document_names_its_fix_once() {
+    const CERTIFICATE: &[u8] = b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+    const PRIVATE_KEY: &[u8] = b"-----BEGIN PRIVATE KEY-----\nMII\n-----END PRIVATE KEY-----\n";
+    enum Refused {
+        /// A migration URL secret that others can read.
+        ReadableUrl,
+        /// A CA bundle with these bytes and this mode.
+        CaBundle(&'static [u8], u32),
+    }
+    let cases = [
+        (
+            "Remove access for others",
+            "platform.provision.secret-file-unsafe",
+            Refused::ReadableUrl,
+        ),
+        (
+            "Remove write access for others",
+            "platform.provision.public-document-unsafe",
+            Refused::CaBundle(CERTIFICATE, 0o646),
+        ),
+        (
+            "keep the private key in its own secret file",
+            "platform.provision.public-document-private-key",
+            Refused::CaBundle(PRIVATE_KEY, 0o644),
+        ),
+        (
+            "Put the database server's root certificates in the bundle",
+            "platform.provision.ca-bundle-no-certificate",
+            Refused::CaBundle(&[0xff, 0xfe, 0xfd], 0o644),
+        ),
+    ];
+    for (fix, code, refused) in cases {
+        let directory = scratch();
+        let runtime = write_runtime(directory.path());
+        let (path, mode) = match refused {
+            Refused::CaBundle(bytes, mode) => {
+                add_ca_bundle(&runtime);
+                let path = directory.path().join("secrets/database-ca");
+                std::fs::write(&path, bytes).unwrap();
+                (path, mode)
+            }
+            Refused::ReadableUrl => (
+                directory.path().join("secrets/migration-database-url"),
+                0o644,
+            ),
+        };
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let output = ctl(&["provision", "--runtime-config", &runtime, "--print-sql"]);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.status.code(), Some(1), "{text}");
+        assert_eq!(text.matches(fix).count(), 1, "{fix}: {text}");
+
+        let report: serde_json::Value = {
+            let output = ctl(&[
+                "--format",
+                "json",
+                "provision",
+                "--runtime-config",
+                &runtime,
+                "--print-sql",
+            ]);
+            serde_json::from_slice(&output.stdout).unwrap()
+        };
+        let diagnostic = &report["diagnostics"][0];
+        assert_eq!(diagnostic["code"], code, "{diagnostic}");
+        let message = diagnostic["message"].as_str().unwrap();
+        let action = diagnostic["suggestedAction"].as_str().unwrap();
+        assert!(action.contains(fix), "{diagnostic}");
+        assert!(!message.contains(action), "{diagnostic}");
+    }
+}
+
+#[test]
+fn an_empty_database_secret_is_refused_at_its_member() {
+    let directory = scratch();
+    let runtime = write_runtime(directory.path());
+    std::fs::write(directory.path().join("secrets/runtime-database-url"), "").unwrap();
+    let diagnostic = loader_refusal(&runtime);
+    assert_eq!(
+        diagnostic["code"], "platform.provision.secret-value-invalid",
+        "{diagnostic}"
+    );
+    assert_eq!(
+        diagnostic["path"], "/database/runtimeUrlRef",
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn print_mode_reads_the_ca_bundle_as_apply_and_the_runtime_do() {
+    let directory = scratch();
+    let runtime = write_runtime(directory.path());
+    add_ca_bundle(&runtime);
+    let bundle = directory.path().join("secrets/database-ca");
+    std::fs::write(&bundle, "a bundle that names a root but holds none\n").unwrap();
+    std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let diagnostic = loader_refusal(&runtime);
+    assert_eq!(
+        diagnostic["code"], "platform.provision.ca-bundle-no-certificate",
+        "{diagnostic}"
+    );
+    assert_eq!(diagnostic["path"], "/database/caBundleRef", "{diagnostic}");
+
+    std::fs::write(
+        &bundle,
+        registry_platform_provision::test_support::ca_bundle_pem(),
+    )
+    .unwrap();
+    let output = ctl(&["provision", "--runtime-config", &runtime, "--print-sql"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]

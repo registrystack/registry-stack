@@ -168,6 +168,9 @@ class DiscoveryClientError(Exception):
     status: int | None
     problem: str | None
     transport_kind: str | None
+    problem_type: str | None
+    code: str | None
+    trace_id: str | None
 
 class DiscoveryClient:
     def __init__(

@@ -6,18 +6,15 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use registry_casework::{secret_resolver, RuntimeConfig};
-use registry_platform_config::{describe_secret_failure, DeclaredPosture, SecretResolver};
+use registry_casework::RuntimeConfig;
+use registry_platform_config::{DatabaseMember, DeclaredPosture, SecretError, SecretResolver};
 use registry_platform_provision::cli::OutputFormat;
 use registry_platform_provision::{
-    provision_transport, run_provision, ProductDatabase, ProvisionArgs, ProvisionInput,
-    SchemaLayout,
+    provision_transport, read_ca_bundle, run_provision, secret_refusal, secret_refusal_code,
+    url_not_text_refusal, ProductDatabase, ProvisionArgs, ProvisionInput, SchemaLayout,
 };
 use registry_platform_yaml::Diagnostic;
 use zeroize::Zeroizing;
-
-const SECRET_ACTION: &str =
-    "Provision a runtime-readable secret through the configured provider and retry provision.";
 
 /// Runs the command with this tool's global `--format`.
 pub(crate) fn run(args: ProvisionArgs, json: bool, declared: DeclaredPosture) -> ExitCode {
@@ -51,44 +48,33 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
     let development = config.development;
     let explicit_settings = config.posture.explicit_setting_notices();
     let config = config.config;
-    let secrets = secret_resolver(&config, development.as_ref()).map_err(|_| {
-        vec![Diagnostic::error(
-            "casework.runtime.secret-unavailable",
-            "runtime.yaml:/secretProviders",
-            "The secret provider configuration is invalid.",
-            SECRET_ACTION,
-        )]
-    })?;
+    let secrets = config
+        .secret_providers
+        .resolver(development.as_ref())
+        .map_err(|error| {
+            vec![Diagnostic::error(
+                secret_refusal_code(&error),
+                "/secretProviders",
+                error.to_string(),
+                error.suggested_action(),
+            )]
+        })?;
     let database = &config.database;
     let migration_url = text_secret(
         &secrets,
-        "database.migrationUrlRef",
-        "/database/migrationUrlRef",
+        DatabaseMember::MigrationUrl,
         &database.migration_url_ref,
-    )
-    .map_err(|diagnostic| vec![*diagnostic])?;
+    )?;
     let runtime_url = text_secret(
         &secrets,
-        "database.runtimeUrlRef",
-        "/database/runtimeUrlRef",
+        DatabaseMember::RuntimeUrl,
         &database.runtime_url_ref,
-    )
-    .map_err(|diagnostic| vec![*diagnostic])?;
+    )?;
     let ca_pem = database
         .ca_bundle_ref
         .as_deref()
         .map(|reference| {
-            registry_platform_config::DatabaseMember::CaBundle
-                .read(&secrets, reference)
-                .map(|secret| secret.expose_secret().to_vec())
-                .map_err(|error| {
-                    vec![*secret_diagnostic(
-                        "database.caBundleRef",
-                        "/database/caBundleRef",
-                        reference,
-                        &error,
-                    )]
-                })
+            read_ca_bundle(&secrets, "database", reference).map_err(|refused| vec![*refused])
         })
         .transpose()?;
     Ok(ProvisionInput {
@@ -108,34 +94,14 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
 
 fn text_secret(
     secrets: &SecretResolver,
-    field: &str,
-    pointer: &str,
+    member: DatabaseMember,
     reference: &str,
-) -> Result<Zeroizing<String>, Box<Diagnostic>> {
-    let secret = secrets
-        .resolve(reference)
-        .map_err(|error| secret_diagnostic(field, pointer, reference, &error))?;
-    let text = std::str::from_utf8(secret.expose_secret()).map_err(|_| {
-        Box::new(Diagnostic::error(
-            "casework.runtime.secret-unavailable",
-            format!("runtime.yaml:{pointer}"),
-            format!("{field}: the secret value must be non-empty text"),
-            SECRET_ACTION,
-        ))
-    })?;
+) -> Result<Zeroizing<String>, Vec<Diagnostic>> {
+    let refused = |error: &SecretError| vec![secret_refusal("database", member, error)];
+    let secret = member
+        .read(secrets, reference)
+        .map_err(|error| refused(&error))?;
+    let text = std::str::from_utf8(secret.expose_secret())
+        .map_err(|_| vec![url_not_text_refusal("database", member)])?;
     Ok(Zeroizing::new(text.to_owned()))
-}
-
-fn secret_diagnostic(
-    field: &str,
-    pointer: &str,
-    reference: &str,
-    error: &registry_platform_config::SecretError,
-) -> Box<Diagnostic> {
-    Box::new(Diagnostic::error(
-        "casework.runtime.secret-unavailable",
-        format!("runtime.yaml:{pointer}"),
-        describe_secret_failure(field, reference, error),
-        error.suggested_action(),
-    ))
 }

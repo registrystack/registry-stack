@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- BREAKING: Runtime and migration PostgreSQL URLs with `sslmode=require` or
+  `sslmode=verify-full` are refused under a plaintext transport. Set
+  `database.transport` to `verified-tls` to use TLS, or remove `sslmode` from
+  the URL to keep the configured plaintext transport.
+
 - BREAKING: For non-loopback HTTP observer hooks, the runtime requires explicit private-network transport. Runtime load checks hook transport before resolving protected material. An undeclared private HTTP hook reports `platform.destination.private-network-not-declared` at its URL. Migration: Use HTTPS or loopback HTTP, or set `transport: private-network-plaintext` and supply allowed private CIDRs for the observer destination.
 
 - BREAKING: A valid token whose caller is not admitted (its actor kind or its client) answers HTTP 403 `profile.not-authorized` instead of HTTP 401 `authentication.refused`, an exchanged token without declared assertion authority answers HTTP 401 `authentication.refused` with a `Bearer` challenge instead of HTTP 403 `profile.not-authorized`, and configuration-refused issuer key sources (`KeySourceUnavailable`) answer HTTP 503 `service.unavailable` alongside live key-source outages. Migration: Treat HTTP 403 on valid tokens as caller admission failure, HTTP 401 on undeclared token exchanges as credential refusal, and inspect issuer key-source configuration alongside network availability when diagnosing HTTP 503 key-source refusals.

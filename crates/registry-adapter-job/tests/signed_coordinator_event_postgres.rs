@@ -313,50 +313,100 @@ async fn signed_destination_refuses_invalid_transports_and_origins_before_keys()
         .expect("the file resolver starts");
     let mut document: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&fixture.runtime).unwrap()).unwrap();
-    let policy_refused = "the signed-event destination policy was refused";
-    for (base_url, tls_trust_profile, expected) in [
+    let origin_pointer = "/destinations/coordinator-test/baseUrl";
+    for (base_url, tls_profile, cidr, rule, pointer, remedy) in [
         // The job fixture intentionally lists a CIDR covering this address.
         (
             "http://192.168.10.8:41001/".to_owned(),
             None,
-            policy_refused,
+            None,
+            "origin-scheme",
+            origin_pointer,
+            "Use HTTPS",
         ),
         (
-            format!("http://{address}/?resource=unexpected"),
+            format!("http://{address}/path-canary?query-canary#fragment-canary"),
             None,
-            policy_refused,
+            None,
+            "origin-path",
+            origin_pointer,
+            "Drop the path, query and fragment",
         ),
-        ("https://localhost:41001/".to_owned(), None, policy_refused),
+        (
+            "https://localhost:41001/".to_owned(),
+            None,
+            None,
+            "private-range",
+            origin_pointer,
+            "Use a public or explicitly allowed private HTTPS origin",
+        ),
+        (
+            "https://origin-canary.invalid".to_owned(),
+            None,
+            Some("127.0.0.0/8"),
+            "private-range",
+            "/allowedPrivateCidrs",
+            "Remove ineligible ranges",
+        ),
         (
             format!("http://{address}/"),
-            Some("private-ca"),
-            "the signed-event destination TLS material was refused",
+            Some("profile-canary"),
+            None,
+            "tls-transport",
+            "/destinations/coordinator-test/tlsTrustProfile",
+            "remove tlsTrustProfile",
+        ),
+        (
+            "ftp://origin-canary.invalid".to_owned(),
+            None,
+            None,
+            "origin-scheme",
+            origin_pointer,
+            "Use HTTPS",
         ),
     ] {
         document["destinations"] = json!({
             "coordinator-test": {
                 "type": "signed-coordinator-event",
                 "baseUrl": base_url,
-                "hmacSha256KeyRef": "secret:file/missing-key",
-                "attemptTimeoutMilliseconds": 2000
+                "hmacSha256KeyRef": "secret:file/key-canary",
+                "attemptTimeoutMilliseconds": 2000,
             }
         });
-        if let Some(profile) = tls_trust_profile {
+        if let Some(profile) = tls_profile {
             document["destinations"]["coordinator-test"]["tlsTrustProfile"] = json!(profile);
         }
         std::fs::write(&fixture.runtime, serde_json::to_vec(&document).unwrap()).unwrap();
         let program = compile_job(&fixture.pack, &fixture.job, &fixture.runtime).unwrap();
-        let runtime = JobRuntimeConfig::load(&fixture.runtime).unwrap();
-        assert_eq!(
-            check_destination_runtime(&program.job, &runtime).unwrap_err(),
-            expected
+        let mut runtime = JobRuntimeConfig::load(&fixture.runtime).unwrap();
+        if let Some(cidr) = cidr {
+            runtime.core.allowed_private_cidrs = serde_json::from_value(json!([cidr])).unwrap();
+        }
+        let check = check_destination_runtime(&program.job, &runtime).unwrap_err();
+        assert!(
+            check.contains(&format!("error[adapter.job.destination-{rule}]")),
+            "{check}"
         );
+        assert!(check.contains(pointer), "{check}");
+        assert!(check.contains(remedy), "{check}");
+        assert!(!check.contains(&base_url));
+        for canary in [
+            "origin-canary",
+            "path-canary",
+            "query-canary",
+            "fragment-canary",
+            "127.0.0.0/8",
+            "profile-canary",
+            "key-canary",
+        ] {
+            assert!(!check.contains(canary));
+        }
         assert_eq!(
             activate_destination(&program, &runtime, &resolver)
                 .await
                 .err()
                 .as_deref(),
-            Some(expected)
+            Some(check.as_str())
         );
     }
     assert!(

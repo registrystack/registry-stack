@@ -573,6 +573,22 @@ fn every_refusal_is_counted_logged_once_by_its_check_and_answered_as_before() {
                 scenario.check.as_str()
             ));
         }
+        if let Some(claim) = match scenario.check {
+            FailedCheck::TokenAudience => Some("aud claim"),
+            FailedCheck::TokenTime if scenario.name == "expired-token" => Some("exp claim"),
+            _ => None,
+        } {
+            if !refused.first().is_some_and(|record| {
+                record["fields"]["remedy"]
+                    .as_str()
+                    .is_some_and(|remedy| remedy.contains(claim))
+            }) {
+                failures.push(format!(
+                    "{}: the operator diagnostic must name {claim}",
+                    scenario.name
+                ));
+            }
+        }
         let raw = serde_json::to_string(&emitted).expect("captured records serialize");
         for canary in [TOKEN_CANARY, CLIENT_CANARY, "requester-principal-canary"] {
             if raw.contains(canary) {

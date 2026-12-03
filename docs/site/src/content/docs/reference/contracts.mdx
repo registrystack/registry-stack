@@ -8,7 +8,7 @@ source_repos:
   - registry-manifest
   - registry-evidence
   - registrystack-id
-last_reviewed: "2026-08-11"
+last_reviewed: "2026-12-02"
 doc_type: reference
 locale: en
 standards_referenced:
@@ -118,6 +118,12 @@ recorded in the generated catalogue.
 Current contracts follow the pre-1.0 compatibility policy. Historical Relay identifiers and
 released artifacts keep their recorded identity, but they are not current runtime contracts and
 must not be reassigned to another product.
+
+Where a published response schema is closed, it describes the members emitted by a given release.
+Several response schemas are open by design.
+A later minor release may add response members. Clients tolerate them by ignoring members they
+do not recognise, as described in [clients and servers](../api-stability/#clients-and-servers).
+Signed payloads and digest-verified artifacts keep their own closed formats.
 
 - [API stability and versioning](../api-stability/)
 - [Registry Relay retirement](../../decisions/registry-relay-retirement-2026-10-03/)

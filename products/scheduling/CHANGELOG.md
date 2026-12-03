@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- BREAKING: Runtime and migration PostgreSQL URLs with `sslmode=require` or
+  `sslmode=verify-full` are refused under a plaintext transport. Set
+  `database.transport` to `verified-tls` to use TLS, or remove `sslmode` from
+  the URL to keep the configured plaintext transport.
+
 - BREAKING: Generated Scheduling clients use `holdId` and `appointmentId` in
   `path` arguments. Replace `hold_id` and `appointment_id` when calling the
   generated methods. Operation names and concrete HTTP URLs stay the same.

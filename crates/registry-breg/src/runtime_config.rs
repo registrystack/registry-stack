@@ -16,12 +16,12 @@ use jsonwebtoken::jwk::JwkSet;
 use registry_platform_audit::{AuditDestination, AuditDestinationKind, AuditProfile};
 use registry_platform_config::{
     check_metrics_bind_address, check_metrics_bind_apart, Admitted, AllowedClients, AuditKeyConfig,
-    CallerIssuerCore, CallerIssuerEntry, CallerIssuers, ClientRule, DatabaseTransport,
-    DatabaseTransportError, DeclaredPosture, DevelopmentWitness, ExplicitProductionSetting,
-    FoundExplicitSetting, JwksSource, LoadedRuntimeConfig, MetricsBindError,
-    PackageConfig as SharedPackageConfig, Posture, PostureReport, RemovedKey, RuntimeConfigLoader,
-    RuntimeEnvelope, SecretError, SecretFileCheck, SecretReference, SecretResolver, SettingOrigin,
-    TaskGrantStatusConfig, REMOVED_OIDC_JWKS_SOURCE_KIND,
+    CallerIssuerCore, CallerIssuerEntry, CallerIssuers, ClientRule, DatabaseMember,
+    DatabaseTransport, DatabaseTransportError, DeclaredPosture, DevelopmentWitness,
+    ExplicitProductionSetting, FoundExplicitSetting, JwksSource, LoadedRuntimeConfig,
+    MetricsBindError, PackageConfig as SharedPackageConfig, Posture, PostureReport, RemovedKey,
+    RuntimeConfigLoader, RuntimeEnvelope, SecretError, SecretFileCheck, SecretReference,
+    SecretResolver, SettingOrigin, TaskGrantStatusConfig, REMOVED_OIDC_JWKS_SOURCE_KIND,
 };
 use registry_platform_crypto::{delivery_signature::DeliveryKeys, PublicJwk, SigningAlgorithm};
 #[cfg(feature = "schema")]
@@ -633,7 +633,7 @@ impl RuntimeConfigError {
             Self::DatabaseTransport(DatabaseTransportError::TestOnlyPlaintext) => {
                 "/database/testOnlyPlaintext"
             }
-            Self::DatabaseTransport(_) => "/database/transport",
+            Self::DatabaseTransport(error) => error.database_pointer(),
             Self::InvalidPackage => "/package",
             Self::PackageRootUnavailable | Self::UnsafePackageRoot => "/package/root",
             Self::InvalidOidc | Self::InvalidStaticJwks(_) => ISSUERS_POINTER,
@@ -2199,6 +2199,7 @@ impl RuntimeConfig {
         self.database_connection_config_for(
             &self.database.runtime_url_ref,
             self.database.roles.runtime(),
+            DatabaseMember::RuntimeUrl,
         )
     }
 
@@ -2206,6 +2207,7 @@ impl RuntimeConfig {
         self.database_connection_config_for(
             &self.database.migration_url_ref,
             self.database.roles.migration(),
+            DatabaseMember::MigrationUrl,
         )
     }
 
@@ -2213,13 +2215,17 @@ impl RuntimeConfig {
         &self,
         url_ref: &SecretReference,
         expected_role: &SqlIdentifier,
+        member: DatabaseMember,
     ) -> Result<ConnectionConfig> {
         let secret = self.secret_resolver()?.resolve_reference(url_ref)?;
         let url =
             std::str::from_utf8(secret.expose_secret()).map_err(|_| RuntimeConfigError::Secret)?;
-        let postgres = url
-            .parse::<tokio_postgres::Config>()
-            .map_err(|_| RuntimeConfigError::InvalidDatabase)?;
+        let postgres = registry_platform_postgres::parse_runtime_url(
+            url,
+            &self.database.transport,
+            self.development_witness(),
+        )
+        .map_err(|error| RuntimeConfigError::DatabaseTransport(error.at_url(member)))?;
         if postgres.get_user() != Some(expected_role.as_str()) {
             return Err(RuntimeConfigError::InvalidDatabase);
         }
@@ -2956,7 +2962,7 @@ static SCOPELESS_WITHOUT_SUBJECT_RULE: ExplicitProductionSetting = ExplicitProdu
     code: "breg.posture.scopeless-without-subject-rule",
     key: "accessProfiles",
     summary:
-        "a profile admits declared-kind tokens with no scope and no row rule keyed on the subject",
+        "A profile admits declared-kind tokens with no scope and no row rule keyed on the subject",
 };
 
 impl fmt::Debug for AuthenticationConfig {

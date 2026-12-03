@@ -5,20 +5,184 @@
 //! numeric addresses each was checked as. This crate builds the
 //! `tokio_postgres::Config` that dials only those addresses, so the
 //! configuration crate stays free of a PostgreSQL client.
+//!
+//! It also reads a database CA bundle into trust roots ([`pem_roots`]), the
+//! one reading shared by every runtime, `rstack dev` and the `provision`
+//! tools.
 
-use std::net::IpAddr;
+mod roots;
+
+pub use roots::{pem_root_store, pem_roots, PemRootsError, MAX_PEM_ROOTS_BYTES};
+
 #[cfg(unix)]
 use std::path::PathBuf;
+use std::{borrow::Cow, error::Error as _, net::IpAddr};
 
+use percent_encoding::percent_decode_str;
 use registry_platform_config::{
-    check_database_hosts, CheckedHost, DatabaseConfig, DatabaseHost, DatabaseTransport,
-    DatabaseTransportError, DevelopmentWitness, HostResolver, PermittedTransport,
+    check_database_hosts, CheckedHost, DatabaseConfig, DatabaseHost, DatabaseSslModePolicy,
+    DatabaseTransport, DatabaseTransportError, DatabaseUrlError, DevelopmentWitness, HostResolver,
+    PermittedTransport,
 };
 use tokio_postgres::config::Host;
 use tokio_postgres::Config;
 
 /// The port the driver uses for a host when the configuration names none.
 const DEFAULT_PORT: u16 = 5432;
+
+/// Parse a runtime's connection string for the transport it will use.
+pub fn parse_runtime_url(
+    input: &str,
+    database: &DatabaseConfig,
+    witness: Option<&DevelopmentWitness>,
+) -> Result<Config, DatabaseTransportError> {
+    let transport = database.declared_transport(witness)?;
+    if transport == DatabaseTransport::VerifiedTls && !database.test_only_plaintext {
+        return parse_database_url(input, true);
+    }
+    parse_connection_string(input, DatabaseSslModePolicy::Plaintext).map_err(Into::into)
+}
+
+/// Parse a PostgreSQL connection string without exposing values in errors.
+/// Set `verified_tls` only when the caller uses a connector that verifies the
+/// server certificate chain and hostname. In a URL, `verify-full` then maps
+/// to the driver's required TLS mode while retaining the original hostname.
+pub fn parse_database_url(
+    input: &str,
+    verified_tls: bool,
+) -> Result<Config, DatabaseTransportError> {
+    let policy = if !verified_tls {
+        DatabaseSslModePolicy::DriverModes
+    } else if is_postgres_url(input) {
+        DatabaseSslModePolicy::VerifiedUrl
+    } else {
+        DatabaseSslModePolicy::VerifiedKeywords
+    };
+    parse_connection_string(input, policy).map_err(Into::into)
+}
+
+fn is_postgres_url(input: &str) -> bool {
+    input.starts_with("postgres://") || input.starts_with("postgresql://")
+}
+
+fn parse_connection_string(
+    input: &str,
+    policy: DatabaseSslModePolicy,
+) -> Result<Config, DatabaseUrlError> {
+    let plaintext = policy == DatabaseSslModePolicy::Plaintext;
+    let input = if is_postgres_url(input) {
+        normalize_sslmode(input, policy)?
+    } else {
+        if plaintext && keyword_requests_tls(input) {
+            return Err(DatabaseUrlError::SslModeTransportMismatch);
+        }
+        Cow::Borrowed(input)
+    };
+    let config = input.parse::<Config>().map_err(|error| {
+        if error
+            .source()
+            .is_some_and(|cause| cause.to_string() == "invalid value for option `sslmode`")
+        {
+            DatabaseUrlError::UnsupportedSslMode(policy)
+        } else {
+            DatabaseUrlError::Invalid
+        }
+    })?;
+    if plaintext && config.get_ssl_mode() == tokio_postgres::config::SslMode::Require {
+        return Err(DatabaseUrlError::SslModeTransportMismatch);
+    }
+    Ok(config)
+}
+
+/// Scan keyword values before the driver collapses repeats by last value.
+/// Quoting and backslash escapes keep password or option text out of the scan.
+fn keyword_requests_tls(input: &str) -> bool {
+    let mut chars = input.chars().peekable();
+    loop {
+        while chars.next_if(|ch| ch.is_whitespace()).is_some() {}
+        if chars.peek().is_none() {
+            return false;
+        }
+        let mut key = String::new();
+        while let Some(ch) = chars.next_if(|ch| !ch.is_whitespace() && *ch != '=') {
+            key.push(ch);
+        }
+        while chars.next_if(|ch| ch.is_whitespace()).is_some() {}
+        if chars.next() != Some('=') {
+            return false;
+        }
+        while chars.next_if(|ch| ch.is_whitespace()).is_some() {}
+        let quoted = chars.next_if_eq(&'\'').is_some();
+        let mut mode = String::new();
+        while let Some(ch) = chars.next_if(|ch| {
+            if quoted {
+                *ch != '\''
+            } else {
+                !ch.is_whitespace()
+            }
+        }) {
+            let decoded = if ch == '\\' { chars.next() } else { Some(ch) };
+            if key == "sslmode" {
+                mode.extend(decoded);
+            }
+        }
+        if quoted && chars.next() != Some('\'') {
+            return false;
+        }
+        if key == "sslmode" && matches!(mode.as_str(), "require" | "verify-full") {
+            return true;
+        }
+    }
+}
+
+fn normalize_sslmode(
+    input: &str,
+    policy: DatabaseSslModePolicy,
+) -> Result<Cow<'_, str>, DatabaseUrlError> {
+    // Match the driver's first-at-sign rule for userinfo. Preserve the raw
+    // spelling of every field except the sslmode value we translate.
+    let authority = input.find('@').map_or(0, |index| index + 1);
+    let Some(offset) = input[authority..].find('?') else {
+        return Ok(Cow::Borrowed(input));
+    };
+    let (endpoint, query) = input.split_at(authority + offset + 1);
+    let mut translated = false;
+    let mut seen = false;
+    let pairs = query
+        .split('&')
+        .map(|pair| {
+            let Some((key, value)) = pair.split_once('=') else {
+                return Ok(pair);
+            };
+            if percent_decode_str(key).decode_utf8().as_deref() != Ok("sslmode") {
+                return Ok(pair);
+            }
+            let mode = percent_decode_str(value).decode_utf8();
+            if policy == DatabaseSslModePolicy::Plaintext
+                && matches!(mode.as_deref(), Ok("require" | "verify-full"))
+            {
+                return Err(DatabaseUrlError::SslModeTransportMismatch);
+            }
+            if seen && (translated || mode.as_deref() == Ok("verify-full")) {
+                return Err(DatabaseUrlError::DuplicateSslMode);
+            }
+            seen = true;
+            match mode.as_deref() {
+                Ok("disable" | "prefer" | "require") => Ok(pair),
+                Ok("verify-full") if policy == DatabaseSslModePolicy::VerifiedUrl => {
+                    translated = true;
+                    Ok("sslmode=require")
+                }
+                _ => Err(DatabaseUrlError::UnsupportedSslMode(policy)),
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if translated {
+        Ok(Cow::Owned(format!("{endpoint}{}", pairs.join("&"))))
+    } else {
+        Ok(Cow::Borrowed(input))
+    }
+}
 
 /// Check every host and `hostaddr` of a parsed PostgreSQL configuration, as
 /// [`DatabaseConfig::permitted_transport`] does, with the host names looked
@@ -289,6 +453,85 @@ mod tests {
         DevelopmentWitness, LoadedRuntimeConfig, Posture, PostureSource, RuntimeConfigLoader,
         RuntimeEnvelope,
     };
+
+    #[test]
+    fn plaintext_rejects_urls_that_request_tls() {
+        let database = DatabaseConfig {
+            runtime_url_ref: "secret:file/runtime".to_owned(),
+            migration_url_ref: "secret:file/migration".to_owned(),
+            ca_bundle_ref: None,
+            test_only_plaintext: false,
+            transport: Some(
+                registry_platform_config::Gated::everywhere(DatabaseTransport::LoopbackPlaintext)
+                    .unwrap(),
+            ),
+        };
+        for url in [
+            "postgresql://app@localhost/db?sslmode=require",
+            "postgresql://app@localhost/db?sslmode=verify-full",
+            "postgresql://app@localhost/db?sslmode=require&sslmode=disable",
+            "host=localhost user=app dbname=db sslmode='require'",
+            r"host=localhost user=app dbname=db sslmode=re\quire sslmode=disable",
+        ] {
+            let error = super::parse_runtime_url(url, &database, None)
+                .unwrap_err()
+                .at_url(registry_platform_config::DatabaseMember::MigrationUrl);
+            assert_eq!(error.database_pointer(), "/database/migrationUrlRef");
+            assert_eq!(error.code(), "platform.database.sslmode-transport-mismatch");
+            assert!(error.to_string().contains("sslmode disagrees"));
+        }
+        let url = "host=localhost user=app dbname=db password='x sslmode=require'";
+        assert!(super::parse_runtime_url(url, &database, None).is_ok());
+    }
+
+    #[test]
+    fn verify_full_requires_verified_tls_and_preserves_the_server_name() {
+        let url = "postgresql://app:synthetic%2Bpassword@db.example/registry?application_name=a+b&hostaddr=127.0.0.1&%73slmode=verify%2Dfull";
+        let config = super::parse_database_url(url, true).unwrap();
+        assert_eq!(
+            config.get_ssl_mode(),
+            tokio_postgres::config::SslMode::Require
+        );
+        assert!(matches!(config.get_hosts(), [Host::Tcp(host)] if host == "db.example"));
+        assert_eq!(
+            config.get_hostaddrs(),
+            &["127.0.0.1".parse::<IpAddr>().unwrap()]
+        );
+        assert_eq!(
+            config.get_password(),
+            Some(b"synthetic+password".as_slice())
+        );
+        assert_eq!(config.get_application_name(), Some("a+b"));
+
+        let error = super::parse_database_url(url, false).unwrap_err();
+        assert_eq!(error.code(), "platform.database.unsupported-sslmode");
+    }
+
+    #[test]
+    fn verify_full_cannot_be_overridden_by_another_sslmode() {
+        let error = super::parse_database_url(
+            "postgresql://app@db.example/registry?sslmode=verify-full&%73slmode=disable",
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), "platform.database.duplicate-sslmode");
+    }
+
+    #[test]
+    fn sslmode_errors_do_not_expose_connection_values() {
+        for input in [
+            "postgresql://app:secret-sentinel@db.example/registry?sslmode=verify-ca",
+            "postgresql://app:secret-sentinel@db.example/registry?sslmode=secret-sentinel",
+            "host=db.example password='secret-sentinel' sslmode='secret-sentinel'",
+            "host=db.example password='secret-sentinel' sslmode=allow",
+        ] {
+            let error = super::parse_database_url(input, true).unwrap_err();
+            assert_eq!(error.code(), "platform.database.unsupported-sslmode");
+            let display = error.to_string();
+            assert!(display.contains("sslmode") && display.contains("require"));
+            assert!(!format!("{error:?} {error}").contains("secret-sentinel"));
+        }
+    }
 
     use super::postgres_connection;
 

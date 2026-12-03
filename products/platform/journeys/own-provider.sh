@@ -1183,7 +1183,7 @@ step_prepare() {
 		hook_decl=$(printf '    hooks:\n      - id: contact-created\n        phase: after\n        trigger: created\n        projection: [name, email, jurisdiction]\n        handler: {type: url, destinationId: contact-sink}')
 		edit "$PROJECT/registry.yaml" $'\nactions:\n' $'\n'"$hook_decl"$'\n\nactions:\n'
 		hook_dest=$(printf 'destinations:\n  hooks:\n    contact-sink:\n      origin: http://127.0.0.1:%s\n      path: /events\n      networkProfile: loopback-http\n      dnsFamily: dual-stack-strict\n      allowedPrivateCidrs: []\n      hmacSha256KeyRef: secret:file/contact-sink-hmac\n      classificationCeiling: internal\n      deliveryCeilings:\n        attemptTimeoutMilliseconds: 2000\n        maximumAttempts: 5\n' "$BREG_HOOK_PORT")
-		printf '\n%s' "$hook_dest" >>"$RUNTIME_FILE"
+		journey_write_file "$RUNTIME_FILE" --append < <(printf '\n%s' "$hook_dest")
 		;;
 	casework)
 		reader_command prepare --concepts project -- "$TOOL_BIN" init "$PROJECT"
@@ -1471,7 +1471,7 @@ step_issuer() {
 				"          uri: $TID_ISSUER/oauth2/jwks" jwks-uri
 			edit "$RUNTIME_FILE" "          - ES256" "          - RS256"
 			# Prove default production posture still refuses local assurance.
-			journey_step issuer -- assert_evidence_production_refuses "evidencectl check" -- \
+			journey_step issuer --typed '' -- assert_evidence_production_refuses "evidencectl check" -- \
 				"$TOOL_BIN" check "$PROJECT" --target "$RUNTIME_FILE" --format json ||
 				journey_harness_failure "Evidence production check did not refuse local assurance"
 			# Continue under explicit development posture as Evidence's local contract requires.
@@ -1486,7 +1486,7 @@ step_issuer() {
 				journey_harness_failure "cannot copy Evidence bundle to $installed"
 			seal_directory "$installed"
 			# Prove runtime default production check also still refuses local posture settings.
-			journey_step issuer -- assert_evidence_production_refuses "evidence check" -- \
+			journey_step issuer --typed '' -- assert_evidence_production_refuses "evidence check" -- \
 				"$SERVER_BIN" check --runtime-config "$candidate/runtime.yaml" ||
 				journey_harness_failure "Evidence runtime production check did not refuse local posture"
 			mkdir -p -- "$PROJECT/.generated/audit"
@@ -1623,36 +1623,35 @@ breg_schema_test_credentials() {
 	fi
 	write_own_secret breg-schema-token breg_schema_token
 	write_own_secret breg-foreign-schema-token breg_foreign_schema_token
-	journey_write_file "$credentials_file" --concepts client,grant,scopes,secret-file < <(
-		perl -MJSON::PP -e '
-			my ($path) = @ARGV;
-			open my $fh, "<", $path or die "cannot read $path: $!\n";
-			my ($journey, $step, @bindings);
-			while (my $line = <$fh>) {
-				if ($line =~ /^  - id: (\S+)/) {
-					$journey = $1;
-					$step = undef;
-				} elsif (defined $journey && $line =~ /^      - id: (\S+)/) {
-					$step = $1;
-					push @bindings, {
-						journeyId => $journey,
-						stepId => $step,
-						credential => {
-							type => "bearer",
-							tokenRef => "secret:file/breg-schema-token",
-						},
-					};
-				} elsif (@bindings && $line =~ /jurisdiction:\s*zone-b/) {
-					$bindings[-1]{credential}{tokenRef} = "secret:file/breg-foreign-schema-token";
-				}
+	perl -MJSON::PP -e '
+		my ($path) = @ARGV;
+		open my $fh, "<", $path or die "cannot read $path: $!\n";
+		my ($journey, $step, @bindings);
+		while (my $line = <$fh>) {
+			if ($line =~ /^  - id: (\S+)/) {
+				$journey = $1;
+				$step = undef;
+			} elsif (defined $journey && $line =~ /^      - id: (\S+)/) {
+				$step = $1;
+				push @bindings, {
+					journeyId => $journey,
+					stepId => $step,
+					credential => {
+						type => "bearer",
+						tokenRef => "secret:file/breg-schema-token",
+					},
+				};
+			} elsif (@bindings && $line =~ /jurisdiction:\s*zone-b/) {
+				$bindings[-1]{credential}{tokenRef} = "secret:file/breg-foreign-schema-token";
 			}
-			die "no journey steps found in $path\n" unless @bindings;
-			print JSON::PP->new->utf8->canonical->pretty->encode({
-				apiVersion => "id.registrystack.org/formats/breg/schema-test-credentials/v1",
-				kind => "BRegSchemaTestCredentials",
-				bindings => \@bindings,
-			});' "$PROJECT/tests/journeys.yaml"
-	)
+		}
+		die "no journey steps found in $path\n" unless @bindings;
+		print JSON::PP->new->utf8->canonical->pretty->encode({
+			apiVersion => "id.registrystack.org/formats/breg/schema-test-credentials/v1",
+			kind => "BRegSchemaTestCredentials",
+			bindings => \@bindings,
+		});' "$PROJECT/tests/journeys.yaml" >"$credentials_file" ||
+		journey_harness_failure "cannot prepare the BReg schema test credentials"
 }
 
 # database_step STEP TYPED -- COMMAND...: a database step and its blockers.
@@ -1848,7 +1847,7 @@ step_start() {
 		journey_start start adapter-source -- python3 "$PROJECTS_DIR/adapter-source.py" \
 			"$ADAPTER_SOURCE_PORT" "$SECRETS/adapter-reference-username" "$SECRETS/adapter-reference-password" ||
 			journey_harness_failure "the Adapter loopback source failed to start"
-		journey_ready start adapter-source --timeout 30 -- \
+		journey_ready start adapter-source --typed '' --timeout 30 -- \
 			curl --silent --show-error --fail --output /dev/null "http://127.0.0.1:$ADAPTER_SOURCE_PORT/ready" ||
 			journey_harness_failure "the Adapter loopback source did not answer /ready"
 	fi
@@ -2053,7 +2052,7 @@ check_wrong_kind() {
 			token_has_scalar_audience WRONG_KIND_TOKEN "$AUDIENCE" ||
 				journey_harness_failure "the Documents wrong-kind ThunderID token lacks string scalar audience $AUDIENCE"
 		else
-			journey_http call --form grant_type=client_credentials --form client_id=case-portal \
+			journey_http call --typed '' --form grant_type=client_credentials --form client_id=case-portal \
 				--form-secret client_secret=client-documents-wrong-kind \
 				--capture-secret .access_token WRONG_KIND_TOKEN POST "$token_url" ||
 				journey_harness_failure "Keycloak refused the Documents wrong-kind service credentials"
@@ -2063,7 +2062,7 @@ check_wrong_kind() {
 		;;
 	*) return 0 ;;
 	esac
-	journey_http call --bearer WRONG_KIND_TOKEN --expect-status 403 GET "http://127.0.0.1:$PORT$path" &&
+	journey_http call --typed '' --bearer WRONG_KIND_TOKEN --expect-status 403 GET "http://127.0.0.1:$PORT$path" &&
 		[[ "$JOURNEY_HTTP_PROBLEM_CODE" == "$problem" ]] ||
 		journey_harness_failure "$CELL returned HTTP $JOURNEY_HTTP_STATUS ($JOURNEY_HTTP_PROBLEM_CODE) for the wrong-kind service account"
 }
@@ -2072,6 +2071,7 @@ check_wrong_kind() {
 # must refuse closed on missing bearer and on a real ThunderID token minted for
 # a different audience.
 check_thunderid_negative_auth() {
+	local trace before=0
 	local -a options=()
 	case "$CELL" in
 	messaging)
@@ -2086,10 +2086,38 @@ check_thunderid_negative_auth() {
 			--data-file "$WORK/adapter-call-body.json")
 		;;
 	esac
-	journey_http call --expect-status 401 "${options[@]+"${options[@]}"}" "$CALL_METHOD" "http://127.0.0.1:$PORT$CALL_PATH" ||
+	journey_http call --typed '' --expect-status 401 "${options[@]+"${options[@]}"}" "$CALL_METHOD" "http://127.0.0.1:$PORT$CALL_PATH" ||
 		journey_harness_failure "$CELL did not refuse a missing bearer with HTTP 401 (got HTTP $JOURNEY_HTTP_STATUS)"
-	journey_http call --bearer WRONG_AUDIENCE_TOKEN --expect-status 401 "${options[@]+"${options[@]}"}" "$CALL_METHOD" "http://127.0.0.1:$PORT$CALL_PATH" ||
+	# These two products do not expose a correlatable trace in both places.
+	# Each isolated fixture server receives only this control between snapshots.
+	case "$CELL" in
+	adapter | documents) before=$(thunderid_audience_count '') ;;
+	esac
+	journey_http call --typed '' --bearer WRONG_AUDIENCE_TOKEN --expect-status 401 "${options[@]+"${options[@]}"}" "$CALL_METHOD" "http://127.0.0.1:$PORT$CALL_PATH" ||
 		journey_harness_failure "$CELL did not refuse a wrong-audience ThunderID token with HTTP 401 (got HTTP $JOURNEY_HTTP_STATUS)"
+	case "$CELL" in
+	adapter | documents) trace='' ;;
+	*) trace=$(jq -er '.traceId | strings | select(test("^[0-9a-f]{32}$"))' "$JOURNEY_STEP_STDOUT") || {
+		journey_diagnostic wrong-audience unverified
+		return 0
+	} ;;
+	esac
+	if journey_poll 5 -- thunderid_audience_logged "$trace" "$before"; then
+		journey_diagnostic wrong-audience verified
+	else
+		journey_diagnostic wrong-audience unverified
+	fi
+}
+
+thunderid_audience_count() {
+	refresh_server_log
+	journey_audience_remedies "$1" "$SERVER_LOG_OUT" "$SERVER_LOG_ERR"
+}
+
+thunderid_audience_logged() {
+	local after
+	after=$(thunderid_audience_count "$1") || return 1
+	[[ "$after" -eq $(($2 + 1)) ]]
 }
 
 # Match the claims check to the trace from the control's HTTP response.
@@ -2106,7 +2134,7 @@ breg_no_mapper_control() {
 	breg_keycloak_token "$CLIENT" client-breg control_token
 	breg_keycloak_token_matches control_token "$CLIENT" "$BREG_EDITOR_SUBJECT" '' '' ||
 		journey_harness_failure "Keycloak did not issue the exact stock BReg scope and caller for the no-mapper control"
-	journey_http call --expect-status 401 --bearer control_token GET "http://127.0.0.1:$PORT$CALL_PATH" &&
+	journey_http call --typed '' --expect-status 401 --bearer control_token GET "http://127.0.0.1:$PORT$CALL_PATH" &&
 		[[ "$JOURNEY_HTTP_PROBLEM_CODE" == authentication.refused ]] ||
 		journey_harness_failure "BReg's no-mapper control returned HTTP $JOURNEY_HTTP_STATUS ($JOURNEY_HTTP_PROBLEM_CODE)"
 	trace=$(jq -er '.traceId | strings | select(test("^[0-9a-f]{32}$"))' "$JOURNEY_STEP_STDOUT") ||
@@ -2138,6 +2166,7 @@ step_call() {
 	esac
 	call_request || status=$?
 	if [[ $status -eq 0 ]]; then
+		[[ "$CALL_METHOD" != GET ]] || journey_reached t1
 		if [[ "$ISSUER_KIND" == thunderid ]]; then
 			check_thunderid_negative_auth
 			REACHED_AUTH_PRODUCTS+=("$CELL")
@@ -2147,7 +2176,6 @@ step_call() {
 			breg_no_mapper_control
 		fi
 		journey_pass call
-		[[ "$CALL_METHOD" != GET ]] || journey_reached t1
 		return 0
 	fi
 	[[ "$JOURNEY_HTTP_STATUS" != 000 ]] ||
@@ -2291,14 +2319,13 @@ assert_casework_task_grant_binding_refusal() {
 documents_hook() {
 	local receipt=$WORK/document-hook.json fixture=$WORK/rejected.pdf
 	local origin=http://127.0.0.1:$PORT upload document version digest receiver_out=''
-	journey_write_file "$fixture" < <(printf '%%PDF-1.7\n%%%%EOF\n')
+	printf '%%PDF-1.7\n%%%%EOF\n' >"$fixture"
 	digest=$(perl -MDigest::SHA -e 'print Digest::SHA->new(256)->addfile($ARGV[0], "b")->hexdigest' "$fixture")
-	journey_write_file "$WORK/reserve.json" < <(
-		jq -cn --arg subject "$DOCUMENTS_SUBJECT" --arg digest "sha256:$digest" \
-			--argjson length "$(wc -c <"$fixture")" \
-			'{policyId:"institutional-custody", custodian:{subject:$subject},
-			 expectedDigest:$digest, length:$length, mediaType:"application/pdf"}'
-	)
+	jq -cn --arg subject "$DOCUMENTS_SUBJECT" --arg digest "sha256:$digest" \
+		--argjson length "$(wc -c <"$fixture")" \
+		'{policyId:"institutional-custody", custodian:{subject:$subject},
+		 expectedDigest:$digest, length:$length, mediaType:"application/pdf"}' >"$WORK/reserve.json" ||
+		journey_harness_failure "cannot prepare the document reservation"
 	journey_start hook receiver -- python3 "$PROJECTS_DIR/documents-receiver.py" "$DOCUMENTS_RECEIVER_PORT" "$fixture" \
 		"$SECRETS/documents-content-verifier-authorization" "$SECRETS/documents-owning-system-events-hmac" "$receipt" ||
 		journey_harness_failure "the Documents verifier and hook receiver exited"
@@ -2311,16 +2338,16 @@ documents_hook() {
 	journey_http hook --bearer ACCESS_TOKEN --header 'Content-Type: application/pdf' \
 		--data-file "$fixture" PUT "$origin$upload" ||
 		journey_harness_failure "the Documents upload failed (HTTP $JOURNEY_HTTP_STATUS, $JOURNEY_HTTP_PROBLEM_CODE)"
-	journey_ready hook receiver --timeout 45 -- test -s "$receipt" ||
+	journey_ready hook receiver --typed '' --timeout 45 -- test -s "$receipt" ||
 		journey_harness_failure "the receiver did not accept the signed Documents hook"
 	# shellcheck disable=SC2016 # jq binds its own variables
-	journey_step hook -- jq -e --arg document "$document" --arg version "$version" \
+	journey_step hook --typed '' -- jq -e --arg document "$document" --arg version "$version" \
 		'.source == "urn:registrystack:documents:civil-registry-documents"
 		and .type == "document-version-rejected"
 		and .data == {documentId:$document,versionId:$version,policyId:"institutional-custody",policyVersion:"1"}' "$receipt" ||
 		journey_harness_failure "the signed hook did not describe the rejected Documents upload"
 	journey_stop hook receiver || journey_harness_failure "the Documents receiver ignored SIGTERM"
-	journey_step hook -- assert_signed_hook_acceptance "$receiver_out" /document-events document-version-rejected ||
+	journey_step hook --typed '' -- assert_signed_hook_acceptance "$receiver_out" /document-events document-version-rejected ||
 		journey_harness_failure "the Documents signed hook acceptance record did not confirm HMAC receiver authority without inbound credential headers"
 }
 
@@ -2334,7 +2361,7 @@ breg_hook() {
 		"$BREG_HOOK_PORT" /events contact-created "$SECRETS/breg-contact-sink-hmac" "$receipt" ||
 		journey_harness_failure "the BReg hook receiver exited"
 	receiver_out=$JOURNEY_STEP_STDOUT
-	journey_ready hook breg-hook-receiver --timeout 30 -- \
+	journey_ready hook breg-hook-receiver --typed '' --timeout 30 -- \
 		curl --silent --show-error --fail --output /dev/null "http://127.0.0.1:$BREG_HOOK_PORT/ready" ||
 		journey_harness_failure "the BReg hook receiver did not answer /ready"
 	journey_http hook --expect-status 201 --bearer ACCESS_TOKEN \
@@ -2344,10 +2371,10 @@ breg_hook() {
 		--capture .data.recordId record_id \
 		POST "$origin/v1/records/contacts" ||
 		journey_harness_failure "BReg contact creation failed (HTTP $JOURNEY_HTTP_STATUS, $JOURNEY_HTTP_PROBLEM_CODE)"
-	journey_ready hook breg-hook-receiver --timeout 45 -- test -s "$receipt" ||
+	journey_ready hook breg-hook-receiver --typed '' --timeout 45 -- test -s "$receipt" ||
 		journey_harness_failure "the BReg hook receiver did not accept the signed contact-created hook"
 	# shellcheck disable=SC2016 # jq binds its own variables
-	journey_step hook -- jq -e --arg record "$record_id" \
+	journey_step hook --typed '' -- jq -e --arg record "$record_id" \
 		'.type == "contact-created"
 		and .data.recordId == $record
 		and .data.recordType == "contact"
@@ -2356,13 +2383,13 @@ breg_hook() {
 		"$receipt" ||
 		journey_harness_failure "the signed BReg hook did not describe the created contact"
 	journey_stop hook breg-hook-receiver || journey_harness_failure "the BReg hook receiver ignored SIGTERM"
-	journey_step hook -- assert_signed_hook_acceptance "$receiver_out" /events contact-created ||
+	journey_step hook --typed '' -- assert_signed_hook_acceptance "$receiver_out" /events contact-created ||
 		journey_harness_failure "the BReg signed hook acceptance record did not confirm HMAC receiver authority without inbound credential headers"
 	if [[ "$ISSUER_KIND" == keycloak ]]; then
 		journey_http hook --expect-status 200 --bearer ACCESS_TOKEN GET "$origin/v1/records/contacts/$record_id" ||
 			journey_harness_failure "the BReg editor could not read the contact named by the signed hook"
 		# shellcheck disable=SC2016 # jq binds its own variables.
-		journey_step hook -- jq -e --arg record "$record_id" '.data.recordId == $record' "$JOURNEY_STEP_STDOUT" ||
+		journey_step hook --typed '' -- jq -e --arg record "$record_id" '.data.recordId == $record' "$JOURNEY_STEP_STDOUT" ||
 			journey_harness_failure "the BReg editor did not receive the exact contact"
 		local foreign_token=''
 		breg_keycloak_token foreign-directory-client client-breg-foreign foreign_token
@@ -2650,21 +2677,21 @@ JSON
 			"$hook_port" /scheduling-events appointment-observer "$SECRETS/comp-sched-hook-hmac" "$receipt" ||
 			journey_harness_failure "composed Scheduling hook receiver failed to start"
 		comp_hook_out=$JOURNEY_STEP_STDOUT
-		journey_ready hook comp-hook-receiver --timeout 30 -- \
+		journey_ready hook comp-hook-receiver --typed '' --timeout 30 -- \
 			curl --silent --show-error --fail --output /dev/null "http://127.0.0.1:$hook_port/ready" ||
 			journey_harness_failure "composed Scheduling hook receiver did not answer /ready"
 	fi
 
 	journey_start hook comp-breg --settle 2 -- "$breg_bin" --posture development --runtime-config "$breg_final_rt" ||
 		journey_harness_failure "composed BReg failed to start"
-	journey_ready hook comp-breg --timeout 90 -- \
+	journey_ready hook comp-breg --typed '' --timeout 90 -- \
 		curl --silent --show-error --fail --output /dev/null "$breg_url/ready" ||
 		journey_harness_failure "composed BReg did not become ready"
 
 	journey_start hook comp-casework --settle 2 -- "$cw_bin" --posture development --runtime-config "$cw_rt" serve ||
 		journey_harness_failure "composed Casework failed to start"
 	comp_cw_out=$JOURNEY_STEP_STDOUT
-	journey_ready hook comp-casework --timeout 90 -- \
+	journey_ready hook comp-casework --typed '' --timeout 90 -- \
 		curl --silent --show-error --fail --output /dev/null "$cw_url/ready" ||
 		journey_harness_failure "composed Casework did not become ready"
 	# Verify Casework serves its live task-authority JWKS document (used by ThunderID exchange).
@@ -2675,7 +2702,7 @@ JSON
 	if [[ "$SCHEDULING_RUNTIME" == standalone ]]; then
 		journey_start hook comp-scheduling --settle 2 -- "$SERVER_BIN" --posture development --runtime-config "$sched_rt" serve ||
 			journey_harness_failure "composed Scheduling failed to start"
-		journey_ready hook comp-scheduling --timeout 90 -- \
+		journey_ready hook comp-scheduling --typed '' --timeout 90 -- \
 			curl --silent --show-error --fail --output /dev/null "$sched_url/ready" ||
 			journey_harness_failure "composed Scheduling did not become ready"
 	fi
@@ -2818,11 +2845,11 @@ JSON
 	journey_process_log comp-casework comp_cw_err
 	casework_refusal_counts "$comp_cw_out" total_refusals_before binding_refusals_before ||
 		journey_harness_failure "cannot read composed Casework refusal baseline from $comp_cw_out"
-	journey_step hook -- assert_wrong_agent_grant_refused "$JOURNEY_ISSUER_BIN" "$comp_tid_root" "$task_conn" other-agent "$grant_id" ||
+	journey_step hook --typed '' -- assert_wrong_agent_grant_refused "$JOURNEY_ISSUER_BIN" "$comp_tid_root" "$task_conn" other-agent "$grant_id" ||
 		journey_harness_failure "wrong agent other-agent did not produce the exact Casework grant refusal (see $JOURNEY_STEP_STDERR)"
 	# shellcheck disable=SC2034 # journey_process_log sets comp_cw_err while refreshing comp_cw_out
 	journey_process_log comp-casework comp_cw_err
-	journey_step hook -- assert_casework_task_grant_binding_refusal "$comp_cw_out" "$total_refusals_before" "$binding_refusals_before" ||
+	journey_step hook --typed '' -- assert_casework_task_grant_binding_refusal "$comp_cw_out" "$total_refusals_before" "$binding_refusals_before" ||
 		journey_harness_failure "composed Casework did not log the exact task-grant-binding refusal for other-agent (see $JOURNEY_STEP_STDERR)"
 
 	# 12) Exchange the approved grant for task-agent via ThunderID RFC 8693 exchange
@@ -2942,16 +2969,16 @@ JSON
 			journey_harness_failure "managed Scheduling did not report service.unavailable for the stopped status authority"
 		stop_composed_managed_scheduling || journey_harness_failure "managed Scheduling did not stop"
 	else
-		journey_ready hook comp-hook-receiver --timeout 45 -- test -s "$receipt" ||
+		journey_ready hook comp-hook-receiver --typed '' --timeout 45 -- test -s "$receipt" ||
 			journey_harness_failure "composed Scheduling hook receiver did not accept the signed appointment-observer hook"
 		# shellcheck disable=SC2016 # jq binds its own variables
-		journey_step hook -- jq -e --arg appt "$appt_id" \
+		journey_step hook --typed '' -- jq -e --arg appt "$appt_id" \
 			'.type == "appointment-observer" and .data.appointmentId == $appt and .data.state == "confirmed"' \
 			"$receipt" ||
 			journey_harness_failure "composed Scheduling signed hook did not carry appointment-observer for appointment $appt_id"
 		journey_stop hook comp-scheduling || journey_harness_failure "composed Scheduling ignored SIGTERM"
 		journey_stop hook comp-hook-receiver || journey_harness_failure "composed Scheduling hook receiver ignored SIGTERM"
-		journey_step hook -- assert_signed_hook_acceptance "$comp_hook_out" /scheduling-events appointment-observer ||
+		journey_step hook --typed '' -- assert_signed_hook_acceptance "$comp_hook_out" /scheduling-events appointment-observer ||
 			journey_harness_failure "composed Scheduling signed hook acceptance record did not confirm HMAC receiver authority without inbound credential headers"
 		journey_stop hook comp-casework || journey_harness_failure "composed Casework ignored SIGTERM"
 	fi
@@ -3035,6 +3062,7 @@ walk_product() {
 		journey_cell_end
 		return 0
 	fi
+	journey_read_recipe own-provider "$ISSUER_KIND" "$product"
 	journey_workdir "$product" WORK
 	PROJECT=$WORK/$product
 	recipe "$product"

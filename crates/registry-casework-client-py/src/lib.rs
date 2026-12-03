@@ -44,6 +44,7 @@ struct MappedError {
     kind: &'static str,
     message: String,
     code: Option<String>,
+    problem_type: Option<String>,
     detail: Option<String>,
     status: Option<u16>,
     trace_id: Option<String>,
@@ -61,6 +62,9 @@ fn to_py_err(py: Python<'_>, mapped: MappedError) -> PyErr {
         .expect("fresh exception accepts attributes");
     instance
         .setattr("code", mapped.code)
+        .expect("fresh exception accepts attributes");
+    instance
+        .setattr("problem_type", mapped.problem_type)
         .expect("fresh exception accepts attributes");
     instance
         .setattr("detail", mapped.detail)
@@ -150,12 +154,14 @@ fn client_error(py: Python<'_>, error: RustClientError) -> PyErr {
         RustClientError::Problem {
             status,
             code,
+            problem_type,
             detail,
             trace_id,
             validation,
         } => {
             mapped.status = Some(status);
             mapped.code = Some(code.code().to_owned());
+            mapped.problem_type = problem_type;
             mapped.detail = detail;
             mapped.trace_id = trace_id;
             mapped.validation = validation.map(|value| {

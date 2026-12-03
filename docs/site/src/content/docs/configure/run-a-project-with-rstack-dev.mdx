@@ -46,11 +46,15 @@ The `--clean` flag permanently removes that example's managed development data.
 
 Write the inventory in `service.yaml` and select the test actor, initial page, BReg routes,
 and functions in `dev.yaml` under `preview`. Key `audiences` by project ID and set
-`issuer: run`. The preview accepts one BReg project with a UI and TypeScript functions.
+`issuer: run`. The preview accepts one BReg project with a UI and optional TypeScript functions.
 Stack typechecks and bundles `ui.project/src/page.ts`, copies `ui.project/public/`, and
 writes `app.js` into `ui.output` in the run's staging directory. Your HTML loads that bundle.
 Each `functions/<id>/index.ts` exports its handler through the generated server binding.
 Start again after changing a page or function to build from the updated source.
+
+If your page only calls declared BReg routes, omit `functions` from `service.yaml`
+and set `functions: []` under `preview` in `dev.yaml`. You can omit the
+`functions/` directory. The gateway serves the page and relays the declared BReg routes.
 
 Use `rstack service check FILE` to check the inventory and
 `rstack service plan FILE --format json` to inspect resolved paths.
@@ -65,8 +69,8 @@ access profile and Action rules.
 The numeric loopback listener is local to the host. Other processes and operating
 system users on the same host can reach it. The gateway's headers enforce browser
 origin policy and provide no authentication of local processes.
-The separate function listener requires a private handoff from the gateway and
-returns 401 to an anonymous function request.
+When the page calls a function, the gateway uses a private handoff to a separate
+listener. The listener returns 401 to an anonymous request for a selected function.
 
 To show several identities at once, replace `actor` and `breg` with `actors`. Each actor is a
 declared person with a BReg grant, and lists the BReg, Casework and Coordinator paths it may
@@ -80,7 +84,7 @@ sign-in: the terminal prints it on a `Substitution` line, and the JSON report li
 Casework and the Coordinator are reachable only through `actors`, by their service product ID
 under `/registry/`, and the Coordinator path takes no query. An actors preview reaches one
 Casework project and one Coordinator project at most.
-Every actor has a BReg grant, so every preview function is callable from every actor's origin,
+Every actor has a BReg grant, so functions in `preview.functions` are callable from every actor's origin,
 and runs under that actor's own BReg credential.
 One built page serves every actor, so it asks its own origin which actor it serves:
 `GET /_rstack/actor` answers `{"actor": NAME}`. It carries no credential and selects nothing,
@@ -105,28 +109,66 @@ preview:
       casework: {get: [/v1/review-tasks], post: ["/v1/review-tasks/{taskId}/decisions"]}
 ```
 
-A Coordinator `service-function` connection calls a preview function directly. The run
-reserves the function listener's loopback port before products start and writes one
-owner-only host key for the run, which the Coordinator presents as its bearer. The function
-listener then hands the function a fixed placeholder bearer instead of the key, so the key
-never leaves the listener and no product accepts what the function receives.
-Only the generated server binding hides the caller's headers from the handler. A function
-runs inside the function listener's process, at its trust level, so a function that does not
-export the generated binding reads the raw request, which by then carries the placeholder.
-The same function stays callable from the page through the gateway, with the page actor's
-authority, so write a Coordinator-bound function for both callers.
-One run key admits the gateway and the Coordinator to every preview function, not only the
-one a connection binds. The reserved port is released a moment before the function listener
+A Coordinator `service-function` connection calls a preview function directly.
+The run reserves a loopback port and writes an owner-only host key.
+Coordinator presents that key as its bearer. The host validates it, removes it
+from the Web Request headers, and passes the authenticated caller kind to the
+binding inside the process.
+Use the third argument to your `defineFunction` handler to read `page` or
+`coordinator`. The binding removes `Authorization`, `Cookie` and
+`Proxy-Authorization` from the handler's request. The page actor's client carries that actor's credential.
+These protections apply to the binding's handler arguments. A custom handler
+that bypasses `defineFunction` receives the page actor's bearer, and the raw
+Node request can still contain the run host key.
+The Coordinator caller's client has no credential and refuses registry operations
+before network dispatch. If the handler lets that error escape, the binding
+returns HTTP 403 with code `preview.coordinator-registry-authority-denied`.
+Let the operation's response schema accept that status and JSON body, and
+handle the refusal in its interpretation Transform.
+
+List functions in `preview.functions` to make them callable by both the page
+and Coordinator. Use `preview.coordinatorFunctions` for functions that only
+Coordinator may call. Each selection names a function declared in `service.yaml`.
+Each name can appear in one list. Use `functions: []` when you only need
+Coordinator functions. The gateway omits Coordinator-only routes from the page,
+and the function host refuses a gateway handoff for those routes.
+
+The function runs with the function host process's permissions. Its code can read
+the run host key and the actor credential files. The run key admits Coordinator
+to every selected preview function.
+The reserved port is released a moment before the function listener
 binds it, as the other reserved ports are, so another local process could take it in that
 window and receive the key.
 
+To serve the compiled page and functions outside `rstack dev`, export the bundle into a new
+directory. The command checks and builds the preview as `start` does, starts no service, and
+refuses an existing output path or a project without `preview`.
+
+```sh
+rstack dev export-preview . --output ../preview-bundle
+```
+
+The bundle holds the preview's `manifest.json`, each compiled function under `functions/`, and
+every file of the manifest's `staticOutput` directory. The report gives the bundle digest and
+the manifest's `declarationDigest` of the checked `service.yaml`. The bundle digest is the
+lowercase hex SHA-256 of a compact UTF-8 JSON array with one `["path","sha256"]` pair per file:
+the path relative to the bundle with `/` separators, and the file's lowercase hex SHA-256. The
+pairs are sorted by the bytes of the path. Two exports of the same source give the same bytes,
+wherever the project and the state directory are, so a deployment can pin the bundle digest. The
+[business registration reference host](https://github.com/registrystack/registry-stack/tree/main/deploy/examples/business-registration)
+serves an exported bundle under that pin.
+
 {/* Evidence: crates/registry-rstack/src/cli.rs;
     crates/registry-rstack-dev/src/preview.rs;
+    crates/registry-rstack-dev/src/preview_export.rs;
+    deploy/examples/business-registration/host.mjs, bundleDigest;
     crates/registry-platform-config/src/service_roles.rs, roles_from_document();
     crates/registry-rstack-dev/src/products.rs;
     clients/typescript/preview/build.mjs;
     clients/typescript/preview/gateway.mjs;
-    clients/typescript/preview/host.mjs, functionHostAuthorizer, coordinatorBearer;
+    clients/typescript/preview/host.mjs, functionHostAuthorizer, startFunctionHost;
+    clients/typescript/preview/run.mjs;
+    clients/typescript/generate-service.ts, generatePreviewFunctionBinding;
     clients/typescript/tests/generate-preview.test.ts;
     products/platform/examples/service-previews/README.md;
     products/platform/scripts/test-service-previews.mjs. */}
@@ -645,7 +687,8 @@ The URL must be a `postgres://` or `postgresql://` URL with one TCP host, a user
 Percent-encode special characters in the password.
 The URL accepts these query parameters and refuses all others:
 
-- `sslmode` accepts `require`, `verify-ca`, and `verify-full`. Each verifies the certificate and host name, as does the default TLS mode.
+- Use `sslmode=verify-full` or `sslmode=require` for verified TLS. Both check the server
+  certificate chain and hostname. The URL parser refuses `sslmode=verify-ca`. The default TLS mode performs the same checks.
   `sslmode=disable` on its own selects loopback plaintext.
 - `transport=private-network-plaintext` explicitly selects plaintext on a private development network.
   Use this selector alone or with `sslmode=disable`. A TLS `sslmode` conflicts with it.

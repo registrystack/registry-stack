@@ -264,7 +264,7 @@ export function generate(source: string, settings: Settings = {}): string {
   // problem types in that namespace, using the same compatibility rules as the Rust client.
   const discoveryProblems = title === 'Registry Discovery' && Array.isArray(schemas.Problem?.oneOf)
     ? schemas.Problem.oneOf.map(({ properties }: Node) =>
-      [properties.type.const, { title: properties.title.const, status: properties.status.const, code: properties.code.const }])
+      [properties.type.const, { status: properties.status.const, code: properties.code.const }])
     : undefined
   for (const [name] of members(schemas)) {
     const pointer = '/components/schemas/' + escape(name)
@@ -1090,18 +1090,29 @@ export function generate(source: string, settings: Settings = {}): string {
     '])',
     'const routes: Record<string, Operation> = Object.create(null)',
     ...(discoveryProblems ? [
-      'const knownProblems: Record<string, { title: string; status: number; code: string }> = Object.fromEntries(' + quote(discoveryProblems) + ')',
+      'const knownProblems: Record<string, { status: number; code: string }> = Object.fromEntries(' + quote(discoveryProblems) + ')',
+      'const knownCodes = new Set(Object.values(knownProblems).map(problem => problem.code))',
       'function discoveryProblem(value: unknown, headers: Headers): boolean {',
       '  if (!value || typeof value !== "object") return false',
-      '  const { type, title, status, code, traceId } = value as Record<string, unknown>',
-      '  if (typeof type !== "string" || typeof title !== "string" || typeof status !== "number" || status < 400 || status >= 600) return false',
+      '  // A problem is classified by type, status and code; title and detail are prose a server may reword.',
+      '  const problem = value as Record<string, unknown>',
+      '  const { type, status, code, title, traceId } = problem',
+      '  if (typeof title !== "string" || typeof type !== "string" || typeof status !== "number" || status < 400 || status >= 600) return false',
       '  const known = Object.hasOwn(knownProblems, type) ? knownProblems[type] : undefined',
       '  if ((known || traceId !== undefined || headers.has("traceparent")) && !matchesTrace(headers, traceId)) return false',
-      '  if (known) return known.title === title && known.status === status && (code === undefined || known.code === code)',
+      '  // A later release may add a code under a known type; another known type\'s code stays a contradiction.',
+      '  const validCode = typeof code === "string" && code.length <= 128',
+      '    && /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\\.[a-z0-9]+(?:-[a-z0-9]+)*)*$/u.test(code)',
       '  const prefix = "https://id.registrystack.org/problems/registry-discovery/"',
       '  const suffix = type.slice(prefix.length)',
-      '  return type.startsWith(prefix) && suffix.length <= 128 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(suffix)',
-      '    && title.length > 0 && [...title].length <= 128 && !/\\p{Cc}/u.test(title)',
+      '  const valid = known',
+      '    ? known.status === status && (code === undefined || known.code === code || (validCode && !knownCodes.has(code)))',
+      '    : (code === undefined || validCode) && type.startsWith(prefix) && suffix.length <= 128 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(suffix)',
+      '  if (valid) {',
+      '    delete problem.title',
+      '    delete problem.detail',
+      '  }',
+      '  return valid',
       '}',
     ] : []),
     'type Definition = Omit<Operation, "responses"> & { problems?: Record<string, string>;' +

@@ -11,14 +11,14 @@ library.
 
 Render is a **pure function**: data in, PDF out, with no database. The optional
 HTTP adapter validates resource-bound access tokens through the shared OIDC
-verifier or accepts one configured shared API key. Only the adapter fetches issuer
+verifier or accepts one configured shared API key in loopback development. Only the adapter fetches issuer
 metadata and keys; CLI and library rendering remain offline. It runs three ways
 with the same rendering guarantees:
 
 - **CLI** — `registry-render compile --bundle … --data … --issued-at … --output …`,
   offline, zero config: branch printing, template authoring, CI.
 - **Service** — `registry-render serve`: one POST endpoint (`/v1/render/{documentType}`),
-  resource-token or shared API-key auth, supervised workers, and value-free audit entries
+  resource-token auth or a development-only shared key, supervised workers, and value-free audit entries
   written before every render and before every response.
 - **Seal** (optional): with a `signing` block in the runtime file, `serve`
   adds `POST /v1/seal/{documentType}`, which returns the rendered document with a PAdES

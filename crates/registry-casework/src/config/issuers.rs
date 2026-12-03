@@ -26,7 +26,7 @@ pub const ISSUERS_POINTER: &str = "/authentication/oidc/issuers";
 pub static UNRESTRICTED_CLIENTS: DevelopmentSetting = DevelopmentSetting {
     code: "casework.posture.unrestricted-clients",
     key: "allowedClients",
-    summary: "this issuer entry admits a token from every client the issuer signs for",
+    summary: "This issuer entry admits a token from every client the issuer signs for",
     production: "List the OAuth clients whose access tokens this issuer entry admits.",
 };
 

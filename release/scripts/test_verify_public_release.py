@@ -445,6 +445,15 @@ class PublicReleaseVerifierTest(TestCase):
             ):
                 self.module.verify_downloaded_assets(root, assets, tag=tag)
 
+    def test_host_image_roster_is_version_selected_in_public_candidate_validation(self) -> None:
+        candidate = self.module.release_candidate
+        host_images = {"registry-session", "coordinator"}
+        self.assertTrue(host_images.isdisjoint(candidate._candidate_image_names("0.51.0")))
+        expected = candidate._candidate_image_names("0.52.0")
+        self.assertLessEqual(host_images, expected)
+        for name in host_images:
+            self.assertIn(f"grype/{name}.grype.json", candidate._security_evidence_required_files(expected))
+
     def test_manifest_binds_tag_source_workflow_and_final_images(self) -> None:
         source = "a" * 40
         payload_sha256 = "d" * 64

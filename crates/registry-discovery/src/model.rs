@@ -262,7 +262,7 @@ pub static LOOPBACK_CATALOG_URL: registry_platform_config::DevelopmentSetting =
     registry_platform_config::DevelopmentSetting {
         code: "discovery.posture.loopback-catalog-url",
         key: "catalogUrl",
-        summary: "the index advertises an address on the reader's own machine",
+        summary: "The index advertises an address on the reader's own machine",
         production: "Publish HTTPS URLs on non-loopback hosts.",
     };
 

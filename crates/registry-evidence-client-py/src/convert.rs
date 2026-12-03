@@ -1080,19 +1080,15 @@ pub fn evidence_to_json(evidence: &Evidence) -> Result<Value, ConversionError> {
 
 /// One mapped failure, ready to become a Python exception.
 ///
-/// Unlike the Node binding, which serializes this shape into one JSON string
-/// and uses it as the thrown error's `message` (so a caller can
-/// `JSON.parse(error.message)`), the Python exception classes carry `kind`,
-/// `status`, `code`, `trace_id`, `retry_after_seconds`, `transport_kind`, and
-/// `token_kind` as separate attributes, and `message` is always `Display`
-/// text over the source failure, never a JSON envelope. `src/lib.rs` reads
-/// this struct's fields directly when constructing the exception instance.
+/// `src/lib.rs` attaches these fields directly to the Python exception.
+/// Its message is the source failure's `Display` text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MappedError {
     pub kind: &'static str,
     pub message: String,
     pub status: Option<u16>,
     pub code: Option<String>,
+    pub problem_type: Option<String>,
     pub trace_id: Option<String>,
     pub retry_after_seconds: Option<u64>,
     pub transport_kind: Option<&'static str>,
@@ -1106,6 +1102,7 @@ impl MappedError {
             message,
             status: None,
             code: None,
+            problem_type: None,
             trace_id: None,
             retry_after_seconds: None,
             transport_kind: None,
@@ -1131,28 +1128,17 @@ pub fn map_config_error(error: &ConfigError) -> MappedError {
     }
 }
 
-/// Map any [`EvidenceClientError`] to a [`MappedError`].
-///
-/// `code` is deliberately overloaded: a `Denied`/`Protocol` wire code, a
-/// `Token::Refused` OAuth code, and a `Verification` failure's own kind
-/// string all travel in the same field, since a caller branches on `kind`
-/// first and `code` only refines it. `token_kind` is `Token`'s own analogous
-/// second discriminant: every `TokenError` carries one, from
-/// [`TokenError::kind`], alongside whichever further sub-fields
-/// (`transport_kind`, `code`, `status`) that specific variant also carries.
-///
-/// `code` and `trace_id` are already bounded by the wrapped crate before
-/// either ever reaches an `EvidenceClientError` variant
-/// (`evidence_client_sdk::problem` validates the exact code and trace ID
-/// contracts): this function passes them through
-/// unchanged rather than re-bounding them.
-///
-/// Never included: response bytes, a credential, a header value, a selector
-/// value, or a subject binding. Every message here is `Display` text over
-/// fixed, non-secret reasons; none of the error kinds can carry one of those.
+/// Map a client error to the Python exception's attributes. The Rust client
+/// supplies the status, Problem identifiers, trace and retry hint. The token
+/// and verification kinds use `code` for their own narrower vocabulary.
+/// The message comes from the Rust error's redacted `Display` rendering.
 pub fn map_client_error(error: &EvidenceClientError) -> MappedError {
     let mut mapped = MappedError::bare(error.kind(), error.to_string());
+    mapped.status = error.status();
+    mapped.code = error.problem_code().map(str::to_owned);
+    mapped.problem_type = error.problem_type();
     mapped.trace_id = error.trace_id().map(str::to_owned);
+    mapped.retry_after_seconds = error.retry_after_seconds();
 
     match error {
         // Deliberately no `nonce_kind` field: `NonceError::NotCanonical` is
@@ -1163,32 +1149,6 @@ pub fn map_client_error(error: &EvidenceClientError) -> MappedError {
         EvidenceClientError::Token(token_error) => insert_token_fields(&mut mapped, token_error),
         EvidenceClientError::Transport { kind } => {
             mapped.transport_kind = Some(kind.kind());
-        }
-        EvidenceClientError::Denied {
-            status,
-            code,
-            retry_after_seconds,
-            ..
-        } => {
-            mapped.status = Some(*status);
-            mapped.code = Some(code.clone());
-            mapped.retry_after_seconds = *retry_after_seconds;
-        }
-        EvidenceClientError::NotAvailable { .. } => {}
-        EvidenceClientError::InvalidRequest { status, code, .. }
-        | EvidenceClientError::Unavailable { status, code, .. } => {
-            mapped.status = Some(*status);
-            mapped.code = Some(code.clone());
-        }
-        EvidenceClientError::Protocol {
-            status,
-            code,
-            retry_after_seconds,
-            ..
-        } => {
-            mapped.status = Some(*status);
-            mapped.code = code.clone();
-            mapped.retry_after_seconds = *retry_after_seconds;
         }
         EvidenceClientError::Verification(verification_error) => {
             mapped.code = Some(verification_error.kind().to_owned());

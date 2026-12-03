@@ -71,13 +71,25 @@ fn client_error(py: Python<'_>, error: DiscoveryClientError) -> PyErr {
     instance
         .setattr("kind", kind(&error))
         .expect("fresh exception");
-    let (status, problem, transport_kind) = match error {
-        DiscoveryClientError::Problem { status, problem } => {
-            (Some(status), Some(problem_name(problem)), None)
-        }
-        DiscoveryClientError::UnrecognizedProblem { status } => (Some(status), None, None),
-        DiscoveryClientError::Transport { kind } => (None, None, Some(kind.kind())),
-        _ => (None, None, None),
+    instance
+        .setattr("trace_id", error.trace_id())
+        .expect("fresh exception");
+    let (status, problem, transport_kind, problem_type, code) = match error {
+        DiscoveryClientError::Problem { status, problem } => (
+            Some(status),
+            Some(problem_name(problem)),
+            None,
+            None,
+            Some(problem.code().to_owned()),
+        ),
+        DiscoveryClientError::UnrecognizedProblem {
+            status,
+            problem_type,
+            code,
+            ..
+        } => (Some(status), None, None, Some(problem_type), code),
+        DiscoveryClientError::Transport { kind } => (None, None, Some(kind.kind()), None, None),
+        _ => (None, None, None, None, None),
     };
     instance.setattr("status", status).expect("fresh exception");
     instance
@@ -86,6 +98,10 @@ fn client_error(py: Python<'_>, error: DiscoveryClientError) -> PyErr {
     instance
         .setattr("transport_kind", transport_kind)
         .expect("fresh exception");
+    instance
+        .setattr("problem_type", problem_type)
+        .expect("fresh exception");
+    instance.setattr("code", code).expect("fresh exception");
     result
 }
 

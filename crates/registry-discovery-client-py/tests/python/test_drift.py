@@ -35,7 +35,15 @@ RUNTIME_FUNCTION_NAMES = {
     "validate_selection_structure",
 }
 RUNTIME_NAMES = RUNTIME_CLASS_NAMES | RUNTIME_FUNCTION_NAMES
-ERROR_ATTRIBUTES = {"kind", "status", "problem", "transport_kind"}
+ERROR_ATTRIBUTES = {
+    "kind",
+    "status",
+    "problem",
+    "transport_kind",
+    "problem_type",
+    "code",
+    "trace_id",
+}
 EXPECTED_PACKAGE_FILES = {"__init__.py", "__init__.pyi", "py.typed"}
 
 DIGEST = "sha256:" + "1" * 64

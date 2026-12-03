@@ -166,6 +166,64 @@ fn a_runtime_file_the_loader_refuses_is_reported_without_connecting() {
 }
 
 #[test]
+fn a_missing_database_secret_is_refused_at_its_member() {
+    let directory = scratch();
+    let runtime = write_runtime(directory.path());
+    std::fs::remove_file(directory.path().join("secrets/runtime-database-url")).unwrap();
+    let output = ctl(&[
+        "--format",
+        "json",
+        "provision",
+        "--runtime-config",
+        &runtime,
+        "--print-sql",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(
+        diagnostic["code"], "platform.provision.secret-unavailable",
+        "{diagnostic}"
+    );
+    assert_eq!(
+        diagnostic["path"], "/database/runtimeUrlRef",
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn a_ca_bundle_without_a_certificate_is_refused_in_print_mode() {
+    let directory = scratch();
+    let runtime = write_runtime(directory.path());
+    let bundle = directory.path().join("secrets/database-ca.pem");
+    std::fs::write(&bundle, "a bundle that holds no certificate\n").unwrap();
+    std::fs::set_permissions(&bundle, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let document = std::fs::read_to_string(&runtime).unwrap();
+    let with_ca = document.replace(
+        "  migrationUrlRef: secret:file/migration-database-url\n",
+        "  migrationUrlRef: secret:file/migration-database-url\n  caBundleRef: secret:file/database-ca.pem\n",
+    );
+    assert_ne!(document, with_ca, "the runtime file names the CA bundle");
+    std::fs::write(&runtime, with_ca).unwrap();
+    let output = ctl(&[
+        "--format",
+        "json",
+        "provision",
+        "--runtime-config",
+        &runtime,
+        "--print-sql",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let diagnostic = &report["diagnostics"][0];
+    assert_eq!(
+        diagnostic["code"], "platform.provision.ca-bundle-no-certificate",
+        "{diagnostic}"
+    );
+    assert_eq!(diagnostic["path"], "/database/caBundleRef", "{diagnostic}");
+}
+
+#[test]
 fn both_administrator_flags_are_refused() {
     let directory = scratch();
     let runtime = write_runtime(directory.path());

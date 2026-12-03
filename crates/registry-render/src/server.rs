@@ -118,6 +118,12 @@ pub(crate) async fn load_service(
     declared: DeclaredPosture,
 ) -> Result<(runtime::RenderRuntime, String, Arc<Service>), RenderProblem> {
     let (mut loaded, positions) = runtime::load_before_posture_decision(runtime_path, declared)?;
+    // Report the shared-key posture refusal before opening the package. OIDC
+    // configurations still collect runtime and package-dependent seal findings together.
+    if loaded.development.is_none() && loaded.config.authentication.api_key_ref.is_some() {
+        loaded.posture.log_startup();
+        runtime::decide_runtime_posture(&loaded.posture, runtime_path)?;
+    }
     let runtime = loaded.config;
     let config_id = loaded.effective_digest;
     let bundle = runtime::load_package(&runtime)?;
@@ -152,8 +158,14 @@ pub(crate) async fn load_service(
             runtime
                 .authentication
                 .api_key_ref
-                .as_deref()
-                .expect("validated key mode"),
+                .as_ref()
+                .expect("validated key mode")
+                .get(loaded.development.as_ref())
+                .map_err(|error| {
+                    RenderProblem::new(ProblemKind::RuntimeInvalid, error.to_string())
+                })?
+                .0
+                .as_str(),
         )?)?
     } else {
         Vec::new()
@@ -3729,6 +3741,18 @@ pub(crate) mod tests {
             assert_eq!(fields["decision"], "refused", "{name}");
             assert_eq!(fields["failed_check"], check, "{name}");
             assert_eq!(fields["trace_id"], trace.as_str(), "{name}");
+            if let Some(claim) = match name {
+                "token-audience" => Some("aud claim"),
+                "token-expired" => Some("exp claim"),
+                _ => None,
+            } {
+                assert!(
+                    fields["remedy"]
+                        .as_str()
+                        .is_some_and(|remedy| remedy.contains(claim)),
+                    "{name}: the operator diagnostic names the token claim"
+                );
+            }
             // A scope refusal names the values the operator declared. Every
             // other check names none.
             if check == "scope" {

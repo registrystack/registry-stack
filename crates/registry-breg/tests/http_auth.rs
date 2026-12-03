@@ -4762,7 +4762,7 @@ destinations:
     assert_eq!(found.len(), 1, "{:?}", check.explicit_settings);
     assert_eq!(
         found[0].setting.summary,
-        "a profile admits declared-kind tokens with no scope and no row rule keyed on the subject"
+        "A profile admits declared-kind tokens with no scope and no row rule keyed on the subject"
     );
     assert_eq!(
         found[0].origin,

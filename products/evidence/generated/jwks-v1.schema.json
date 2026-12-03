@@ -1,5 +1,5 @@
 {
-  "$comment": "Only the governed active and published non-revoked P-256 keys are returned. Each kid is the key's RFC 7638 SHA-256 thumbprint. Discovery is not a trust anchor; verifiers pin the governed provider and JWKS location. Only the active key carries the optional x5c member, when the deployment configures a certificate chain; the chain does not change what a verifier pins.",
+  "$comment": "Only the governed active and published non-revoked P-256 keys are returned. Each kid is the key's RFC 7638 SHA-256 thumbprint. Discovery is not a trust anchor; verifiers pin the governed provider and JWKS location. Only the active key carries the optional x5c member, when the deployment configures a certificate chain; the chain does not change what a verifier pins. This closed schema describes exactly what one release emits. A later minor release may add members, so a consumer ignores members it does not know instead of rejecting the response.",
   "$defs": {
     "p256-public-jwk": {
       "additionalProperties": false,

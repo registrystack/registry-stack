@@ -72,7 +72,9 @@ void client.previewClockRecompute(token, 'administrator', recompute)
 void client.applyClockRecompute(token, 'administrator', 'recompute-1', { previewId: id })
 const error = {} as CaseworkClientError
 const unknown: boolean = error.outcomeUnknown
+const problemType: string | undefined = error.problemType
 void unknown
+void problemType
 // @ts-expect-error WorkItem lifecycle was removed
 void client.listWorkItems(token, profile, {})
 // @ts-expect-error generic source action execution was removed

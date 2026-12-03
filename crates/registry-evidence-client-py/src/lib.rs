@@ -126,7 +126,8 @@ pyo3::create_exception!(
     registry_evidence_client,
     NotAvailableError,
     EvidenceClientError,
-    "The deployment answered that no evidence is available for this request."
+    "The deployment returned HTTP 422. Status fallback for unrecognized \
+     problems also carries status, code, and problem_type."
 );
 
 pyo3::create_exception!(
@@ -196,6 +197,7 @@ fn to_py_err(py: Python<'_>, mapped: &MappedError) -> PyErr {
     set_attr!("kind", mapped.kind);
     set_attr!("status", mapped.status);
     set_attr!("code", mapped.code.as_deref());
+    set_attr!("problem_type", mapped.problem_type.as_deref());
     set_attr!("trace_id", mapped.trace_id.as_deref());
     set_attr!("retry_after_seconds", mapped.retry_after_seconds);
     set_attr!("transport_kind", mapped.transport_kind);
@@ -1007,6 +1009,7 @@ impl EvidenceClient {
                 message: "the client profile could not be loaded".to_owned(),
                 status: None,
                 code: None,
+                problem_type: None,
                 trace_id: None,
                 retry_after_seconds: None,
                 transport_kind: None,
@@ -1067,6 +1070,7 @@ impl EvidenceClient {
                     message: "the client profile could not be loaded".to_owned(),
                     status: None,
                     code: None,
+                    problem_type: None,
                     trace_id: None,
                     retry_after_seconds: None,
                     transport_kind: None,

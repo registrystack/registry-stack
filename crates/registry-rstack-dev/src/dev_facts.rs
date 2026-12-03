@@ -1021,14 +1021,12 @@ mod tests {
 
     #[test]
     fn offline_report_requires_unique_members_from_owner_subprocess() {
-        use std::{fs, os::unix::fs::PermissionsExt};
-
         let scratch = tempfile::tempdir().unwrap();
         let tool = scratch.path().join("offline-report");
         let body = r#"{"ok":false,"ok":true,"command":"explain","status":"complete",
              "kind":"BRegCtlReport","apiVersion":"id.registrystack.org/formats/breg/ctl-report/v1alpha1"}"#;
-        fs::write(&tool, format!("#!/bin/sh\nprintf '%s' '{body}'\n")).unwrap();
-        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::write_executable_fixture(&tool, &format!("#!/bin/sh\nprintf '%s' '{body}'\n"))
+            .unwrap();
         let terminate = AtomicBool::new(false);
         checked_report(&tool, Product::Breg, "explain", &[], &terminate, false).unwrap();
         let error =

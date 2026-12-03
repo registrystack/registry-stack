@@ -4,9 +4,10 @@ use std::path::Path;
 
 use registry_adapter::engine::job_sources::{job_runtime_diagnostic, JobRuntimeConfig};
 use registry_adapter_core::ADAPTER_JOB_RUNTIME_KIND;
-use registry_platform_config::{describe_secret_failure, DatabaseMember, DeclaredPosture};
+use registry_platform_config::{DatabaseMember, DeclaredPosture, SecretError};
 use registry_platform_provision::{
-    provision_transport, ProductDatabase, ProvisionInput, SchemaLayout,
+    provision_transport, read_ca_bundle, secret_refusal, secret_refusal_code, url_not_text_refusal,
+    ProductDatabase, ProvisionInput, SchemaLayout,
 };
 use registry_platform_yaml::{Diagnostic, SecretReference, Source};
 use zeroize::Zeroizing;
@@ -35,8 +36,8 @@ pub(crate) fn load(
             .join(path)
     };
     let path_as_given = path.display().to_string();
-    let refuse = |path: &str, message: String, action: &str| {
-        let mut diagnostic = diagnostic(path, message, action);
+    let in_file = |mut diagnostic: Diagnostic| {
+        diagnostic.artifact = Some(ADAPTER_JOB_RUNTIME_KIND.to_owned());
         diagnostic.source = Some(Source {
             file: path_as_given.to_owned(),
             line: None,
@@ -44,6 +45,8 @@ pub(crate) fn load(
         });
         vec![diagnostic]
     };
+    let refuse =
+        |path: &str, message: String, action: &str| in_file(diagnostic(path, message, action));
     let runtime = JobRuntimeConfig::load_trusted(&absolute, declared).map_err(|error| {
         error
             .diagnostics()
@@ -73,33 +76,26 @@ pub(crate) fn load(
         )
     })?;
     let resolver = runtime.secret_resolver().map_err(|error| {
-        refuse(
+        in_file(Diagnostic::error(
+            secret_refusal_code(&error),
             "/secretProviders",
             error.to_string(),
             error.suggested_action(),
-        )
+        ))
     })?;
+    let secret_refused = |member: DatabaseMember, error: &SecretError| {
+        in_file(secret_refusal("store", member, error))
+    };
     let resolve = |member: DatabaseMember, reference: &SecretReference| {
-        let read = member.read(&resolver, reference.as_str());
-        read.map_err(|error| {
-            refuse(
-                &format!("/store/{member}"),
-                describe_secret_failure(&format!("store.{member}"), reference.as_str(), &error),
-                error.suggested_action(),
-            )
-        })
+        member
+            .read(&resolver, reference.as_str())
+            .map_err(|error| secret_refused(member, &error))
     };
     let url = |member: DatabaseMember, reference: &SecretReference| {
         let secret = resolve(member, reference)?;
         std::str::from_utf8(secret.expose_secret())
             .map(|text| Zeroizing::new(text.trim().to_owned()))
-            .map_err(|_| {
-                refuse(
-                    &format!("/store/{member}"),
-                    format!("store.{member} is not UTF-8 text"),
-                    "Put a PostgreSQL URL in the secret.",
-                )
-            })
+            .map_err(|_| in_file(url_not_text_refusal("store", member)))
     };
     Ok(ProvisionInput {
         product: ProductDatabase {
@@ -113,9 +109,11 @@ pub(crate) fn load(
         ca_pem: store
             .ca_bundle_ref
             .as_ref()
-            .map(|reference| resolve(DatabaseMember::CaBundle, reference))
-            .transpose()?
-            .map(|secret| secret.expose_secret().to_vec()),
+            .map(|reference| {
+                read_ca_bundle(&resolver, "store", reference.as_str())
+                    .map_err(|refused| in_file(*refused))
+            })
+            .transpose()?,
         transport: provision_transport(&store.database_config()),
         explicit_settings: runtime.posture.explicit_setting_notices(),
     })

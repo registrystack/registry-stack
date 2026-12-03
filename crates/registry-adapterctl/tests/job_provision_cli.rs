@@ -118,6 +118,7 @@ fn print_sql_refuses_an_unsafe_store_secret_at_its_member() {
     assert!(report.contains("/store/migrationUrlRef"), "{report}");
     let report: serde_json::Value = serde_json::from_str(&report).unwrap();
     let diagnostic = &report["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "platform.provision.secret-file-unsafe");
     assert_eq!(diagnostic["source"]["file"], runtime);
     assert!(
         diagnostic["suggestedAction"]
@@ -379,10 +380,10 @@ fn post_load_refusals_name_the_job_store() {
         ),
         (
             "ca",
-            "admin-ca-invalid",
+            "ca-bundle-no-certificate",
             "domain-refusal",
             1,
-            "",
+            "/store/caBundleRef",
             "store.caBundleRef",
         ),
         (
