@@ -2718,7 +2718,10 @@ async fn ask_responses_validate_known_form_wants() {
         (json!({"kind":"document"}), true),
         (json!({"kind":"answer","formId":"extra-details"}), true),
         (json!({"kind":"document","formId":"extra-details"}), true),
-        (json!({"kind":"form","form":"extra-details","futureWantMember":true}), true),
+        (
+            json!({"kind":"form","form":"extra-details","futureWantMember":true}),
+            true,
+        ),
         (json!({"kind":"form","formId":"extra-details"}), false),
         (json!({"kind":"form","form":"Invalid"}), false),
         (json!({"kind":"future-want"}), false),
