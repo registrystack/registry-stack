@@ -379,10 +379,13 @@ class MutationParityTests(unittest.TestCase):
                             "results": [
                                 {
                                     "operation": json.loads(body)["items"][0]["operation"],
-                                    "recordId": RECORD_ID,
-                                    "revisionIdentifier": "1",
+                                    "record": {
+                                        "recordId": RECORD_ID,
+                                        "revisionId": "9007199254740993",
+                                        "domainData": {"legalName": "Batch Ltd"},
+                                        "futureRecord": True,
+                                    },
                                     "etag": ETAG,
-                                    "domainData": {"legalName": "Batch Ltd"},
                                     "futureItem": None,
                                 }
                             ],
@@ -707,10 +710,12 @@ class MutationParityTests(unittest.TestCase):
             receipt["value"]["results"][0],
             {
                 "operation": "create",
-                "recordId": RECORD_ID,
-                "revisionIdentifier": "1",
+                "record": {
+                    "recordId": RECORD_ID,
+                    "revisionId": "9007199254740993",
+                    "domainData": {"legalName": "Batch Ltd"},
+                },
                 "etag": ETAG,
-                "domainData": {"legalName": "Batch Ltd"},
             },
         )
         method, path, headers, body = self.requests[-1]

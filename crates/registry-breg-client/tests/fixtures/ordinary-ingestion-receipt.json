@@ -7,10 +7,13 @@
     "snapshot": "breg1_00000000-0000-4000-8000-000000000002",
     "results": [{
       "operation": "create",
-      "recordId": "00000000-0000-4000-8000-000000000001",
-      "revisionIdentifier": "1",
+      "record": {
+        "recordId": "00000000-0000-4000-8000-000000000001",
+        "revisionId": "9007199254740993",
+        "domainData": {"label": "Example Ltd"},
+        "futureRecord": true
+      },
       "etag": "\"breg-record-v1-abcdef012345\"",
-      "domainData": {"label": "Example Ltd"},
       "futureItem": true
     }],
     "futureBatch": {"marker": 1}
