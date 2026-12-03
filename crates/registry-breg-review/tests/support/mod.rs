@@ -679,7 +679,9 @@ async fn read_draft(
     if caller.as_deref() != Some(draft.owner) || !selects_profile(query.as_deref()) {
         return problem(BRegProblemCode::ResourceNotFound);
     }
-    receipt_response(&draft_record(&identifier, draft))
+    let mut current = draft_record(&identifier, draft);
+    current["turn"] = json!(if draft.submitted { "official" } else { "party" });
+    receipt_response(&current)
 }
 
 async fn read_address(
