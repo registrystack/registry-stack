@@ -257,7 +257,7 @@ returns 503. See [Diagnose a refused call](../../operate/advanced/connect-an-oid
 Render counts every refused request by the check that refused it, in
 `render_request_refusals_total{check}`. The series is served on the private metrics listener when
 `metricsListener` is set. Without it the counter still counts and the log line is the only signal.
-The `check` label is a closed set of 46 names, every one published at zero, and no caller value
+The `check` label is a closed set of 45 names, every one published at zero, and no caller value
 becomes a label.
 The counter covers a missing or malformed credential, a shared API key mismatch, a token the
 verifier refuses, a key source Render cannot reach or use, a missing scope, the shared key presented to the seal

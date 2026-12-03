@@ -14,7 +14,7 @@
 //! and problem details never become labels.
 //!
 //! The refusal counter, `scheduling_request_refusals_total`, is labelled by
-//! the check a request failed. The check is a closed set of 46 names, never a
+//! the check a request failed. The check is a closed set of 45 names, never a
 //! value a caller sent.
 //!
 //! The outbox and hook-delivery series are gauges sampled from the store when
