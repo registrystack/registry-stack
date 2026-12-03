@@ -3196,7 +3196,7 @@ fn ingestion_receipt_wire() -> Value {
         "batch": {
             "snapshot": format!("breg1_{OTHER_RECORD_ID}"),
             "results": [
-                {"operation": "create", "recordId": RECORD_ID, "revisionIdentifier": "1", "etag": "\"breg-record-v1-abcdef012345\"", "domainData": {"legalName": "Example Ltd"}}
+                {"operation": "create", "record": {"recordId": RECORD_ID, "revisionId": "1", "domainData": {"legalName": "Example Ltd"}}, "etag": "\"breg-record-v1-abcdef012345\""}
             ]
         }
     })

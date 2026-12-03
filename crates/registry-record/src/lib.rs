@@ -139,6 +139,16 @@ pub struct RegistryRecord {
     pub extensions: BTreeMap<String, Value>,
 }
 
+impl RegistryRecord {
+    /// Decodes a member embedded in another protocol's already parsed JSON.
+    ///
+    /// The caller is responsible for duplicate-safe parsing of the outer document.
+    pub fn from_value(value: Value) -> Result<Self, RegistryRecordDecodeError> {
+        reject_nested_context(&value, "record")?;
+        decode_record(value, "record")
+    }
+}
+
 /// The homogeneous Registry, primary dataset, and record type context shared by a
 /// single response or every member of a collection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
