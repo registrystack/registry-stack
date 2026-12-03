@@ -87,9 +87,9 @@ before(async () => {
       // are relative to that base, like the assertions that read them.
       seen.push({ url: request.url.replace(/^\/tenant/, ''), method: request.method, contentType: request.headers['content-type'], accessReasons: request.headersDistinct['registry-access-reason'], body });
       const path = request.url.split('?')[0];
-      const answerBytes = (status, bytes) => {
+      const answerBytes = (status, bytes, mediaType = 'application/json') => {
         response.setHeader('traceparent', TRACEPARENT);
-        response.setHeader('content-type', 'application/json');
+        response.setHeader('content-type', mediaType);
         response.setHeader('cache-control', 'no-store');
         response.setHeader('vary', 'authorization, accept');
         response.statusCode = status;
@@ -127,10 +127,7 @@ before(async () => {
       }
       if (request.method === 'POST' && path.endsWith('/chunks')) {
         if (new URL(request.url, 'http://localhost').searchParams.get('accessProfile') === 'refused.v1') {
-          response.statusCode = 400;
-          response.setHeader('content-type', 'application/problem+json');
-          response.setHeader('cache-control', 'no-store');
-          return response.end(JSON.stringify({
+          return answerBytes(400, JSON.stringify({
             type: 'https://id.registrystack.org/problems/registry-breg/request/invalid',
             title: 'Bad Request',
             status: 400,
@@ -138,7 +135,7 @@ before(async () => {
             code: 'request.invalid',
             fieldPath: '/prefixDigest',
             traceId: TRACE_ID,
-          }));
+          }), 'application/problem+json');
         }
         const run = JSON.stringify(runWire({ committedItems: 1, nextChunkIndex: 1 }));
         return answerBytes(200, `{"run":${run},"receipt":${receiptBytes}}`);
