@@ -28,6 +28,7 @@ use registry_breg::postgres::{
     PostgresRecordMutationService, PostgresRecordReadService, RegistryLockKey,
     RegistryStateTestIdentity,
 };
+use registry_breg_client::RegistryRecord;
 use registry_platform_audit::AuditProfile;
 use registry_platform_config::{SecretProvider, SecretReference, SecretResolver};
 use serde_json::{json, Value};
@@ -39,6 +40,62 @@ use zeroize::Zeroizing;
 const PRINCIPAL: &str = "receipt-principal-must-not-enter-run-rows";
 const PACKAGE_ID: &str = "ingestion-registry";
 const PACKAGE_REVISION: &str = "package-ingestion-1";
+
+#[tokio::test]
+async fn encrypted_structured_data_decodes_in_batch_and_ingestion_records() {
+    let fixture = encrypted_widget_fixture().replace(
+        r#""apiName":"serialNumber","type":"string","maximumLength":64"#,
+        r#""apiName":"recordDetails","type":"structured","maximumBytes":128,"schema":{"type":"object","properties":{"label":{"type":"string"}},"required":["label"],"additionalProperties":false}"#,
+    );
+    let project = parse_project_json(fixture.as_bytes()).expect("structured fixture parses");
+    let registry = compile_project(&project, &[], CompileProfile::Authoring)
+        .expect("structured fixture compiles");
+    let harness = IngestionHarness::from_registry_with_encryption(Arc::new(registry)).await;
+    let claims = operator_claims(PRINCIPAL, "zone-a");
+    let details = json!({"label":"manual"});
+    let item = |label| {
+        json!({"operation":"create", "data":{
+            "label":label,"jurisdiction":"zone-a","quantity":1,"recordDetails":details
+        }})
+    };
+
+    let batch = harness
+        .post_batch_json(
+            "/v1/records/widgets:batch",
+            &claims,
+            "structured-batch",
+            &json!({"items":[item("structured-batch")]}),
+        )
+        .await;
+    assert_eq!(batch.status(), StatusCode::OK);
+    let batch = body_json(batch).await;
+
+    let chunks = plan_chunks(&[item("structured-chunk")], 1);
+    let run_id = harness.create_run(&claims, &chunks).await;
+    let route = format!("/v1/records/widgets/ingestion-runs/{run_id}/chunks");
+    let submitted = harness
+        .post_json(&route, &claims, chunk_body(&chunks, 0))
+        .await;
+    assert_eq!(submitted.status(), StatusCode::OK);
+    let submitted = body_json(submitted).await;
+    let recovered = harness
+        .get_json(&format!("{route}/0/receipt"), &claims)
+        .await;
+    assert_eq!(recovered.status(), StatusCode::OK);
+    let recovered = body_json(recovered).await;
+    assert_eq!(submitted["receipt"]["batch"], recovered["batch"]);
+    let (stored, _) = stored_receipt_and_bindings(&harness, &run_id).await;
+    let stored: Value = serde_json::from_slice(&stored).expect("stored receipt is JSON");
+    let stored_details = &stored["results"][0]["record"]["domainData"]["recordDetails"];
+    assert!(stored_details.get("__bregEncryptedV1").is_some());
+    assert_ne!(stored_details, &details);
+
+    for emitted in [&batch, &recovered["batch"]] {
+        let record = RegistryRecord::from_value(emitted["results"][0]["record"].clone())
+            .expect("the shared decoder accepts the emitted Record");
+        assert_eq!(record.domain_data["recordDetails"], details);
+    }
+}
 
 /// The immediate predecessor stored the batch member map under `data`, with
 /// numeric revisions and the former record-id member. A successor still owes
