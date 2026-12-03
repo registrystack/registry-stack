@@ -300,7 +300,7 @@ async fn list_runs(
         Ok(query) => query,
         Err(QueryParseError::InvalidAt("after")) => {
             return invalid_query_at_with_detail(
-                "after",
+                "query",
                 "An ingestion run listing takes `cursor` for its keyset cursor; `after` is not accepted.",
             );
         }
@@ -1013,7 +1013,6 @@ fn ingestion_list_parameter(name: &str) -> Option<&'static str> {
         "accessProfile" => Some("accessProfile"),
         "limit" => Some("limit"),
         "cursor" => Some("cursor"),
-        "after" => Some("after"),
         "status" => Some("status"),
         "inputDigest" => Some("inputDigest"),
         _ => None,
@@ -1042,6 +1041,9 @@ fn parse_list_query(raw: Option<&str>) -> Result<IngestionListQuery, QueryParseE
         for pair in raw.split('&') {
             let (name, value) = pair.split_once('=').ok_or(QueryParseError::Invalid)?;
             let name = percent_decode(name).map_err(|_| QueryParseError::Invalid)?;
+            if name == "after" {
+                return Err(QueryParseError::InvalidAt("after"));
+            }
             let value = percent_decode(value).map_err(|_| ingestion_list_error(&name))?;
             match name.as_str() {
                 "accessProfile" => {
@@ -1066,7 +1068,6 @@ fn parse_list_query(raw: Option<&str>) -> Result<IngestionListQuery, QueryParseE
                         return Err(QueryParseError::InvalidAt("cursor"));
                     }
                 }
-                "after" => return Err(QueryParseError::InvalidAt("after")),
                 "status" => {
                     if crate::ingestion_store::IngestionRunStatus::parse(&value).is_none()
                         || status.replace(value).is_some()
@@ -1321,7 +1322,13 @@ pub(super) fn append_openapi(
                                 &input_schema_id,
                                 batch,
                                 allow_create,
-                                allow_patch,
+                                allow_patch.then(|| {
+                                    crate::artifacts::json_patch_array_schema(
+                                        surface.entity,
+                                        [surface.context.selected_profile()],
+                                    )
+                                    .0
+                                }),
                             )
                         }
                     }
@@ -1582,13 +1589,13 @@ fn submit_chunk_schema(
     input_schema_id: &str,
     batch: &crate::contract::BatchSource,
     allow_create: bool,
-    allow_patch: bool,
+    patch_schema: Option<Value>,
 ) -> Value {
     let items = crate::artifacts::openapi_batch_items_schema(
         json!({"$ref": format!("#/components/schemas/{input_schema_id}")}),
         batch.maximum_items,
         allow_create,
-        allow_patch,
+        patch_schema,
     );
     json!({
         "type": "object",
