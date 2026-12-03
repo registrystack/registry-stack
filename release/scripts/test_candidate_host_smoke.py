@@ -8,8 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import unittest
-from unittest import mock
+from unittest import TestCase, mock, skipUnless
 
 import yaml
 
@@ -30,7 +29,7 @@ def candidate_ref(image):
     return f"ghcr.io/registrystack/{image}-candidate@{DIGEST}"
 
 
-class CandidateHostSmokeTest(unittest.TestCase):
+class CandidateHostSmokeTest(TestCase):
     def test_exact_host_candidates_and_asset_names(self):
         manifest = {
             "release": {"version": "0.52.0"},
@@ -138,7 +137,7 @@ class CandidateHostSmokeTest(unittest.TestCase):
             with self.assertRaisesRegex(inputs.CandidateError, "sha256 mismatch"):
                 inputs.require_digest_match(asset, expected)
 
-    @unittest.skipUnless(shutil.which("docker"), "Compose v2 is required")
+    @skipUnless(shutil.which("docker"), "Compose v2 is required")
     def test_merged_recipe_has_only_digest_images_and_one_read_only_admin_mount(self):
         with tempfile.TemporaryDirectory() as work:
             for profile in ("breg", "casework"):
@@ -198,7 +197,7 @@ class CandidateHostSmokeTest(unittest.TestCase):
 
                         self.assertEqual("casework" in services, profile == "casework")
                         if profile == "casework":
-                            for name, tool, area in (
+                            for name, tool, mount_area in (
                                 ("casework", "casework", "runtime"),
                                 ("casework-admin", "caseworkctl", "admin"),
                             ):
@@ -209,7 +208,7 @@ class CandidateHostSmokeTest(unittest.TestCase):
                                                     for v in service["volumes"]), name)
                                 mounts = [v for v in service["volumes"] if v["target"] == "/run/casework"]
                                 self.assertEqual([(v["source"], v["read_only"]) for v in mounts],
-                                                 [(f"{work}/casework/{area}", True)])
+                                                 [(f"{work}/casework/{mount_area}", True)])
                             self.assertEqual([name for name, service in services.items()
                                               if service.get("ports")], ["edge"])
                             for name in ("session", "gateway-check"):

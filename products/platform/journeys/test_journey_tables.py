@@ -1626,8 +1626,10 @@ journey_finish
         self.assertIn("read sink", trace)
         self.assert_retention_counters(trace, lines=1, files=1, body_bytes=95)
         self.assertEqual([line.removeprefix("typed: ") for line in trace if line.startswith("typed: ")][1:3], [
-            "curl -H @HEADER_FILE -H 'Idempotency-Key:journey-keep' --json @keep-body.json "
-            "http://127.0.0.1:49192/v1/records/contacts",
+            (
+                "curl -H @HEADER_FILE -H 'Idempotency-Key:journey-keep' --json @keep-body.json "
+                "http://127.0.0.1:49192/v1/records/contacts"
+            ),
             "",
         ])
 
@@ -1665,10 +1667,14 @@ journey_finish
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("read sink", trace)
         self.assertEqual([line.removeprefix("typed: ") for line in trace if line.startswith("typed: ")][1:4], [
-            "curl -H @HEADER_FILE -H 'Idempotency-Key:journey-document-reservation' --json @document-reserve.json "
-            "http://127.0.0.1:49192/v1/documents",
-            "curl -X PUT -H @HEADER_FILE -H 'Content-Type: application/pdf' --data-binary @retained.pdf "
-            "http://127.0.0.1:49192/v1/uploads/abcd/content",
+            (
+                "curl -H @HEADER_FILE -H 'Idempotency-Key:journey-document-reservation' --json @document-reserve.json "
+                "http://127.0.0.1:49192/v1/documents"
+            ),
+            (
+                "curl -X PUT -H @HEADER_FILE -H 'Content-Type: application/pdf' --data-binary @retained.pdf "
+                "http://127.0.0.1:49192/v1/uploads/abcd/content"
+            ),
             "",
         ])
         self.assert_retention_counters(trace, lines=0, files=0, body_bytes=0)

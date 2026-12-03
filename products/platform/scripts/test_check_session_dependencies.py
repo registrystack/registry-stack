@@ -3,9 +3,8 @@
 
 import importlib.util
 import subprocess
-import unittest
 from pathlib import Path
-from unittest import mock
+from unittest import TestCase, main, mock
 
 
 SCRIPT = Path(__file__).with_name("check-session-dependencies.py")
@@ -47,7 +46,7 @@ def metadata(*edges: tuple[str, str, str | None]) -> dict:
     }
 
 
-class SessionDependencyTests(unittest.TestCase):
+class SessionDependencyTests(TestCase):
     def test_platform_and_external_dependencies_and_cli_docs_are_allowed(self) -> None:
         graph = metadata((SESSION, PLATFORM, None), (PLATFORM, BRIDGE, None), (DOCS, SESSION, None))
         self.assertEqual(MODULE.violations(graph), [])
@@ -56,20 +55,28 @@ class SessionDependencyTests(unittest.TestCase):
         graph = metadata((SESSION, PLATFORM, None), (SESSION, PRODUCT, "dev"),
                          (PLATFORM, REPORT, "dev"), (DOCS, SESSION, None), ("tooling", DOCS, "dev"))
         self.assertEqual(MODULE.violations(graph), [
-            "registry-session reaches registry-breg, outside registry-platform-*: "
-            "registry-session -dev-> registry-breg",
-            "tooling reaches registry-session, and only registry-cli-docs may: "
-            "tooling -dev-> registry-cli-docs -> registry-session",
+            (
+                "registry-session reaches registry-breg, outside registry-platform-*: "
+                "registry-session -dev-> registry-breg"
+            ),
+            (
+                "tooling reaches registry-session, and only registry-cli-docs may: "
+                "tooling -dev-> registry-cli-docs -> registry-session"
+            ),
         ])
 
     def test_session_rejects_products_and_cli_report_with_the_path_to_each(self) -> None:
         graph = metadata((SESSION, PRODUCT, "build"), (SESSION, PLATFORM, None),
                          (PLATFORM, BRIDGE, None), (BRIDGE, REPORT, None))
         self.assertEqual(MODULE.violations(graph), [
-            "registry-session reaches registry-breg, outside registry-platform-*: "
-            "registry-session -> registry-breg",
-            "registry-session reaches registry-cli-report, outside registry-platform-*: "
-            "registry-session -> registry-platform-config -> external-bridge -> registry-cli-report",
+            (
+                "registry-session reaches registry-breg, outside registry-platform-*: "
+                "registry-session -> registry-breg"
+            ),
+            (
+                "registry-session reaches registry-cli-report, outside registry-platform-*: "
+                "registry-session -> registry-platform-config -> external-bridge -> registry-cli-report"
+            ),
         ])
 
     def test_session_rejects_non_platform_workspace_crates_regardless_of_name(self) -> None:
@@ -95,10 +102,14 @@ class SessionDependencyTests(unittest.TestCase):
         graph = metadata((SESSION, PLATFORM, None), (DOCS, SESSION, None), (PRODUCT, BRIDGE, None),
                          (BRIDGE, DOCS, "build"), ("tooling", SESSION, "build"))
         self.assertEqual(MODULE.violations(graph), [
-            "registry-breg reaches registry-session, and only registry-cli-docs may: "
-            "registry-breg -> external-bridge -> registry-cli-docs -> registry-session",
-            "tooling reaches registry-session, and only registry-cli-docs may: "
-            "tooling -> registry-session",
+            (
+                "registry-breg reaches registry-session, and only registry-cli-docs may: "
+                "registry-breg -> external-bridge -> registry-cli-docs -> registry-session"
+            ),
+            (
+                "tooling reaches registry-session, and only registry-cli-docs may: "
+                "tooling -> registry-session"
+            ),
         ])
 
     def test_session_must_reach_a_platform_crate(self) -> None:
@@ -134,4 +145,4 @@ class SessionDependencyTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    main()
