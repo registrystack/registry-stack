@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use registry_record::RegistryRecord;
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -233,7 +234,11 @@ impl<'a> BRegBatchBuilder<'a> {
         }
         Ok(BRegBatchRequest {
             body: Zeroizing::new(body),
-            item_operations: self.items.iter().map(BRegBatchItem::kind).collect(),
+            expected_items: self
+                .items
+                .iter()
+                .map(BRegBatchItem::expected_result)
+                .collect(),
             binding: self.binding.clone(),
             readable_api_names: self.binding.readable_api_names().clone(),
         })
@@ -275,15 +280,6 @@ enum BRegBatchItem {
     },
 }
 
-impl BRegBatchItem {
-    fn kind(&self) -> BRegBatchOperation {
-        match self {
-            Self::Create { .. } => BRegBatchOperation::Create,
-            Self::Patch { .. } => BRegBatchOperation::Patch,
-        }
-    }
-}
-
 impl BRegBatchOperation {
     pub(crate) fn parse(value: &str) -> Option<Self> {
         match value {
@@ -305,7 +301,7 @@ struct BRegBatchEnvelope<'a> {
 /// An exact batch body already checked against its metadata-selected operation.
 pub struct BRegBatchRequest {
     body: Zeroizing<Vec<u8>>,
-    item_operations: Vec<BRegBatchOperation>,
+    expected_items: Vec<ExpectedBatchItem>,
     binding: BRegBatchBinding,
     readable_api_names: BTreeSet<String>,
 }
@@ -313,7 +309,7 @@ pub struct BRegBatchRequest {
 impl BRegBatchRequest {
     #[must_use]
     pub fn item_count(&self) -> usize {
-        self.item_operations.len()
+        self.expected_items.len()
     }
 
     #[must_use]
@@ -331,7 +327,7 @@ impl fmt::Debug for BRegBatchRequest {
         formatter
             .debug_struct("BRegBatchRequest")
             .field("body_bytes", &self.body.len())
-            .field("item_count", &self.item_operations.len())
+            .field("item_count", &self.expected_items.len())
             .finish_non_exhaustive()
     }
 }
@@ -344,15 +340,36 @@ pub enum BRegBatchOperation {
     Patch,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExpectedBatchItem {
+    Create,
+    Patch(Uuid),
+}
+
+impl BRegBatchItem {
+    fn expected_result(&self) -> ExpectedBatchItem {
+        match self {
+            Self::Create { .. } => ExpectedBatchItem::Create,
+            Self::Patch { record_id, .. } => ExpectedBatchItem::Patch(*record_id),
+        }
+    }
+}
+
 /// One final record state returned in batch item order.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BRegBatchResult {
     operation: BRegBatchOperation,
+    record: BRegBatchRecord,
+    etag: BRegEtag,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BRegBatchRecord {
     #[serde(serialize_with = "serialize_uuid")]
     record_id: Uuid,
-    revision_identifier: String,
-    etag: BRegEtag,
+    revision_id: String,
     domain_data: Map<String, Value>,
 }
 
@@ -364,12 +381,12 @@ impl BRegBatchResult {
 
     #[must_use]
     pub const fn record_identifier(&self) -> Uuid {
-        self.record_id
+        self.record.record_id
     }
 
     #[must_use]
     pub fn revision_identifier(&self) -> &str {
-        &self.revision_identifier
+        &self.record.revision_id
     }
 
     #[must_use]
@@ -379,7 +396,7 @@ impl BRegBatchResult {
 
     #[must_use]
     pub fn domain_data(&self) -> &Map<String, Value> {
-        &self.domain_data
+        &self.record.domain_data
     }
 }
 
@@ -400,6 +417,42 @@ impl BRegBatchReceipt {
     #[must_use]
     pub fn results(&self) -> &[BRegBatchResult] {
         &self.results
+    }
+
+    pub(crate) fn matches_items(&self, expected: &[ExpectedBatchItem]) -> bool {
+        self.results.len() == expected.len()
+            && self.results.iter().zip(expected).all(|(item, expected)| {
+                let actual = match item.operation() {
+                    BRegBatchOperation::Create => ExpectedBatchItem::Create,
+                    BRegBatchOperation::Patch => ExpectedBatchItem::Patch(item.record_identifier()),
+                };
+                actual == *expected
+            })
+    }
+
+    pub(crate) fn from_value(value: &Value, maximum_items: usize) -> Result<Self, BRegBatchError> {
+        let object = value.as_object().ok_or(BRegBatchError::InvalidResponse)?;
+        let snapshot = object
+            .get("snapshot")
+            .and_then(Value::as_str)
+            .filter(|value| {
+                value.len() <= MAXIMUM_SNAPSHOT_REFERENCE_BYTES
+                    && value
+                        .strip_prefix("breg1_")
+                        .and_then(canonical_uuid)
+                        .is_some()
+            })
+            .ok_or(BRegBatchError::InvalidResponse)?
+            .to_owned();
+        let results = object
+            .get("results")
+            .and_then(Value::as_array)
+            .filter(|items| !items.is_empty() && items.len() <= maximum_items)
+            .ok_or(BRegBatchError::InvalidResponse)?
+            .iter()
+            .map(decode_result)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self { snapshot, results })
     }
 }
 
@@ -462,84 +515,56 @@ fn decode_receipt(
 ) -> Result<BRegBatchReceipt, BRegBatchError> {
     let value =
         crate::strict_json::from_slice(bytes).map_err(|_| BRegBatchError::InvalidResponse)?;
-    let object = value.as_object().ok_or(BRegBatchError::InvalidResponse)?;
-    let snapshot = object
-        .get("snapshot")
-        .and_then(Value::as_str)
-        .filter(|value| {
-            value
-                .strip_prefix("breg1_")
-                .and_then(|value| {
-                    Uuid::parse_str(value)
-                        .ok()
-                        .filter(|identifier| identifier.to_string() == value)
-                })
-                .is_some()
-                && value.len() <= MAXIMUM_SNAPSHOT_REFERENCE_BYTES
+    let receipt = BRegBatchReceipt::from_value(&value, request.expected_items.len())?;
+    if !receipt.matches_items(&request.expected_items)
+        || receipt.results().iter().any(|item| {
+            item.domain_data()
+                .keys()
+                .any(|field| !request.readable_api_names.contains(field))
         })
-        .ok_or(BRegBatchError::InvalidResponse)?
-        .to_owned();
-    let results = object
-        .get("results")
-        .and_then(Value::as_array)
-        .filter(|items| items.len() == request.item_operations.len())
-        .ok_or(BRegBatchError::InvalidResponse)?
-        .iter()
-        .zip(&request.item_operations)
-        .map(|(value, expected)| decode_result(value, *expected, &request.readable_api_names))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(BRegBatchReceipt { snapshot, results })
-}
-
-fn decode_result(
-    value: &Value,
-    expected: BRegBatchOperation,
-    readable: &BTreeSet<String>,
-) -> Result<BRegBatchResult, BRegBatchError> {
-    let object = value.as_object().ok_or(BRegBatchError::InvalidResponse)?;
-    let operation = match object.get("operation").and_then(Value::as_str) {
-        Some("create") => BRegBatchOperation::Create,
-        Some("patch") => BRegBatchOperation::Patch,
-        _ => return Err(BRegBatchError::InvalidResponse),
-    };
-    if operation != expected {
+    {
         return Err(BRegBatchError::InvalidResponse);
     }
-    let record_id = object
-        .get("recordId")
+    Ok(receipt)
+}
+
+pub(crate) fn canonical_uuid(value: &str) -> Option<Uuid> {
+    Uuid::parse_str(value)
+        .ok()
+        .filter(|id| id.to_string() == value)
+}
+
+fn decode_result(value: &Value) -> Result<BRegBatchResult, BRegBatchError> {
+    let invalid = BRegBatchError::InvalidResponse;
+    let object = value.as_object().ok_or(invalid)?;
+    let operation = object
+        .get("operation")
         .and_then(Value::as_str)
-        .and_then(|value| {
-            Uuid::parse_str(value)
-                .ok()
-                .filter(|id| id.to_string() == value)
-        })
-        .ok_or(BRegBatchError::InvalidResponse)?;
-    let revision_identifier = object
-        .get("revisionIdentifier")
-        .and_then(Value::as_str)
-        .filter(|value| {
-            value.parse::<u64>().is_ok_and(|revision| {
-                revision > 0 && revision <= i64::MAX as u64 && revision.to_string() == *value
-            })
-        })
-        .ok_or(BRegBatchError::InvalidResponse)?;
+        .and_then(BRegBatchOperation::parse)
+        .ok_or(invalid)?;
+    let record = RegistryRecord::from_value(object.get("record").ok_or(invalid)?.clone())
+        .map_err(|_| invalid)?;
+    let record_id = canonical_uuid(&record.record_id).ok_or(invalid)?;
+    let revision_id = record.revision_id;
+    if !revision_id
+        .parse::<i64>()
+        .is_ok_and(|value| value > 0 && value.to_string() == revision_id)
+    {
+        return Err(invalid);
+    }
     let etag = object
         .get("etag")
         .and_then(Value::as_str)
         .and_then(|value| BRegEtag::parse(value).ok())
-        .ok_or(BRegBatchError::InvalidResponse)?;
-    let domain_data = object
-        .get("domainData")
-        .and_then(Value::as_object)
-        .filter(|data| data.keys().all(|field| readable.contains(field)))
-        .cloned()
-        .ok_or(BRegBatchError::InvalidResponse)?;
+        .ok_or(invalid)?;
     Ok(BRegBatchResult {
         operation,
-        record_id,
-        revision_identifier: revision_identifier.to_owned(),
+        record: BRegBatchRecord {
+            record_id,
+            revision_id,
+            domain_data: record.domain_data.into_iter().collect(),
+        },
         etag,
-        domain_data,
     })
 }
 
@@ -576,69 +601,76 @@ mod tests {
             })
         );
 
-        let result = decode_result(
-            &json!({
-                "operation": "patch",
-                "record": {
-                    "recordId": record_identifier,
-                    "revisionId": "9007199254740993",
-                    "domainData": {"name":"Example"},
-                    "futureRecord": true
-                },
-                "etag": "\"breg-record-v1-abcdef012346\"",
-                "futureItem": null
-            }),
-            BRegBatchOperation::Patch,
-            &BTreeSet::from(["name".to_owned()]),
-        )
+        let result = decode_result(&json!({
+            "operation": "patch",
+            "record": {
+                "recordId": record_identifier,
+                "revisionId": "9007199254740993",
+                "domainData": {"name":"Example"},
+                "futureRecord": true
+            },
+            "etag": "\"breg-record-v1-abcdef012346\"",
+            "futureItem": null
+        }))
         .expect("the unified batch result envelope decodes");
         assert_eq!(result.record_identifier(), record_identifier);
         assert_eq!(result.revision_identifier(), "9007199254740993");
         assert_eq!(result.domain_data()["name"], "Example");
 
-        assert!(
-            decode_result(
-                &json!({
-                    "operation": "patch",
-                    "record": {"recordId": record_identifier, "revisionId": 1, "domainData": {}},
-                    "etag": "\"breg-record-v1-abcdef012346\""
-                }),
-                BRegBatchOperation::Patch,
-                &BTreeSet::new(),
-            )
-            .is_err()
-        );
+        assert!(decode_result(&json!({
+            "operation": "patch",
+            "record": {"recordId": record_identifier, "revisionId": 1, "domainData": {}},
+            "etag": "\"breg-record-v1-abcdef012346\""
+        }),)
+        .is_err());
 
         assert!(
-            decode_result(
-                &json!({
-                    "operation": "patch",
-                    "recordIdentifier": record_identifier,
-                    "revisionIdentifier": "9007199254740993",
-                    "etag": "\"breg-record-v1-abcdef012346\"",
-                    "domainData": {"name":"Example"}
-                }),
-                BRegBatchOperation::Patch,
-                &BTreeSet::from(["name".to_owned()]),
-            )
+            decode_result(&json!({
+                "operation": "patch",
+                "recordIdentifier": record_identifier,
+                "revisionIdentifier": "9007199254740993",
+                "etag": "\"breg-record-v1-abcdef012346\"",
+                "domainData": {"name":"Example"}
+            }),)
             .is_err(),
             "legacy recordIdentifier spelling must be refused"
         );
 
-        assert!(
-            decode_result(
-                &json!({
-                    "operation": "patch",
-                    "id": record_identifier,
-                    "revision": 1,
-                    "etag": "\"breg-record-v1-abcdef012346\"",
-                    "data": {"name":"Example"}
-                }),
-                BRegBatchOperation::Patch,
-                &BTreeSet::from(["name".to_owned()]),
-            )
-            .is_err()
-        );
+        assert!(decode_result(&json!({
+            "operation": "patch",
+            "id": record_identifier,
+            "revision": 1,
+            "etag": "\"breg-record-v1-abcdef012346\"",
+            "data": {"name":"Example"}
+        }),)
+        .is_err());
+    }
+
+    #[test]
+    fn batch_results_correlate_count_order_operation_and_patch_target() {
+        let target = Uuid::parse_str("018f06d6-0248-7c7f-8a7e-df9dfbd83d2c").unwrap();
+        let other = Uuid::parse_str("018f06d6-0248-7c7f-8a7e-df9dfbd83d2d").unwrap();
+        let outcome = |operation, record_id| {
+            json!({
+                "operation": operation,
+                "record": {"recordId": record_id, "revisionId": "1", "domainData": {}},
+                "etag": "\"breg-record-v1-abcdef012346\""
+            })
+        };
+        let receipt = BRegBatchReceipt::from_value(
+            &json!({
+                "snapshot": format!("breg1_{target}"),
+                "results": [outcome("create", other), outcome("patch", target)]
+            }),
+            2,
+        )
+        .unwrap();
+        use ExpectedBatchItem::{Create, Patch};
+        assert!(receipt.matches_items(&[Create, Patch(target)]));
+        assert!(!receipt.matches_items(&[Create]));
+        assert!(!receipt.matches_items(&[Patch(target), Create]));
+        assert!(!receipt.matches_items(&[Create, Create]));
+        assert!(!receipt.matches_items(&[Create, Patch(other)]));
     }
 
     #[test]

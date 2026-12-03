@@ -21,13 +21,14 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::batch::{canonical_uuid, ExpectedBatchItem};
 use crate::client::{access_profile_query, valid_breg_identifier, validate_record_route};
 use crate::mutation::{
     validate_json_values, MAXIMUM_BREG_MUTATION_BODY_BYTES, MAXIMUM_BREG_PATCH_OPERATIONS,
 };
 use crate::{
-    BRegAccessReason, BRegBatchOperation, BRegComplete, BRegRawDocument, BaseRegistryClient,
-    BaseRegistryClientError,
+    BRegAccessReason, BRegBatchOperation, BRegBatchReceipt, BRegComplete, BRegRawDocument,
+    BaseRegistryClient, BaseRegistryClientError,
 };
 
 /// The chunk-planning algorithm this client derives chunk digests for. A run
@@ -54,7 +55,6 @@ pub const MAXIMUM_BREG_INGESTION_CHUNK_ITEMS: usize = 100;
 const SHA256_HEX_LENGTH: usize = 64;
 const MAXIMUM_BOUND_TEXT_BYTES: usize = 256;
 const MAXIMUM_TIMESTAMP_BYTES: usize = 128;
-const MAXIMUM_SNAPSHOT_REFERENCE_BYTES: usize = 4 * 1024;
 /// Runs are operator-driven and few; one page stays explicitly bounded.
 const MAXIMUM_RUN_PAGE_LIMIT: u32 = 100;
 /// The largest count member a run document, attempt, or receipt may carry.
@@ -659,7 +659,9 @@ impl BRegIngestionChunkReceipt {
         if erased {
             return Err(BRegIngestionError::ErasedReceipt);
         }
-        let batch = BRegIngestionReceiptBatch::from_value(&object["batch"])?;
+        let batch =
+            BRegBatchReceipt::from_value(&object["batch"], MAXIMUM_BREG_INGESTION_CHUNK_ITEMS)
+                .map_err(|_| refuse)?;
         Ok(Self {
             chunk_index,
             digest: digest.to_owned(),
@@ -670,56 +672,8 @@ impl BRegIngestionChunkReceipt {
     }
 }
 
-/// The snapshot reference and final item states one committed chunk produced.
-///
-/// The results are the same members the entity's batch route answers the same
-/// authorized caller with, preserved as inert values: the run receipt adds no
-/// interpretation of its own.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BRegIngestionReceiptBatch {
-    snapshot: String,
-    results: Vec<Value>,
-}
-
-impl BRegIngestionReceiptBatch {
-    #[must_use]
-    pub fn snapshot(&self) -> &str {
-        &self.snapshot
-    }
-
-    #[must_use]
-    pub fn results(&self) -> &[Value] {
-        &self.results
-    }
-
-    fn from_value(value: &Value) -> Result<Self, BRegIngestionError> {
-        let refuse = BRegIngestionError::InvalidResponse;
-        let object = value.as_object().ok_or(refuse)?;
-        let snapshot = object
-            .get("snapshot")
-            .and_then(Value::as_str)
-            .filter(|value| {
-                value.len() <= MAXIMUM_SNAPSHOT_REFERENCE_BYTES
-                    && value
-                        .strip_prefix("breg1_")
-                        .and_then(|value| {
-                            Uuid::parse_str(value)
-                                .ok()
-                                .filter(|identifier| identifier.to_string() == value)
-                        })
-                        .is_some()
-            })
-            .ok_or(refuse)?
-            .to_owned();
-        let results = object
-            .get("results")
-            .and_then(Value::as_array)
-            .ok_or(refuse)?
-            .clone();
-        Ok(Self { snapshot, results })
-    }
-}
+/// The snapshot and validated Batch results for a committed ingestion chunk.
+pub type BRegIngestionReceiptBatch = BRegBatchReceipt;
 
 /// A committed chunk together with the run state it left behind.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -981,7 +935,7 @@ impl Serialize for BRegIngestionRunRequest {
 pub struct BRegIngestionChunk {
     body: Zeroizing<Vec<u8>>,
     chunk_index: u64,
-    item_count: usize,
+    expected_items: Vec<ExpectedBatchItem>,
     digest: String,
     prefix_digest: String,
 }
@@ -1009,7 +963,10 @@ impl BRegIngestionChunk {
         if items.len() > MAXIMUM_BREG_INGESTION_CHUNK_ITEMS {
             return Err(BRegIngestionError::TooManyItems);
         }
-        items.iter().try_for_each(validate_batch_item)?;
+        let expected_items = items
+            .iter()
+            .map(validate_batch_item)
+            .collect::<Result<Vec<_>, _>>()?;
         validate_json_values(&items, 2).map_err(|_| BRegIngestionError::InvalidItem)?;
         let digest = ingestion_chunk_digest(&items)?;
         let prefix_digest = prefix_digest.into();
@@ -1029,7 +986,7 @@ impl BRegIngestionChunk {
         Ok(Self {
             body: Zeroizing::new(body),
             chunk_index,
-            item_count: items.len(),
+            expected_items,
             digest,
             prefix_digest,
         })
@@ -1042,7 +999,7 @@ impl BRegIngestionChunk {
 
     #[must_use]
     pub const fn item_count(&self) -> usize {
-        self.item_count
+        self.expected_items.len()
     }
 
     /// The derived lowercase SHA-256 of the chunk's canonical batch body.
@@ -1073,7 +1030,7 @@ impl fmt::Debug for BRegIngestionChunk {
             .debug_struct("BRegIngestionChunk")
             .field("body_bytes", &self.body.len())
             .field("chunk_index", &self.chunk_index)
-            .field("item_count", &self.item_count)
+            .field("item_count", &self.item_count())
             .finish_non_exhaustive()
     }
 }
@@ -1272,40 +1229,35 @@ fn bound_member(value: impl Into<String>) -> Result<String, BRegIngestionError> 
 /// operation, the record reference, the expected etag, and the JSON Patch
 /// document. Anything else is refused here rather than answered
 /// request.invalid by a run that could never accept it.
-fn validate_batch_item(item: &Value) -> Result<(), BRegIngestionError> {
-    let Some(object) = item.as_object() else {
-        return Err(BRegIngestionError::InvalidItem);
-    };
-    let valid = match object.get("operation").and_then(Value::as_str) {
-        Some("create") => object.len() == 2 && object.get("data").is_some_and(Value::is_object),
+fn validate_batch_item(item: &Value) -> Result<ExpectedBatchItem, BRegIngestionError> {
+    let invalid = BRegIngestionError::InvalidItem;
+    let object = item.as_object().ok_or(invalid)?;
+    match object.get("operation").and_then(Value::as_str) {
+        Some("create") if object.len() == 2 && object.get("data").is_some_and(Value::is_object) => {
+            Ok(ExpectedBatchItem::Create)
+        }
         Some("patch") => {
             if object.contains_key("recordIdentifier") {
                 return Err(BRegIngestionError::RetiredRecordIdentifier);
             }
-            object.len() == 4
-                && object
-                    .get("recordId")
-                    .and_then(Value::as_str)
-                    .is_some_and(canonical_record_id)
-                && object
+            if object.len() != 4
+                || !object
                     .get("ifMatch")
                     .and_then(Value::as_str)
                     .is_some_and(valid_strong_etag)
-                && object.get("patch").is_some_and(valid_json_patch_document)
+                || !object.get("patch").is_some_and(valid_json_patch_document)
+            {
+                return Err(invalid);
+            }
+            object
+                .get("recordId")
+                .and_then(Value::as_str)
+                .and_then(canonical_uuid)
+                .map(ExpectedBatchItem::Patch)
+                .ok_or(invalid)
         }
-        _ => false,
-    };
-    if valid {
-        Ok(())
-    } else {
-        Err(BRegIngestionError::InvalidItem)
+        _ => Err(invalid),
     }
-}
-
-/// One record id in the canonical lowercase UUID form the engine parses a
-/// patch item's reference with.
-fn canonical_record_id(value: &str) -> bool {
-    Uuid::parse_str(value).is_ok_and(|id| id.to_string() == value)
 }
 
 /// One strong etag in the quoted `breg-` form, within the byte bounds and
@@ -1471,7 +1423,7 @@ fn bound_receipt(
 }
 
 /// Bind a decoded submission to the run and chunk the caller submitted: the
-/// run it names, the submitted chunk index, and the submitted chunk digest,
+/// run it names, the submitted chunk index and digest, and the ordered items,
 /// so an answer for another run or chunk can never become the caller's
 /// checkpoint or retained receipt.
 fn bound_submission(
@@ -1482,6 +1434,10 @@ fn bound_submission(
     if submission.run().run_id() != run_id
         || submission.receipt().chunk_index() != chunk.chunk_index()
         || submission.receipt().digest() != chunk.digest()
+        || !submission
+            .receipt()
+            .batch()
+            .matches_items(&chunk.expected_items)
     {
         return Err(BRegIngestionError::InvalidResponse);
     }
@@ -1816,7 +1772,7 @@ mod tests {
             "batch": {
                 "snapshot": "breg1_00000000-0000-4000-8000-000000000002",
                 "results": [
-                    {"operation": "create", "recordId": RUN_ID, "revisionIdentifier": "1", "etag": "\"breg-record-v1-abcdef012345\"", "domainData": {"legalName": "Example Ltd"}}
+                    {"operation": "create", "record": {"recordId": RUN_ID, "revisionId": "1", "domainData": {"legalName": "Example Ltd"}}, "etag": "\"breg-record-v1-abcdef012345\""}
                 ]
             }
         })
