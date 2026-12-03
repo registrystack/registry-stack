@@ -399,12 +399,12 @@ pub fn build_provider(
         Posture::Production => PeerPolicy::RefuseDevelopmentPeer,
         Posture::Development => PeerPolicy::AcceptDevelopmentPeer,
     };
+    // The SDK response bound covers complete BReg context batches and scalar form projections.
     let config = BaseRegistryClientConfig::new(
         url::Url::parse(&binding.base_url).map_err(|_| ReviewContextError::Invalid)?,
         peer,
     )
     .with_token_provider(Arc::new(token))
-    .with_maximum_response_bytes(1024 * 1024)
     .with_attempt_timeout(Duration::from_secs(30))
     .with_connect_timeout(Duration::from_secs(10));
     let client = BaseRegistryClient::new(config).map_err(|_| ReviewContextError::Invalid)?;
