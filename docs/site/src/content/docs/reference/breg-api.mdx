@@ -106,6 +106,7 @@ that served it, the value `breg --version` prints. The concealed 404 does not ca
     crates/registry-breg/src/api/actions.rs; crates/registry-breg/src/immediate_actions.rs;
     crates/registry-breg/src/api/attachments.rs, mutate();
     crates/registry-breg/src/api/ingestion.rs, routes(), parse_list_query(), create_run_answer(), list_runs_answer();
+    crates/registry-breg/src/postgres/mutation.rs, list_ingestion_runs();
     crates/registry-breg/src/api/access_log.rs;
     crates/registry-breg/src/api/gis.rs;
     crates/registry-breg/tests/startup_http.rs. */}
@@ -348,9 +349,9 @@ violated constraint rolls back every item.
 
 ### Idempotency
 
-Send `Idempotency-Key` (1 to 256 visible ASCII bytes, without a comma or semicolon) on any create,
-patch, tombstone, or batch. Proposal starts and transitions, attachment changes, immediate Actions,
-and statistics publications require it.
+Send `Idempotency-Key` (1 to 256 visible ASCII bytes, without a comma or semicolon) on Record create,
+patch, tombstone, or `:batch` requests. Proposal starts and transitions, attachment changes,
+immediate Actions, and statistics publications require it.
 
 - Keys are scoped to the verified issuer and principal; two callers never share one.
 - A spent key answers `409 idempotency.key-reused` on any different request: the binding names the
@@ -374,10 +375,12 @@ and statistics publications require it.
 
 An ingestion run is the durable checkpoint of one bulk load that the client drives one chunk at a
 time. The client keeps the source; the server keeps the checkpoint and never recomputes the source.
-Only a chunk submission advances a run, and every operation rechecks the caller's authority against
-the compiled batch route. A run is visible only to the issuer and principal that created it;
-another caller's run and an unknown run answer the same 404. Run responses carry operational
-metadata only, never source rows or record values. Every ingestion response carries
+Only a chunk submission advances the checkpoint. Every request rechecks the caller's authority
+against the Record type's compiled bulk route (`batch` or `import`).
+Listing, reading, submitting chunks, cancelling, and recovering receipts require the creator's
+verified issuer and principal and the run's bound profile and access context.
+After route admission, another caller's run and an unknown run answer the same 404 on routes that
+take a run ID. A run document carries operational metadata only. Every ingestion response carries
 `Cache-Control: no-store`.
 
 Send a valid [`Registry-Access-Reason`](#access-reason) header on each Batch-backed ingestion
@@ -385,14 +388,17 @@ request when its grant requires a reason. A Batch-backed chunk can also supply t
 referenced Record type whose grant requires one. Import-backed ingestion ignores the header.
 BReg discards the reason text after validation for ingestion.
 
-The ingestion routes refuse an `Idempotency-Key` header with `400 request.invalid`. The server
-derives each chunk's attempt key from the run ID, input digest, chunk index, and chunk digest, so
-resubmitting the exact chunk is always safe. For the procedure, see
+After admission, the three POST handlers (create, submit chunk, and cancel) refuse an
+`Idempotency-Key` header with `400 request.invalid`. The server derives a fresh chunk's attempt key
+from the run ID, input digest, chunk index, and chunk digest. For the procedure, see
 [load records through an import window](../../operate/breg-data/#load-records-through-an-import-window).
 
-{/* Evidence: crates/registry-breg/src/api/ingestion.rs, create_run(), submit_chunk(), ingestion_response(),
+{/* Evidence: crates/registry-breg/src/api/ingestion.rs, create_run(), submit_chunk(), cancel_run(), ingestion_response(),
     admit_ingestion(), ingestion_openapi_publishes_the_selected_grants_reason_precondition;
-    crates/registry-breg/src/ingestion_store.rs, IngestionRunRecord created_issuer and created_subject;
+    crates/registry-breg/src/postgres/mutation.rs, created_by(), visible_run(), and ingestion_context_reference();
+    crates/registry-breg/tests/postgres_ingestion_runs.rs, run_access_is_creator_scoped_and_possession_grants_nothing,
+    listing_runs_filters_by_the_callers_bound_access_context, run_reading_requires_the_runs_bound_access_context,
+    run_cancellation_requires_the_runs_bound_access_context, and run_receipts_replay_only_under_the_bound_access_context;
     crates/registry-breg/src/data.rs, ingestion_route() and ingestion_chunk_idempotency_key(). */}
 
 ### Create a run
@@ -428,7 +434,10 @@ Record type holds an open import authority for the profile whose remaining volum
 `412 precondition.failed` and no run exists.
 
 {/* Evidence: crates/registry-breg/src/api/ingestion.rs, parse_create_run_body(), MAX_RUN_DOCUMENT_BYTES, MAXIMUM_JAVASCRIPT_SAFE_INTEGER, create_run_schema();
-    crates/registry-breg/src/data.rs, CHUNK_ALGORITHM_VERSION. */}
+    crates/registry-breg/src/data.rs, CHUNK_ALGORITHM_VERSION;
+    crates/registry-breg/src/postgres/mutation.rs, create_ingestion_run_in();
+    crates/registry-breg/tests/postgres_import_authority.rs, an_import_run_is_refused_without_an_open_authority,
+    an_open_authority_admits_a_run_that_names_it, and a_batch_run_needs_no_authority. */}
 
 ### The run document
 
@@ -468,7 +477,7 @@ exactly these members:
 | Member | Rule |
 | --- | --- |
 | `chunkIndex` | Nonnegative integer. A fresh chunk must equal `nextChunkIndex`. |
-| `items` | 1 to `maximumItems` batch items, each the object the `:batch` route accepts, all with the run's operation. |
+| `items` | 1 to `maximumItems` items in the batch item format, all with the run's operation. |
 | `digest` | SHA-256 of the canonical JSON of `{"items": [...]}`, 64 lowercase hexadecimal characters. That canonical body must fit in `maximumBytes`. |
 | `prefixDigest` | SHA-256 of the source bytes from the start through the end of this chunk's last item. On the last chunk it must equal `inputDigest`. |
 
@@ -476,10 +485,15 @@ The chunking algorithm is greedy: each chunk takes as many consecutive source it
 `maximumItems` and `maximumBytes`, and every remaining chunk must still hold at least one item.
 
 A committed chunk answers `200` with `{"run", "receipt"}`. Its records, revisions, audit, receipt,
-and checkpoint advance commit in one transaction. A chunk index below `nextChunkIndex` is a replay:
-when its `digest` and `prefixDigest` equal the stored ones, the answer is the stored receipt with
-`replayed: true` and nothing is written. Any other mismatch of index, digest, prefix digest, count,
-or operation answers `409 ingestion.chunk-mismatch` and writes nothing.
+and checkpoint advance commit in one transaction.
+For an index below `nextChunkIndex`, BReg checks that the submitted items hash to `digest` and fit
+the run's byte bound, and that `digest` and `prefixDigest` match the committed chunk.
+With current route authority and the run's bound access context, an exact replay can recover a
+retained receipt even after the run closes or the package changes.
+A successful replay returns `replayed: true` and updates `lastAttempt` without writing any records
+or advancing the checkpoint.
+A submission that fails the chunk binding checks returns `409 ingestion.chunk-mismatch` without
+advancing the checkpoint.
 
 An item whose prospective row falls outside the run profile's row boundary, or whose reference
 target is missing, tombstoned, or outside the profile's reach, answers with a value-free
@@ -493,23 +507,25 @@ checkpoint unchanged.
 | `erased` | Always `false` in a served receipt. |
 | `batch` | The `{"snapshot", "results"}` answer the chunk committed, projected to the fields the run's profile can read now. |
 
-`GET /v1/records/{route}/ingestion-runs/{run_id}/chunks/{chunk_index}/receipt` returns the same
-receipt without resending the chunk. A receipt is erased with the record history it describes;
-then the read, and an exact replay of that chunk, answer `410 ingestion.receipt-erased`. The
-chunk's counts stay in the run.
+`GET /v1/records/{route}/ingestion-runs/{run_id}/chunks/{chunk_index}/receipt` recovers the retained
+receipt under the same authority without resending the chunk.
+BReg erases the receipt with the record history it describes.
+An admitted receipt read or exact replay then answers `410 ingestion.receipt-erased`.
+The chunk's counts stay in the run.
 
 {/* Evidence: crates/registry-breg/src/api/ingestion.rs, parse_chunk_body(), valid_digest(), submit_chunk_schema(), ingestion_chunk_receipt_schema(), chunk_receipt();
     crates/registry-breg/src/data.rs, plan_chunks() and canonical_chunk_body();
     crates/registry-breg/src/mutation.rs, terminal-chunk check chunk_binding.prefix_digest != run.input_digest;
-    crates/registry-breg/src/postgres/mutation.rs, submit_ingestion_chunk_in() and receipt_json();
+    crates/registry-breg/src/postgres/mutation.rs, submit_ingestion_chunk_in(), ingestion_chunk_receipt_in(), and receipt_json();
     crates/registry-breg/tests/postgres_ingestion_runs.rs,
-    an_unavailable_ingestion_reference_is_a_value_free_precondition_refusal;
+    a_replayed_chunk_reports_the_replayed_attempt, a_committed_chunk_replays_after_the_package_lowers_the_batch_limits,
+    erasing_record_history_erases_the_receipt_that_describes_it, and an_unavailable_ingestion_reference_is_a_value_free_precondition_refusal;
     crates/registry-breg-client/src/ingestion.rs, BREG_INGESTION_CHUNK_ALGORITHM_VERSION. */}
 
 ### List, read, and cancel
 
-The list and read routes are in the [routes table](#routes). A restarting client rebuilds its
-plan from the run document alone and never resends a committed chunk.
+The list and read routes are in the [routes table](#routes).
+To resume, use `nextChunkIndex` from the run document with the original source.
 
 `POST /v1/records/{route}/ingestion-runs/{run_id}/cancel` takes an empty body with no
 `Content-Type` and cancels an `open` or `blocked` run, answering `200` with `{"run"}`. A `complete`
@@ -517,7 +533,8 @@ or `cancelled` run answers `409 ingestion.run-not-open`. The counts, committed p
 audit stay.
 
 {/* Evidence: crates/registry-breg/src/api/ingestion.rs, cancel handler and body_is_empty();
-    crates/registry-breg/src/ingestion_store.rs, cancel_run() status IN ('open', 'blocked'). */}
+    crates/registry-breg/src/ingestion_store.rs, cancel_run() status IN ('open', 'blocked');
+    crates/registry-bregctl/src/data_lifecycle.rs, load_or_start_ingestion() and submit_ingestion_chunks(). */}
 
 ## History reads
 
