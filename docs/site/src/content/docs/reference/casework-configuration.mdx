@@ -104,9 +104,11 @@ Set it to the digest that `caseworkctl package` printed for the package you revi
 
 ### Pinned work
 
-Before activation, `caseworkctl plan` compares the candidate package with the in-flight reviews retained in the database.
-`caseworkctl apply` refuses a package that removes a policy, profile, team, producer, provider or contract those reviews still need, or that changes pinned policy content under the same version.
-Let the affected reviews finish under the active package before you apply the candidate.
+Before activation, `caseworkctl plan` checks the candidate package against work retained in the database.
+`caseworkctl apply` refuses a package that removes a policy, profile, team, producer, provider or contract that an active review needs.
+It also refuses a change to pinned policy content under the same version.
+Casework also checks the pinned principal claim of a retained initiator after the review settles.
+If Casework refuses the candidate, follow the [pinned-work recovery steps](../../operate/casework/#refuse-a-package-that-strands-pinned-work) before retrying.
 `caseworkctl doctor` repeats the check for the active package.
 There is no override for orphaned work.
 
