@@ -120,6 +120,10 @@ function writePrivateFile(path: string, content: string | Uint8Array): void {
   chmodSync(path, 0o600)
 }
 
+export function writeTextAuditKey(path: string): void {
+  writePrivateFile(path, randomBytes(32).toString('hex'))
+}
+
 type IssuerEndpoints = Pick<LocalIssuer, 'origin' | 'jwksUri'>
 
 export function oid4vpTokenRoles(issuer: IssuerEndpoints, audience: string): string {
@@ -1287,7 +1291,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
     const mcpDir = join(root, 'mcp')
     const mcpSecrets = join(mcpDir, 'secrets')
     mkdirSync(mcpSecrets, { recursive: true, mode: 0o700 })
-    writePrivateFile(join(mcpSecrets, 'audit-key'), randomBytes(32))
+    writeTextAuditKey(join(mcpSecrets, 'audit-key'))
     writePrivateFile(join(mcpSecrets, 'adapter-token'), adapterReaderTokens.adapter!)
     const contractFilePath = join(mcpDir, 'adapter-contract.json')
     writePrivateFile(contractFilePath, contractDocument.bytes)
@@ -1385,7 +1389,7 @@ export async function startLiveEnvironment(options: StartLiveEnvironmentOptions 
     mkdirSync(sessionAuditDir, { recursive: true, mode: 0o700 })
     writePrivateFile(join(sessionSecrets, 'staff-secret'), staffClientSecret)
     writePrivateFile(join(sessionSecrets, 'evidence-secret'), evidenceClientSecret)
-    writePrivateFile(join(sessionSecrets, 'audit-key'), randomBytes(32))
+    writeTextAuditKey(join(sessionSecrets, 'audit-key'))
     const sessionConfigPath = join(sessionDir, 'runtime.yaml')
     writePrivateFile(sessionConfigPath, [
       'apiVersion: id.registrystack.org/formats/platform/session-runtime/v1alpha1',
