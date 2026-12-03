@@ -19,8 +19,10 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use registry_platform_canonical_json::{canonicalize_json, parse_json_strict};
+#[cfg(all(test, feature = "tooling"))]
+use registry_platform_config::package::write_sum_file;
 use registry_platform_config::package::{
-    plan_package, write_sum_file, PackageLimits as SharedPackageLimits,
+    plan_package, write_sum_file_with_mode, PackageLimits as SharedPackageLimits,
     VerifiedPackage as SharedVerifiedPackage, REVISION_FILE, SUM_FILE,
 };
 use serde::{Deserialize, Serialize};
@@ -968,12 +970,32 @@ impl PreparedPackage {
     }
 
     /// Publish inside the shared Registry Stack package envelope, optionally
-    /// with a `REVISION` file. A package carries no environment, so every
-    /// directory and file is written owner-only.
+    /// with a `REVISION` file. The deployment package is readable by a
+    /// separate runtime user.
     pub fn publish_to_directory_with_revision(
         &self,
         destination: &Path,
         revision: Option<&str>,
+    ) -> Result<SharedVerifiedPackage> {
+        self.publish(destination, revision, 0o755, 0o644)
+    }
+
+    /// Publish a local package with owner-only Unix permissions. Package
+    /// bytes and digest are independent of the permissions used to write it.
+    pub fn publish_private_to_directory_with_revision(
+        &self,
+        destination: &Path,
+        revision: Option<&str>,
+    ) -> Result<SharedVerifiedPackage> {
+        self.publish(destination, revision, 0o700, 0o600)
+    }
+
+    fn publish(
+        &self,
+        destination: &Path,
+        revision: Option<&str>,
+        directory_mode: u32,
+        file_mode: u32,
     ) -> Result<SharedVerifiedPackage> {
         let manifest_bytes = self.manifest_bytes()?;
         reject_symlink_components(destination)?;
@@ -985,30 +1007,46 @@ impl PreparedPackage {
         if !parent.is_dir() {
             return Err(PackageError::UnsafePath);
         }
-        fs::create_dir(destination).map_err(|_| PackageError::Closure)?;
-        set_safe_directory_permissions(destination)?;
+        let directories = &mut fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+
+            directories.mode(0o700);
+        }
+        directories
+            .create(destination)
+            .map_err(|_| PackageError::Closure)?;
         let publish = (|| {
+            // Keep the root private until even a package for a separate
+            // runtime user has a complete, verified envelope.
+            set_directory_permissions(destination, 0o700)?;
+            let mut created_directories = BTreeSet::new();
             for (path, bytes) in &self.files {
                 let relative = Path::new(path);
-                let full = destination.join(relative);
-                if let Some(parent) = full.parent() {
-                    fs::create_dir_all(parent).map_err(|_| PackageError::Closure)?;
-                    set_safe_directory_permissions(parent)?;
+                let parent = relative.parent().ok_or(PackageError::UnsafePath)?;
+                let mut directory = destination.to_path_buf();
+                for component in parent.components() {
+                    directory.push(component.as_os_str());
+                    if created_directories.insert(directory.clone()) {
+                        directories
+                            .create(&directory)
+                            .map_err(|_| PackageError::Closure)?;
+                        set_directory_permissions(&directory, directory_mode)?;
+                    }
                 }
-                write_new_file(&full, bytes)?;
+                write_new_file(&destination.join(relative), bytes, file_mode)?;
             }
-            write_new_file(&destination.join(MANIFEST_PATH), &manifest_bytes)?;
-            let package = write_sum_file(
+            write_new_file(&destination.join(MANIFEST_PATH), &manifest_bytes, file_mode)?;
+            let package = write_sum_file_with_mode(
                 destination,
                 revision,
                 &shared_package_limits(),
                 "bregctl package",
+                file_mode,
             )
             .map_err(|_| PackageError::Closure)?;
-            set_safe_file_permissions(&destination.join(SUM_FILE))?;
-            if revision.is_some() {
-                set_safe_file_permissions(&destination.join(REVISION_FILE))?;
-            }
+            set_directory_permissions(destination, directory_mode)?;
             Ok(package)
         })();
         if publish.is_err() {
@@ -4108,41 +4146,42 @@ fn validate_build_bindings(
     Ok(())
 }
 
-fn write_new_file(path: &Path, bytes: &[u8]) -> Result<()> {
+fn write_new_file(
+    path: &Path,
+    bytes: &[u8],
+    #[cfg_attr(not(unix), allow(unused_variables))] mode: u32,
+) -> Result<()> {
     reject_symlink_components(path)?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|_| PackageError::Closure)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).map_err(|_| PackageError::Closure)?;
     file.write_all(bytes).map_err(|_| PackageError::Read)?;
-    file.sync_all().map_err(|_| PackageError::Read)?;
-    set_safe_file_permissions(path)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        file.set_permissions(fs::Permissions::from_mode(mode))
+            .map_err(|_| PackageError::Permissions)?;
+    }
+    file.sync_all().map_err(|_| PackageError::Read)
 }
 
 #[cfg(unix)]
-fn set_safe_directory_permissions(path: &Path) -> Result<()> {
+fn set_directory_permissions(path: &Path, mode: u32) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
         .map_err(|_| PackageError::Permissions)
 }
 
 #[cfg(not(unix))]
-fn set_safe_directory_permissions(_path: &Path) -> Result<()> {
-    Ok(())
-}
-
-#[cfg(unix)]
-fn set_safe_file_permissions(path: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    fs::set_permissions(path, fs::Permissions::from_mode(0o644))
-        .map_err(|_| PackageError::Permissions)
-}
-
-#[cfg(not(unix))]
-fn set_safe_file_permissions(_path: &Path) -> Result<()> {
+fn set_directory_permissions(_path: &Path, _mode: u32) -> Result<()> {
     Ok(())
 }
 

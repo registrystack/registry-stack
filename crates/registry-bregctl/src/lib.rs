@@ -6742,8 +6742,14 @@ fn package(args: &PackageArgs, posture: DeclaredPosture) -> Result<PackageSucces
         args.schema_fingerprint.as_deref(),
     )
     .map_err(|error| package_lifecycle_refusal(error, &args.candidate.project))?;
-    let outcome = package_lifecycle::run(prepared, receipt, &args.output, args.revision.as_deref())
-        .map_err(package_lifecycle_failure)?;
+    let outcome = package_lifecycle::run(
+        prepared,
+        receipt,
+        &args.output,
+        args.revision.as_deref(),
+        posture.posture,
+    )
+    .map_err(package_lifecycle_failure)?;
     Ok(PackageSuccessReport {
         ok: true,
         command: "package",
@@ -6791,7 +6797,9 @@ fn test(posture: DeclaredPosture, args: &TestArgs) -> Result<SchemaTestSuccessRe
         },
         _ => unreachable!("clap requires exactly one schema-test credential source"),
     };
-    let output = test_lifecycle::preflight_output(output).map_err(test_lifecycle_failure)?;
+    let output =
+        test_lifecycle::preflight_output(output, OutputModes::for_posture(posture.posture).file)
+            .map_err(test_lifecycle_failure)?;
     let candidate = capture_candidate(&args.candidate, "test", true, posture, false)?;
     let outcome = match test_lifecycle::run(
         posture,
@@ -12652,8 +12660,33 @@ fn ensure_source_entry_identity(
     ))
 }
 
+#[derive(Clone, Copy)]
+struct OutputModes {
+    directory: u32,
+    file: u32,
+}
+
+impl OutputModes {
+    // Public authoring exports keep the process umask.
+    const INHERITED: Self = Self {
+        directory: 0o777,
+        file: 0o666,
+    };
+    const PRIVATE: Self = Self {
+        directory: 0o700,
+        file: 0o600,
+    };
+
+    fn for_posture(posture: Posture) -> Self {
+        match posture {
+            Posture::Development => Self::PRIVATE,
+            Posture::Production => Self::INHERITED,
+        }
+    }
+}
+
 fn write_source_files(output: &Path, files: &BTreeMap<String, Vec<u8>>) -> Result<(), Diagnostic> {
-    write_files_with_before_publish(output, files, |_| Ok(()))
+    write_files_with_before_publish(output, files, OutputModes::INHERITED, |_| Ok(()))
 }
 
 fn write_artifacts(output: &Path, artifacts: &[GeneratedArtifact]) -> Result<(), Diagnostic> {
@@ -12661,7 +12694,7 @@ fn write_artifacts(output: &Path, artifacts: &[GeneratedArtifact]) -> Result<(),
         .iter()
         .map(|artifact| (artifact.path.clone(), artifact.bytes.clone()))
         .collect();
-    write_files_with_before_publish(output, &files, |_| Ok(()))
+    write_files_with_before_publish(output, &files, OutputModes::INHERITED, |_| Ok(()))
 }
 
 #[cfg(test)]
@@ -12675,12 +12708,13 @@ fn write_artifacts_with_before_publish(
         .values()
         .map(|artifact| (artifact.path.clone(), artifact.bytes.clone()))
         .collect();
-    write_files_with_before_publish(output, &files, before_publish)
+    write_files_with_before_publish(output, &files, OutputModes::INHERITED, before_publish)
 }
 
 fn write_files_with_before_publish(
     output: &Path,
     files: &BTreeMap<String, Vec<u8>>,
+    modes: OutputModes,
     before_publish: impl FnOnce(&Path) -> Result<(), Diagnostic>,
 ) -> Result<(), Diagnostic> {
     // Only the shape of the path is judged here. Whether the destination is
@@ -12744,16 +12778,13 @@ fn write_files_with_before_publish(
         return Err(diagnostic("output.destination.invalid", "output", &message));
     }
 
-    let staged = create_staging_directory(parent)?;
+    let staged = create_staging_directory(parent, modes.directory)?;
     let result = (|| {
         let root = parent.open_directory(&staged).map_err(|_| write_failed())?;
         for (relative_path, bytes) in files {
-            let (directory, name) = artifact_destination(&root, relative_path)?;
-            // The staged tree keeps the process umask that the previous
-            // pathname-based writer applied, so published output permissions
-            // are unchanged.
+            let (directory, name) = artifact_destination(&root, relative_path, modes.directory)?;
             let mut file = directory
-                .create_new(&name, 0o666)
+                .create_new(&name, modes.file)
                 .map_err(|_| write_failed())?;
             file.write_all(bytes).map_err(|_| write_failed())?;
             file.sync_all().map_err(|_| write_failed())?;
@@ -12775,7 +12806,7 @@ fn write_files_with_before_publish(
 
 /// Create a uniquely named staging directory as a child of `parent` and return
 /// its name, which stays valid relative to that descriptor.
-fn create_staging_directory(parent: &SafeDir) -> Result<OsString, Diagnostic> {
+fn create_staging_directory(parent: &SafeDir, mode: u32) -> Result<OsString, Diagnostic> {
     let stage_failed = || {
         diagnostic(
             "output.stage.failed",
@@ -12786,7 +12817,7 @@ fn create_staging_directory(parent: &SafeDir) -> Result<OsString, Diagnostic> {
     for _ in 0..64 {
         let counter = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
         let staged = OsString::from(format!(".bregctl-stage-{}-{counter}", std::process::id()));
-        match parent.create_directory(&staged, 0o777) {
+        match parent.create_directory(&staged, mode) {
             Ok(()) => return Ok(staged),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(_) => return Err(stage_failed()),
@@ -12801,6 +12832,7 @@ fn create_staging_directory(parent: &SafeDir) -> Result<OsString, Diagnostic> {
 fn artifact_destination(
     root: &SafeDir,
     artifact_path: &str,
+    directory_mode: u32,
 ) -> Result<(SafeDir, OsString), Diagnostic> {
     let unsafe_path = || {
         diagnostic(
@@ -12838,7 +12870,7 @@ fn artifact_destination(
     })?;
     for part in names {
         directory = directory
-            .open_or_create_directory(part, 0o777)
+            .open_or_create_directory(part, directory_mode)
             .map_err(|_| {
                 diagnostic(
                     "output.write.failed",
