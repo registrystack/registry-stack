@@ -434,7 +434,7 @@ class IngestionRunTests(unittest.TestCase):
                 with self.assertRaises(BaseRegistryClientError) as malformed:
                     self.client.ingestion_chunk_receipt("people", RUN_ID, 0, profile)
                 self.assertEqual(malformed.exception.kind, "protocol")
-        chunks = f"/v1/records/people/ingestion-runs/{RUN_ID}/chunks"
+        chunks = f"/tenant/v1/records/people/ingestion-runs/{RUN_ID}/chunks"
         self.assertEqual(
             [request[1] for request in self.requests],
             [
