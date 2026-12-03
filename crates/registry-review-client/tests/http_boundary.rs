@@ -2728,8 +2728,8 @@ async fn ask_responses_validate_known_form_wants() {
     ] {
         let mut read = ask_json(request_id, ask_id);
         let mut answered = answered_ask_json(request_id, ask_id);
-        // Additive fields remain compatible. The known tag and its required
-        // members still have to describe a valid want.
+        // Additive fields remain compatible. Form selectors must still match
+        // the known kind and its required members.
         read["providerMetadata"] = json!({"revision": 1});
         answered["providerMetadata"] = json!({"revision": 1});
         read["wants"] = json!([want]);
@@ -2771,6 +2771,110 @@ async fn ask_responses_validate_known_form_wants() {
                 matches!(answered, Ok(ReviewAskAnswerResponse::Answered(_))),
                 "{answered:?}"
             );
+        } else {
+            for error in [
+                read.expect_err("invalid want"),
+                answered.expect_err("invalid want"),
+            ] {
+                assert!(
+                    matches!(
+                        error,
+                        ReviewClientError::Protocol {
+                            failure: ReviewProtocolFailure::Body,
+                            ..
+                        }
+                    ),
+                    "{error:?}"
+                );
+            }
+        }
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn ask_responses_project_only_known_wants() {
+    let (request_id, ask_id) = (Uuid::from_u128(7), Uuid::from_u128(5));
+    let binding = expected_binding(request_id);
+    let token = BearerToken::new("one-call-secret").expect("fixture token");
+    for (wants, valid) in [
+        (
+            r#"[{"kind":"answer","futureWantMember":true},{"kind":"document","futureWantMember":{}},{"kind":"form","form":"extra-details","futureWantMember":[]}]"#,
+            true,
+        ),
+        (r#"[{"kind":"answer","formId":"extra-details"}]"#, false),
+        (r#"[{"kind":"document","form":"extra-details"}]"#, false),
+        (r#"[{"kind":"form","formId":"extra-details"}]"#, false),
+        (r#"[{"kind":"form","form":null}]"#, false),
+        (r#"[{"kind":"form","form":"Extra-details"}]"#, false),
+        (r#"[{"kind":"form","form":"extra/details"}]"#, false),
+        (r#"[{"kind":"future-want","form":"extra-details"}]"#, false),
+        (r#"[["form","extra-details"]]"#, false),
+        (
+            r#"[{"kind":"form","kind":"form","form":"extra-details"}]"#,
+            false,
+        ),
+        (
+            r#"[{"kind":"form","form":"extra-details","form":"other-details"}]"#,
+            false,
+        ),
+        (
+            r#"[{"kind":"form","form":"extra-details"},{"kind":"form","form":"extra-details","futureWantMember":true}]"#,
+            false,
+        ),
+    ] {
+        let mut read = ask_json(request_id, ask_id);
+        let mut answered = answered_ask_json(request_id, ask_id);
+        read["providerMetadata"] = json!({"revision": 1});
+        answered["providerMetadata"] = json!({"revision": 1});
+        let read = read.to_string().replace(&read["wants"].to_string(), wants);
+        let answered = answered
+            .to_string()
+            .replace(&answered["wants"].to_string(), wants);
+        let app = Router::new()
+            .route(
+                "/v1/review-requests/{id}/asks/{ask}",
+                get(move || {
+                    let read = read.clone();
+                    async move { raw_response(StatusCode::OK, Some("application/json"), &read) }
+                }),
+            )
+            .route(
+                "/v1/review-requests/{id}/asks/{ask}/answer",
+                post(move || {
+                    let answered = answered.clone();
+                    async move { raw_response(StatusCode::OK, Some("application/json"), &answered) }
+                }),
+            );
+        let (client, server) = serve(app).await;
+        let read = client
+            .ask(ReviewAuth::new(&token, "producer"), &binding, ask_id)
+            .await;
+        let answered = client
+            .answer_ask(
+                ReviewAuth::new(&token, "producer"),
+                "answer-5",
+                &binding,
+                ask_id,
+                &ask_answer(),
+            )
+            .await;
+        if valid {
+            let expected = vec![
+                registry_review_client::ReviewAskWant::Answer {},
+                registry_review_client::ReviewAskWant::Document {},
+                registry_review_client::ReviewAskWant::Form {
+                    form: "extra-details".into(),
+                },
+            ];
+            let Ok(ReviewAskResponse::Available(read)) = read else {
+                panic!("{read:?}")
+            };
+            let Ok(ReviewAskAnswerResponse::Answered(answered)) = answered else {
+                panic!("{answered:?}")
+            };
+            assert_eq!(read.value.wants, expected);
+            assert_eq!(answered.value.wants, expected);
         } else {
             for error in [
                 read.expect_err("invalid want"),
