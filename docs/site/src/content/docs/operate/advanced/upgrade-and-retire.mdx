@@ -430,11 +430,11 @@ exact fields.
 The shared Review client accepts additive members in ordinary provider response objects. Review
 creation and other request bodies keep their exact contracts. Persist the accepted request
 binding and its submission digest. Pass the binding to the shared client's `request_progress`
-and `result` reads. The plain `request` read takes the request ID. A BReg
-Proposal Review context response requires the producer contract and its fields, and checks
-their bindings. The context may leave `requestId`, `result`, `handoff`, and `progressCode` absent
-or null. A value in any of those fields fails the context read. Review form identifiers and
-request, subject, policy and digest correlation remain exact.
+and `result` reads. The plain `request` read takes the request ID. For a BReg Proposal Review
+context response, the client requires the producer contract and its fields and checks their
+bindings. It rejects the context response if `requestId`, `result`, `handoff`, or `progressCode`
+appears, even with a `null` value. Review form identifiers and request, subject, policy and digest
+correlation remain exact.
 
 Evidence's `fetch_jwks` (`fetchJwks` in Node.js) reads the published key set as discovery data.
 The response must be an object with a `keys` array of JSON objects. The reader ignores extra
@@ -475,6 +475,7 @@ migration steps. See [API stability and versioning](../../../reference/api-stabi
     unknown_future_problem_code_remains_a_safe_typed_problem;
     crates/registry-breg-client/src/proposal.rs, BRegProposalReviewDocument and
     valid_review_projection() and review_context_exchange_requires_a_closed_producer_contract_binding;
+    crates/registry-breg-client/src/proposal/response.rs, review_context();
     crates/registry-review-client/README.md;
     crates/registry-review-client/src/client.rs, request(), request_progress() and result();
     crates/registry-evidence-client/src/client.rs, fetch_jwks();
