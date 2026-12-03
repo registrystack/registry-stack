@@ -15,10 +15,16 @@ class BaseRegistryClientError extends Error {
     this.name = 'BaseRegistryClientError';
     this.kind = envelope.kind;
     this.outcomeUnknown = envelope.outcomeUnknown === true;
-    for (const field of ['code', 'refusalCode', 'reasonCode', 'status', 'traceId', 'transportKind', 'tokenKind']) {
+    const hasFutureProblem = typeof envelope.problemType === 'string';
+    if (!hasFutureProblem && envelope.code !== undefined && envelope.code !== null) {
+      this.code = envelope.code;
+    }
+    for (const field of ['refusalCode', 'reasonCode', 'status', 'traceId', 'transportKind', 'tokenKind']) {
       if (envelope[field] !== undefined && envelope[field] !== null) this[field] = envelope[field];
     }
-    for (const field of ['fieldPath', 'constraint', 'guardReason']) {
+    const structured = ['fieldPath', 'constraint', 'guardReason', 'problemType'];
+    if (hasFutureProblem) structured.push('code');
+    for (const field of structured) {
       if (envelope[field] !== undefined && envelope[field] !== null) {
         Object.defineProperty(this, field, {
           value: envelope[field],

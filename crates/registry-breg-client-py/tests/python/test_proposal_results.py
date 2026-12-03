@@ -120,7 +120,12 @@ class ProposalResultTests(unittest.TestCase):
                     self.end_headers()
                     self.wfile.write(owner.download_bytes)
                     return
-                payload = json.dumps(owner.metadata if self.path.startswith('/tenant/v1/registry') else owner.value).encode()
+                served = owner.value
+                if self.command == 'GET' and self.path.split('?')[0] == f'/tenant/v1/proposals/{ID}':
+                    turn = {'draft': 'party', 'submitted': 'official', 'applied': 'nobody', 'rejected': 'nobody', 'cancelled': 'nobody'}.get(served.get('state'))
+                    if turn and 'turn' not in served:
+                        served = dict(served, turn=turn)
+                payload = json.dumps(owner.metadata if self.path.startswith('/tenant/v1/registry') else served).encode()
                 self.send_response(owner.reply_status)
                 for key, value in [('content-type', owner.content_type), ('cache-control', 'no-store'), ('vary', 'authorization, accept'),
                                    ('traceparent', '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01'), ('content-length', str(len(payload)))]:
@@ -175,7 +180,7 @@ class ProposalResultTests(unittest.TestCase):
             self.value['application']['applicationId'] = application_id
             with self.subTest(application_id=application_id), self.assertRaises(BaseRegistryClientError) as raised:
                 self.client.get_proposal(self.binding, ID)
-            self.assertEqual(raised.exception.kind, 'invalid-request')
+            self.assertEqual(raised.exception.kind, 'protocol')
             with self.assertRaises(BaseRegistryClientError) as raised:
                 self.client.execute_proposal(attempt)
             self.assertEqual(raised.exception.kind, 'protocol')
@@ -207,7 +212,7 @@ class ProposalResultTests(unittest.TestCase):
             self.value['attachments']['support']['links']['upload']['availability'] = availability
             with self.subTest(missing=missing), self.assertRaises(BaseRegistryClientError) as raised:
                 self.client.get_proposal(self.binding, ID)
-            self.assertEqual(raised.exception.kind, 'invalid-request')
+            self.assertEqual(raised.exception.kind, 'protocol')
             self.value['revision'] = availability['observedRevision'] = 9
             with self.assertRaises(BaseRegistryClientError) as raised:
                 self.client.execute_proposal(attempt)
@@ -232,7 +237,7 @@ class ProposalResultTests(unittest.TestCase):
             count = len(self.requests)
             with self.subTest(record_id=record_id), self.assertRaises(BaseRegistryClientError) as raised:
                 self.client.get_proposal(self.binding, ID)
-            self.assertEqual(raised.exception.kind, 'invalid-request')
+            self.assertEqual(raised.exception.kind, 'protocol')
             self.assertEqual(len(self.requests), count + 1)
 
     def test_application_status_preserves_current_progress_and_retained_evidence_absence(self):
@@ -276,9 +281,7 @@ class ProposalResultTests(unittest.TestCase):
 
     def test_malformed_and_widened_receipts_are_refused(self):
         for path, value in [(('submissionVersion',), 1), (('effectDigest',), 'sha256:UPPERCASE'),
-                            (('resultLinks', 0, 'revision'), 0), (('resultLinks', 0, 'recordId'), 'not-a-uuid'),
-                            (('actorReference',), 'private-canary'), (('reason',), 'private-canary'),
-                            (('resultLinks', 0, 'href'), 'https://elsewhere.invalid/private')]:
+                            (('resultLinks', 0, 'revision'), 0), (('resultLinks', 0, 'recordId'), 'not-a-uuid')]:
             self.value = document()
             target = self.value['application']
             for member in path[:-1]:
@@ -286,6 +289,13 @@ class ProposalResultTests(unittest.TestCase):
             target[path[-1]] = value
             with self.subTest(path=path), self.assertRaises(BaseRegistryClientError):
                 self.client.get_proposal(self.binding, ID)
+
+    def test_unknown_application_members_are_projected_out(self):
+        self.value = document()
+        self.value['application'].update(actorReference='private-canary', reason='private-canary')
+        self.value['application']['resultLinks'][0]['href'] = 'https://elsewhere.invalid/private'
+        response = self.client.get_proposal(self.binding, ID).document
+        self.assertEqual(response['application'], document()['application'])
 
     def test_exact_input_and_prepared_edit_recovery(self):
         self.value = document()
@@ -410,7 +420,7 @@ class ProposalResultTests(unittest.TestCase):
                 del self.value['effectDigest']
             with self.subTest(state=state), self.assertRaises(BaseRegistryClientError) as raised:
                 self.client.get_proposal(self.binding, ID)
-            self.assertEqual(raised.exception.kind, 'invalid-request')
+            self.assertEqual(raised.exception.kind, 'protocol')
         self.value = document()
         self.value['state'] = 'submitted'
         del self.value['application']
@@ -705,7 +715,7 @@ class ProposalResultTests(unittest.TestCase):
                 self.value['attachments']['support']['value']['uploadedAt'] = uploaded_at
             with self.subTest(uploaded_at=uploaded_at), self.assertRaises(BaseRegistryClientError) as raised:
                 self.client.get_proposal(self.binding, ID)
-            self.assertEqual(raised.exception.kind, 'invalid-request')
+            self.assertEqual(raised.exception.kind, 'protocol')
             self.assertNotIn('private-canary', str(raised.exception))
         self.value = disclosed
         retained = self.client.get_proposal(self.binding, ID)

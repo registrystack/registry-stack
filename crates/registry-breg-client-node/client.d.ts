@@ -890,6 +890,7 @@ export type BRegConstraintViolation = {
 export interface BaseRegistryClientFailure extends Error {
   readonly kind: string
   readonly code?: string
+  readonly problemType?: string
   readonly refusalCode?: string
   readonly reasonCode?: string
   readonly guardReason?: string
@@ -918,6 +919,7 @@ export interface BaseRegistryClientFailure extends Error {
 export declare class BaseRegistryClientError extends Error implements BaseRegistryClientFailure {
   readonly kind: string
   readonly code?: string
+  readonly problemType?: string
   readonly refusalCode?: string
   readonly reasonCode?: string
   readonly guardReason?: string
@@ -1023,11 +1025,11 @@ export declare class BaseRegistryClient {
   answerProposalAsk(proposal: BRegProposal, askId: string, body: BRegProposalAnswerRequest, key: string): Promise<BRegProposal>
   downloadProposalAddition(proposal: BRegProposal, addition: string): Promise<RawOutcome>
   sendProposalMessage(proposal: BRegProposal, text: string, key: string): Promise<BRegProposal>
-  listProposalMessages(proposal: BRegProposal, after?: string | null, limit?: number): Promise<BRegMessagePageOutcome>
-  markProposalMessagesRead(proposal: BRegProposal, through: string): Promise<BRegProposal>
+  listProposalMessages(proposal: BRegProposal, cursor?: string | null, limit?: number): Promise<BRegMessagePageOutcome>
+  markProposalMessagesRead(proposal: BRegProposal, through: string): Promise<BRegProposal | null>
   sendProposalMessageFromReview(binding: BRegProposalReviewBinding, context: BRegProposalReviewDocument, text: string, key: string): Promise<BRegReviewMessageOutcome>
-  listProposalMessagesFromReview(binding: BRegProposalReviewBinding, context: BRegProposalReviewDocument, after?: string | null, limit?: number): Promise<BRegMessagePageOutcome>
-  markProposalMessagesReadFromReview(binding: BRegProposalReviewBinding, context: BRegProposalReviewDocument, through: string): Promise<BRegReviewMessageOutcome>
+  listProposalMessagesFromReview(binding: BRegProposalReviewBinding, context: BRegProposalReviewDocument, cursor?: string | null, limit?: number): Promise<BRegMessagePageOutcome>
+  markProposalMessagesReadFromReview(binding: BRegProposalReviewBinding, context: BRegProposalReviewDocument, through: string): Promise<BRegReviewMarkReadOutcome>
   addProposalFormEntry(proposal: BRegProposal, formId: string, input: JsonObject, key: string): Promise<BRegProposal>
   addProposalAddition(proposal: BRegProposal, slot: string, contentType: string, bytes: Buffer, key: string): Promise<BRegProposal>
   readProposalReviewStatus(proposal: BRegProposal, request?: ReadRequestOptions): Promise<CompleteOutcome<BRegProposalReviewDocument>>
@@ -1123,12 +1125,18 @@ export interface BRegProposalMessages {
 }
 export interface BRegProposalMessagePage {
   readonly items: ReadonlyArray<BRegProposalMessage>; readonly nextCursor?: string;
+  readonly links: Readonly<Partial<Record<'message' | 'markRead' | 'list', BRegProposalLink>>>;
 }
 export interface BRegMessagePageOutcome {
   readonly kind: 'complete'; readonly value: BRegProposalMessagePage; readonly traceId: string;
 }
+export type BRegReviewMessageValue = BRegProposalDocument | BRegProposalReviewDocument | BRegProposalMessages
 export interface BRegReviewMessageOutcome {
-  readonly kind: 'complete'; readonly value: BRegProposalReviewDocument;
+  readonly kind: 'complete'; readonly value: BRegReviewMessageValue;
+  readonly traceId: string; readonly etag?: string;
+}
+export interface BRegReviewMarkReadOutcome {
+  readonly kind: 'complete'; readonly value: BRegReviewMessageValue | null;
   readonly traceId: string; readonly etag?: string;
 }
 export interface BRegProposalReviewDocument {
@@ -1141,7 +1149,11 @@ export interface BRegProposalReviewDocument {
   readonly progressCode?: string
   /** Status reads only: where the submission stands with the Review provider. `reason` is present exactly when `state` is `failed`. */
   readonly handoff?: {readonly state: 'pending' | 'accepted' | 'failed' | 'withdrawn'; readonly reason?: 'remote-refused' | 'producer-identity-mismatch' | 'review-acceptance-changed' | 'review-policy-changed' | 'submission-recovery-expired' | 'operator-closed' | 'unspecified'}
-  readonly authority?: string; readonly policy?: {readonly id: string; readonly version: string; readonly digest: string}
+  readonly authority?: string
+  readonly policy?: {readonly id: string} & (
+    | {readonly version?: never; readonly digest?: never}
+    | {readonly version: string; readonly digest: string}
+  )
   readonly result?: {readonly state: 'pending' | 'approved' | 'rejected' | 'changes-requested' | 'answered' | 'cancelled' | 'superseded' | 'expired'; readonly resultId?: string; readonly completedAt?: string; readonly availableUntil?: string}
 }
 /** Who is expected to act next, derived by BReg. */

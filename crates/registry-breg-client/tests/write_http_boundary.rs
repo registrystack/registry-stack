@@ -1058,7 +1058,7 @@ async fn retired_plan_problems_have_only_generic_unknown_problem_semantics() {
         .unwrap_err();
     assert!(matches!(
         &error,
-        BaseRegistryClientError::UnrecognizedProblem { status: 400, trace_id }
+        BaseRegistryClientError::UnrecognizedProblem { status: 400, trace_id, .. }
             if trace_id.as_str() == TRACE_ID
     ));
     assert_eq!(error.kind(), "problem");
