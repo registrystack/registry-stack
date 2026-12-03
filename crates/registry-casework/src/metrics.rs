@@ -320,7 +320,7 @@ mod tests {
             "# HELP casework_request_refusals_total Requests refused, by the check that failed.\n\
              # TYPE casework_request_refusals_total counter\n",
         );
-        for check in FailedCheck::ALL {
+        for check in FailedCheck::shared() {
             let value = u8::from(counted == Some(check));
             text.push_str(&format!(
                 "casework_request_refusals_total{{check=\"{}\"}} {value}\n",

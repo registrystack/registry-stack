@@ -715,7 +715,7 @@ async fn every_refusal_is_counted_and_logged_under_the_check_it_failed() {
 /// The sum of every series of `documents_request_refusals_total`.
 async fn counted_in_total(prepared: &Prepared) -> u64 {
     let mut total = 0;
-    for check in FailedCheck::ALL {
+    for check in FailedCheck::shared() {
         total += counted(prepared, check).await;
     }
     total

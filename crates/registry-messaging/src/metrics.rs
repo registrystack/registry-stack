@@ -612,7 +612,7 @@ messaging_metrics_sample_failures_total{sample=\"dispatch-queue\"} 0
         let mut text = String::from(
             "# HELP messaging_request_refusals_total Requests refused, by the check that failed.\n# TYPE messaging_request_refusals_total counter\n",
         );
-        for check in FailedCheck::ALL {
+        for check in FailedCheck::shared() {
             text.push_str(&format!(
                 "messaging_request_refusals_total{{check=\"{}\"}} 0\n",
                 check.as_str()

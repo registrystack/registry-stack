@@ -461,7 +461,7 @@ mod tests {
         let text = metrics.render(&Sampled::default());
         assert!(text.contains("# TYPE scheduling_request_refusals_total counter"));
         assert!(text.contains("scheduling_request_refusals_total{check=\"scope\"} 1"));
-        for check in FailedCheck::ALL {
+        for check in FailedCheck::shared() {
             assert!(
                 text.contains(&format!(
                     "scheduling_request_refusals_total{{check=\"{}\"}}",

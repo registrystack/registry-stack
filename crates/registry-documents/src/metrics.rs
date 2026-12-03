@@ -577,7 +577,7 @@ mod tests {
     fn the_refusal_counter_lists_every_check_from_zero_and_counts_by_check() {
         let metrics = Metrics::default();
         let text = metrics.render(&Sampled::default());
-        for check in FailedCheck::ALL {
+        for check in FailedCheck::shared() {
             assert!(
                 text.contains(&format!(
                     "documents_request_refusals_total{{check=\"{}\"}} 0",

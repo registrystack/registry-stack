@@ -286,8 +286,7 @@ impl Run {
     }
 
     fn record(&mut self, name: &'static str, server: &ResourceServer, answer: Value) {
-        let counted = FailedCheck::ALL
-            .iter()
+        let counted = FailedCheck::shared()
             .filter_map(|check| {
                 let count = server
                     .refusal_recorder()
