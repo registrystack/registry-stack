@@ -6076,7 +6076,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-project.schema.json",
-        "sha256": "6b6d9371a98f18b3610acf64a4b4d8e565468a0033c3bd66f426bbbaf27d6dfd",
+        "sha256": "08552490a6a20e44d5978d6b0473151bbbb95bcf358f9f1ead69e0ce19b13876",
         "mediaType": "application/schema+json"
       }
     },

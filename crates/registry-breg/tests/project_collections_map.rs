@@ -25,7 +25,7 @@ const COLLECTIONS: [(&str, &str); 8] = [
     ("reviewAuthorities", "{protocol: id.registrystack.org/protocols/review/v1}"),
     (
         "statisticalDatasets",
-        "{unit: entry, population: active eq true, period: {type: flow, field: recorded-on, granularity: month, firstPeriod: 2025-01}, dimensions: [active]}",
+        "{recordType: entry, population: active eq true, period: {type: flow, field: recorded-on, granularity: month, firstPeriod: 2025-01}, dimensions: [active]}",
     ),
     (
         "evidenceProviders",
