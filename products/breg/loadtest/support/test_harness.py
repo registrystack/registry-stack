@@ -295,6 +295,28 @@ class BaseRegistryEngineHarnessTests(unittest.TestCase):
             with self.assertRaises(loadenv.LoadtestError):
                 loadenv.describe(root, repository)
 
+    def test_seed_entity_reads_nested_batch_record_ids_in_order(self) -> None:
+        identifiers = [
+            "00000000-0000-4000-8000-000000000001",
+            "00000000-0000-4000-8000-000000000002",
+        ]
+        results = [
+            {
+                "operation": "create",
+                "record": {"recordId": identifier, "revisionId": "1", "domainData": {}},
+                "etag": '"breg-fixture"',
+            }
+            for identifier in identifiers
+        ]
+        with (
+            unittest.mock.patch.object(seed, "post_batch", return_value=results),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            actual = seed.seed_entity(
+                "http://127.0.0.1:4321", "businesses", [{}, {}], unittest.mock.Mock(), 1, "businesses"
+            )
+        self.assertEqual(actual, identifiers)
+
     def test_seed_resumes_a_partial_seed_only_with_its_recorded_parameters(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             run_dir = Path(directory) / ".run"

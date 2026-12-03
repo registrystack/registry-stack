@@ -151,11 +151,12 @@ def post_batch(
 def record_id(result: Any) -> str:
     if not isinstance(result, dict):
         raise SeedError("batch result is not an object")
-    record = result.get("data")
-    if isinstance(record, dict):
-        identifier = record.get("recordId")
-        if isinstance(identifier, str):
-            return identifier
+    for member in ("record", "data"):
+        record = result.get(member)
+        if isinstance(record, dict):
+            identifier = record.get("recordId")
+            if isinstance(identifier, str):
+                return identifier
     for key in ("id", "recordId", "record_id"):
         value = result.get(key)
         if isinstance(value, str):
