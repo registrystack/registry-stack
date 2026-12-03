@@ -2132,9 +2132,7 @@ fn validate_import_response(
             .ok_or(DataError::InvalidResponse)?,
     )
     .map_err(|_| DataError::InvalidResponse)?;
-    let results = object["results"]
-        .as_array()
-        .ok_or(DataError::InvalidResponse)?;
+    let results = crate::batch_result::results(&value).ok_or(DataError::InvalidResponse)?;
     let submitted = parse_json_strict(&chunk.canonical_body)
         .map_err(|_| DataError::InvalidResponse)?["items"]
         .as_array()
@@ -2144,36 +2142,22 @@ fn validate_import_response(
         return Err(DataError::InvalidResponse);
     }
     for (result, submitted) in results.iter().zip(&submitted) {
-        let result = result.as_object().ok_or(DataError::InvalidResponse)?;
-        require_exact_keys(
-            result,
-            &[
-                "operation",
-                "recordId",
-                "revisionIdentifier",
-                "etag",
-                "domainData",
-            ],
-        )
-        .map_err(|_| DataError::InvalidResponse)?;
+        let item = result.as_object().ok_or(DataError::InvalidResponse)?;
+        require_exact_keys(item, &["operation", "record", "etag"])
+            .map_err(|_| DataError::InvalidResponse)?;
         let expected_operation = submitted["operation"]
             .as_str()
             .ok_or(DataError::InvalidResponse)?;
-        if result["operation"].as_str() != Some(expected_operation)
-            || !result["recordId"].as_str().is_some_and(valid_uuid)
-            || !result["revisionIdentifier"]
-                .as_str()
-                .is_some_and(valid_revision_identifier)
-            || !result["etag"].as_str().is_some_and(valid_strong_etag)
+        crate::batch_result::position(result).ok_or(DataError::InvalidResponse)?;
+        let record = &item["record"];
+        if item["operation"].as_str() != Some(expected_operation)
+            || !item["etag"].as_str().is_some_and(valid_strong_etag)
+            || (expected_operation == "patch"
+                && record["recordId"].as_str() != submitted["recordId"].as_str())
         {
             return Err(DataError::InvalidResponse);
         }
-        if expected_operation == "patch"
-            && result["recordId"].as_str() != submitted["recordId"].as_str()
-        {
-            return Err(DataError::InvalidResponse);
-        }
-        let data = result["domainData"]
+        let data = record["domainData"]
             .as_object()
             .ok_or(DataError::InvalidResponse)?;
         if !valid_response_data(data, &plan.response_fields) {
@@ -2396,4 +2380,67 @@ fn hex_digest(digest: impl IntoIterator<Item = u8>) -> String {
         write!(&mut encoded, "{byte:02x}").expect("writing to String cannot fail");
     }
     encoded
+}
+
+#[cfg(test)]
+mod import_response_tests {
+    use super::*;
+
+    #[test]
+    fn import_validates_nested_patch_results_in_request_order() {
+        let first = "123e4567-e89b-42d3-a456-426614174001";
+        let second = "123e4567-e89b-42d3-a456-426614174002";
+        let chunk = DataChunk {
+            index: 0,
+            start_item: 0,
+            end_item: 2,
+            next_byte_offset: 0,
+            canonical_body: canonicalize_json(&json!({"items": [
+                {"operation": "patch", "recordId": first, "ifMatch": "\"breg-first\"", "patch": [{"op": "replace", "path": "/label", "value": "first"}]},
+                {"operation": "patch", "recordId": second, "ifMatch": "\"breg-second\"", "patch": [{"op": "replace", "path": "/label", "value": "second"}]}
+            ]})).unwrap(),
+            digest: String::new(),
+            prefix_digest: String::new(),
+        };
+        let plan = DataImportPlan {
+            entity_id: "widget".to_owned(),
+            operation: DataImportOperation::Patch,
+            profile_id: "editor".to_owned(),
+            input_digest: String::new(),
+            input_length: 0,
+            item_count: 2,
+            maximum_items: 2,
+            maximum_bytes: 4096,
+            chunks: Vec::new(),
+            route_path: String::new(),
+            through_import: false,
+            response_fields: BTreeMap::new(),
+        };
+        let mut batch = json!({
+            "results": [
+                {"operation": "patch", "etag": "\"breg-one\"", "record": {
+                    "recordId": first, "revisionId": "9007199254740993", "domainData": {}
+                }},
+                {"operation": "patch", "etag": "\"breg-two\"", "record": {
+                    "recordId": second, "revisionId": "2", "domainData": {}
+                }}
+            ],
+            "snapshot": "breg1_00000000-0000-4000-8000-000000000001"
+        });
+        let validate = |batch: &Value| {
+            let response = DataHttpResponse {
+                status: 200,
+                content_type: Some("application/json".to_owned()),
+                body: canonicalize_json(batch).unwrap(),
+            };
+            validate_import_response(&response, &plan, &chunk)
+        };
+
+        assert_eq!(validate(&batch), Ok(()));
+        batch["results"].as_array_mut().unwrap().swap(0, 1);
+        assert_eq!(validate(&batch), Err(DataError::InvalidResponse));
+        batch["results"].as_array_mut().unwrap().swap(0, 1);
+        batch["results"][0]["record"]["revisionId"] = json!(2);
+        assert_eq!(validate(&batch), Err(DataError::InvalidResponse));
+    }
 }

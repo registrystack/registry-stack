@@ -711,7 +711,9 @@ async fn a_member_writes_in_their_key() {
         ]}), None,
     ).await.success(StatusCode::OK);
     assert_eq!(batch.body["results"].as_array().unwrap().len(), 2);
-    let open = batch.body["results"][1]["recordId"].as_str().unwrap();
+    let open = batch.body["results"][1]["record"]["recordId"]
+        .as_str()
+        .unwrap();
     let linked = action(
         &fixture.app,
         &member,

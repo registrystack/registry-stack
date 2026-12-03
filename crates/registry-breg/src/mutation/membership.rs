@@ -288,17 +288,21 @@ impl<'a> RecordMembership<'a> {
 
 /// The records a stored Record or Batch response names, by `recordId`.
 pub(super) fn replayed_record_ids(body: &[u8]) -> Result<Vec<Uuid>, MutationError> {
-    let value: Value = serde_json::from_slice(body).map_err(|_| MutationError::Unavailable)?;
-    let ids = match value.get("results").and_then(Value::as_array) {
-        Some(results) => results
+    let value = registry_platform_canonical_json::parse_json_strict(body)
+        .map_err(|_| MutationError::Unavailable)?;
+    if value.get("results").is_some() {
+        return crate::batch_result::results(&value)
+            .ok_or(MutationError::Unavailable)?
             .iter()
-            .map(|result| result.get("recordId"))
-            .collect(),
-        None => vec![value.get("data").and_then(|data| data.get("recordId"))],
-    };
-    ids.into_iter()
-        .map(|id| json_key(id).ok_or(MutationError::Unavailable))
-        .collect()
+            .map(|result| {
+                crate::batch_result::position(result)
+                    .map(|(id, _)| id)
+                    .ok_or(MutationError::Unavailable)
+            })
+            .collect();
+    }
+    let id = value.pointer("/data/recordId");
+    Ok(vec![json_key(id).ok_or(MutationError::Unavailable)?])
 }
 
 /// A replay returns a stored write only while the caller still holds the
