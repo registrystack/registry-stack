@@ -1924,7 +1924,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_run_values_and_members_are_refused() {
+    fn invalid_run_values_and_missing_members_are_refused() {
         for mutate in [
             |wire: &mut Value| wire["status"] = json!("archived"),
             |wire: &mut Value| wire["status"] = json!(7),
@@ -1933,9 +1933,9 @@ mod tests {
             |wire: &mut Value| wire["operation"] = json!("delete"),
             |wire: &mut Value| wire["lastAttempt"]["outcome"] = json!("crashed"),
             |wire: &mut Value| {
-                wire["lastAttempt"] = json!({"outcome": "committed", "chunkIndex": 0, "extra": 1})
+                wire["lastAttempt"] = json!({"outcome": "committed"})
             },
-            |wire: &mut Value| wire["extra"] = json!("member"),
+            |wire: &mut Value| drop(wire.as_object_mut().unwrap().remove("blockedReason")),
             |wire: &mut Value| wire["inputDigest"] = json!("AAAA"),
             |wire: &mut Value| wire["runId"] = json!("not-a-uuid"),
             |wire: &mut Value| wire["recordType"] = json!("Facility"),
@@ -1987,10 +1987,10 @@ mod tests {
         for mutate in [
             |wire: &mut Value| wire["replayed"] = json!("yes"),
             |wire: &mut Value| wire["digest"] = json!(PREFIX_DIGEST.to_owned() + "0"),
-            |wire: &mut Value| wire["extra"] = json!(1),
+            |wire: &mut Value| drop(wire.as_object_mut().unwrap().remove("erased")),
             |wire: &mut Value| wire["batch"]["snapshot"] = json!("snapshot-1"),
             |wire: &mut Value| wire["batch"]["results"] = json!("none"),
-            |wire: &mut Value| wire["batch"]["extra"] = json!(1),
+            |wire: &mut Value| drop(wire["batch"].as_object_mut().unwrap().remove("snapshot")),
         ] {
             let mut wire = receipt_wire();
             mutate(&mut wire);
@@ -2052,7 +2052,7 @@ mod tests {
     }
 
     #[test]
-    fn submission_and_page_envelopes_decode_their_exact_members() {
+    fn submission_and_page_envelopes_require_known_members() {
         let run = run_wire();
         let receipt = receipt_wire();
         let submission = BRegIngestionChunkSubmission::from_members(
@@ -2064,11 +2064,6 @@ mod tests {
         assert_eq!(submission.run().run_id().to_string(), RUN_ID);
         assert_eq!(submission.receipt().chunk_index(), 0);
         for mutate in [
-            |wire: &mut Value| {
-                wire.as_object_mut()
-                    .expect("object")
-                    .insert("extra".to_owned(), json!(1));
-            },
             |wire: &mut Value| drop(wire.as_object_mut().expect("object").remove("receipt")),
             |wire: &mut Value| drop(wire.as_object_mut().expect("object").remove("run")),
         ] {
@@ -2108,12 +2103,12 @@ mod tests {
     #[test]
     fn envelope_decode_maps_strict_failures_to_protocol_body_failures() {
         let error = decode_envelope(
-            raw_document(&json!({"run": run_wire(), "extra": 1})),
+            raw_document(&json!({"extra": 1})),
             201,
             &["run"],
             |object| BRegIngestionRun::from_value(take_member(object, "run")?),
         )
-        .expect_err("an envelope with an extra member is a protocol failure");
+        .expect_err("an envelope missing its run is a protocol failure");
         let BaseRegistryClientError::Protocol { status, .. } = error else {
             panic!("a body mismatch is a protocol failure");
         };

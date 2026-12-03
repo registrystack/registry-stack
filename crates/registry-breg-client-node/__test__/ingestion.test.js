@@ -3,6 +3,8 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const http = require('node:http');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
 const { after, before, test } = require('node:test');
 
 const {
@@ -63,6 +65,13 @@ function receiptWire() {
   };
 }
 
+const receiptBytes = readFileSync(join(__dirname, '../../registry-breg-client/tests/fixtures/ordinary-ingestion-receipt.json'));
+const malformedReceipts = {
+  duplicate: receiptBytes.toString().replace('"marker": 1', '"marker": 1, "marker": 2'),
+  missing: receiptBytes.toString().replace('"erased": false,', ''),
+  mistyped: receiptBytes.toString().replace('"replayed": true', '"replayed": "true"'),
+};
+
 let server;
 let baseUrl;
 const seen = [];
@@ -77,19 +86,23 @@ before(async () => {
       // are relative to that base, like the assertions that read them.
       seen.push({ url: request.url.replace(/^\/tenant/, ''), method: request.method, contentType: request.headers['content-type'], accessReasons: request.headersDistinct['registry-access-reason'], body });
       const path = request.url.split('?')[0];
-      const answer = (status, document) => {
+      const answerBytes = (status, bytes) => {
         response.setHeader('traceparent', TRACEPARENT);
         response.setHeader('content-type', 'application/json');
         response.setHeader('cache-control', 'no-store');
         response.setHeader('vary', 'authorization, accept');
         response.statusCode = status;
-        response.end(JSON.stringify(document));
+        response.end(bytes);
+      };
+      const answer = (status, document) => {
+        answerBytes(status, JSON.stringify(document));
       };
       if (request.method === 'POST' && path.endsWith('/v1/records/people/ingestion-runs')) {
         return answer(201, { run: runWire() });
       }
       if (request.method === 'GET' && path.includes('/chunks/0/receipt')) {
-        return answer(200, { receipt: receiptWire() });
+        const profile = new URL(request.url, 'http://localhost').searchParams.get('accessProfile');
+        return answerBytes(200, malformedReceipts[profile] ?? receiptBytes);
       }
       if (request.method === 'GET' && /ingestion-runs\/[0-9a-f-]+$/.test(path)) {
         return answer(200, { run: runWire({ status: 'cancelled', nextChunkIndex: 1 }) });
@@ -331,8 +344,12 @@ test('submitIngestionChunk sends the encoded chunk under the run profile', async
 
 test('ingestionChunkReceipt reads one retained receipt and reports an erased one', async () => {
   const client = new BaseRegistryClient({ baseUrl });
+  const before = seen.length;
   const retained = await client.ingestionChunkReceipt('people', RUN_ID, 0, 'importer.v1');
-  assert.equal(retained.value.replayed, false);
+  const expected = { ...receiptWire(), replayed: true };
+  expected.batch.results[0].futureItem = true;
+  assert.deepEqual(retained.value, expected);
+  assert.equal(retained.value.replayed, true);
   assert.equal(retained.value.batch.results.length, 1);
   assert.equal(seen.at(-1).url, `/v1/records/people/ingestion-runs/${RUN_ID}/chunks/0/receipt?accessProfile=importer.v1`);
   await assert.rejects(client.ingestionChunkReceipt('people', RUN_ID, 1, 'importer.v1'), (error) => (
@@ -341,6 +358,12 @@ test('ingestionChunkReceipt reads one retained receipt and reports an erased one
     && error.code === 'ingestion.receipt-erased'
     && error.status === 410
   ));
+  for (const profile of Object.keys(malformedReceipts)) {
+    await assert.rejects(client.ingestionChunkReceipt('people', RUN_ID, 0, profile), (error) => (
+      error instanceof BaseRegistryClientError && error.kind === 'protocol'
+    ));
+  }
+  assert.equal(seen.length - before, 5);
 });
 
 test('each ingestion exchange sends only its explicit reason header', async () => {

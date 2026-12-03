@@ -107,7 +107,7 @@ test('native JSON methods preserve values, metadata, cursors and mutation precon
     if (path.endsWith(':batch')) {
       const revision = request.headers['idempotency-key'] === 'exact-batch' ? '9007199254740992' : '2';
       const operation = JSON.parse(body).items[0].operation;
-      return response.end(`{"snapshot":"breg1_${applicationId}","results":[{"operation":"${operation}","recordId":"${id}","revisionIdentifier":"${revision}","etag":"\\"breg-record-000000000002\\"","domainData":{"wide":9007199254740992}}]}`);
+      return response.end(`{"snapshot":"breg1_${applicationId}","results":[{"operation":"${operation}","recordId":"${id}","revisionIdentifier":"${revision}","etag":"\\"breg-record-000000000002\\"","domainData":{"wide":9007199254740992},"futureItem":null}],"futureBatch":true}`);
     }
     response.setHeader('link','<https://id.registrystack.org/profiles/registry-record/v1>; rel="profile", </v1/schemas/item>; rel="describedby"');
     response.setHeader('etag','"breg-record-000000000001"');
@@ -207,6 +207,8 @@ test('native JSON methods preserve values, metadata, cursors and mutation precon
     const batchResult = await client.batchRecords(batch,{items:[{operation:'create',data:{wide:1}}],
       changeContext:{kind:'correction',reasonCode:'verified-source',reasonText:'Correct source',sourceReferences:['case:1']}},'batch-one','Review é');
     assert.equal(requests.at(-1).headers['registry-access-reason'], 'UmV2aWV3IMOp');
+    assert.ok(!Object.hasOwn(batchResult.value, 'futureBatch'));
+    assert.ok(!Object.hasOwn(batchResult.value.results[0], 'futureItem'));
     assert.equal(batchResult.value.results[0].recordId,id);
     assert.equal(batchResult.value.results[0].revisionIdentifier,'2');
     assert.equal(batchResult.value.results[0].domainData.wide,9007199254740992);
