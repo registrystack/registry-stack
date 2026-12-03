@@ -14,18 +14,27 @@ const native = require('./index');
  * `map_client_error`), as properties on a thrown `Error` rather than as JSON
  * text a caller has to `JSON.parse` out of `.message`.
  *
- * `kind` is always present; `status`, `code`, `traceId`,
- * `retryAfterSeconds`, `transportKind`, and `tokenKind` are present only when
- * the underlying failure carries them.
+ * `kind` is always present. `status`, `code`, `problemType`, `traceId`,
+ * `retryAfterSeconds`, `transportKind`, and `tokenKind` appear when supplied
+ * by the underlying failure.
  */
 class EvidenceClientError extends Error {
   constructor(envelope) {
     super(envelope.message);
     this.name = 'EvidenceClientError';
     this.kind = envelope.kind;
+    if (envelope.problemType !== undefined) {
+      // Problem identifiers remain accessible without including them in
+      // default inspection or serialization of the error.
+      Object.defineProperties(this, {
+        code: { value: envelope.code },
+        problemType: { value: envelope.problemType },
+      });
+    } else if (envelope.code !== undefined) {
+      this.code = envelope.code;
+    }
     for (const field of [
       'status',
-      'code',
       'traceId',
       'retryAfterSeconds',
       'transportKind',

@@ -389,10 +389,11 @@ export interface EvidenceRequestBatchSpec {
  *
  * `kind` is always present. The rest are present only when the underlying
  * failure carries them:
- * - `status`: `denied`, `invalid-request`, `unavailable`, `protocol`, and any `token` failure whose `tokenKind`
- *   is `protocol`
- * - `code`: `denied`, `invalid-request`, `unavailable`, `protocol` (optional), `verification`, and any `token`
- *   failure whose `tokenKind` is `refused`
+ * - `status`: `denied`, `invalid-request`, `unavailable`, `protocol`, a
+ *   `not-available` status fallback, or a `token` failure with `tokenKind` of `protocol`
+ * - `code`: a Problem code, a verifier failure kind, or a token refusal code
+ * - `problemType`: the validated type URI for a classified Problem, including
+ *   future Problems that use status fallback
  * - `traceId`: `denied`, `not-available`, `invalid-request`, `unavailable`, `protocol` (all optional)
  * - `retryAfterSeconds`: `denied`, `protocol` (both optional)
  * - `transportKind`: `transport`, and any `token` failure whose `tokenKind`
@@ -403,6 +404,7 @@ export declare class EvidenceClientError extends Error {
   readonly kind: string
   readonly status?: number
   readonly code?: string
+  readonly problemType?: string
   readonly traceId?: string
   readonly retryAfterSeconds?: number
   readonly transportKind?: string

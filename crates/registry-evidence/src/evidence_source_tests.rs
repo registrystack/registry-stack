@@ -1501,6 +1501,43 @@ fn signed_evidence_host_config_has_no_access_attribution_override_surface() {
 }
 
 #[test]
+fn signed_evidence_compiler_refuses_a_repeated_definition_member() {
+    use registry_adapter_engine::evidence::{
+        compile_evidence_pack_with_protocols, EvidenceCompileError, EvidenceLimits,
+    };
+
+    let valid = serde_json::to_string(&signed_evidence_test_protocol()).unwrap();
+    let member = r#""kind":"criterion""#;
+    assert_eq!(valid.matches(member).count(), 1);
+    let repeated = valid.replacen(member, &format!("{member},{member}"), 1);
+    for (config, accepted) in [(valid, true), (repeated, false)] {
+        let prepared = prepare_signed_evidence_fixture(
+            "duplicate-subject-binding-secret-32-bytes-minimum",
+            "https://source.invalid",
+            "https://identity.invalid/token",
+            config.as_bytes(),
+            &FixtureCeilings::deployment_defaults(),
+            |_| {},
+        );
+        let bundle = crate::bundle::Bundle::load(&prepared.bundle_root)
+            .expect("the fixture preserves the digest-pinned raw config");
+        let closure = bundle.source_pack("source-b").unwrap();
+        let result = compile_evidence_pack_with_protocols(
+            &closure.pack(),
+            "residence-region",
+            &closure.artifacts(),
+            EvidenceLimits::default(),
+            &crate::host_protocol::registry().unwrap(),
+        );
+        if accepted {
+            assert!(result.is_ok(), "the original contract compiles");
+        } else {
+            assert!(matches!(result, Err(EvidenceCompileError::HostProtocol)));
+        }
+    }
+}
+
+#[test]
 fn signed_evidence_pack_refuses_unauthenticated_protocol_before_io() {
     let protocol = serde_json::to_vec(&signed_evidence_test_protocol()).unwrap();
     let prepared = prepare_unauthenticated_signed_evidence_fixture(

@@ -2,8 +2,11 @@
 
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
+const { inspect } = require('node:util');
 
-const { EvidenceClient, EvidenceClientError } = require('..');
+const responseFixtures = require('../../../products/platform/fixtures/client-response-tolerance/evidence.json');
+
+const { EvidenceClient, EvidenceClientError, SdJwtVcBatchResponse } = require('..');
 const { startStubServer } = require('./helpers/stub-server');
 const { generateSigningKey, signEvidence, requestSpec, evidenceFor } = require('./helpers/live-signing');
 
@@ -183,29 +186,134 @@ test('503 with an unavailable code maps to an unavailable failure without Retry-
   });
 });
 
-test('an unknown valid problem code falls back by HTTP status and preserves the code', async () => {
-  const stub = await startStubServer({
-    'POST /v1/evidence': (req, res) => {
-      res.writeHead(409, {
-        'content-type': 'application/problem+json',
-        traceparent: TRACEPARENT,
+test('shared problems retain validated identifiers through status fallback', async (t) => {
+  for (const fixture of responseFixtures.problems) {
+    await t.test(fixture.name, async () => {
+      const stub = await startStubServer({
+        'POST /v1/evidence': (_req, res) => {
+          res.writeHead(fixture.status, {
+            'content-type': 'application/problem+json',
+            'retry-after': '2',
+          });
+          res.end(fixture.body);
+        },
       });
-      res.end(JSON.stringify({
-        type: 'https://id.registrystack.org/problems/registry-evidence/request/future-conflict',
-        title: 'Future request conflict',
-        status: 409,
-        detail: 'The request conflicts with future service state.',
-        code: 'request.future-conflict',
-        traceId: TRACE_ID,
-      }));
+      await assertMappedFailure(stub, (error) => {
+        assert.equal(error.kind, fixture.kind);
+        assert.equal(error.status, fixture.status);
+        assert.equal(error.code, fixture.code);
+        assert.equal(error.problemType, fixture.problemType);
+        assert.equal(error.traceId, TRACE_ID);
+        assert.equal(error.retryAfterSeconds, fixture.status === 429 ? 2 : undefined);
+        const diagnostics = [String(error), inspect(error), JSON.stringify(error)].join(' ');
+        assert.ok(!diagnostics.includes('Example problem'));
+        if (fixture.problemType) assert.ok(!diagnostics.includes(fixture.problemType));
+        if (fixture.code?.includes('future-')) assert.ok(!diagnostics.includes(fixture.code));
+      });
+      assert.equal(stub.requests.length, 1);
+    });
+  }
+});
+
+test('shared ordinary responses accept additions and require unique, complete JSON', async () => {
+  let definitions;
+  let batch;
+  const stub = await startStubServer({
+    'GET /v1/evidence-definitions': (_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(definitions);
+    },
+    'POST /v1/evidence/batch': (_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/vnd.registrystack.evidence.request-batch+json' });
+      res.end(batch);
     },
   });
-  await assertMappedFailure(stub, (mapped) => {
-    assert.equal(mapped.kind, 'invalid-request');
-    assert.equal(mapped.status, 409);
-    assert.equal(mapped.code, 'request.future-conflict');
-    assert.equal(mapped.traceId, TRACE_ID);
+  const isProtocol = (error) => error instanceof EvidenceClientError
+    && error.kind === 'protocol' && error.status === 200;
+  try {
+    const { client } = await clientAndPrepared(stub);
+    const { responseFormat: _format, subjects, subjectExpectations, ...common } = requestSpec();
+    const item = { subjects, subjectExpectations };
+    const prepareBatch = () => client.prepareBatch({ ...common, items: [item, item] });
+    for (const name of ['additive', 'duplicate', 'missingRequired']) {
+      definitions = responseFixtures.definitions[name];
+      batch = responseFixtures.requestBatch[name];
+      const holderBatch = Buffer.from(responseFixtures.holderBatch[name]);
+      if (name === 'additive') {
+        const document = await client.discover();
+        assert.equal(document.schema, 'registry.evidence-definitions/v1');
+        assert.deepEqual(document.definitions, []);
+        assert.equal(document.futureMember, undefined);
+        const verified = await client.requestAndVerifyBatch(prepareBatch());
+        assert.deepEqual(verified.items, [{ status: 'notAvailable' }, { status: 'notAvailable' }]);
+        assert.deepEqual(new SdJwtVcBatchResponse(holderBatch).credentials,
+          ['credential-for-key-0', 'credential-for-key-1']);
+      } else {
+        await assert.rejects(client.discover(), isProtocol);
+        await assert.rejects(client.requestAndVerifyBatch(prepareBatch()), isProtocol);
+        assert.throws(() => new SdJwtVcBatchResponse(holderBatch), isProtocol);
+      }
+    }
+  } finally {
+    await stub.close();
+  }
+});
+
+test('shared discovery defaults omitted binding mode and channel', async () => {
+  const stub = await startStubServer({
+    'GET /v1/evidence-definitions': (_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(responseFixtures.definitionsWithoutModes);
+    },
   });
+  try {
+    const { client } = await clientAndPrepared(stub);
+    const { definitions } = await client.discover();
+    assert.equal(definitions.length, 1);
+    assert.equal(definitions[0].subjectBindingMode, undefined);
+    assert.equal(definitions[0].channel, undefined);
+  } finally {
+    await stub.close();
+  }
+});
+
+test('shared ordinary responses refuse wrong JSON types', async (t) => {
+  const routes = {
+    definitions: ['GET /v1/evidence-definitions', 'application/json'],
+    requestBatch: ['POST /v1/evidence/batch', 'application/vnd.registrystack.evidence.request-batch+json'],
+    jwks: ['GET /.well-known/evidence/jwks.json', 'application/jwk-set+json'],
+  };
+  const isProtocol = (error) => error instanceof EvidenceClientError
+    && error.kind === 'protocol' && error.status === 200;
+  for (const { target, name, body } of responseFixtures.wrongShapes) {
+    await t.test(name, async () => {
+      if (target === 'holderBatch') {
+        assert.throws(() => new SdJwtVcBatchResponse(Buffer.from(body)), isProtocol);
+        return;
+      }
+      const [route, mediaType] = routes[target];
+      const stub = await startStubServer({
+        [route]: (_req, res) => {
+          res.writeHead(200, { 'content-type': mediaType });
+          res.end(body);
+        },
+      });
+      try {
+        const { client } = await clientAndPrepared(stub);
+        const { responseFormat: _format, subjects, subjectExpectations, ...common } = requestSpec();
+        const item = { subjects, subjectExpectations };
+        const invoke = {
+          definitions: () => client.discover(),
+          requestBatch: () => client.requestAndVerifyBatch(
+            client.prepareBatch({ ...common, items: [item, item] })),
+          jwks: () => client.fetchJwks(),
+        };
+        await assert.rejects(invoke[target](), isProtocol);
+      } finally {
+        await stub.close();
+      }
+    });
+  }
 });
 
 test('a 200 response under the wrong media type is refused as a protocol failure', async () => {
