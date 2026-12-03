@@ -20,6 +20,13 @@ use support::{
     action_receipt, problem, proposal, Mock, APPLICATION_ID, PROPOSAL_ID, RECORD_ID, TOKEN,
 };
 
+// Current GET replies report whose turn it is. Older receipts can omit it.
+fn current_proposal(state: &str, revision: u64, turn: &str) -> support::MockResponse {
+    let mut value = proposal(state, revision);
+    value["turn"] = json!(turn);
+    support::mutation_json(StatusCode::OK, value)
+}
+
 fn key(step: &str) -> CommandKey {
     CommandKey::new(format!("adapter-unit/company/{step}")).expect("derived key")
 }
@@ -325,7 +332,7 @@ async fn item_scoped_refusals_stay_refused_outcomes() {
 async fn proposal_submit_completes_at_the_submitted_receipt() {
     let mock = Mock::start("proposal", false).await;
     // The send's fresh authorized read, then the transition.
-    mock.push(support::mutation_json(StatusCode::OK, proposal("draft", 2)));
+    mock.push(current_proposal("draft", 2, "party"));
     mock.push(support::mutation_json(
         StatusCode::OK,
         proposal("submitted", 3),
@@ -359,7 +366,7 @@ async fn proposal_submit_completes_at_the_submitted_receipt() {
 async fn proposal_submit_horizon_refusals_surface_and_recover_by_reading() {
     // Send answers 409 key-reused: refused, never a fallback.
     let mock = Mock::start("proposal", false).await;
-    mock.push(support::mutation_json(StatusCode::OK, proposal("draft", 2)));
+    mock.push(current_proposal("draft", 2, "party"));
     mock.push(problem(BRegProblemCode::IdempotencyConflict));
     let stored = {
         let prepared = mock
@@ -388,7 +395,7 @@ async fn proposal_submit_horizon_refusals_surface_and_recover_by_reading() {
     // Send answers 410 expired: refused, and recovery reads the resource
     // and returns the observed outcome without sending again.
     let mock = Mock::start("proposal", false).await;
-    mock.push(support::mutation_json(StatusCode::OK, proposal("draft", 2)));
+    mock.push(current_proposal("draft", 2, "party"));
     mock.push(problem(BRegProblemCode::IdempotencyExpired));
     let refused = {
         let prepared = mock
@@ -408,10 +415,7 @@ async fn proposal_submit_horizon_refusals_surface_and_recover_by_reading() {
         Some("idempotency.expired")
     );
     // The read shows the transition already holds: observed completion.
-    mock.push(support::mutation_json(
-        StatusCode::OK,
-        proposal("submitted", 3),
-    ));
+    mock.push(current_proposal("submitted", 3, "official"));
     let recovered = {
         let prepared = mock
             .connector
@@ -438,7 +442,7 @@ async fn proposal_submit_horizon_refusals_surface_and_recover_by_reading() {
 async fn proposal_submit_unknown_outcome_recovers_to_the_observed_or_replayed_result() {
     let mock = Mock::start("proposal", false).await;
     // First send: the fresh read answers, then the transition hangs.
-    mock.push(support::mutation_json(StatusCode::OK, proposal("draft", 2)));
+    mock.push(current_proposal("draft", 2, "party"));
     mock.push(support::mutation_json(StatusCode::OK, json!({})).hanging());
     let stored = {
         let prepared = mock
@@ -461,7 +465,7 @@ async fn proposal_submit_unknown_outcome_recovers_to_the_observed_or_replayed_re
     assert_eq!(uncertain.category, OutcomeCategory::Uncertain);
     // Recovery: the fresh read proves the draft still holds, so the exact
     // prepared transition is re-armed and executed under the same key.
-    mock.push(support::mutation_json(StatusCode::OK, proposal("draft", 2)));
+    mock.push(current_proposal("draft", 2, "party"));
     mock.push(support::mutation_json(
         StatusCode::OK,
         proposal("submitted", 3),
@@ -496,10 +500,7 @@ async fn proposal_submit_refuses_when_the_draft_left_the_transition_behind() {
     let mock = Mock::start("proposal", false).await;
     // The read shows the draft was cancelled: the transition can never
     // run, and no mode falls back.
-    mock.push(support::mutation_json(
-        StatusCode::OK,
-        proposal("cancelled", 3),
-    ));
+    mock.push(current_proposal("cancelled", 3, "nobody"));
     let outcome = {
         let prepared = mock
             .connector
@@ -520,14 +521,8 @@ async fn proposal_submit_refuses_when_the_draft_left_the_transition_behind() {
 #[tokio::test(flavor = "multi_thread")]
 async fn proposal_status_read_and_observation_agree() {
     let mock = Mock::start("proposal", false).await;
-    mock.push(support::mutation_json(
-        StatusCode::OK,
-        proposal("submitted", 3),
-    ));
-    mock.push(support::mutation_json(
-        StatusCode::OK,
-        proposal("submitted", 3),
-    ));
+    mock.push(current_proposal("submitted", 3, "official"));
+    mock.push(current_proposal("submitted", 3, "official"));
     let summary = mock
         .connector
         .reads()
@@ -680,7 +675,7 @@ async fn proposal_submit_recovery_past_the_receipt_horizon_is_uncertain() {
     // exchange answers that the key's receipt expired: whether the first
     // attempt committed is not proven either way.
     let mock = Mock::start("proposal", false).await;
-    mock.push(support::mutation_json(StatusCode::OK, proposal("draft", 2)));
+    mock.push(current_proposal("draft", 2, "party"));
     mock.push(problem(BRegProblemCode::IdempotencyExpired));
     let prepared = mock
         .connector
