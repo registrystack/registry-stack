@@ -217,6 +217,30 @@
       "reason": "The unknown BReg request.plan_refused Problem is a synthetic client decoding fixture, not a current runtime Problem inventory entry."
     },
     {
+      "path": "crates/registry-casework-client/tests/fixtures/direct-response-additions.json",
+      "uri": "https://id.registrystack.org/problems/registry-casework/review/future-safe",
+      "classification": "fixture",
+      "reason": "This synthetic Casework Problem tests whether the direct client preserves an unknown but well-formed Problem type."
+    },
+    {
+      "path": "crates/registry-casework-client/tests/fixtures/problem-responses.json",
+      "uri": "https://id.registrystack.org/problems/registry-casework/review/future-safe",
+      "classification": "fixture",
+      "reason": "This synthetic Casework Problem exercises unknown Problem handling across status codes in direct and delegated clients."
+    },
+    {
+      "path": "crates/registry-casework-client/tests/fixtures/problem-responses.json",
+      "uri": "https://id.registrystack.org/problems/registry-casework/review/unrelated",
+      "classification": "fixture",
+      "reason": "This synthetic Casework Problem type intentionally disagrees with the response code to test rejection by direct and delegated clients."
+    },
+    {
+      "path": "crates/registry-casework-client/tests/http_boundary.rs",
+      "uri": "https://id.registrystack.org/problems/registry-casework/review/other",
+      "classification": "fixture",
+      "reason": "This synthetic Casework Problem type replaces the fixture's matching type to test protocol rejection at the direct HTTP boundary."
+    },
+    {
       "path": "crates/registry-discovery-client/tests/fixtures/http-responses.json",
       "uri": "https://id.registrystack.org/problems/registry-discovery/future-conflict",
       "classification": "fixture",
