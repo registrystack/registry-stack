@@ -2512,17 +2512,36 @@ mod tests {
         })
     }
 
-    /// One retained receipt, naming the chunk and digest the server committed.
-    fn ingestion_receipt_value(chunk_index: u64, digest: &str, replayed: bool) -> Value {
+    /// One retained create receipt, naming the chunk and digest the server committed.
+    fn ingestion_receipt_value(
+        chunk: &registry_breg::data::DataChunk,
+        replayed: bool,
+        snapshot: &str,
+    ) -> Value {
+        let batch = parse_json_strict(chunk.canonical_body()).unwrap();
+        let items = batch["items"].as_array().unwrap();
+        let results = chunk
+            .item_range()
+            .zip(items)
+            .map(|(position, item)| {
+                assert_eq!(item["operation"], "create");
+                json!({
+                    "operation": "create",
+                    "etag": "\"breg-record-v1-abcdef012345\"",
+                    "record": {
+                        "recordId": format!("00000000-0000-4000-8000-{:012x}", position + 1),
+                        "revisionId": "1",
+                        "domainData": item["data"]
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
         json!({
-            "chunkIndex": chunk_index,
-            "digest": digest,
+            "chunkIndex": chunk.index(),
+            "digest": chunk.digest(),
             "replayed": replayed,
             "erased": false,
-            "batch": {
-                "snapshot": "breg1_00000000-0000-4000-8000-000000000002",
-                "results": []
-            }
+            "batch": {"snapshot": snapshot, "results": results}
         })
     }
 
@@ -2552,10 +2571,10 @@ mod tests {
         replayed: bool,
         run_status: &str,
     ) -> Vec<u8> {
-        let chunk = encode_ingestion_chunk(plan, input, chunk_index).unwrap();
+        let chunk = &plan.chunks()[usize::try_from(chunk_index).unwrap()];
         let body = canonicalize_json(&json!({
             "run": ingestion_run_value(plan, input, chunk_index + 1, run_status),
-            "receipt": ingestion_receipt_value(chunk_index, chunk.digest(), replayed),
+            "receipt": ingestion_receipt_value(chunk, replayed, "breg1_00000000-0000-4000-8000-000000000002"),
         }))
         .unwrap();
         ingestion_http_response(200, "OK", &body)
@@ -2887,39 +2906,13 @@ mod tests {
             ))
         };
         let submission = |index: u64, status| {
-            let chunk = encode_ingestion_chunk(&plan, &input, index).unwrap();
-            let planned = &plan.chunks()[index as usize];
-            let batch = parse_json_strict(planned.canonical_body()).unwrap();
-            let results = planned
-                .item_range()
-                .zip(batch["items"].as_array().unwrap())
-                .map(|(position, item)| {
-                    json!({
-                        "operation": "create",
-                        "etag": "\"breg-record-v1-abcdef012345\"",
-                        "record": {
-                            "recordId": format!("00000000-0000-4000-8000-{:012x}", position + 1),
-                            "revisionId": "1",
-                            "domainData": item["data"]
-                        }
-                    })
-                })
-                .collect::<Vec<_>>();
+            let chunk = &plan.chunks()[usize::try_from(index).unwrap()];
             answer(
                 200,
                 "OK",
                 json!({
                     "run": run(index + 1, status),
-                    "receipt": {
-                        "chunkIndex": index,
-                        "digest": chunk.digest(),
-                        "replayed": false,
-                        "erased": false,
-                        "batch": {
-                            "snapshot": "breg1_00000000-0000-4000-8000-000000000004",
-                            "results": results
-                        }
-                    }
+                    "receipt": ingestion_receipt_value(chunk, false, "breg1_00000000-0000-4000-8000-000000000004")
                 }),
             )
         };

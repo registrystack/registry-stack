@@ -816,6 +816,20 @@ pub fn ingestion_run(status: &str, next_chunk: u64, committed: u64, prefix: &str
 /// The committed chunk receipt beside the run state. The fixture run
 /// announces two items, so a two-item chunk completes it.
 pub fn chunk_submission(items: &[Value], replayed: bool) -> Value {
+    let record_ids = [RECORD_ID, OTHER_RECORD_ID];
+    assert!((1..=record_ids.len()).contains(&items.len()));
+    let results = items
+        .iter()
+        .zip(record_ids)
+        .map(|(item, record_id)| {
+            assert_eq!(item["operation"], "create");
+            json!({
+                "operation": "create",
+                "etag": SERVER_ETAG,
+                "record": {"recordId": record_id, "revisionId": "1", "domainData": item["data"]}
+            })
+        })
+        .collect::<Vec<_>>();
     let complete = items.len() == 2;
     let empty_prefix = ingestion_prefix_digest(&[]);
     let run = ingestion_run(
@@ -835,7 +849,7 @@ pub fn chunk_submission(items: &[Value], replayed: bool) -> Value {
             "digest": ingestion_chunk_digest(items).expect("fixture chunk digest"),
             "replayed": replayed,
             "erased": false,
-            "batch": {"snapshot": format!("breg1_{RUN_ID}"), "results": []}
+            "batch": {"snapshot": format!("breg1_{RUN_ID}"), "results": results}
         }
     })
 }
