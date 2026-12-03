@@ -25,12 +25,14 @@ CANDIDATE_PACKAGES = (
     "breg-mcp-candidate",
     "breg-review-candidate",
     "casework-candidate",
+    "coordinator-candidate",
     "discovery-candidate",
     "evidence-candidate",
     "evidence-oid4vci-candidate",
     "messaging-candidate",
     "mint-candidate",
     "registry-render-candidate",
+    "registry-session-candidate",
     # Retain cleanup access for private historical versions until their
     # lifecycle is closed explicitly. This does not make Relay releasable.
     "relay-candidate",
