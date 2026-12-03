@@ -128,9 +128,9 @@ fn load(path: &Path, declared: DeclaredPosture) -> Result<ProvisionInput, Vec<Di
 
 /// `apply` grants to `deployment.runtimeRole` and the service requires its
 /// connection to log in as that role, so a runtime URL naming another user
-/// would provision a role neither of them uses. A URL with no user, or one
-/// that does not parse, gets its own message. The diagnostic names the
-/// configured role, never the URL.
+/// would provision a role neither of them uses. The platform parser reports
+/// invalid URLs. A parsed connection string without a user gets the role
+/// mismatch code and a message that names only the configured role.
 fn require_runtime_role(
     runtime_url: &str,
     expected: &str,
