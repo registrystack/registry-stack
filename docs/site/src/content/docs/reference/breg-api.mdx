@@ -213,9 +213,10 @@ checks answers `400 query.cursor-invalid`. With `$count`, the response carries t
 ## Query options
 
 Options apply only where the grant permits them: `$select` draws from `readableFields`, `$filter`
-from `filterableFields`, `$orderby` from `sortableFields`, and `$count` needs `allowCount`. Anything
-else answers `400 query.invalid` with `fieldPath` naming the parameter. An unknown field and a
-withheld field return the same problem, and the field itself is never named.
+from `filterableFields`, `$orderby` from `sortableFields`, and `$count` needs `allowCount`.
+A `400 query.invalid` response can name the offending parameter in `fieldPath`.
+Some query faults report the whole query or omit the location.
+An unknown field and a withheld field return the same problem, and the field itself is never named.
 
 A grant that sets `requiredFilters` also refuses a list, and a `$count`, whose `$filter` does not
 pin every field of one listed set with a top-level `eq` predicate. The answer is
@@ -743,7 +744,7 @@ Use the promoted links in `messages` on a Proposal or
 - `POST /v1/proposals/{proposal_id}/messages` sends `{"text":"…"}` with
   `If-Match` and `Idempotency-Key`.
 - `GET /v1/proposals/{proposal_id}/messages` pages newest first. Pass the
-  previous response's `nextCursor` as `after` to continue.
+  previous response's `nextCursor` as `cursor` to continue.
 - `POST /v1/proposals/{proposal_id}/messages/read` sends
   `{"through":"<message-id>"}`. This advances the caller's side of the
   thread and takes neither command header.
@@ -998,13 +999,13 @@ A refusal is an RFC 9457 problem document with `Content-Type: application/proble
 ```
 
 Branch on `code`. `type` is the same code with each dot read as a path segment under
-`https://id.registrystack.org/problems/registry-breg/`. `detail` is the registered text of the code.
+`https://id.registrystack.org/problems/registry-breg/`. The problem code supplies the default `detail`.
 `traceId` is 32 hexadecimal characters that also appear in the request log and, for every journaled
 request, in its audit record. A request refused before admission for presenting no credential is
 counted on the metrics listener rather than journaled; see
 [scrape metrics](../../operate/breg-monitor/#scrape-metrics).
 
-`fieldPath` is present only when one member is at fault:
+`fieldPath` is optional and identifies the fault location when BReg provides one.
 
 | Refusal | `fieldPath` |
 | --- | --- |
@@ -1012,11 +1013,45 @@ counted on the metrics listener rather than journaled; see
 | Patch document | `/<n>` for operation `n`, `/<n>/op`, `/<n>/path` for a path outside `/data/` or a field you may not write, known or not, and `/<n>/value`. |
 | Batch body | `/items`, `/changeContext`, `/items/<n>`, `/items/<n>/operation`, `/items/<n>/recordId`, `/items/<n>/ifMatch`, `/items/<n>/patch`, and the create and patch forms above under `/items/<n>` and `/items/<n>/patch`. |
 | Header | `Idempotency-Key` when it is missing or malformed; `If-Match` when a batch request sends one, because each batch item carries its own `ifMatch`. |
-| Query | The parameter: `$select`, `$filter`, `$orderby`, `limit`, `$count`, `cursor`, `bbox`, `accessProfile`, `asOf`, `snapshot`, or `validAt`; on statistics routes also `from`, `to`, or `status`. A revision route takes none but `accessProfile` and names the first other one you sent. |
+| Query | A recognised parameter such as `$filter` or `limit`, or the fixed location `query` for the whole query. |
 
-A name you sent is never echoed: an unknown member and a withheld one stop at the same location.
-An oversized or non-JSON body, an undefined query parameter, a malformed query string, and the
-lookup, ingestion, attachment, and GIS routes carry no `fieldPath`.
+Native Record reads can report recognised parameter syntax faults before checking route admission.
+Revision routes accept only `accessProfile` and can name the first recognised extra option they check.
+An unknown member and a withheld one stop at the same location without exposing the member name.
+An oversized or non-JSON body can carry no `fieldPath`.
+
+The following retired paging spellings return `400 query.invalid` at `fieldPath: "query"` after
+the route's admission checks:
+
+- `$top` and `$skiptoken` on native Record get and list routes, including GeoJSON and related Record lists.
+  This also covers `:current`, `:as-of`, `:snapshot` and `POST /v1/records/{route}:lookup`.
+  The external-view Record collection, detail and root refresh routes follow the same rule.
+  So do `GET /v1/gis/collections/{collection}/items` and `GET /v1/statistics/{dataset}/releases`.
+- `top` on Proposal List (`GET /v1/proposals`). Use `limit`.
+- `after` on ingestion-run List (`GET /v1/records/{route}/ingestion-runs`) and
+  Thread List (`GET /v1/proposals/{proposal_id}/messages`). Use `cursor`.
+
+Proposal List, ingestion-run List, Thread List and statistics routes also use `query` for faults
+such as an unrecognised parameter name. Other routes, including native Record reads, can omit
+`fieldPath` for unknown parameters or malformed query strings.
+
+{/* Evidence: crates/registry-breg/src/api/mod.rs read_dispatch(), lookup_dispatch(), revision_dispatch(),
+    snapshot_dispatch(), audited_known_read_refusal(), has_retired_page_parameter();
+    crates/registry-breg/src/api/external_views.rs handle();
+    crates/registry-breg/src/api/gis.rs parse_items_query();
+    crates/registry-breg/src/api/statistics.rs statistics_invalid_query_at();
+    crates/registry-breg/src/api/proposals.rs parse_proposal_list_query();
+    crates/registry-breg/src/api/ingestion.rs parse_list_query();
+    crates/registry-breg/src/api/proposals/messages.rs page_inputs();
+    crates/registry-breg/tests/http_read_only.rs closed_query_grammar_reaches_record_service_as_compiled_query,
+    retired_get_paging_waits_for_admission_and_audit, retired_lookup_paging_waits_for_admission_and_audit,
+    retired_record_paging_has_a_fixed_location_after_admission, retired_snapshot_paging_is_disclosed_only_to_the_selected_profile,
+    retired_temporal_page_names_do_not_bypass_row_boundary_admission and retired_related_page_names_follow_path_admission_and_root_format_checks;
+    crates/registry-breg/tests/postgres_spatial_read.rs retired_geojson_and_gis_paging_has_a_fixed_location_after_admission;
+    crates/registry-breg/tests/postgres_statistics_http.rs statistical_http_full_journey_preserves_visibility_release_and_withdrawal_rules;
+    crates/registry-breg/tests/postgres_proposal.rs proposal_list_query_refusals_follow_authority_and_audit_concealment;
+    crates/registry-breg/tests/postgres_ingestion_runs.rs ingestion_list_query_refusals_follow_authority;
+    crates/registry-breg/tests/postgres_proposal_messages.rs thread_page_faults_follow_visibility_and_are_audited. */}
 
 A direct create, patch, or batch that violates an authored row-local constraint answers
 `409 mutation.conflict` and may add the declared location:
