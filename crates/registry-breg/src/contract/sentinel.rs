@@ -913,7 +913,6 @@ pub(super) struct AuthoredEntityPermission {
         feature = "schema",
         schemars(with = "UniqueSet<ProvenanceFieldSource>", extend("default" = []))
     )]
-    #[cfg_attr(feature = "schema", schemars(extend("default" = [])))]
     provenance_fields: Vec<ProvenanceFieldSource>,
     #[serde(default)]
     allow_data_export: bool,
