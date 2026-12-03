@@ -173,16 +173,22 @@ async fn created_validator() -> String {
         key,
         json!({"idempotency-key": key}),
         json!({"data": {"name": "Ada Lovelace", "email": "ada@example.test"}}),
-        json!({"results": [{
-            "operation": "create",
-            "recordId": RECORD_ID,
-            "etag": "\"breg-v1\"",
-            "domainData": {
-                "name": "Ada Lovelace",
-                "email": "ada@example.test",
-                "jurisdiction": "zone-a"
-            }
-        }]}),
+        json!({
+            "snapshot": "breg1_00000000-0000-4000-8000-000000000001",
+            "results": [{
+                "operation": "create",
+                "etag": "\"breg-v1\"",
+                "record": {
+                    "recordId": RECORD_ID,
+                    "revisionId": "1",
+                    "domainData": {
+                        "name": "Ada Lovelace",
+                        "email": "ada@example.test",
+                        "jurisdiction": "zone-a"
+                    }
+                }
+            }]
+        }),
         200,
     ))
     .await;
@@ -218,17 +224,23 @@ async fn fixed_write_replay_renders_create_and_conditional_update_semantics() {
         key,
         json!({"idempotency-key": key, "if-match": validator.clone()}),
         json!({"data": {"note": "Updated"}}),
-        json!({"results": [{
-            "operation": "patch",
-            "recordId": RECORD_ID,
-            "etag": "\"breg-v2\"",
-            "domainData": {
-                "name": "Ada Lovelace",
-                "email": "ada@example.test",
-                "note": "Updated",
-                "jurisdiction": "zone-a"
-            }
-        }]}),
+        json!({
+            "snapshot": "breg1_00000000-0000-4000-8000-000000000001",
+            "results": [{
+                "operation": "patch",
+                "etag": "\"breg-v2\"",
+                "record": {
+                    "recordId": RECORD_ID,
+                    "revisionId": "2",
+                    "domainData": {
+                        "name": "Ada Lovelace",
+                        "email": "ada@example.test",
+                        "note": "Updated",
+                        "jurisdiction": "zone-a"
+                    }
+                }
+            }]
+        }),
         200,
     ))
     .await;

@@ -322,15 +322,21 @@ async fn conflict_failures(served: &Served) -> usize {
 const RECORD_ID: &str = "00000000-0000-4000-8000-000000000001";
 
 /// One successful one-item BReg batch answer for `operation`.
-fn batch_receipt(operation: &str, etag: &str) -> Response {
+fn batch_receipt(operation: &str, revision: &str, etag: &str) -> Response {
     Response::json(
         200,
-        &json!({"results": [{
-            "operation": operation,
-            "recordId": RECORD_ID,
-            "etag": etag,
-            "domainData": {"name": "Ada", "email": "ada@example.test", "jurisdiction": "zone-a"}
-        }]})
+        &json!({
+            "snapshot": "breg1_00000000-0000-4000-8000-000000000001",
+            "results": [{
+                "operation": operation,
+                "etag": etag,
+                "record": {
+                    "recordId": RECORD_ID,
+                    "revisionId": revision,
+                    "domainData": {"name": "Ada", "email": "ada@example.test", "jurisdiction": "zone-a"}
+                }
+            }]
+        })
         .to_string(),
     )
 }
@@ -395,8 +401,8 @@ async fn a_completed_update_replays_after_its_validator_closure_changes() {
     let project = repository_path("products/adapter/examples/breg-govstack");
     let first_source = UpstreamDouble::start();
     first_source.respond_with(vec![
-        batch_receipt("create", "\"breg-1\""),
-        batch_receipt("patch", "\"breg-2\""),
+        batch_receipt("create", "1", "\"breg-1\""),
+        batch_receipt("patch", "2", "\"breg-2\""),
     ]);
     let first = Served::start_with_pack_endpoint_and_credential(
         &first_source.url(""),
@@ -520,8 +526,8 @@ async fn a_retry_under_a_stale_guard_is_answered_in_flight_while_its_update_runs
     let project = repository_path("products/adapter/examples/breg-govstack");
     let first_source = UpstreamDouble::start();
     first_source.respond_with(vec![
-        batch_receipt("create", "\"breg-1\""),
-        batch_receipt("patch", "\"breg-2\""),
+        batch_receipt("create", "1", "\"breg-1\""),
+        batch_receipt("patch", "2", "\"breg-2\""),
     ]);
     let first = Served::start_with_pack_endpoint_and_credential(
         &first_source.url(""),
@@ -647,9 +653,9 @@ async fn a_bodyless_update_does_not_negotiate_accept_but_create_still_does() {
     let project = repository_path("products/adapter/examples/breg-govstack");
     let source = UpstreamDouble::start();
     source.respond_with(vec![
-        batch_receipt("create", "\"breg-1\""),
-        batch_receipt("patch", "\"breg-2\""),
-        batch_receipt("patch", "\"breg-3\""),
+        batch_receipt("create", "1", "\"breg-1\""),
+        batch_receipt("patch", "2", "\"breg-2\""),
+        batch_receipt("patch", "3", "\"breg-3\""),
     ]);
     let served = Served::start_with_pack_endpoint_and_credential(
         &source.url(""),
@@ -731,7 +737,7 @@ async fn an_update_refuses_a_nested_object_member_even_when_its_schema_admits_on
     .expect("re-pin the widened schema");
 
     let source = UpstreamDouble::start();
-    source.respond_with(vec![batch_receipt("create", "\"breg-1\"")]);
+    source.respond_with(vec![batch_receipt("create", "1", "\"breg-1\"")]);
     let served = Served::start_with_pack_endpoint_and_credential(
         &source.url(""),
         changed.path(),
