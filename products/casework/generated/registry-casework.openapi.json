@@ -1285,6 +1285,24 @@
               "kind"
             ],
             "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "form": {
+                "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+                "type": "string"
+              },
+              "kind": {
+                "const": "form",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "form"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -2233,6 +2251,32 @@
           }
         ]
       },
+      "ProblemReviewAskFormUnknown": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Problem"
+          },
+          {
+            "properties": {
+              "code": {
+                "const": "review.ask-form-unknown"
+              },
+              "detail": {
+                "const": "The review source does not declare the requested form."
+              },
+              "status": {
+                "const": 422
+              },
+              "title": {
+                "const": "Unknown review ask form"
+              },
+              "type": {
+                "const": "https://id.registrystack.org/problems/registry-casework/review/ask-form-unknown"
+              }
+            }
+          }
+        ]
+      },
       "ProblemReviewAskLimitReached": {
         "allOf": [
           {
@@ -3009,6 +3053,34 @@
         ],
         "type": "object"
       },
+      "ReviewAnswerFormEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "addedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "contractChanged": {
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "input": {
+            "additionalProperties": true,
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "addedAt"
+        ],
+        "type": "object"
+      },
       "ReviewAsk": {
         "additionalProperties": false,
         "description": "A reviewer's request for more from the subject's owner. The provider owns\nthe ask; the producer reads it and reports only that it was answered.",
@@ -3188,6 +3260,24 @@
             },
             "required": [
               "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "form": {
+                "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+                "type": "string"
+              },
+              "kind": {
+                "const": "form",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "form"
             ],
             "type": "object"
           }
@@ -3641,6 +3731,13 @@
           "documents": {
             "items": {
               "$ref": "#/components/schemas/ReviewAnswerDocument"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "formEntries": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewAnswerFormEntry"
             },
             "maxItems": 32,
             "type": "array"
@@ -5014,6 +5111,15 @@
           "taskId": {
             "format": "uuid",
             "type": "string"
+          },
+          "unreadMessages": {
+            "description": "Party messages on the source's thread that no office reader has read\nyet, as the caller's own source read returned it for this list. Present\nonly when positive. Computed for each read and never stored.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
@@ -5076,6 +5182,12 @@
       "ReviewTaskContext": {
         "additionalProperties": false,
         "properties": {
+          "additionalForms": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
           "asks": {
             "description": "The asks of the applicant on this request, oldest first.",
             "items": {
@@ -5085,6 +5197,17 @@
           },
           "context": {
             "$ref": "#/components/schemas/ReviewTaskContextData"
+          },
+          "messages": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceMessageThread"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The source's live message thread with the applicant, as the source\nserved it to this reviewer. Casework stores none of it."
           },
           "policy": {
             "$ref": "#/components/schemas/PolicyBinding"
@@ -5417,6 +5540,183 @@
           "service",
           "location",
           "actions"
+        ],
+        "type": "object"
+      },
+      "SourceMessage": {
+        "additionalProperties": false,
+        "description": "One message as the source serves it: plain text, never markup.",
+        "properties": {
+          "from": {
+            "$ref": "#/components/schemas/SourceMessageSide"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "mine": {
+            "type": "boolean"
+          },
+          "partyRole": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceMessagePartyRole"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sentAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "from",
+          "mine",
+          "sentAt"
+        ],
+        "type": "object"
+      },
+      "SourceMessageAvailability": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "type": "boolean"
+          },
+          "observedRevision": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recovery": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "available",
+          "observedRevision"
+        ],
+        "type": "object"
+      },
+      "SourceMessageLink": {
+        "additionalProperties": false,
+        "description": "A thread command the reviewer follows with their own source token.",
+        "properties": {
+          "accessProfile": {
+            "type": "string"
+          },
+          "availability": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceMessageAvailability"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ifMatch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "method": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "method",
+          "path",
+          "accessProfile",
+          "operation",
+          "availability"
+        ],
+        "type": "object"
+      },
+      "SourceMessagePartyRole": {
+        "enum": [
+          "owner",
+          "subject"
+        ],
+        "type": "string"
+      },
+      "SourceMessageSide": {
+        "enum": [
+          "party",
+          "official"
+        ],
+        "type": "string"
+      },
+      "SourceMessageThread": {
+        "additionalProperties": false,
+        "description": "The published shape of a source's message thread. Casework passes the\nthread through as the source served it; this type only describes it.",
+        "properties": {
+          "count": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SourceMessage"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "lastSentAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "links": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SourceMessageLink"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "unread": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "count",
+          "unread"
         ],
         "type": "object"
       },
@@ -20131,11 +20431,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemRequestUnprocessable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemRequestUnprocessable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemReviewAskFormUnknown"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: request.unprocessable",
+            "description": "Problem: request.unprocessable, review.ask-form-unknown",
             "headers": {
               "Registry-Casework-Validation-Path": {
                 "description": "Bounded value-free JSON path of the member the request type refused; present together with the validation reason.",
