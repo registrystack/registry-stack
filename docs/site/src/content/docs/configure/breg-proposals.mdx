@@ -1093,8 +1093,9 @@ context read with `include=messages`:
 - `POST /v1/proposals/{proposal_id}/messages` with `If-Match`, `Idempotency-Key` and `{"text":"..."}`.
   Text is at most 2,000 UTF-8 bytes that display as written: no control character but a line break
   or tab, a carriage return only before a line feed, and no reordering, zero-width or tag character.
-- `GET /v1/proposals/{proposal_id}/messages` pages newest first with `after` and `limit`, and carries
-  the thread's links.
+- `GET /v1/proposals/{proposal_id}/messages` pages newest first and carries the thread's links.
+  Use `limit` to set the page size and pass the response's `nextCursor` as `cursor` to continue.
+  The last page omits `nextCursor`.
 - `POST /v1/proposals/{proposal_id}/messages/read` with `{"through":"<message-id>"}`.
 
 A write and a mark-read each advance the Proposal revision and ETag, so refetch before the next
@@ -1111,7 +1112,9 @@ Messages follow the Proposal's retention, and erasing a submission clears its me
 
 {/* Evidence: crates/registry-breg/src/contract.rs ProposalMessagesSource;
     crates/registry-breg/src/proposal_messages.rs valid_text;
-    crates/registry-breg/src/api/proposals/messages.rs;
+    crates/registry-breg/src/api/proposals/messages.rs page_inputs(), mark_read();
+    crates/registry-breg/src/postgres/proposal_messages.rs proposal_messages_page();
+    crates/registry-breg/tests/proposal_messages_compiler.rs message_openapi_describes_the_three_routes_and_their_preconditions();
     crates/registry-breg/src/mutation/proposal/messages.rs hold_proposal_response, replay_proposal_disclosure;
     crates/registry-breg/tests/postgres_proposal_messages.rs. */}
 
