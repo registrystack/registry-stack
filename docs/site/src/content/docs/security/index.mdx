@@ -222,7 +222,7 @@ Registry Evidence is stricter. It accepts only a declared `uri` key source, and 
 ## Refused requests
 
 Services that use the shared refusal recorder count the checks they record in
-`<product>_request_refusals_total{check}`. Its 46 check labels start at zero.
+`<product>_request_refusals_total{check}`. Its 45 shared check labels start at zero.
 The recorder emits `request refused` logs with `failed_check` and no caller values.
 It writes at most five such lines per check per minute.
 In production, refusals that look the same to the caller can count under different checks.
