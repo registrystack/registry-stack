@@ -20,20 +20,6 @@ const registrars = [
   { username: 'reference-registrar', password: 'REGISTRAR_PASSWORD' },
   { username: 'reference-registrar-two', password: 'SECOND_REGISTRAR_PASSWORD' },
 ]
-const identity = JSON.parse(await readFile(join(config, 'thunderid', 'identity-receipt.json'), 'utf8'))
-const pins = await Promise.all(['app', 'issuer'].map(async name => {
-  const certificate = new X509Certificate(await readFile(join(config, name + '-tls', name + '.crt')))
-  return createHash('sha256').update(certificate.publicKey.export({ type: 'spki', format: 'der' })).digest('base64')
-}))
-const { chromium } = await import(pathToFileURL(playwright))
-const browser = await chromium.launch({
-  executablePath: process.env.REFERENCE_TEST_CHROMIUM,
-  args: [
-    '--host-resolver-rules=MAP identity.reference.test 127.0.0.1',
-    '--no-proxy-server',
-    '--ignore-certificate-errors-spki-list=' + pins.join(','),
-  ],
-})
 const authorizationHeaders = []
 
 async function signIn(person, path = '/apply/', expectedSignIn = 'registrar') {
@@ -145,7 +131,7 @@ async function assertOwnRecord(page, expected) {
 }
 
 async function signOut(page) {
-  stage = 'submit the first registrar sign-out form'
+  startStage('submit the first registrar sign-out form')
   const response = page.waitForResponse(item =>
     item.url() === origin + '/session/sign-out' && item.request().method() === 'POST')
   // The frozen page is unchanged. Submit a top-level form as a service's own page would.
@@ -160,49 +146,89 @@ async function signOut(page) {
   })
   await page.getByRole('button', { name: 'Sign out for acceptance test' }).click()
   assert.equal((await response).status(), 303)
-  stage = 'return from the issuer to the signed-out page'
+  startStage('return from the issuer to the signed-out page')
   await page.waitForURL(origin + '/session/signed-out')
 }
 
-let stage = 'sign in two registrars'
+let stage
+function startStage(name) {
+  stage = name
+  console.error('Reference browser phase: ' + stage)
+}
+
+function reportFailure(error) {
+  const kind = ['AssertionError', 'TimeoutError'].includes(error?.name) ? error.name : 'Error'
+  console.error('Reference browser test stopped at ' + stage + ' (' + kind + ').')
+  process.exitCode = 1
+}
+
+let identity
+let browser
 let report
 try {
+  startStage('read browser inputs and load Playwright')
+  identity = JSON.parse(await readFile(join(config, 'thunderid', 'identity-receipt.json'), 'utf8'))
+  const pins = await Promise.all(['app', 'issuer'].map(async name => {
+    const certificate = new X509Certificate(await readFile(join(config, name + '-tls', name + '.crt')))
+    return createHash('sha256').update(certificate.publicKey.export({ type: 'spki', format: 'der' })).digest('base64')
+  }))
+  const { chromium } = await import(pathToFileURL(playwright))
+  startStage('launch Chromium')
+  browser = await chromium.launch({
+    executablePath: process.env.REFERENCE_TEST_CHROMIUM,
+    args: [
+      '--host-resolver-rules=MAP identity.reference.test 127.0.0.1',
+      '--no-proxy-server',
+      '--ignore-certificate-errors-spki-list=' + pins.join(','),
+    ],
+  })
   if (profile === 'casework') {
     report = await checkCasework()
   } else {
     report = await checkBaseline()
   }
+  startStage('validate browser report')
   assertReceipt(profile, report)
 } catch (error) {
-  console.error('Reference browser test stopped at ' + stage + ' (' + error.name + ').')
-  process.exitCode = 1
+  reportFailure(error)
 } finally {
-  await browser.close()
+  if (browser) {
+    startStage('close Chromium')
+    try {
+      await browser.close()
+      startStage('Chromium closed')
+    } catch (error) {
+      reportFailure(error)
+    }
+  }
 }
 if (report && !process.exitCode) console.log(JSON.stringify(report, null, 2))
 
 async function checkBaseline() {
+  startStage('sign in the first registrar')
   const first = await signIn(registrars[0])
+  startStage('sign in the second registrar')
   const second = await signIn(registrars[1])
   assert.notEqual(first.subject, second.subject)
-  stage = 'verify assets and register both businesses'
+  startStage('verify frozen browser assets')
   const assetSha256 = await checkAssets(first.page)
+  startStage('register both businesses')
   const firstRecord = await register(first.page, registrars[0].username)
   const secondRecord = await register(second.page, registrars[1].username)
   assert.notEqual(firstRecord.recordId, secondRecord.recordId)
 
-  stage = 'verify both exact BReg readbacks'
+  startStage('verify both exact BReg readbacks')
   await assertOwnRecord(first.page, firstRecord)
   await assertOwnRecord(second.page, secondRecord)
 
-  stage = 'sign out the first registrar and refuse its old session'
+  startStage('check the first registrar session cookie')
   const cookie = (await first.context.cookies(origin)).find(item => item.name === cookieName)
   assert.ok(cookie?.secure && cookie.httpOnly)
   await signOut(first.page)
-  stage = 'refuse the first registrar without a session cookie'
+  startStage('refuse the first registrar without a session cookie')
   assert.ok(!(await first.context.cookies(origin)).some(item => item.name === cookieName))
   assert.equal((await navigateToRecord(first.page, firstRecord.recordId)).status(), 401)
-  stage = 'refuse the first registrar with the stale cookie'
+  startStage('refuse the first registrar with the stale cookie')
   await first.context.addCookies([cookie])
   const stale = await navigateToRecord(first.page, firstRecord.recordId)
   const sentCookie = await stale.request().headerValue('cookie')
@@ -210,14 +236,15 @@ async function checkBaseline() {
   assert.equal(stale.status(), 401)
   assert.equal(await stale.headerValue('registry-session-answer'), '1')
   assert.equal((await stale.json()).code, 'session.expired')
-  stage = 'require a new issuer sign-in for the protected page'
+  startStage('require a new issuer sign-in for the protected page')
   await first.page.goto(origin + '/apply/')
   await first.page.waitForURL(url => url.origin === issuer)
   await first.page.getByRole('textbox', { name: /username/i }).waitFor()
 
-  stage = 'verify that the second registrar is still signed in'
+  startStage('verify that the second registrar is still signed in')
   assert.equal((await sessionIdentity(second.page)).claims?.sub, second.subject)
   await assertOwnRecord(second.page, secondRecord)
+  startStage('check browser authorization headers')
   assert.ok((await Promise.all(authorizationHeaders)).every(value => value === null))
   return {
     distinctSubjects: true, separateContexts: true, assetSha256, formSubmissions: [200, 200],
@@ -240,7 +267,7 @@ async function caseworkJson(page, path, options = {}) {
 }
 
 async function checkCasework() {
-  stage = 'sign in the Casework administrator and staff the queue'
+  startStage('sign in the Casework administrator and staff the queue')
   const admin = await signIn({
     username: 'reference-review-admin', password: 'ADMIN_REVIEW_PASSWORD',
   }, '/admin/', 'casework-admin')
@@ -258,13 +285,13 @@ async function checkCasework() {
   assert.deepEqual(team?.servedQueues, ['decisions'])
   assert.deepEqual(team.members.map(({ issuer, subject }) => ({ issuer, subject })), [{ issuer, subject: reviewerSubject }])
 
-  stage = 'seed one review request with the independent machine producer'
+  startStage('seed one review request with the independent machine producer')
   const args = [...compose, 'run', '-T', '--rm', '--no-deps', '--pull', 'never', 'casework-seed']
   const { stdout } = await promisify(execFile)('docker', args, { timeout: 60_000 })
   const { requestId } = JSON.parse(stdout)
   assert.match(requestId, /^[0-9a-f-]{36}$/iu)
 
-  stage = 'sign in once and read both products as the reviewer'
+  startStage('sign in once and read both products as the reviewer')
   const reviewer = await signIn(registrars[0])
   const { page } = reviewer
   const firstCookie = (await reviewer.context.cookies(origin)).find(cookie => cookie.name === cookieName)
@@ -297,13 +324,13 @@ async function checkCasework() {
   assert.ok(lastCookie?.value === firstCookie.value)
   assert.equal(reviewer.authorizations.size, 2)
 
-  stage = 'refuse the reviewer on a Casework administrator route'
+  startStage('refuse the reviewer on a Casework administrator route')
   const adminRefusal = await caseworkJson(page, 'directory/bootstrap?accessProfile=administrator', bootstrap)
-  stage = 'refuse the BReg-only citizen on a Casework staff route'
+  startStage('refuse the BReg-only citizen on a Casework staff route')
   const citizen = await signIn(registrars[1])
   assert.notEqual(citizen.subject, reviewer.subject)
   const citizenRefusal = await caseworkJson(citizen.page, taskPath)
-  stage = 'assert the two-audience receipt'
+  startStage('check browser authorization headers')
   const browserHeaders = await Promise.all(authorizationHeaders)
   return {
     reviewerSignIns: reviewer.starts.length,

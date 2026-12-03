@@ -6,6 +6,10 @@ refuse() {
   exit 1
 }
 
+phase() {
+  printf 'Reference host phase: %s\n' "$1" >&2
+}
+
 candidate=false
 chromium_options=()
 if [[ ${1:-} == --candidate ]]; then
@@ -138,8 +142,11 @@ proof_path="$scratch/browser-receipt.json"
 cleanup() {
   local status=$? containers volumes networks proof
   trap - EXIT
+  phase 'clean up preview resources'
   bash "$recipe/tests/cleanup-preview.sh" "$RSTACK_DEV_STATE_DIR" || status=1
+  phase 'tear down Compose project'
   "${down[@]}" || status=1
+  phase 'verify Compose teardown'
   if ! containers=$(docker ps -aq --filter "label=com.docker.compose.project=$project") ||
     ! volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$project") ||
     ! networks=$(docker network ls -q --filter "label=com.docker.compose.project=$project"); then
@@ -150,12 +157,14 @@ cleanup() {
     status=1
   fi
   if ((status == 0)); then
+    phase 'finalize checked receipt'
     proof=$(<"$proof_path") &&
       sudo -n chown -R --no-dereference "$REFERENCE_UID:$REFERENCE_GID" "$scratch" &&
       python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1])' "$scratch" &&
       (set -C && printf '%s\n' "$proof" >"$receipt") || status=1
   fi
   if ((status == 0)) && ! "$candidate"; then cat "$receipt" || status=1; fi
+  if ((status == 0)); then phase 'complete'; fi
   if ((status != 0)); then
     printf 'Reference host proof failed. Inspect private inputs and logs in %s if retained.\n' "$scratch" >&2
   fi
@@ -421,10 +430,24 @@ wait_for_serving() {
 wait_for_serving || refuse "The $profile reference host did not become ready."
 
 bash "$recipe/tests/smoke.sh" "$REFERENCE_CONFIG/trust/https-ca.pem"
-node "$recipe/tests/browser.mjs" "$playwright" "$REFERENCE_CONFIG" "$REFERENCE_CONFIG/browser-passwords" \
-  "$BUSINESS_BUNDLE" "$profile" "${compose[@]:1}" >"$scratch/browser-receipt.json"
+phase 'run browser proof'
+browser_command=(node "$recipe/tests/browser.mjs" "$playwright" "$REFERENCE_CONFIG" "$REFERENCE_CONFIG/browser-passwords"
+  "$BUSINESS_BUNDLE" "$profile" "${compose[@]:1}")
+if [[ "$profile" == breg ]] && ! "$candidate"; then
+  # Bound the browser phase within the reference-host step's 15-minute budget.
+  browser_command=(timeout --kill-after=10s 180s "${browser_command[@]}")
+fi
+if "${browser_command[@]}" >"$proof_path"; then
+  phase 'validate browser receipt'
+else
+  status=$?
+  printf 'Reference browser command failed (exit %d).\n' "$status" >&2
+  exit "$status"
+fi
 node "$recipe/tests/receipt.mjs" "$profile" "$scratch/browser-receipt.json"
+phase 'browser receipt validated'
 if "$candidate"; then
+  phase 'assemble candidate receipt'
   gateway=$(sha256sum "$REFERENCE_CONFIG/gateway-checked/envoy.json" | cut -d' ' -f1)
   schema_receipt=$(sha256sum "$scratch/rehearsal/receipt.json" | cut -d' ' -f1)
   proof_path="$scratch/proof.json"
