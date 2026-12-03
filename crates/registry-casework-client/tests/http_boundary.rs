@@ -4285,6 +4285,81 @@ async fn applicant_forms_survive_reviewer_http_response_projection() {
 }
 
 #[tokio::test]
+async fn ask_applicant_refuses_wants_different_from_the_submitted_ask() {
+    let fixture = applicant_form_fixture();
+    let request = serde_json::from_value(fixture["askRequest"].clone()).unwrap();
+    let mut unexpected = Vec::new();
+    for (name, wants) in fixture["mismatchedWants"].as_object().unwrap() {
+        let body = serde_json::from_str(&applicant_form_json(
+            &fixture["askResponse"],
+            wants.as_str().unwrap(),
+        ))
+        .unwrap();
+        if !matches!(
+            ask_over(body, Uuid::from_u128(7), &request).await,
+            Err(CaseworkClientError::Protocol {
+                status: 200,
+                failure: CaseworkProtocolFailure::Body,
+                ..
+            })
+        ) {
+            unexpected.push(name);
+        }
+    }
+    assert!(
+        unexpected.is_empty(),
+        "expected body refusals for {unexpected:?}"
+    );
+}
+
+#[tokio::test]
+async fn applicant_form_context_enforces_provider_entry_invariants() {
+    let fixture = applicant_form_fixture();
+    let template = &fixture["contextResponse"];
+    let wants = fixture["validWants"].as_str().unwrap();
+    let entry = &template["asks"][0]["answer"]["formEntries"][0];
+    let entries: Vec<_> = (0..33)
+        .map(|index| {
+            let mut entry = entry.clone();
+            entry["id"] = json!(Uuid::from_u128(100 + index));
+            entry
+        })
+        .collect();
+    let mut cases = fixture["invalidFormEntries"].as_object().unwrap().clone();
+    cases.insert("over-limit".into(), json!(entries));
+    let task_id = Uuid::from_u128(7);
+    let mut body = template.clone();
+    body["asks"][0]["answer"]["formEntries"] = json!(entries[..32]);
+    let response = serve_context_json(applicant_form_json(&body, wants), task_id)
+        .await
+        .expect("32 valid entries")
+        .value;
+    assert_eq!(
+        response.asks[0].answer.as_ref().unwrap().form_entries.len(),
+        32
+    );
+
+    let mut unexpected = Vec::new();
+    for (name, entries) in cases {
+        body["asks"][0]["answer"]["formEntries"] = entries;
+        if !matches!(
+            serve_context_json(applicant_form_json(&body, wants), task_id).await,
+            Err(CaseworkClientError::Protocol {
+                status: 200,
+                failure: CaseworkProtocolFailure::Body,
+                ..
+            })
+        ) {
+            unexpected.push(name);
+        }
+    }
+    assert!(
+        unexpected.is_empty(),
+        "expected body refusals for {unexpected:?}"
+    );
+}
+
+#[tokio::test]
 async fn applicant_form_context_refuses_invalid_wants_and_binding_drift() {
     let fixture = applicant_form_fixture();
     let template = &fixture["contextResponse"];
