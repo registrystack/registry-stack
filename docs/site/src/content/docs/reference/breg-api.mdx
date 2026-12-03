@@ -460,8 +460,8 @@ Record type holds an open import authority for the profile whose remaining volum
 `importAuthorityClosed`, `chunkMismatch`, `runNotOpen`, or `unavailable`. `invalidItem` and
 `refused` leave the checkpoint where it was: continue the remainder in a successor run.
 
-A run whose binding no longer matches the active package reports `blocked` with
-`activePackageChanged`. An import run whose authority closed, expired, or ran out of volume reports
+An open run whose binding no longer matches the active package reports `blocked` with
+`activePackageChanged`. Completed and cancelled runs keep their status. An import run whose authority closed, expired, or ran out of volume reports
 `blocked` with `importAuthorityClosed` at its next chunk, which commits nothing and answers
 `409 ingestion.run-blocked`. A blocked run stays readable and never resumes; continue in a successor
 run.
