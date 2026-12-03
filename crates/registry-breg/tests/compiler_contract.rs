@@ -2395,6 +2395,47 @@ fn batch_route_requires_explicit_bounds_and_compiles_bounded_openapi() {
         .as_bytes(),
     )
     .expect("bounded Batch contract compiles");
+    let batch_source = source(
+        r#", "batch":{"maximumItems":37,"maximumBytes":65536}"#,
+        r#"["create","get","patch","batch"]"#,
+    );
+    for (field, api_name) in [("label", r#", "apiName":"meta""#), ("page-info", "")] {
+        let project = batch_source
+            .replace(r#""id":"label""#, &format!(r#""id":"{field}"{api_name}"#))
+            .replace(
+                r#""readableFields":["label""#,
+                &format!(r#""readableFields":["{field}""#),
+            )
+            .replace(
+                r#""writableFields":["label""#,
+                &format!(r#""writableFields":["{field}""#),
+            );
+        let refusal = compile_json(project.as_bytes())
+            .expect_err("Batch authoring refuses reserved Record member names");
+        assert!(
+            refusal.diagnostics().iter().any(|diagnostic| {
+                diagnostic.code == "breg.field.api-name-invalid"
+                    && diagnostic.path == "recordTypes[id=record].fields[].apiName"
+            }),
+            "{field}{api_name}: {:?}",
+            refusal.diagnostics()
+        );
+    }
+    let renamed = batch_source
+        .replace(r#""id":"label""#, r#""id":"meta","apiName":"details""#)
+        .replace(
+            r#""readableFields":["label""#,
+            r#""readableFields":["meta""#,
+        )
+        .replace(
+            r#""writableFields":["label""#,
+            r#""writableFields":["meta""#,
+        );
+    let renamed = compile_json(renamed.as_bytes()).expect("a new API name keeps the logical field");
+    assert!(renamed.entities()["record"]
+        .stored_fields
+        .iter()
+        .any(|field| field.logical.id == "meta" && field.logical.api_name == "details"));
     let route = configured
         .routes()
         .routes

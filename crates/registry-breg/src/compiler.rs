@@ -245,7 +245,7 @@ pub fn compile_project_with_assets(
     assets: &[ModuleAssetSource],
     profile: CompileProfile,
 ) -> Result<CompiledRegistry, CompileFailure> {
-    compile_with_reference_target_requirement(project, modules, assets, profile, true)
+    compile_with_source_rules(project, modules, assets, profile, SourceRules::Current)
 }
 
 /// Reconstruct the schema of a verified predecessor for migration rehearsal.
@@ -256,21 +256,28 @@ pub(crate) fn compile_verified_predecessor_for_rehearsal(
     modules: &[RegistryModule],
     assets: &[ModuleAssetSource],
 ) -> Result<CompiledRegistry, CompileFailure> {
-    compile_with_reference_target_requirement(
+    compile_with_source_rules(
         project,
         modules,
         assets,
         CompileProfile::Production,
-        false,
+        SourceRules::VerifiedPredecessor,
     )
 }
 
-fn compile_with_reference_target_requirement(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourceRules {
+    Current,
+    #[cfg(feature = "tooling")]
+    VerifiedPredecessor,
+}
+
+fn compile_with_source_rules(
     project: &RegistryProject,
     modules: &[RegistryModule],
     assets: &[ModuleAssetSource],
     profile: CompileProfile,
-    require_reference_target_grants: bool,
+    source_rules: SourceRules,
 ) -> Result<CompiledRegistry, CompileFailure> {
     let mut diagnostics = Vec::new();
     let mut findings = Vec::new();
@@ -363,12 +370,13 @@ fn compile_with_reference_target_requirement(
         &project.access_profiles,
         &origins.hook_paths,
         profile,
+        source_rules,
         &mut diagnostics,
     );
     crate::access::validate_access_requirements(&sources, &mut diagnostics);
     crate::access::validate_reference_targets(
         &sources,
-        require_reference_target_grants,
+        source_rules == SourceRules::Current,
         &mut diagnostics,
     );
     crate::membership::validate(project, &action_sources, &sources, &mut diagnostics);
@@ -4488,6 +4496,7 @@ fn validate_entities(
     project_profiles: &[ProjectAccessProfileSource],
     hook_paths: &HookPathMap,
     profile: CompileProfile,
+    source_rules: SourceRules,
     errors: &mut Vec<Diagnostic>,
 ) {
     let mut routes = BTreeSet::new();
@@ -4553,7 +4562,7 @@ fn validate_entities(
         validate_access_log(entity, entities, errors);
         validate_geojson(entity, errors);
         validate_derived(entity, errors);
-        validate_logical_names(entity, errors);
+        validate_logical_names(entity, source_rules, errors);
         validate_constraints(entity, errors);
         validate_indexes(entity, errors);
         validate_selector_profiles(entity, errors);
@@ -5348,7 +5357,11 @@ fn validate_derived_field(
     );
 }
 
-fn validate_logical_names(entity: &EntitySource, errors: &mut Vec<Diagnostic>) {
+fn validate_logical_names(
+    entity: &EntitySource,
+    source_rules: SourceRules,
+    errors: &mut Vec<Diagnostic>,
+) {
     let mut api_names = BTreeSet::from(["id".to_owned()]);
     let mut sql_names = BTreeSet::from(["id".to_owned()]);
     for field in entity
@@ -5366,7 +5379,11 @@ fn validate_logical_names(entity: &EntitySource, errors: &mut Vec<Diagnostic>) {
             .1
             .map(str::to_owned)
             .unwrap_or_else(|| default_api_name(field.0));
-        if !valid_api_name(&api_name) || reserved_logical_name(&api_name) {
+        if !valid_api_name(&api_name)
+            || reserved_logical_name(&api_name)
+            || (source_rules == SourceRules::Current
+                && crate::record_profile::reserved_domain_member(&api_name))
+        {
             errors.push(Diagnostic::error(
                 "breg.field.api-name-invalid",
                 "recordTypes[].fields[].apiName",
@@ -9912,6 +9929,24 @@ mod polygon_compiler_tests {
             .as_bytes(),
         )
         .expect("polygon compiler fixture parses")
+    }
+
+    #[cfg(feature = "tooling")]
+    #[test]
+    fn verified_predecessor_keeps_its_record_field_api_name() {
+        let mut project = project(concat!(
+            r#"{"id":"geometry","type":"crs84-polygon","precision":6,"maximumPositions":128,"classification":"internal"},"#,
+            r#"{"id":"description","apiName":"meta","type":"string","maximumLength":32,"classification":"internal"}"#
+        ));
+        project.package = Some(crate::contract::PackageIdentitySource {
+            source_revision: "fixture-revision".to_owned(),
+        });
+        let predecessor = compile_verified_predecessor_for_rehearsal(&project, &[], &[])
+            .expect("verified predecessor keeps the historical spelling for rehearsal");
+        assert!(predecessor.entities()["area"]
+            .stored_fields
+            .iter()
+            .any(|field| field.logical.id == "description" && field.logical.api_name == "meta"));
     }
 
     #[test]

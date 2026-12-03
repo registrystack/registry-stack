@@ -2008,6 +2008,14 @@ impl PostgresRecordMutationService {
             retirement_possible,
         )
         .map_err(|_| IngestionServiceError::Unavailable)?;
+        if results.iter().any(|item| {
+            !item
+                .pointer("/record/domainData")
+                .and_then(Value::as_object)
+                .is_some_and(crate::record_profile::valid_domain_data)
+        }) {
+            return Err(IngestionServiceError::Unavailable);
+        }
         Ok(())
     }
 
