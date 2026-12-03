@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! First-class Proposal operations derived from the compiled Action policies.
 use super::*;
+use crate::contract::MAX_PROPOSAL_MESSAGE_COUNT;
 use crate::model::{CompiledActionExecution, ProposalOperation};
 use crate::problem::ProblemCode;
 
@@ -14,6 +15,12 @@ pub(crate) fn append_proposal_openapi(
         matches!(&action.execution,
         CompiledActionExecution::Proposal { proposal } if proposal.additions.is_some())
     });
+    let forms_enabled = actions.actions.iter().any(|action| {
+        matches!(&action.execution, CompiledActionExecution::Proposal { proposal } if !proposal.additional_forms.is_empty())
+    });
+    let mut form_profiles = BTreeSet::new();
+    let mut form_inputs = Vec::new();
+    let mut message_profiles = BTreeSet::new();
     let mut permissions: BTreeMap<ProposalOperation, (BTreeSet<String>, Vec<Value>)> =
         BTreeMap::new();
     // A manual application writes as the applier, so the apply operation may
@@ -44,6 +51,7 @@ pub(crate) fn append_proposal_openapi(
                     ProposalOperation::GetApplicationActor
                         | ProposalOperation::Add
                         | ProposalOperation::Answer
+                        | ProposalOperation::Message
                 ) {
                     continue;
                 }
@@ -231,6 +239,20 @@ pub(crate) fn append_proposal_openapi(
                     merge_operation(paths, path.clone(), method, operation)?;
                 }
             }
+            if permitted(ProposalOperation::Message) {
+                message_profiles.insert(grant.profile_id.clone());
+            }
+            if permitted(ProposalOperation::Add) {
+                for id in &grant.writable_forms {
+                    let form = &proposal.additional_forms[id];
+                    let schema =
+                        additional_form_contract(&action.id, id, &form.inputs)["schema"].clone();
+                    if !form_inputs.contains(&schema) {
+                        form_inputs.push(schema);
+                    }
+                    form_profiles.insert(grant.profile_id.clone());
+                }
+            }
             if permitted(ProposalOperation::Answer) {
                 let mut document = operation_document(
                     "proposals.answer",
@@ -243,9 +265,10 @@ pub(crate) fn append_proposal_openapi(
                     "name":"ask_id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}));
                 document["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{
                     "type":"object","additionalProperties":false,
-                    "anyOf":[{"required":["text"]},{"required":["additions"],"properties":{"additions":{"minItems":1}}}],
+                    "anyOf":[{"required":["text"]},{"required":["additions"],"properties":{"additions":{"minItems":1}}},{"required":["formEntries"],"properties":{"formEntries":{"minItems":1}}}],
                     "properties":{
                         "text":{"type":"string","minLength":1,"maxLength":2000},
+                        "formEntries":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","format":"uuid"}},
                         "additions":{"type":"array","maxItems":32,"uniqueItems":true,"items":{"type":"string","format":"uuid"}}}}}}});
                 merge_operation(
                     paths,
@@ -478,7 +501,217 @@ pub(crate) fn append_proposal_openapi(
         }
         merge_operation(paths, path, method, document)?;
     }
+    if !form_profiles.is_empty() {
+        let mut add = operation_document(
+            "proposals.add-form",
+            "post",
+            &form_profiles,
+            false,
+            additions_enabled,
+        );
+        add["parameters"].as_array_mut().expect("operation parameters").push(json!({
+            "name":"form_id","in":"path","required":true,"schema":{"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}$"}
+        }));
+        add["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{
+            "type":"object","additionalProperties":false,"required":["input"],"properties":{"input":{"anyOf":form_inputs}}
+        }}}});
+        merge_operation(
+            paths,
+            "/v1/proposals/{proposal_id}/additional-forms/{form_id}".to_owned(),
+            "post",
+            add,
+        )?;
+    }
+    if !message_profiles.is_empty() {
+        append_message_openapi(paths, &message_profiles, additions_enabled, forms_enabled)?;
+    }
+    if forms_enabled {
+        for (path, operations) in paths
+            .iter_mut()
+            .filter(|(path, _)| path.starts_with("/v1/proposals"))
+        {
+            for operation in operations
+                .as_object_mut()
+                .expect("path operations")
+                .values_mut()
+            {
+                let Some(schema) =
+                    operation.pointer_mut("/responses/200/content/application~1json/schema")
+                else {
+                    continue;
+                };
+                if path == "/v1/proposals" {
+                    if let Some(item) = schema.pointer_mut("/properties/items/items") {
+                        append_proposal_forms_schema(item);
+                    }
+                } else if schema.pointer("/properties/actionRevision").is_some()
+                    && schema.pointer("/properties/links").is_some()
+                {
+                    append_proposal_forms_schema(schema);
+                } else if path.ends_with("/review-context") {
+                    if let Some(properties) = schema.pointer_mut("/properties/context/properties") {
+                        properties["additionalForms"] = json!({"type":"object","maxProperties":8,"additionalProperties":{"type":"string"}});
+                    }
+                }
+            }
+        }
+    }
     Ok(())
+}
+
+fn append_message_openapi(
+    paths: &mut Map<String, Value>,
+    profiles: &BTreeSet<String>,
+    additions: bool,
+    forms: bool,
+) -> Result<(), Diagnostic> {
+    let path = "/v1/proposals/{proposal_id}/messages";
+    let mut list = operation_document("proposals.list-messages", "get", profiles, false, additions);
+    list["parameters"].as_array_mut().expect("query parameters").extend([
+        json!({"name":"after","in":"query","schema":{"type":"string","pattern":"^[1-9][0-9]*$"}}),
+        json!({"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":50,"default":20}}),
+    ]);
+    list["responses"]["200"]["content"]["application/json"]["schema"] = json!({
+        "type":"object","additionalProperties":false,"required":["items","links"],
+        "properties":{"items":{"type":"array","maxItems":50,"items":proposal_message_schema()},
+            "nextCursor":{"type":"string","pattern":"^[1-9][0-9]*$"},
+            "links":proposal_messages_schema(false)["properties"]["links"].clone()}
+    });
+    merge_operation(paths, path.to_owned(), "get", list)?;
+    let mut proposal = proposal_schema_with_additions(additions);
+    if forms {
+        append_proposal_forms_schema(&mut proposal);
+    }
+    proposal["properties"]["messages"] = proposal_messages_schema(false);
+    let mut review = review_document_schema(true);
+    review["properties"]["context"]["properties"]["messages"] = proposal_messages_schema(false);
+    if forms {
+        review["properties"]["context"]["properties"]["additionalForms"] =
+            json!({"type":"object","maxProperties":8,"additionalProperties":{"type":"string"}});
+    }
+    for (id, suffix, member, member_schema) in [
+        (
+            "proposals.message",
+            "",
+            "text",
+            json!({"type":"string","minLength":1,"maxLength":2000,"x-maximum-utf8-bytes":2000}),
+        ),
+        (
+            "proposals.mark-messages-read",
+            "/read",
+            "through",
+            json!({"type":"string","format":"uuid"}),
+        ),
+    ] {
+        let mut operation = operation_document(id, "post", profiles, false, additions);
+        if !suffix.is_empty() {
+            operation["parameters"]
+                .as_array_mut()
+                .expect("command parameters")
+                .retain(|parameter| parameter["in"] != "header");
+            let responses = operation["responses"].as_object_mut().expect("responses");
+            responses.remove("409");
+            responses.remove("412");
+            responses.insert(
+                "204".into(),
+                json!({"description":"The read position was recorded"}),
+            );
+        }
+        operation["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{
+            "type":"object","additionalProperties":false,"required":[member],"properties":{(member):member_schema}
+        }}}});
+        // A caller without Get is answered with the review context, or with
+        // the thread alone while no review context is readable.
+        operation["responses"]["200"]["content"]["application/json"]["schema"] =
+            json!({"oneOf":[proposal,review,proposal_messages_schema(false)]});
+        merge_operation(paths, format!("{path}{suffix}"), "post", operation)?;
+    }
+    for (path, operations) in paths
+        .iter_mut()
+        .filter(|(path, _)| path.starts_with("/v1/proposals"))
+    {
+        for operation in operations
+            .as_object_mut()
+            .expect("path operations")
+            .values_mut()
+        {
+            let Some(schema) =
+                operation.pointer_mut("/responses/200/content/application~1json/schema")
+            else {
+                continue;
+            };
+            if path == "/v1/proposals" {
+                if let Some(item) = schema.pointer_mut("/properties/items/items") {
+                    item["properties"]["messages"] = proposal_messages_schema(true);
+                }
+            } else if schema.pointer("/properties/actionRevision").is_some()
+                && schema.pointer("/properties/links").is_some()
+            {
+                schema["properties"]["messages"] = proposal_messages_schema(false);
+            } else if path.ends_with("/review-context") {
+                if let Some(properties) = schema.pointer_mut("/properties/context/properties") {
+                    properties["messages"] = proposal_messages_schema(false);
+                }
+                if path == "/v1/proposals/review-context" {
+                    if let Some(properties) = schema.pointer_mut("/properties/items/items/oneOf/0/properties/context/properties/context/properties") {
+                        properties["messages"] = proposal_messages_schema(true);
+                    }
+                } else if let Some(parameter) =
+                    operation["parameters"]
+                        .as_array_mut()
+                        .and_then(|parameters| {
+                            parameters
+                                .iter_mut()
+                                .find(|parameter| parameter["name"] == "include")
+                        })
+                {
+                    parameter["schema"] = json!({"type":"array","maxItems":2,"uniqueItems":true,
+                        "items":{"enum":["answers","messages"]}});
+                    parameter["style"] = json!("form");
+                    parameter["explode"] = json!(true);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn proposal_message_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["id","from","mine","sentAt"],
+        "properties":{"id":{"type":"string","format":"uuid"},"from":{"enum":["party","official"]},
+            "partyRole":{"enum":["owner","subject"]},"mine":{"type":"boolean"},
+            "sentAt":{"type":"string","format":"date-time"},
+            "text":{"type":"string","maxLength":2000,"description":"Render the text as plain text. Escape it before placing it in HTML."}},
+        "if":{"properties":{"from":{"const":"party"}}},
+        "then":{"required":["partyRole"]},"else":{"not":{"required":["partyRole"]}}
+    })
+}
+
+pub(crate) fn proposal_messages_schema(summary: bool) -> Value {
+    let mut schema = json!({"type":"object","additionalProperties":false,"required":["count","unread"],
+        "properties":{"count":{"type":"integer","minimum":0,"maximum":2 * MAX_PROPOSAL_MESSAGE_COUNT},
+            "unread":{"type":"integer","minimum":0,"maximum":MAX_PROPOSAL_MESSAGE_COUNT},"lastSentAt":{"type":"string","format":"date-time"}}
+    });
+    if !summary {
+        schema["properties"]["items"] =
+            json!({"type":"array","maxItems":20,"items":proposal_message_schema()});
+        let links = [("message","POST",true),("markRead","POST",false),("list","GET",false)]
+            .into_iter().map(|(name,method,keyed)| {
+                let mut link = json!({"type":"object","additionalProperties":false,
+                    "required":["method","path","accessProfile","operation","availability"],
+                    "properties":{"method":{"const":method},"path":{"type":"string"},"accessProfile":{"type":"string"},
+                        "operation":{"const":"message"},"availability":availability_schema()}
+                });
+                if keyed {
+                    link["required"].as_array_mut().expect("link required members").push(json!("ifMatch"));
+                    link["properties"]["ifMatch"] = json!({"type":"string"});
+                }
+                (name.to_owned(),link)
+            }).collect::<Map<_,_>>();
+        schema["properties"]["links"] =
+            json!({"type":"object","additionalProperties":false,"properties":links});
+    }
+    schema
 }
 
 fn task_context_request_schema() -> Value {
@@ -720,6 +953,12 @@ pub(super) fn append_operation_problems(operation: &mut Value, method: &str) {
         ProblemCode::SourceUnavailable,
         ProblemCode::RequestTimeout,
     ];
+    if id == "proposals.message" {
+        codes.push(ProblemCode::ProposalMessageLimitReached);
+    }
+    if id == "proposals.list-messages" {
+        codes.extend([ProblemCode::QueryCursorInvalid, ProblemCode::RequestInvalid]);
+    }
     if id == "proposals.list" {
         codes.push(ProblemCode::QueryInvalid);
     }
@@ -729,7 +968,12 @@ pub(super) fn append_operation_problems(operation: &mut Value, method: &str) {
             ProblemCode::UnsupportedMediaType,
         ]);
     }
-    if mutation {
+    if id == "proposals.mark-messages-read" {
+        codes.extend([
+            ProblemCode::RequestInvalid,
+            ProblemCode::UnsupportedMediaType,
+        ]);
+    } else if mutation {
         codes.extend([
             ProblemCode::RequestInvalid,
             ProblemCode::PreconditionFailed,
@@ -753,6 +997,12 @@ pub(super) fn append_operation_problems(operation: &mut Value, method: &str) {
         }
         if addition {
             codes.push(ProblemCode::AttachmentLimitReached);
+        }
+        if id == "proposals.add-form" {
+            codes.extend([
+                ProblemCode::ProposalFormLimitReached,
+                ProblemCode::ProposalFormUndeclared,
+            ]);
         }
     }
     if id == "proposals.get-submission" {

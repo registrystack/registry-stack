@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::history_reference::SnapshotReference;
 use crate::model::HttpMethod;
 use crate::postgres::{ActionClaimContext, ClaimContext, RowBoundaryContext};
+use crate::proposal_messages::Side;
 use crate::stored_bytes;
 
 // Every compiled effect mutates at least one field, so this also bounds the
@@ -88,20 +89,31 @@ impl HeldResponse {
         body: &serde_json::Value,
         headers: BTreeMap<PermittedResponseHeader, Vec<u8>>,
     ) -> Result<Self, IdempotencyError> {
+        Self::from_json_if_fits(status, body, headers)?.ok_or(IdempotencyError::InvalidInput)
+    }
+
+    pub(crate) fn from_json_if_fits(
+        status: u16,
+        body: &serde_json::Value,
+        headers: BTreeMap<PermittedResponseHeader, Vec<u8>>,
+    ) -> Result<Option<Self>, IdempotencyError> {
         if !(200..=299).contains(&status)
             || headers.values().any(|value| !valid_header_value(value))
         {
             return Err(IdempotencyError::InvalidInput);
         }
         let body = canonicalize_json(body).map_err(|_| IdempotencyError::InvalidInput)?;
-        if body.is_empty() || body.len() > MAX_HELD_BODY_BYTES {
+        if body.is_empty() {
             return Err(IdempotencyError::InvalidInput);
         }
-        Ok(Self {
+        if body.len() > MAX_HELD_BODY_BYTES {
+            return Ok(None);
+        }
+        Ok(Some(Self {
             status,
             body,
             headers,
-        })
+        }))
     }
 
     #[must_use]
@@ -304,6 +316,7 @@ pub(crate) enum StoredResultMetadata {
         record_revision: i64,
         submission_version: i64,
         result_count: u16,
+        thread_side: Option<Side>,
     },
     ImmediateAction {
         result_count: u16,
@@ -816,15 +829,20 @@ pub(crate) async fn lock_and_load(
     else {
         return Ok(None);
     };
-    if row.get::<_, String>(0) != binding.binding_reference {
+    let result_kind = row.get::<_, String>(1);
+    let stored_binding = row.get::<_, String>(0);
+    let thread_side = if result_kind == "proposal" {
+        matched_proposal_thread_side(&binding.binding_reference, &stored_binding)?
+    } else if stored_binding == binding.binding_reference {
+        None
+    } else {
         return Err(IdempotencyError::Conflict);
-    }
+    };
     if row.get::<_, Option<std::time::SystemTime>>(9).is_some() {
         // Erasure is permanent. Keep the consumed key reserved and refuse
         // replay without presenting a transient outage to retrying clients.
         return Err(IdempotencyError::Conflict);
     }
-    let result_kind = row.get::<_, String>(1);
     if result_kind == "erased" {
         // Erasure is irreversible, so the consumed key answers with the same
         // terminal conflict the erased-at path answers with. A transient outage
@@ -892,6 +910,7 @@ pub(crate) async fn lock_and_load(
                 record_revision,
                 submission_version,
                 result_count,
+                thread_side,
             }
         }
         "immediate_action" => {
@@ -981,6 +1000,7 @@ pub(crate) async fn insert_result(
                 record_revision,
                 submission_version,
                 result_count,
+                ..
             } if !record_reference.is_empty()
                 && *record_revision > 0
                 && *submission_version > 0
@@ -1019,6 +1039,13 @@ pub(crate) async fn insert_result(
         };
     let caller = &binding.caller;
     let receipt_retention_days = i32::from(caller.receipt_retention_days);
+    let binding_reference = match metadata {
+        StoredResultMetadata::Proposal {
+            thread_side: Some(side),
+            ..
+        } => proposal_thread_binding_reference(&binding.binding_reference, *side),
+        _ => binding.binding_reference.clone(),
+    };
     let changed = transaction
         .execute(
             "INSERT INTO registry_internal.registry_idempotency
@@ -1030,7 +1057,7 @@ pub(crate) async fn insert_result(
                      transaction_timestamp() + pg_catalog.make_interval(days => $15))",
             &[
                 &binding.key_reference,
-                &binding.binding_reference,
+                &binding_reference,
                 &result_kind,
                 &record_revision,
                 &status,
@@ -1052,6 +1079,29 @@ pub(crate) async fn insert_result(
         return Err(IdempotencyError::Unavailable);
     }
     Ok(())
+}
+
+fn proposal_thread_binding_reference(binding: &str, side: Side) -> String {
+    sha256_reference(
+        "breg-idempotency-proposal-thread-v1",
+        &[binding, side.as_str()],
+    )
+}
+
+fn matched_proposal_thread_side(
+    binding: &str,
+    stored: &str,
+) -> Result<Option<Side>, IdempotencyError> {
+    // The spent-key identity is independent of the side. Older receipts
+    // can still match the request, but cannot prove which side they served.
+    if binding == stored {
+        return Ok(None);
+    }
+    [Side::Party, Side::Official]
+        .into_iter()
+        .find(|side| proposal_thread_binding_reference(binding, *side) == stored)
+        .map(Some)
+        .ok_or(IdempotencyError::Conflict)
 }
 
 /// Replace exact cached mutation responses that could replay erased historical
@@ -1329,6 +1379,24 @@ impl std::fmt::Debug for HeldResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proposal_receipt_binding_preserves_the_request_and_recovers_the_original_side() {
+        let binding = "original-request";
+        assert_eq!(matched_proposal_thread_side(binding, binding), Ok(None));
+        for side in [Side::Party, Side::Official] {
+            let bound = proposal_thread_binding_reference(binding, side);
+            assert_ne!(bound, binding);
+            assert_eq!(
+                matched_proposal_thread_side(binding, &bound),
+                Ok(Some(side))
+            );
+            assert_eq!(
+                matched_proposal_thread_side("another-request", &bound),
+                Err(IdempotencyError::Conflict)
+            );
+        }
+    }
 
     #[test]
     fn a_policy_refuses_every_issuer_the_engine_reserves() {

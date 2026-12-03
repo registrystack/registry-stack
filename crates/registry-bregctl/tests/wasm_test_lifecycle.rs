@@ -10,11 +10,13 @@ use std::env;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use axum::{routing::get, Json, Router};
 use registry_breg::postgres::{provision_managed_schemas, SqlIdentifier};
 use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_config::{
@@ -25,6 +27,7 @@ use registry_platform_crypto::PrivateJwk;
 use registry_platform_testing::{fixtures, jwks_from_private_jwk, MockIdp};
 use serde_json::{json, Value};
 use tempfile::TempDir;
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio_postgres::{config::SslMode, Client, Config};
 use tokio_postgres_rustls::MakeRustlsConnect;
@@ -211,6 +214,297 @@ fn seal_historical_vocabulary(root: &Path) {
         "test package",
     )
     .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires BREG_TEST_DATABASE_URL and a PostgreSQL administrator"]
+async fn public_bregctl_test_times_out_with_a_leased_automatic_application() {
+    run_blocked_automatic_application(true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires BREG_TEST_DATABASE_URL and a PostgreSQL administrator"]
+async fn public_bregctl_test_preserves_the_claim_when_shutdown_grace_expires() {
+    run_blocked_automatic_application(false).await;
+}
+
+async fn run_blocked_automatic_application(release_during_grace: bool) {
+    let mut database = TestDatabase::create().await;
+    let idp = MockIdp::start().await;
+    let project = ProjectFixture::write(&database, &idp, FixtureAudit::File);
+    fs::write(
+        project.project_root.join("tests/journeys.yaml"),
+        WAIT_JOURNEY,
+    )
+    .expect("automatic application journey writes");
+    fs::write(
+        &project.credentials,
+        format!(
+            "apiVersion: id.registrystack.org/formats/breg/schema-test-credentials/v1\nkind: BRegSchemaTestCredentials\nbindings:\n{}",
+            ["start", "submit", "await-application"]
+                .map(|step| format!("  - {{journeyId: wait-for-application, stepId: {step}, credential: {{type: bearer, tokenRef: secret:file/operator-token}}}}\n"))
+                .concat()
+        ),
+    )
+    .expect("automatic application credentials bind");
+    // The CLI fetches its initial JWKS after installing the schema and before
+    // entering the journey. Hold that fetch until PostgreSQL can block Apply.
+    let (jwks_requested, send_jwks) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let jwks = jwks_from_private_jwk(
+        &PrivateJwk::parse(fixtures::ED25519_PRIVATE_JWK).expect("fixture key parses"),
+    );
+    let app = Router::new().route(
+        "/jwks",
+        get({
+            let (jwks_requested, send_jwks) = (Arc::clone(&jwks_requested), Arc::clone(&send_jwks));
+            move || async move {
+                jwks_requested.notify_one();
+                send_jwks.notified().await;
+                Json(jwks)
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("fixture JWKS listener binds");
+    let jwks_uri = format!("http://{}/jwks", listener.local_addr().unwrap());
+    let jwks_server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let config = fs::read_to_string(&project.runtime_config).expect("fixture config reads");
+    let config = config.replace(
+        "type: static, documentRef: secret:file/oidc-jwks",
+        &format!("type: uri, uri: {jwks_uri}"),
+    );
+    let config = if release_during_grace {
+        config
+    } else {
+        config.replace(
+            "shutdownGraceMilliseconds: 3000",
+            "shutdownGraceMilliseconds: 500",
+        )
+    };
+    fs::write(&project.runtime_config, config)
+        .expect("fixture config names the gated JWKS endpoint");
+
+    let mut command = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_bregctl"))
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .args([
+                "--format",
+                "json",
+                "test",
+                path(&project.project_root),
+                "--runtime-config",
+                path(&project.runtime_config),
+                "--credentials",
+                path(&project.credentials),
+                "--output",
+                path(&project.receipt),
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("bregctl test starts in a fresh process"),
+    );
+    tokio::time::timeout(Duration::from_secs(30), jwks_requested.notified())
+        .await
+        .expect("CLI requests the keys after installing the schema");
+    let (mut admin, connection) =
+        connect(&database_url(&database.admin_url, &database.database)).await;
+    let barrier = admin
+        .transaction()
+        .await
+        .expect("application barrier begins");
+    let table: String = barrier
+        .query_one(
+            "SELECT oid::regclass::text FROM pg_class WHERE relnamespace='registry_data'::regnamespace
+                AND relkind='r'",
+            &[],
+        )
+        .await
+        .expect("the fixture record table is installed")
+        .get(0);
+    barrier
+        .batch_execute(&format!("LOCK TABLE {table} IN SHARE MODE"))
+        .await
+        .expect("the barrier holds the application's insert");
+    send_jwks.notify_one();
+    let apply_backend = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if command.0.try_wait().expect("CLI status reads").is_some() {
+                panic!("CLI exited before the leased application reached the barrier");
+            }
+            let blocked = barrier
+                .query_opt(
+                    "SELECT pid FROM pg_locks
+                     WHERE relation=$1::text::regclass AND mode='RowExclusiveLock'
+                       AND NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid))",
+                    &[&table],
+                )
+                .await
+                .expect("application barrier status reads");
+            if let Some(row) = blocked {
+                break row.get::<_, i32>(0);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("Apply reaches the barrier");
+    let initial_job = application_job(&barrier).await;
+    assert_eq!(
+        (initial_job.state.as_str(), initial_job.attempt_count),
+        ("applying", 1)
+    );
+    assert!(initial_job.claim_token.is_some() && initial_job.live_lease);
+
+    let (exit, alive_during_cleanup) = if release_during_grace {
+        // The step began before the insert. Release it after the one-second
+        // deadline but within the shutdown grace and the worker's own budget.
+        tokio::time::sleep(Duration::from_millis(1250)).await;
+        let alive = command.0.try_wait().expect("CLI status reads").is_none();
+        barrier
+            .commit()
+            .await
+            .expect("application barrier releases");
+        (command.wait_for_exit().await, alive)
+    } else {
+        let exit = command.wait_for_exit().await;
+        barrier
+            .commit()
+            .await
+            .expect("application barrier releases");
+        (exit, false)
+    };
+    let report: Value = serde_json::from_reader(command.0.stdout.take().unwrap())
+        .expect("refused command reports JSON");
+    // Let PostgreSQL finish unwinding any cancelled transaction before
+    // inspecting the job and its effects from a new statement.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let connected: bool = admin
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid=$1)",
+                    &[&apply_backend],
+                )
+                .await
+                .expect("application backend status reads")
+                .get(0);
+            if !connected {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the application backend disconnects");
+    let job = application_job(&admin).await;
+    let results: i64 = admin
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_proposal_results",
+            &[],
+        )
+        .await
+        .expect("application results read")
+        .get(0);
+    let records: i64 = admin
+        .query_one(&format!("SELECT count(*) FROM {table}"), &[])
+        .await
+        .expect("application records read")
+        .get(0);
+    drop(admin);
+    connection
+        .await
+        .expect("disposable PostgreSQL observer stops");
+    idp.stop().await;
+    database.cleanup().await;
+    jwks_server.abort();
+    assert!(jwks_server.await.unwrap_err().is_cancelled());
+
+    assert_eq!(exit.code(), Some(1));
+    assert_eq!(report["diagnostics"][0]["code"], "test.step.failed");
+    assert_eq!(report["diagnostics"][0]["path"], "journeys[0].steps[2]");
+    assert!(report["diagnostics"][0]["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("fixture.proposal.wait-timed-out"));
+    assert!(!project.receipt.exists());
+    assert_eq!(job.attempt_count, 1);
+    if release_during_grace {
+        assert!(
+            alive_during_cleanup,
+            "the CLI dropped the worker at the step deadline"
+        );
+        assert_eq!(job.state, "applied");
+        assert!(job.claim_token.is_none());
+        assert_eq!((results, records), (1, 1));
+    } else {
+        assert_eq!(job.state, "applying");
+        assert!(
+            job.claim_token == initial_job.claim_token,
+            "claim token changed"
+        );
+        assert_eq!(job.next_attempt_at, initial_job.next_attempt_at);
+        assert!(job.live_lease);
+        assert_eq!((results, records), (0, 0));
+    }
+}
+
+struct ChildGuard(Child);
+
+impl ChildGuard {
+    async fn wait_for_exit(&mut self) -> std::process::ExitStatus {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Some(exit) = self.0.try_wait().expect("CLI status reads") {
+                    break exit;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("CLI exits after bounded cleanup")
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        match self.0.try_wait() {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                if let Err(error) = self.0.kill().and_then(|()| self.0.wait()) {
+                    eprintln!("could not terminate and reap the disposable CLI: {error}");
+                }
+            }
+            Err(error) => eprintln!("could not read the disposable CLI status: {error}"),
+        }
+    }
+}
+
+struct ApplicationJob {
+    state: String,
+    attempt_count: i32,
+    claim_token: Option<String>,
+    next_attempt_at: String,
+    live_lease: bool,
+}
+
+async fn application_job(admin: &impl tokio_postgres::GenericClient) -> ApplicationJob {
+    let job = admin
+        .query_one(
+            "SELECT state, attempt_count, claim_token::text, next_attempt_at::text,
+                    next_attempt_at > clock_timestamp()
+             FROM registry_internal.registry_proposal_application_jobs",
+            &[],
+        )
+        .await
+        .expect("application job reads");
+    ApplicationJob {
+        state: job.get(0),
+        attempt_count: job.get(1),
+        claim_token: job.get(2),
+        next_attempt_at: job.get(3),
+        live_lease: job.get(4),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -445,6 +739,18 @@ actions:
           target: {recordType: record}
           operation: create
           fields: [code]
+  file-record:
+    execution:
+      mode: proposal
+      proposal:
+        review: {type: none}
+        retention: {mode: retain}
+    inputs:
+      - {id: code, type: string, required: true, maximumLength: 32, classification: public}
+    plan:
+      type: fixed
+      effects:
+        - {id: record, target: {recordType: record}, operation: create, set: {code: {fromInput: code}}}
 accessProfiles:
   operator:
     default: true
@@ -459,8 +765,37 @@ accessProfiles:
           operations: [invoke]
           targets: [{recordType: record, rowBoundaries: unrestricted}]
           results: [record]
+        - {action: file-record, operations: [start], targets: [{recordType: record, rowBoundaries: unrestricted}]}
+      proposals:
+        - {action: file-record, party: owner, operations: [get, submit], targets: [{recordType: record, rowBoundaries: unrestricted}]}
 "#
 }
+
+const WAIT_JOURNEY: &str = r#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: wait-for-application
+    steps:
+      - id: start
+        action: file-record
+        accessProfile: operator
+        claims: {principal: wasm-fixture-operator, scopes: ['registry:wasm-fixture:invoke'], purpose: fixture-assurance}
+        request: {type: proposal, transition: start, input: {code: WAIT-APPLY}}
+        expect: {outcome: success, status: 201, fields: {state: draft}}
+        capture: draft
+      - id: submit
+        action: file-record
+        accessProfile: operator
+        claims: {principal: wasm-fixture-operator, scopes: ['registry:wasm-fixture:invoke'], purpose: fixture-assurance}
+        request: {type: proposal, transition: submit, proposalCapture: draft, idempotencyKey: submit-record}
+        expect: {outcome: success, status: 200, fields: {state: submitted}}
+      - id: await-application
+        action: file-record
+        accessProfile: operator
+        claims: {principal: wasm-fixture-operator, scopes: ['registry:wasm-fixture:invoke'], purpose: fixture-assurance}
+        request: {type: proposal, transition: get, proposalCapture: draft, waitSeconds: 1}
+        expect: {outcome: success, status: 200, fields: {state: applied}}
+"#;
 
 fn journey_source() -> &'static str {
     r#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
@@ -554,8 +889,8 @@ wasmExecution:
   maximumGuestMemoryBytes: 33554432
 operationalTimeouts:
   httpRequestMilliseconds: 5000
-  shutdownGraceMilliseconds: 1000
-  recordLockMilliseconds: 2000
+  shutdownGraceMilliseconds: 3000
+  recordLockMilliseconds: 4000
   migrationLockMilliseconds: 2000
   migrationStatementMilliseconds: 5000
 "#,

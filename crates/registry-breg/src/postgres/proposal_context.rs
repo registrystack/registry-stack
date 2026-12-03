@@ -44,6 +44,10 @@ pub(crate) struct ProposalAuthority {
     /// else and under no task grant. Only such a caller is matched as a
     /// subject. Review reads clear the answers flag, never this one.
     pub(crate) person: bool,
+    pub(crate) receives_form_values: bool,
+    /// The same caller's `message` admission, set by a review-context read
+    /// that may serve the thread: `true` serves its text, `false` its counts.
+    pub(crate) review_messages: Option<(Box<ProposalAuthority>, bool)>,
     system: Option<SystemApplyAuthority>,
 }
 
@@ -165,6 +169,8 @@ impl ProposalAuthority {
             proposal_scope: None,
             receives_review_answers: false,
             person: false,
+            receives_form_values: false,
+            review_messages: None,
             system: None,
         })
     }
@@ -293,6 +299,8 @@ impl ProposalAuthority {
             proposal_scope: Some(BTreeSet::from([proposal_id])),
             receives_review_answers: false,
             person: false,
+            receives_form_values: false,
+            review_messages: None,
             system: Some(SystemApplyAuthority {
                 grant: grant.clone(),
                 proposal_id,
@@ -536,6 +544,7 @@ impl ProposalAuthority {
                 ProposalAuthorityOperation::Lifecycle(ProposalOperation::GetReviewContext) => "get-review-context",
                 ProposalAuthorityOperation::Lifecycle(ProposalOperation::GetTaskGrantContext) => "get-task-grant-context",
                 ProposalAuthorityOperation::Lifecycle(ProposalOperation::GetApplicationActor) => "get-application-actor",
+                ProposalAuthorityOperation::Lifecycle(ProposalOperation::Message) => "message",
             },
             "phase": match phase {ProposalTargetPhase::Preparation=>"preparation",ProposalTargetPhase::Application=>"application",ProposalTargetPhase::Inspection=>"inspection"},
             "targetEntityId": target_entity_id, "targetRecordId": target_record_id,

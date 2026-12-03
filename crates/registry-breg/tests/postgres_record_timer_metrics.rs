@@ -93,6 +93,9 @@ async fn stuck_hook_deliveries(harness: &mut NativeTimerHarness) -> Result<(), S
     for code in ["hook.claim.recovery_failed", "hook.worker.iteration_failed"] {
         harness.expect_non_info_code_range(0, code, 0, 100)?;
     }
+    // The first retention tick may also encounter that lock. Its next tick
+    // is a minute later, after the scrape has released the relation.
+    harness.expect_non_info_code_range(0, "hook.retention.lock_timeout", 0, 1)?;
     let locked = harness
         .scrape_with_relation_locked(0, "registry_internal.registry_webhook_delivery_state")
         .await?;

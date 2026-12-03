@@ -78,3 +78,45 @@ test('Casework returns an empty pending answer and rejects an undeclared bare st
   assert.equal(data, undefined)
   await assert.rejects(client(410).call('getReviewAsk', { path: ask }), { kind: 'unexpected', status: 410 })
 })
+
+test('Casework accepts source threads with absent optional fields and still requires message identity', async () => {
+  const digest = 'sha256:' + '0'.repeat(64)
+  const policy = { id: 'address-review', version: '1', digest }
+  const taskContext = {
+    taskId: id, requestId: id, requesterReference: 'case-1', policy,
+    subject: { id, source: 'registry', type: 'proposal', version: '1', digest },
+    context: { mode: 'current-source', reference: 'proposal-ref', bindingStatus: 'current' },
+    policyClosure: {
+      identity: policy, purpose: 'approval', stages: [], displaySchema: { type: 'object' },
+      context: { mode: 'current-source', provider: 'registry', contract: { id: 'context', revision: digest, schemaDigest: digest } },
+      retention: { terminalRetentionDays: 30, accountabilityRetentionDays: 30 },
+      dependencies: {
+        accessProfiles: [], queues: [], teams: [], clocks: [], calendars: [],
+        contextProvider: null, taskTemplates: [], trustedProducers: [],
+        inbox: { defaultPageSize: 25, maximumCandidateScan: 100, maximumSourceReads: 25,
+          maximumConcurrentSourceReads: 4, pageDeadlineMilliseconds: 2000 },
+      },
+    },
+  }
+  const sentAt = '2026-12-01T10:00:00.000000Z'
+  const official = { id, from: 'official', mine: true, sentAt, text: 'Received' }
+  const erased = { id: '00000000-0000-4000-8000-000000000002', from: 'party', partyRole: 'owner', mine: false, sentAt }
+  const link = { path: '/v1/proposals/' + id + '/messages', accessProfile: 'reviewer', operation: 'message' }
+  const availability = { available: true, observedRevision: 2 }
+  const links = {
+    message: { ...link, method: 'POST', ifMatch: '"proposal-2"', availability },
+    markRead: { ...link, method: 'POST', path: link.path + '/read', availability },
+    list: { ...link, method: 'GET', availability },
+  }
+  const readContext = (messages: unknown) => client(200, JSON.stringify({ ...taskContext, messages }),
+    { 'content-type': 'application/json', traceparent }).call('getReviewTaskContext', { path: { task_id: id } })
+
+  const thread = { count: 2, unread: 1, lastSentAt: sentAt, items: [erased, official], links }
+  assert.equal((await readContext(undefined)).data.messages, undefined)
+  for (const messages of [{ count: 0, unread: 0, items: [], links }, { count: 2, unread: 1, lastSentAt: sentAt }, thread]) {
+    const { data } = await readContext(messages)
+    assert.deepEqual(data.messages, messages)
+  }
+  const { id: _id, ...withoutIdentity } = official
+  await assert.rejects(readContext({ ...thread, items: [withoutIdentity] }), { kind: 'unexpected', reason: 'schema', status: 200 })
+})

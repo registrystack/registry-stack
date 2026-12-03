@@ -480,6 +480,48 @@ fn projection_from_python<T: DeserializeOwned>(
     serde_json::from_value(value).map_err(|_| invalid(py, format!("{what} is invalid")))
 }
 
+fn review_message_document(
+    py: Python<'_>,
+    context: &Bound<'_, PyAny>,
+) -> PyResult<breg_client_sdk::BRegProposalReviewDocument> {
+    let bad = || invalid(py, "Expected a Proposal review document");
+    let value = python_to_json(context).map_err(|_| bad())?;
+    serde_json::from_value(value).map_err(|_| bad())
+}
+
+fn review_message_result<'py>(
+    py: Python<'py>,
+    result: breg_client_sdk::BRegComplete<breg_client_sdk::BRegProposalMessageOutcome>,
+) -> PyResult<Bound<'py, PyAny>> {
+    // The answer follows the reviewer's profile: the review context, the
+    // Proposal document when it also holds Get, or the thread alone while
+    // no review context is readable.
+    match result.value {
+        breg_client_sdk::BRegProposalMessageOutcome::Review(document) => {
+            complete_value(py, &*document, &result.metadata)
+        }
+        breg_client_sdk::BRegProposalMessageOutcome::Proposal(proposal) => {
+            complete_value(py, &*proposal, &result.metadata)
+        }
+        breg_client_sdk::BRegProposalMessageOutcome::Thread(thread) => {
+            complete_value(py, &*thread, &result.metadata)
+        }
+    }
+}
+
+fn proposal_message_result(
+    py: Python<'_>,
+    result: breg_client_sdk::BRegComplete<breg_client_sdk::BRegProposalMessageOutcome>,
+) -> PyResult<Proposal> {
+    let breg_client_sdk::BRegProposalMessageOutcome::Proposal(inner) = result.value else {
+        return Err(invalid(py, "Expected a Proposal message response"));
+    };
+    Ok(Proposal {
+        response_etag: result.metadata.etag().map(|etag| etag.as_str().to_owned()),
+        inner: *inner,
+    })
+}
+
 fn complete_value<'py, T: Serialize>(
     py: Python<'py>,
     value: &T,
@@ -1258,6 +1300,20 @@ fn metadata_operation_value(value: &breg_client_sdk::BRegMetadataOperation) -> V
     })
 }
 
+fn form_input_value(input: &breg_client_sdk::BRegActionInputDescriptor) -> Value {
+    json!({
+        "id": input.identifier(),
+        "api_name": input.api_name(),
+        "label": input.label(),
+        "description": input.description(),
+        "schema": input.schema(),
+        "field_type": input.field_type(),
+        "required": input.required(),
+        "nullable": input.nullable(),
+        "classification": input.classification(),
+    })
+}
+
 fn action_value(value: &breg_client_sdk::BRegActionDescriptor) -> Value {
     let bounds = value.bounds();
     json!({
@@ -1270,17 +1326,11 @@ fn action_value(value: &breg_client_sdk::BRegActionDescriptor) -> Value {
             "id": slot.identifier(), "required": slot.required(),
             "content_types": slot.content_types(), "maximum_bytes": slot.maximum_bytes(),
         })).collect::<Vec<_>>(),
-        "inputs": value.inputs().iter().map(|input| json!({
-            "id": input.identifier(),
-            "api_name": input.api_name(),
-            "label": input.label(),
-            "description": input.description(),
-            "schema": input.schema(),
-            "field_type": input.field_type(),
-            "required": input.required(),
-            "nullable": input.nullable(),
-            "classification": input.classification(),
-        })).collect::<Vec<_>>(),
+        "inputs": value.inputs().iter().map(form_input_value).collect::<Vec<_>>(),
+        "messages": value.maximum_message_count().map(|limit| json!({"maximumCount":limit,"maximumTextBytes":2000})),
+        "additional_forms": value.additional_forms().iter().map(|(id, inputs)| {
+            (id, inputs.iter().map(form_input_value).collect::<Vec<_>>())
+        }).collect::<std::collections::BTreeMap<_,_>>(),
         "reference_inputs": value.reference_inputs().iter().map(|input| json!({
             "input": input.input_identifier(),
             "api_name": input.api_name(),
@@ -3053,6 +3103,169 @@ impl BaseRegistryClient {
                 self.runtime.block_on(
                     self.inner
                         .answer_proposal_ask(&proposal, ask_id, &body, &key),
+                )
+            })
+            .map_err(|error| sdk_error(py, error))?;
+        Ok(Proposal {
+            response_etag: response
+                .metadata
+                .etag()
+                .map(|etag| etag.as_str().to_owned()),
+            inner: response.value,
+        })
+    }
+
+    fn send_proposal_message(
+        &self,
+        py: Python<'_>,
+        proposal: PyRef<'_, Proposal>,
+        text: &str,
+        key: &str,
+    ) -> PyResult<Proposal> {
+        let proposal = proposal.inner.clone();
+        let key = BRegIdempotencyKey::parse(key).map_err(|error| invalid(py, error.to_string()))?;
+        let result = py
+            .detach(|| {
+                self.runtime.block_on(self.inner.send_proposal_message(
+                    breg_client_sdk::BRegProposalMessageTarget::Proposal(&proposal),
+                    text,
+                    &key,
+                ))
+            })
+            .map_err(|error| sdk_error(py, error))?;
+        proposal_message_result(py, result)
+    }
+
+    #[pyo3(signature = (proposal, after=None, limit=20))]
+    fn list_proposal_messages<'py>(
+        &self,
+        py: Python<'py>,
+        proposal: PyRef<'_, Proposal>,
+        after: Option<&str>,
+        limit: u8,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let proposal = proposal.inner.clone();
+        let result = py
+            .detach(|| {
+                self.runtime.block_on(self.inner.list_proposal_messages(
+                    breg_client_sdk::BRegProposalMessageTarget::Proposal(&proposal),
+                    after,
+                    limit,
+                ))
+            })
+            .map_err(|error| sdk_error(py, error))?;
+        complete_value(py, &result.value, &result.metadata)
+    }
+
+    fn mark_proposal_messages_read(
+        &self,
+        py: Python<'_>,
+        proposal: PyRef<'_, Proposal>,
+        through: &str,
+    ) -> PyResult<Proposal> {
+        let proposal = proposal.inner.clone();
+        let result = py
+            .detach(|| {
+                self.runtime
+                    .block_on(self.inner.mark_proposal_messages_read(
+                        breg_client_sdk::BRegProposalMessageTarget::Proposal(&proposal),
+                        through,
+                    ))
+            })
+            .map_err(|error| sdk_error(py, error))?;
+        proposal_message_result(py, result)
+    }
+
+    fn send_proposal_message_from_review<'py>(
+        &self,
+        py: Python<'py>,
+        binding: PyRef<'_, ProposalReviewBinding>,
+        context: &Bound<'_, PyAny>,
+        text: &str,
+        key: &str,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let document = review_message_document(py, context)?;
+        let binding = binding.inner.clone();
+        let key = BRegIdempotencyKey::parse(key).map_err(|error| invalid(py, error.to_string()))?;
+        let target = breg_client_sdk::BRegProposalMessageTarget::Review {
+            binding: &binding,
+            document: &document,
+        };
+        let result = py
+            .detach(|| {
+                self.runtime
+                    .block_on(self.inner.send_proposal_message(target, text, &key))
+            })
+            .map_err(|error| sdk_error(py, error))?;
+        review_message_result(py, result)
+    }
+
+    #[pyo3(signature = (binding, context, after=None, limit=20))]
+    fn list_proposal_messages_from_review<'py>(
+        &self,
+        py: Python<'py>,
+        binding: PyRef<'_, ProposalReviewBinding>,
+        context: &Bound<'_, PyAny>,
+        after: Option<&str>,
+        limit: u8,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let document = review_message_document(py, context)?;
+        let binding = binding.inner.clone();
+        let target = breg_client_sdk::BRegProposalMessageTarget::Review {
+            binding: &binding,
+            document: &document,
+        };
+        let result = py
+            .detach(|| {
+                self.runtime
+                    .block_on(self.inner.list_proposal_messages(target, after, limit))
+            })
+            .map_err(|error| sdk_error(py, error))?;
+        complete_value(py, &result.value, &result.metadata)
+    }
+
+    fn mark_proposal_messages_read_from_review<'py>(
+        &self,
+        py: Python<'py>,
+        binding: PyRef<'_, ProposalReviewBinding>,
+        context: &Bound<'_, PyAny>,
+        through: &str,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let document = review_message_document(py, context)?;
+        let binding = binding.inner.clone();
+        let target = breg_client_sdk::BRegProposalMessageTarget::Review {
+            binding: &binding,
+            document: &document,
+        };
+        let result = py
+            .detach(|| {
+                self.runtime
+                    .block_on(self.inner.mark_proposal_messages_read(target, through))
+            })
+            .map_err(|error| sdk_error(py, error))?;
+        review_message_result(py, result)
+    }
+
+    fn add_proposal_form_entry(
+        &self,
+        py: Python<'_>,
+        proposal: PyRef<'_, Proposal>,
+        form_id: &str,
+        input: &Bound<'_, PyAny>,
+        key: &str,
+    ) -> PyResult<Proposal> {
+        let proposal = proposal.inner.clone();
+        let value = python_to_json(input)
+            .map_err(|_| invalid(py, "Proposal form input must be exact JSON"))?;
+        let input = value
+            .as_object()
+            .ok_or_else(|| invalid(py, "Proposal form input must be an object"))?;
+        let key = BRegIdempotencyKey::parse(key).map_err(|error| invalid(py, error.to_string()))?;
+        let response = py
+            .detach(|| {
+                self.runtime.block_on(
+                    self.inner
+                        .add_proposal_form_entry(&proposal, form_id, input, &key),
                 )
             })
             .map_err(|error| sdk_error(py, error))?;

@@ -656,7 +656,7 @@ impl ReviewCancelRequest {
 }
 
 /// What a reviewer's ask requests from the subject's owner.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ReviewAskWant {
@@ -664,6 +664,34 @@ pub enum ReviewAskWant {
     // on the unit variants of an internally tagged enum.
     Answer {},
     Document {},
+    Form {
+        #[serde(deserialize_with = "deserialize_form_id")]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(regex(pattern = "^[a-z][a-z0-9_-]{0,63}$"))
+        )]
+        form: String,
+    },
+}
+
+fn deserialize_form_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let form = String::deserialize(deserializer)?;
+    if valid_form_id(&form) {
+        Ok(form)
+    } else {
+        Err(serde::de::Error::custom("invalid form identifier"))
+    }
+}
+
+fn valid_form_id(form: &str) -> bool {
+    let mut bytes = form.bytes();
+    form.len() <= 64
+        && bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
+        && bytes.all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_')
+        })
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

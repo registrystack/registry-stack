@@ -15,11 +15,11 @@ use crate::diagnostics::Diagnostic;
 use crate::generated_ddl::DdlInventory;
 use crate::manifest_adapter::project_manifest_artifacts;
 use crate::model::{
-    ActionRouteKind, CompiledAccessInventory, CompiledAction, CompiledActionInput,
-    CompiledActionInventory, CompiledActionRoute, CompiledEntity, CompiledEventDeliveryInventory,
-    CompiledManifestProjection, CompiledMetadataInventory, CompiledModuleIdentity,
-    CompiledPlanEffect, CompiledPlanMutation, CompiledPlanValue, CompiledQueryInventory,
-    CompiledQueryKind, CompiledQueryOperation, CompiledQueryTemporalBinding,
+    ActionRouteKind, CompiledAccessInventory, CompiledAction, CompiledActionExecution,
+    CompiledActionInput, CompiledActionInventory, CompiledActionRoute, CompiledEntity,
+    CompiledEventDeliveryInventory, CompiledManifestProjection, CompiledMetadataInventory,
+    CompiledModuleIdentity, CompiledPlanEffect, CompiledPlanMutation, CompiledPlanValue,
+    CompiledQueryInventory, CompiledQueryKind, CompiledQueryOperation, CompiledQueryTemporalBinding,
     CompiledQueryTemporalSemantics, CompiledQueryTemporalValueKind, CompiledRecipients,
     CompiledRevisionKind, CompiledRoute, CompiledRouteInventory, CompiledStatisticalDataset,
     DisclosureWithhold, HttpMethod,
@@ -649,7 +649,7 @@ pub fn inspect_action(action: &CompiledAction) -> Value {
             value
         })
         .collect::<Vec<_>>();
-    json!({
+    let mut inspection = json!({
         "id": action.id, "apiName": action.api_name,
         "revision": action.definition_revision, "display": action.display,
         "migrationReviewRevision": crate::immediate_actions::migration_review_revision(action),
@@ -662,7 +662,49 @@ pub fn inspect_action(action: &CompiledAction) -> Value {
         "bounds": {"maximumTargets": action.maximum_targets,
             "maximumFieldMutations": action.maximum_field_mutations,
             "maximumSnapshotBytes": action.maximum_snapshot_bytes},
-    })
+    });
+    if let CompiledActionExecution::Proposal { proposal } = &action.execution {
+        if !proposal.additional_forms.is_empty() {
+            let contracts: Map<_, _> = proposal
+                .additional_forms
+                .iter()
+                .map(|(id, form)| {
+                    (
+                        id.clone(),
+                        additional_form_contract(&action.id, id, &form.inputs),
+                    )
+                })
+                .collect();
+            inspection["additionalFormContracts"] = Value::Object(contracts);
+        }
+    }
+    inspection
+}
+
+pub(crate) fn additional_form_contract(
+    action_id: &str,
+    form_id: &str,
+    inputs: &[CompiledActionInput],
+) -> Value {
+    let mut inputs: Vec<_> = inputs.iter().collect();
+    inputs.sort_by(|left, right| left.api_name.cmp(&right.api_name));
+    let mut schema = action_input_properties_schema(inputs.iter().copied(), &[], false);
+    schema["minProperties"] = json!(1);
+    let fields = inputs
+        .iter()
+        .map(|input| {
+            json!({
+                "id": input.id,
+                "apiName": input.api_name,
+                "fieldType": input.field_type,
+                "classification": input.classification,
+            })
+        })
+        .collect::<Vec<_>>();
+    let contract = json!({"actionId":action_id,"formId":form_id,"fields":fields,"schema":schema});
+    let canonical = canonicalize_json(&contract).expect("compiled additional form canonicalizes");
+    let digest = registry_review_protocol::ContentDigest::for_bytes(&canonical);
+    json!({"digest":digest,"schema":schema})
 }
 
 fn inspect_scripted_plan(plan: &crate::model::CompiledPlanFunction) -> Value {
@@ -1091,7 +1133,14 @@ pub(crate) fn openapi_action_response_schema(
     selected_result_effects: Option<&BTreeSet<String>>,
 ) -> Value {
     if let crate::model::CompiledActionExecution::Proposal { proposal } = &action.execution {
-        return proposal_schema_with_additions(proposal.additions.is_some());
+        let mut schema = proposal_schema_with_additions(proposal.additions.is_some());
+        if !proposal.additional_forms.is_empty() {
+            append_proposal_forms_schema(&mut schema);
+        }
+        if proposal.messages.is_some() {
+            schema["properties"]["messages"] = proposal_artifacts::proposal_messages_schema(false);
+        }
+        return schema;
     }
     let result_shapes = action_response_result_shapes(action, selected_result_effects);
     let results_schema = match result_shapes.as_slice() {
@@ -1511,6 +1560,32 @@ pub(crate) fn public_action_metadata_entry(
             .remove("invoke");
         metadata["routes"]["start"] = start;
     }
+    if let (Some(profile), CompiledActionExecution::Proposal { proposal }) =
+        (selected_profile, &action.execution)
+    {
+        if let Some(thread) = proposal.messages.filter(|_| {
+            proposal.permissions.iter().any(|grant| {
+                grant.profile_id == profile
+                    && grant
+                        .operations
+                        .contains(&crate::model::ProposalOperation::Message)
+            })
+        }) {
+            metadata["messages"] =
+                json!({"maximumCount":thread.maximum_count,"maximumTextBytes":2000});
+        }
+        let forms = proposal.additional_forms.iter().filter(|(id, _)| {
+            proposal.permissions.iter().any(|grant| {
+                grant.profile_id == profile
+                    && (grant.readable_forms.contains(*id) || grant.writable_forms.contains(*id))
+            })
+        }).map(|(id, form)| {
+            (id.clone(), json!({"inputs":form.inputs.iter().map(|input|action_input_metadata(input,false)).collect::<Vec<_>>()}))
+        }).collect::<Map<_,_>>();
+        if !forms.is_empty() {
+            metadata["additionalForms"] = Value::Object(forms);
+        }
+    }
     metadata
 }
 
@@ -1587,9 +1662,12 @@ pub(crate) fn proposal_asks_schema(review: bool) -> Value {
     let uuid = json!({"type":"string","format":"uuid"});
     let instant = json!({"type":"string","format":"date-time"});
     let text = json!({"type":"string","minLength":1,"maxLength":2000});
-    let wants = json!({"type":"array","maxItems":8,"uniqueItems":true,"items":{
-        "type":"object","additionalProperties":false,"required":["kind"],
-        "properties":{"kind":{"enum":["answer","document"]}}}});
+    let wants = json!({"type":"array","maxItems":8,"uniqueItems":true,"items":{"oneOf":[
+        {"type":"object","additionalProperties":false,"required":["kind"],
+         "properties":{"kind":{"enum":["answer","document"]}}},
+        {"type":"object","additionalProperties":false,"required":["kind","form"],
+         "properties":{"kind":{"const":"form"},"form":{"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}$"}}}
+    ]}});
     let mut answer = json!({"type":"object","additionalProperties":false,
         "required":["answeredAt"],"properties":{"text":text,"answeredAt":instant}});
     let mut properties = json!({"id":uuid,"text":text,"wants":wants,
@@ -1597,6 +1675,8 @@ pub(crate) fn proposal_asks_schema(review: bool) -> Value {
     let mut required = vec!["id", "text", "wants", "askedAt", "state"];
     if review {
         answer["required"] = json!(["documents", "answeredAt"]);
+        answer["properties"]["formEntries"] =
+            json!({"type":"array","maxItems":32,"items":proposal_form_entry_schema(false)});
         answer["properties"]["documents"] = json!({"type":"array","maxItems":32,"items":{
             "type":"object","additionalProperties":false,
             "required":["id","sha256","contentType","byteSize","verificationStatus"],
@@ -1607,6 +1687,8 @@ pub(crate) fn proposal_asks_schema(review: bool) -> Value {
                     "properties":{"method":{"const":"GET"},"operation":{"const":"get-review-context"},"accessProfile":{"type":"string"},"path":{"type":"string"}}}}}});
     } else {
         answer["required"] = json!(["additions", "answeredAt"]);
+        answer["properties"]["formEntries"] =
+            json!({"type":"array","maxItems":32,"uniqueItems":true,"items":uuid});
         answer["properties"]["additions"] =
             json!({"type":"array","maxItems":32,"uniqueItems":true,"items":uuid});
         required.push("links");
@@ -1616,6 +1698,45 @@ pub(crate) fn proposal_asks_schema(review: bool) -> Value {
     }
     properties["answer"] = answer;
     json!({"type":"array","maxItems":crate::contract::MAX_MIRRORED_REVIEW_ASKS,"items":{"type":"object","additionalProperties":false,"required":required,"properties":properties}})
+}
+
+fn proposal_form_entry_schema(applicant: bool) -> Value {
+    let mut schema = json!({
+        "type":"object","additionalProperties":false,"required":["id","addedAt"],
+        "oneOf":[{"required":["input"],"not":{"required":["contractChanged"]}},
+                 {"required":["contractChanged"],"not":{"required":["input"]}}],
+        "properties":{
+            "id":{"type":"string","format":"uuid"},"addedAt":{"type":"string","format":"date-time"},
+            "input":{"type":"object","minProperties":1,"maxProperties":16},
+            "contractChanged":{"const":true}
+        }
+    });
+    if applicant {
+        schema["required"]
+            .as_array_mut()
+            .expect("required members")
+            .push(json!("submissionVersion"));
+        schema["properties"]["submissionVersion"] =
+            json!({"type":"integer","minimum":1,"maximum":u32::MAX});
+    }
+    schema
+}
+
+pub(crate) fn append_proposal_forms_schema(schema: &mut Value) {
+    schema["properties"]["formEntryId"] = json!({"type":"string","format":"uuid"});
+    schema["properties"]["additionalForms"] = json!({"type":"object","maxProperties":8,
+        "additionalProperties":{"type":"object","additionalProperties":false,"required":["id","maximumCount"],
+            "anyOf":[{"required":["items"]},{"required":["links"]}],
+            "properties":{"id":{"type":"string"},"maximumCount":{"type":"integer","minimum":1,"maximum":32},
+                "items":{"type":"array","maxItems":32,"items":proposal_form_entry_schema(true)},
+                "links":{"type":"object","additionalProperties":false,"properties":{"add":{
+                    "type":"object","additionalProperties":false,"required":["method","path","accessProfile","operation","ifMatch","availability"],
+                    "properties":{"method":{"const":"POST"},"operation":{"const":"add"},"path":{"type":"string"},
+                        "accessProfile":{"type":"string"},"ifMatch":{"type":"string"},"availability":availability_schema()}
+                }}}
+            }
+        }
+    });
 }
 
 pub(crate) fn proposal_schema_with_additions(enabled: bool) -> Value {

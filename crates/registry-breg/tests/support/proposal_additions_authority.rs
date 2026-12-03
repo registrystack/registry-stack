@@ -5,7 +5,7 @@ use std::sync::{
     Arc,
 };
 
-async fn with_source(source: Value) -> client_http::ClientFixture {
+pub(super) async fn with_source(source: Value) -> client_http::ClientFixture {
     let review = Arc::new(LocalReview {
         calls: 0.into(),
         mode: 0.into(),

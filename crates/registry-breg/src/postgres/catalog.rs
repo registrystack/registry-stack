@@ -143,6 +143,7 @@ const MANAGED_INTERNAL_INDEXES: &[&str] = &[
     "registry_internal.registry_ingestion_run_chunk_records_erased_record",
     "registry_internal.registry_migrations_one_open_activation_per_digest",
     "registry_internal.registry_proposal_evidence_uses_expiry",
+    "registry_internal.registry_proposal_form_entries_form",
     "registry_internal.registry_proposal_idempotency_by_request",
     "registry_internal.registry_proposal_pending_targets",
     "registry_internal.registry_proposal_queue",

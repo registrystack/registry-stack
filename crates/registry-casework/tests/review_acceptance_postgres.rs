@@ -120,6 +120,8 @@ impl ReviewContextProvider for SubstituteProvider {
             identity.subject.version = "successor".into();
         }
         Ok(HumanDisplayObservation {
+            additional_forms: Default::default(),
+            messages: None,
             answers: Default::default(),
             identity,
             reviewable: true,

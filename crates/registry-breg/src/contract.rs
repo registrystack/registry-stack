@@ -633,11 +633,28 @@ pub struct ProposalPolicySource {
     pub attachments: Vec<AttachmentSlotSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub additions: Option<AdditionSlotSource>,
+    /// Typed information a reviewed Proposal can declare separately from its Action inputs.
+    #[serde(
+        default,
+        deserialize_with = "local_id_map",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            schema_with = "local_id_map_schema::<AdditionalFormSource>",
+            extend("maxProperties" = MAXIMUM_ADDITIONAL_FORMS)
+        )
+    )]
+    pub additional_forms: BTreeMap<String, AdditionalFormSource>,
     #[serde(default)]
     pub review_context: Option<ProposalReviewContextSource>,
     /// The person the Proposal is about, frozen at its first Submit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<ProposalSubjectSource>,
+    /// One message thread between the party and the office. Presence opens it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages: Option<ProposalMessagesSource>,
     /// Post-commit observers of the fixed, value-free Proposal lifecycle event.
     #[serde(
         default,
@@ -645,6 +662,56 @@ pub struct ProposalPolicySource {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub hooks: Vec<ProposalHookSource>,
+}
+
+pub(crate) const MAXIMUM_ADDITIONAL_FORMS: usize = 8;
+pub(crate) const MAXIMUM_ADDITIONAL_FORM_INPUTS: usize = 16;
+#[cfg(feature = "schema")]
+const UNSUPPORTED_ADDITIONAL_FORM_TYPES: [&str; 5] = [
+    "reference",
+    "crs84-point",
+    "crs84-polygon",
+    "structured",
+    "vocabulary-code",
+];
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AdditionalFormSource {
+    #[serde(default = "default_additional_form_count")]
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 32)))]
+    pub maximum_count: u8,
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "additional_form_inputs_schema")
+    )]
+    pub inputs: Vec<ActionInputSource>,
+}
+
+fn default_additional_form_count() -> u8 {
+    8
+}
+
+#[cfg(feature = "schema")]
+fn additional_form_inputs_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "array",
+        "minItems": 1,
+        "maxItems": MAXIMUM_ADDITIONAL_FORM_INPUTS,
+        "items": {
+            "unevaluatedProperties": false,
+            "allOf": [
+                generator.subschema_for::<ActionInputSource>(),
+                {
+                    "type": "object",
+                    "required": ["type"],
+                    "properties": {"type": {"not": {"enum": UNSUPPORTED_ADDITIONAL_FORM_TYPES}}},
+                    "not": {"required": ["pattern"]}
+                }
+            ]
+        }
+    })
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -676,6 +743,7 @@ pub enum ProposalEventTransition {
     Asked,
     Answered,
     Added,
+    Messaged,
     Started,
     Edited,
     Submitted,
@@ -694,6 +762,7 @@ impl ProposalEventTransition {
             Self::Asked => "asked",
             Self::Answered => "answered",
             Self::Added => "added",
+            Self::Messaged => "messaged",
             Self::Started => "started",
             Self::Edited => "edited",
             Self::Submitted => "submitted",
@@ -804,6 +873,11 @@ pub struct ProposalReviewContextSource {
 )]
 #[cfg_attr(feature = "schema", schemars(!remote, tag = "type"))]
 pub enum ProposalContextValueSource {
+    AdditionalForm {
+        #[serde(deserialize_with = "local_id")]
+        #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
+        form: String,
+    },
     Additions {
         #[serde(deserialize_with = "local_id")]
         #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
@@ -856,6 +930,7 @@ pub enum ProposalOperation {
     GetReviewContext,
     GetTaskGrantContext,
     GetApplicationActor,
+    Message,
 }
 impl ProposalOperation {
     pub const fn as_str(self) -> &'static str {
@@ -875,6 +950,7 @@ impl ProposalOperation {
             Self::GetReviewContext => "get-review-context",
             Self::GetTaskGrantContext => "get-task-grant-context",
             Self::GetApplicationActor => "get-application-actor",
+            Self::Message => "message",
         }
     }
 }
@@ -905,6 +981,25 @@ pub struct ProposalSubjectSource {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
 }
+/// The message thread on each Proposal of an Action. It needs no review.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ProposalMessagesSource {
+    /// The most messages each side, the party and the office, writes on one
+    /// Proposal's thread.
+    #[serde(default = "default_proposal_message_count")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BoundedU32<1, { MAX_PROPOSAL_MESSAGE_COUNT }>")
+    )]
+    pub maximum_count: u32,
+}
+/// The most messages an Action may allow each side on one Proposal.
+pub const MAX_PROPOSAL_MESSAGE_COUNT: u32 = 1000;
+fn default_proposal_message_count() -> u32 {
+    200
+}
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -931,6 +1026,10 @@ pub struct ProposalPermissionSource {
     pub readable_attachments: UniqueSet<String>,
     #[serde(default)]
     pub writable_attachments: UniqueSet<String>,
+    #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
+    pub readable_forms: UniqueSet<String>,
+    #[serde(default, skip_serializing_if = "UniqueSet::is_empty")]
+    pub writable_forms: UniqueSet<String>,
     /// Action inputs this grant may set. Absent leaves every declared input writable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writable_inputs: Option<UniqueSet<String>>,
@@ -6825,20 +6924,22 @@ const SEALED_MODULE_FORMAT: FormatSpec<'static> = FormatSpec {
 /// column, and the action that fixes it (CFG-DIAG-1), and none repeats a
 /// value from the file.
 pub fn read_project_yaml(file: &str, bytes: &[u8]) -> Result<Decoded<RegistryProject>, Report> {
-    read_project(file, bytes, false).map(|(decoded, _)| decoded)
+    read_project(file, bytes, false, None).map(|(decoded, _)| decoded)
 }
 
 fn read_project(
     file: &str,
     bytes: &[u8],
     sealed: bool,
+    predecessor_memberships: Option<&mut PredecessorMemberships>,
 ) -> Result<(Decoded<RegistryProject>, bool), Report> {
     let format = if sealed {
         &SEALED_PROJECT_FORMAT
     } else {
         &PROJECT_FORMAT
     };
-    let (mut decoded, translated) = read_with_value_types(file, bytes, format, sealed)?;
+    let (mut decoded, translated) =
+        read_with_value_types(file, bytes, format, sealed, predecessor_memberships)?;
     let errors = crate::authoring_integrity::project_diagnostics(&mut decoded);
     if errors.is_empty() {
         Ok((decoded, translated))
@@ -6952,11 +7053,228 @@ fn rename_sealed_key(
     Ok(true)
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct PredecessorMemberships {
+    // Keep the full historical tuples for rehearsal and for reconstructing
+    // module locks. Different grants could name different fields on one source.
+    pub historical: BTreeMap<String, Vec<ExpandedMembershipBoundarySource>>,
+    pub current_site: Option<String>,
+}
+
+fn current_membership_site(value: &mut Value) -> Option<String> {
+    let has_membership = |rows: Option<&Value>| {
+        rows.and_then(Value::as_array)
+            .is_some_and(|rows| rows.iter().any(|entry| entry.get("membership").is_some()))
+    };
+    for (path, rows) in entries_mut(value, "rowBoundarySets", "") {
+        if has_membership(Some(rows)) {
+            return Some(path);
+        }
+    }
+    for (profile_path, profile) in entries_mut(value, "accessProfiles", "") {
+        let Some(permissions) = profile.get_mut("permissions") else {
+            continue;
+        };
+        let permissions_path = format!("{profile_path}/permissions");
+        for (path, grant) in entries_mut(permissions, "records", &permissions_path) {
+            if has_membership(grant.get("rowBoundaries")) {
+                return Some(format!("{path}/rowBoundaries"));
+            }
+        }
+        for surface in ["actions", "proposals"] {
+            for (grant_path, grant) in entries_mut(permissions, surface, &permissions_path) {
+                for (path, target) in entries_mut(grant, "targets", &grant_path) {
+                    if has_membership(target.get("rowBoundaries")) {
+                        return Some(format!("{path}/rowBoundaries"));
+                    }
+                }
+            }
+        }
+    }
+    for collection in ["recordTypes", "extendRecordTypes"] {
+        for (path, record_type) in entries_mut(value, collection, "") {
+            if record_type.get("membership").is_some() {
+                return Some(format!("{path}/membership"));
+            }
+            for (path, grant) in entries_mut(record_type, "accessProfiles", &path) {
+                if has_membership(grant.get("rowBoundaries")) {
+                    return Some(format!("{path}/rowBoundaries"));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn normalize_predecessor_memberships(
+    value: &mut Value,
+    document: &Document,
+    memberships: &mut PredecessorMemberships,
+) -> Result<(), Report> {
+    memberships.current_site = current_membership_site(value);
+    for (profile_path, profile) in entries_mut(value, "accessProfiles", "") {
+        let Some(permissions) = profile.get_mut("permissions") else {
+            continue;
+        };
+        for (path, grant) in entries_mut(
+            permissions,
+            "records",
+            &format!("{profile_path}/permissions"),
+        ) {
+            normalize_predecessor_membership_grant(grant, &path, document, memberships)?;
+        }
+    }
+    for collection in ["recordTypes", "extendRecordTypes"] {
+        for (path, record_type) in entries_mut(value, collection, "") {
+            for (path, grant) in entries_mut(record_type, "accessProfiles", &path) {
+                normalize_predecessor_membership_grant(grant, &path, document, memberships)?;
+            }
+        }
+    }
+    if let Some(site) = memberships
+        .current_site
+        .as_deref()
+        .filter(|_| !memberships.historical.is_empty())
+    {
+        return Err(document.report_with([document.diagnostic_at_value(
+            Severity::Error,
+            "breg.membership.mixed-spelling",
+            site,
+            "The sealed source mixes historical and current membership declarations.",
+            "Use the original sources sealed by one release.",
+        )]));
+    }
+    Ok(())
+}
+
+fn normalize_predecessor_membership_grant(
+    grant: &mut Value,
+    path: &str,
+    document: &Document,
+    memberships: &mut PredecessorMemberships,
+) -> Result<(), Report> {
+    let Some(grant) = grant.as_object_mut() else {
+        return Ok(());
+    };
+    if !grant.contains_key("membershipBoundaries") {
+        return Ok(());
+    }
+    let site = format!("{path}/membershipBoundaries");
+    let refuse = |code, site, message| {
+        document.report_with([document.diagnostic_at_value(
+            Severity::Error,
+            code,
+            site,
+            message,
+            "Use the original sources sealed by the previous release.",
+        )])
+    };
+    let boundaries: Vec<ExpandedMembershipBoundarySource> = document.decode_at(&site)?;
+    if boundaries.len() > 8 {
+        return Err(refuse(
+            "breg.access.membership-limit",
+            &site,
+            "Declare at most eight membership boundaries.",
+        ));
+    }
+    for (index, boundary) in boundaries.iter().enumerate() {
+        let entry_site = format!("{site}/{index}");
+        if boundaries[..index].contains(boundary) {
+            return Err(refuse(
+                "breg.access.membership-duplicate",
+                &entry_site,
+                "Each membership boundary must be unique.",
+            ));
+        }
+        for field in ["membershipKeyField", "principalField", "activeField"] {
+            document.decode_at::<LocalId>(&format!("{entry_site}/{field}"))?;
+        }
+        if boundary.field == crate::membership::CANONICAL_ID {
+            return Err(refuse(
+                "breg.access.membership-key-type",
+                &format!("{entry_site}/field"),
+                "A historical membership boundary requires a stored reference field.",
+            ));
+        }
+    }
+    if !boundaries.is_empty() {
+        let operations: UniqueSet<Operation> = document.decode_at(&format!("{path}/operations"))?;
+        if operations.iter().any(|operation| {
+            !matches!(
+                operation,
+                Operation::Get
+                    | Operation::Lookup
+                    | Operation::List
+                    | Operation::Revisions
+                    | Operation::Snapshot
+            )
+        }) || grant
+            .get("writableFields")
+            .and_then(Value::as_array)
+            .is_some_and(|fields| !fields.is_empty())
+        {
+            return Err(refuse(
+                "breg.access.membership-read-only",
+                &site,
+                "Historical membership boundaries grant reads only.",
+            ));
+        }
+        if grant
+            .get("spatialQueries")
+            .is_some_and(|queries| !queries.is_null())
+        {
+            return Err(refuse(
+                "breg.access.membership-spatial-unsupported",
+                &site,
+                "Historical membership boundaries do not grant spatial queries.",
+            ));
+        }
+    }
+    let row_site = format!("{path}/rowBoundaries");
+    let Some(rows) = grant.get_mut("rowBoundaries") else {
+        return Err(refuse(
+            "config.missing-key",
+            path,
+            "The historical grant requires rowBoundaries.",
+        ));
+    };
+    if rows.as_array().is_some_and(|entries| {
+        entries
+            .iter()
+            .any(|entry| entry.get("membership").is_some())
+    }) {
+        return Err(refuse(
+            "breg.membership.mixed-spelling",
+            &site,
+            "The sealed grant declares both historical and current membership boundaries.",
+        ));
+    }
+    if !boundaries.is_empty() {
+        if rows.as_str() == Some("unrestricted") {
+            *rows = Value::Array(Vec::new());
+        } else if rows.as_array().is_none_or(Vec::is_empty) {
+            return Err(refuse("config.invalid-value", &row_site, "Historical rowBoundaries must be unrestricted or a nonempty list of claim boundaries."));
+        }
+        rows.as_array_mut()
+            .expect("historical row boundaries checked")
+            .extend(boundaries.iter().map(|boundary| {
+                serde_json::json!({
+                    "field": boundary.field,
+                    "membership": boundary.membership_entity,
+                })
+            }));
+    }
+    grant.remove("membershipBoundaries");
+    memberships.historical.insert(site, boundaries);
+    Ok(())
+}
+
 fn read_with_value_types<T: DeserializeOwned>(
     file: &str,
     bytes: &[u8],
     format: &FormatSpec<'_>,
     sealed: bool,
+    predecessor_memberships: Option<&mut PredecessorMemberships>,
 ) -> Result<(Decoded<T>, bool), Report> {
     let (
         Decoded {
@@ -6983,7 +7301,7 @@ fn read_with_value_types<T: DeserializeOwned>(
         }
         Err(report) => return Err(report),
     };
-    let translated = if sealed {
+    let mut translated = if sealed {
         let action_plans = normalize_sealed_action_plans(&mut value, &document)?;
         let proposal_parties = normalize_sealed_proposal_parties(&mut value, &document)?;
         action_plans || proposal_parties
@@ -7036,6 +7354,18 @@ fn read_with_value_types<T: DeserializeOwned>(
             "Declare the set under rowBoundarySets in this file and reference it by its identifier, with no other member.",
         )])
     })?;
+    let removed_error = if let Some(memberships) = predecessor_memberships {
+        normalize_predecessor_memberships(&mut value, &document, memberships)?;
+        translated |= !memberships.historical.is_empty();
+        let diagnostics: Vec<_> = removed_error
+            .into_iter()
+            .flat_map(Report::into_diagnostics)
+            .filter(|diagnostic| !memberships.historical.contains_key(&diagnostic.path))
+            .collect();
+        (!diagnostics.is_empty()).then(|| document.report_with(diagnostics))
+    } else {
+        removed_error
+    };
     let mut requirement_errors = Vec::new();
     for collection in ["recordTypes", "extendRecordTypes"] {
         for (pointer, entity) in entries_mut(&mut value, collection, "") {
@@ -7230,6 +7560,21 @@ fn field_option_diagnostics(
                     );
                 }
             }
+            if collection == "actions" {
+                if let Some(forms) = item
+                    .pointer("/execution/proposal/additionalForms")
+                    .and_then(Value::as_object)
+                {
+                    for (id, form) in forms {
+                        if let Some(inputs) = form.get("inputs").and_then(Value::as_array) {
+                            let id = registry_platform_yaml::escape_pointer_segment(id);
+                            for (index, input) in inputs.iter().enumerate() {
+                                check(input, format!("/actions/{item_key}/execution/proposal/additionalForms/{id}/inputs/{index}"));
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     if let Some(types) = value.get("valueTypes").and_then(Value::as_object) {
@@ -7246,20 +7591,22 @@ fn field_option_diagnostics(
 /// Read an authored module through the shared reader, as
 /// [`read_project_yaml`] reads a project.
 pub fn read_module_yaml(file: &str, bytes: &[u8]) -> Result<Decoded<RegistryModule>, Report> {
-    read_module(file, bytes, false).map(|(decoded, _)| decoded)
+    read_module(file, bytes, false, None).map(|(decoded, _)| decoded)
 }
 
 fn read_module(
     file: &str,
     bytes: &[u8],
     sealed: bool,
+    predecessor_memberships: Option<&mut PredecessorMemberships>,
 ) -> Result<(Decoded<RegistryModule>, bool), Report> {
     let format = if sealed {
         &SEALED_MODULE_FORMAT
     } else {
         &MODULE_FORMAT
     };
-    let (mut decoded, translated) = read_with_value_types(file, bytes, format, sealed)?;
+    let (mut decoded, translated) =
+        read_with_value_types(file, bytes, format, sealed, predecessor_memberships)?;
     let errors = crate::authoring_integrity::module_diagnostics(&mut decoded);
     if errors.is_empty() {
         Ok((decoded, translated))
@@ -7295,7 +7642,7 @@ pub fn parse_module_yaml(bytes: &[u8]) -> Result<RegistryModule, CompileFailure>
 pub(crate) fn parse_sealed_project_yaml(
     bytes: &[u8],
 ) -> Result<(RegistryProject, bool), CompileFailure> {
-    read_project(PROJECT_FILE, bytes, true)
+    read_project(PROJECT_FILE, bytes, true, None)
         .map(|(decoded, translated)| (decoded.value, translated))
         .map_err(|report| compile_failure_from_report("project", &report))
 }
@@ -7304,8 +7651,28 @@ pub(crate) fn parse_sealed_project_yaml(
 pub(crate) fn parse_sealed_module_yaml(
     bytes: &[u8],
 ) -> Result<(RegistryModule, bool), CompileFailure> {
-    read_module(MODULE_FILE, bytes, true)
+    read_module(MODULE_FILE, bytes, true, None)
         .map(|(decoded, translated)| (decoded.value, translated))
+        .map_err(|report| compile_failure_from_report("module", &report))
+}
+
+#[cfg(feature = "runtime")]
+pub(crate) fn parse_predecessor_project_yaml(
+    bytes: &[u8],
+) -> Result<(RegistryProject, PredecessorMemberships), CompileFailure> {
+    let mut memberships = PredecessorMemberships::default();
+    read_project(PROJECT_FILE, bytes, true, Some(&mut memberships))
+        .map(|(decoded, _)| (decoded.value, memberships))
+        .map_err(|report| compile_failure_from_report("project", &report))
+}
+
+#[cfg(feature = "runtime")]
+pub(crate) fn parse_predecessor_module_yaml(
+    bytes: &[u8],
+) -> Result<(RegistryModule, PredecessorMemberships), CompileFailure> {
+    let mut memberships = PredecessorMemberships::default();
+    read_module(MODULE_FILE, bytes, true, Some(&mut memberships))
+        .map(|(decoded, _)| (decoded.value, memberships))
         .map_err(|report| compile_failure_from_report("module", &report))
 }
 
@@ -7709,10 +8076,12 @@ mod tests {
                 .iter()
                 .map(|entry| entry.pointer)
                 .filter(|pointer| {
-                    !RETIRED_ACTION_PLAN_KEYS
+                    let action_plan = RETIRED_ACTION_PLAN_KEYS
                         .iter()
-                        .any(|entry| entry.pointer == *pointer)
-                        && !(legacy_ownership && *pointer == RETIRED_PROPOSAL_OWNERSHIP.pointer)
+                        .any(|entry| entry.pointer == *pointer);
+                    let proposal_ownership =
+                        legacy_ownership && *pointer == RETIRED_PROPOSAL_OWNERSHIP.pointer;
+                    !(action_plan || proposal_ownership)
                 })
                 .collect::<Vec<_>>();
             let observed = sealed

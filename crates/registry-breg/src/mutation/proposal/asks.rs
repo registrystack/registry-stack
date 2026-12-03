@@ -42,10 +42,10 @@ impl MutationTransaction {
         let wants: Vec<registry_review_client::ReviewAskWant> =
             serde_json::from_value(row.get(2)).map_err(|_| MutationError::Unavailable)?;
         answer.body.validate(&wants).map_err(|field| {
-            MutationError::InvalidRequestAt(if field == "text" {
-                RequestLocation::proposal_answer_text()
-            } else {
-                RequestLocation::proposal_answer_additions()
+            MutationError::InvalidRequestAt(match field {
+                "text" => RequestLocation::proposal_answer_text(),
+                "formEntries" => RequestLocation::proposal_answer_form_entries(),
+                _ => RequestLocation::proposal_answer_additions(),
             })
         })?;
         let asked: DateTime<Utc> = row
@@ -76,6 +76,32 @@ impl MutationTransaction {
                 RequestLocation::proposal_answer_additions(),
             ));
         }
+        let requested_forms = wants
+            .iter()
+            .filter_map(|want| match want {
+                registry_review_client::ReviewAskWant::Form { form } => Some(form.as_str()),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        let cited = tx.query(
+            "SELECT f.form_id
+             FROM registry_internal.registry_proposal_form_entries f
+             WHERE f.action_id=$1 AND f.proposal_id=$2 AND f.submission_version=$3
+               AND f.entry_id=ANY($4) AND f.detail_erased_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM registry_internal.registry_proposal_review_ask_form_entries c
+                 WHERE c.action_id=f.action_id AND c.proposal_id=f.proposal_id
+                   AND c.submission_version=f.submission_version AND c.entry_id=f.entry_id)",
+            &[&document.action_id,&document.proposal_id,&document.header.submission_version,&answer.body.form_entries],
+        ).await.map_err(map_database_error)?;
+        let cited_forms = cited
+            .iter()
+            .map(|row| row.get::<_, &str>(0))
+            .collect::<BTreeSet<_>>();
+        if cited.len() != answer.body.form_entries.len() || cited_forms != requested_forms {
+            return Err(MutationError::InvalidRequestAt(
+                RequestLocation::proposal_answer_form_entries(),
+            ));
+        }
         let key_material = canonicalize_json(
             &json!({"authority":authority,"requestId":request,"askId":answer.ask_id}),
         )
@@ -88,6 +114,15 @@ impl MutationTransaction {
         for addition in &answer.body.additions {
             tx.execute("INSERT INTO registry_internal.registry_proposal_review_ask_files(authority,review_request_id,ask_id,action_id,proposal_id,submission_version,addition_id) VALUES($1,$2,$3,$4,$5,$6,$7)",&[&authority,&request,&answer.ask_id,&document.action_id,&document.proposal_id,&document.header.submission_version,addition]).await.map_err(map_database_error)?;
         }
+        for entry in &answer.body.form_entries {
+            tx.execute(
+                "INSERT INTO registry_internal.registry_proposal_review_ask_form_entries
+                    (authority,review_request_id,ask_id,action_id,proposal_id,submission_version,entry_id)
+                 VALUES($1,$2,$3,$4,$5,$6,$7)",
+                &[&authority,&request,&answer.ask_id,&document.action_id,&document.proposal_id,
+                  &document.header.submission_version,entry],
+            ).await.map_err(map_database_error)?;
+        }
         // The mirror keeps the provider's state. The local answer row makes
         // the applicant document answered and ends the party's turn immediately.
         Ok(())
@@ -95,6 +130,53 @@ impl MutationTransaction {
 }
 
 impl MutationTransaction {
+    pub(super) async fn check_message_receipt_ask_binding(
+        &self,
+        tx: &Transaction<'_>,
+        registry: &CompiledRegistry,
+        document: &ProposalDocument,
+        held: &Value,
+    ) -> Result<(), MutationError> {
+        let Some(asks) = held
+            .get("asks")
+            .and_then(Value::as_array)
+            .filter(|asks| !asks.is_empty())
+        else {
+            return Ok(());
+        };
+        let workflow =
+            proposal_store::load(tx, &document.action_id, document.proposal_id, false).await?;
+        let frozen = workflow
+            .current_proposal()
+            .ok_or(MutationError::IdempotencyConflict)?;
+        let CompiledProposalReview::Required { authority, .. } = frozen.review_requirement() else {
+            return Err(MutationError::IdempotencyConflict);
+        };
+        let binding = crate::review_store::load_task_context_binding(
+            tx,
+            registry,
+            &document.action_id,
+            document.proposal_id,
+            frozen,
+        )
+        .await
+        .map_err(|error| match error {
+            MutationError::PreconditionFailed => MutationError::IdempotencyConflict,
+            other => other,
+        })?;
+        let rows = ask_rows(tx, document, Some((authority, binding.request_id))).await?;
+        if asks.iter().all(|ask| {
+            ask.get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .is_some_and(|id| rows.iter().any(|row| row.get::<_, Uuid>(0) == id))
+        }) {
+            Ok(())
+        } else {
+            Err(MutationError::IdempotencyConflict)
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn append_public_asks(
         &self,
@@ -203,6 +285,7 @@ impl MutationTransaction {
 pub(crate) struct ProposalReadDisclosure {
     pub(crate) field_set_reference: Option<&'static str>,
     pub(crate) asks: bool,
+    pub(crate) message_text_count: usize,
     pub(crate) ask_download: Option<(Uuid, Uuid)>,
 }
 const ASK_REFERENCE: &str = "proposal-review-ask";
@@ -218,6 +301,17 @@ impl ProposalReadDisclosure {
                 .or_else(|| value.pointer("/context/asks"))
                 .and_then(Value::as_array)
                 .is_some_and(|asks| !asks.is_empty()),
+            message_text_count: value
+                .pointer("/messages/items")
+                .or_else(|| value.pointer("/context/messages/items"))
+                .or_else(|| value.get("count").and_then(|_| value.get("items")))
+                .and_then(Value::as_array)
+                .map_or(0, |items| {
+                    items
+                        .iter()
+                        .filter(|item| item.get("text").is_some())
+                        .count()
+                }),
             ask_download: None,
         }
     }
@@ -248,6 +342,10 @@ impl ProposalReadDisclosure {
                 record["fieldSetReference"] = json!(ASK_REFERENCE);
             }
         }
+        if self.message_text_count != 0 {
+            record["messageFieldSetReference"] = json!("proposal-messages");
+            record["messageTextCount"] = json!(self.message_text_count);
+        }
         if let Some((ask, file)) = self.ask_download {
             record["reviewAskId"] = json!(ask);
             record["additionId"] = json!(file);
@@ -265,7 +363,10 @@ async fn ask_rows(
     document: &ProposalDocument,
     binding: Option<(&str, Uuid)>,
 ) -> Result<Vec<tokio_postgres::Row>, MutationError> {
-    tx.query("SELECT a.ask_id,a.text,a.wants,a.asked_at_wire,a.due_at_wire,a.state,x.ask_id IS NOT NULL,x.text,x.answered_at,ARRAY(SELECT c.addition_id FROM registry_internal.registry_proposal_review_ask_files c WHERE c.authority=a.authority AND c.review_request_id=a.review_request_id AND c.ask_id=a.ask_id ORDER BY c.addition_id) FROM registry_internal.registry_proposal_review_asks a LEFT JOIN registry_internal.registry_proposal_review_ask_answers x USING(authority,review_request_id,ask_id) WHERE a.action_id=$1 AND a.proposal_id=$2 AND a.submission_version=$3 AND a.text IS NOT NULL AND a.detail_erased_at IS NULL AND ($4::text IS NULL OR (a.authority=$4 AND a.review_request_id=$5 AND EXISTS (SELECT 1 FROM registry_internal.registry_proposal_review_submissions s WHERE s.action_id=a.action_id AND s.proposal_id=a.proposal_id AND s.submission_version=a.submission_version AND s.authority=a.authority AND s.accepted_binding->>'requestId'=a.review_request_id::text AND NOT s.withdrawn AND s.state='accepted'))) ORDER BY a.asked_at DESC,a.ask_id DESC LIMIT $6",&[&document.action_id,&document.proposal_id,&document.header.submission_version,&binding.map(|b|b.0),&binding.map(|b|b.1),&(crate::contract::MAX_MIRRORED_REVIEW_ASKS as i64)]).await.map_err(map_database_error)
+    tx.query("SELECT a.ask_id,a.text,a.wants,a.asked_at_wire,a.due_at_wire,a.state,x.ask_id IS NOT NULL,x.text,x.answered_at,ARRAY(SELECT c.addition_id FROM registry_internal.registry_proposal_review_ask_files c WHERE c.authority=a.authority AND c.review_request_id=a.review_request_id AND c.ask_id=a.ask_id ORDER BY c.addition_id),
+        ARRAY(SELECT c.entry_id FROM registry_internal.registry_proposal_review_ask_form_entries c
+             WHERE c.authority=a.authority AND c.review_request_id=a.review_request_id AND c.ask_id=a.ask_id
+             ORDER BY c.entry_id) FROM registry_internal.registry_proposal_review_asks a LEFT JOIN registry_internal.registry_proposal_review_ask_answers x USING(authority,review_request_id,ask_id) WHERE a.action_id=$1 AND a.proposal_id=$2 AND a.submission_version=$3 AND a.text IS NOT NULL AND a.detail_erased_at IS NULL AND ($4::text IS NULL OR (a.authority=$4 AND a.review_request_id=$5 AND EXISTS (SELECT 1 FROM registry_internal.registry_proposal_review_submissions s WHERE s.action_id=a.action_id AND s.proposal_id=a.proposal_id AND s.submission_version=a.submission_version AND s.authority=a.authority AND s.accepted_binding->>'requestId'=a.review_request_id::text AND NOT s.withdrawn AND s.state='accepted'))) ORDER BY a.asked_at DESC,a.ask_id DESC LIMIT $6",&[&document.action_id,&document.proposal_id,&document.header.submission_version,&binding.map(|b|b.0),&binding.map(|b|b.1),&(crate::contract::MAX_MIRRORED_REVIEW_ASKS as i64)]).await.map_err(map_database_error)
 }
 
 fn ask_value(row: &tokio_postgres::Row) -> Value {
@@ -281,6 +382,10 @@ fn ask_value(row: &tokio_postgres::Row) -> Value {
         let mut answer = json!({"additions":files,"answeredAt":at});
         if let Some(text) = row.get::<_, Option<String>>(7) {
             answer["text"] = json!(text);
+        }
+        let entries: Vec<Uuid> = row.get(10);
+        if !entries.is_empty() {
+            answer["formEntries"] = json!(entries);
         }
         value["answer"] = answer;
     }
@@ -362,6 +467,22 @@ impl MutationTransaction {
                     documents.push(descriptor);
                 }
                 answer.insert("documents".into(), json!(documents));
+                let entries: Vec<Uuid> = row.get(10);
+                if !entries.is_empty() {
+                    let action = proposal_action(registry, &document.action_id)?;
+                    let CompiledActionExecution::Proposal { proposal } = &action.execution else {
+                        return Err(MutationError::Unavailable);
+                    };
+                    let entries = super::forms::items(
+                        tx,
+                        document,
+                        None,
+                        Some(&entries),
+                        &proposal.additional_forms,
+                    )
+                    .await?;
+                    answer.insert("formEntries".into(), json!(entries));
+                }
             }
             asks.push(ask);
         }

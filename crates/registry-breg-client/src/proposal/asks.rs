@@ -27,6 +27,8 @@ pub struct BRegProposalAskAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     pub additions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub form_entries: Vec<String>,
     pub answered_at: String,
 }
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -41,6 +43,8 @@ pub struct BRegProposalAnswerRequest {
     pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub form_entries: Vec<String>,
 }
 impl fmt::Debug for BRegProposalAsk {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -58,20 +62,30 @@ impl fmt::Debug for BRegProposalAnswerRequest {
     }
 }
 
-fn valid_answer(text: Option<&str>, additions: &[String], wants: &[BRegProposalAskWant]) -> bool {
-    (text.is_some() || !additions.is_empty())
+fn valid_answer(
+    text: Option<&str>,
+    additions: &[String],
+    forms: &[String],
+    wants: &[BRegProposalAskWant],
+) -> bool {
+    (text.is_some() || !additions.is_empty() || !forms.is_empty())
         && text.is_none_or(|text| {
             !text.trim().is_empty() && text.len() <= 2000 && !text.contains('\0')
         })
         && (text.is_some() || !wants.contains(&BRegProposalAskWant::Answer {}))
-        && additions.len() <= 32
-        && additions.iter().all(|id| canonical_proposal_id(id))
-        && additions
-            .iter()
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
-            == additions.len()
+        && valid_entry_ids(additions)
+        && valid_entry_ids(forms)
         && (!additions.is_empty() || !wants.contains(&BRegProposalAskWant::Document {}))
+        && (!forms.is_empty()
+            || !wants
+                .iter()
+                .any(|want| matches!(want, BRegProposalAskWant::Form { .. })))
+}
+
+fn valid_entry_ids(ids: &[String]) -> bool {
+    ids.len() <= 32
+        && ids.iter().all(|id| canonical_proposal_id(id))
+        && ids.iter().collect::<std::collections::BTreeSet<_>>().len() == ids.len()
 }
 
 impl BRegProposal {
@@ -103,7 +117,12 @@ impl BRegProposal {
                 if ask.state != BRegProposalAskState::Answered
                     || at < asked
                     || !at.nanosecond().is_multiple_of(1000)
-                    || !valid_answer(answer.text.as_deref(), &answer.additions, &ask.wants)
+                    || !valid_answer(
+                        answer.text.as_deref(),
+                        &answer.additions,
+                        &answer.form_entries,
+                        &ask.wants,
+                    )
                 {
                     return Err(refusal());
                 }
@@ -163,7 +182,12 @@ impl BaseRegistryClient {
         }
         if ask.state != BRegProposalAskState::Open
             || ask.answer.is_some()
-            || !valid_answer(body.text.as_deref(), &body.additions, &ask.wants)
+            || !valid_answer(
+                body.text.as_deref(),
+                &body.additions,
+                &body.form_entries,
+                &ask.wants,
+            )
         {
             return Err(refusal());
         }
@@ -194,6 +218,14 @@ impl BaseRegistryClient {
                         && candidate.due_at == ask.due_at
                         && candidate.answer.as_ref().is_some_and(|answer| {
                             answer.text == body.text
+                                && answer
+                                    .form_entries
+                                    .iter()
+                                    .collect::<std::collections::BTreeSet<_>>()
+                                    == body
+                                        .form_entries
+                                        .iter()
+                                        .collect::<std::collections::BTreeSet<_>>()
                                 && answer
                                     .additions
                                     .iter()
@@ -229,7 +261,7 @@ mod tests {
     use super::*;
     #[test]
     fn an_answer_without_wants_still_needs_content_before_io() {
-        assert!(!valid_answer(None, &[], &[]));
-        assert!(valid_answer(Some("explanation"), &[], &[]));
+        assert!(!valid_answer(None, &[], &[], &[]));
+        assert!(valid_answer(Some("explanation"), &[], &[], &[]));
     }
 }

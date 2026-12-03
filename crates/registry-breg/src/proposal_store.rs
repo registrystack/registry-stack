@@ -33,6 +33,7 @@ pub(crate) const PROPOSAL_TABLES: &[(&str, &[&str])] = &[
     ("registry_proposal_evidence_uses", &["INSERT"]),
     ("registry_proposal_results", &["INSERT", "SELECT"]),
     ("registry_proposal_idempotency_links", &["INSERT", "SELECT"]),
+    ("registry_proposal_messages", &["INSERT", "SELECT"]),
 ];
 
 pub(crate) async fn install(
@@ -236,6 +237,30 @@ pub(crate) async fn install(
          CREATE INDEX IF NOT EXISTS registry_proposal_idempotency_by_request
              ON registry_internal.registry_proposal_idempotency_links
                  (action_id, proposal_id, submission_version);
+         ALTER TABLE registry_internal.registry_proposal_state
+             ADD COLUMN IF NOT EXISTS party_read_position bigint NOT NULL DEFAULT 0
+                 CHECK (party_read_position >= 0),
+             ADD COLUMN IF NOT EXISTS official_read_position bigint NOT NULL DEFAULT 0
+                 CHECK (official_read_position >= 0);
+         CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_messages (
+             action_id text NOT NULL,
+             proposal_id uuid NOT NULL,
+             message_id uuid NOT NULL,
+             position bigint NOT NULL CHECK (position > 0),
+             submission_version bigint NOT NULL CHECK (submission_version > 0),
+             side text NOT NULL CHECK (side IN ('party','official')),
+             party_role text CHECK (party_role IS NULL OR party_role IN ('owner','subject')),
+             sent_by text CHECK (sent_by IS NULL OR sent_by <> ''),
+             text text CHECK (text IS NULL OR octet_length(text) BETWEEN 1 AND 2000),
+             sent_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+             detail_erased_at timestamptz,
+             PRIMARY KEY (action_id, proposal_id, message_id),
+             UNIQUE (action_id, proposal_id, position),
+             FOREIGN KEY (action_id, proposal_id)
+                 REFERENCES registry_internal.registry_proposal_state,
+             CHECK ((side = 'party') = (party_role IS NOT NULL)),
+             CHECK ((text IS NULL) = (detail_erased_at IS NOT NULL))
+         );
 "
     ).await.map_err(|_| MutationError::Unavailable)?;
     crate::attachment_store::install(client, runtime_role).await?;
@@ -558,6 +583,8 @@ pub(crate) struct ProposalDocument {
     pub input_targets: Vec<(String, Uuid)>,
     pub blocked_reason: Option<String>,
     pub ask_open: bool,
+    /// An office message on the thread the party has not read.
+    pub party_message_unread: bool,
     /// When the draft was started, as RFC 3339 UTC text.
     pub created_at: String,
     pub header: ProposalWorkflowHeader,
@@ -595,9 +622,11 @@ pub(crate) async fn load_document_with_ask(
     let sql = format!(
         "SELECT action_id, action_revision, action_title, input, blocked_reason, input_targets,
                 to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
-                CASE WHEN $2::bigint=p.workflow_revision THEN $3::boolean ELSE ({OPEN_ASK_SQL}) END
-           FROM registry_internal.registry_proposal_state p WHERE proposal_id=$1{}",
-        match lock {
+                CASE WHEN $2::bigint=p.workflow_revision THEN $3::boolean ELSE ({OPEN_ASK_SQL}) END,
+                {PARTY_UNREAD_SQL}
+           FROM registry_internal.registry_proposal_state p WHERE proposal_id=$1{lock}",
+        PARTY_UNREAD_SQL = crate::proposal_messages::PARTY_UNREAD_SQL,
+        lock = match lock {
             DocumentLock::None => "",
             DocumentLock::Share => " FOR SHARE",
             DocumentLock::Update => " FOR UPDATE",
@@ -630,6 +659,7 @@ pub(crate) async fn load_document_with_ask(
         blocked_reason: row.get(4),
         created_at: row.get(6),
         ask_open: row.get(7),
+        party_message_unread: row.get(8),
         header,
         input_targets: serde_json::from_value(row.get(5))
             .map_err(|_| MutationError::Unavailable)?,

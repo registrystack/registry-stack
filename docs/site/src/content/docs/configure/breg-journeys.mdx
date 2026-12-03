@@ -5,7 +5,7 @@ status: current
 owner: registry-docs
 source_repos:
   - registry-stack
-last_reviewed: "2026-10-17"
+last_reviewed: "2026-12-02"
 doc_type: how-to
 locale: en
 standards_referenced:
@@ -94,6 +94,55 @@ jurisdiction:
 
 Keep the success and the refusal; add a step for each invariant your change affects.
 
+### Wait for automatic application
+
+A Proposal Action with automatic application, such as one with `review: {type: none}`, is applied
+by the built-in executor after Submit, so the Submit response still shows the Proposal as
+`submitted`. To assert what the Action applied, give a later `get` step `waitSeconds`, from 1 to
+60. During the schema test the step runs the built-in executor until it has no due work, reads
+the Proposal again, and repeats until the response matches `expect`. A step that still does not
+match when the time runs out fails with `fixture.proposal.wait-timed-out`. Steps without
+`waitSeconds` never run the executor, so a submitted automatic Proposal stays queued for them.
+
+`waitSeconds` covers the whole step, including authentication, waiting for the executor, and
+reading and checking the response. After a step times out, `bregctl test` can spend up to
+`operationalTimeouts.shutdownGraceMilliseconds` giving an in-flight attempt time to finish within
+its own worker budget. The command still reports the step timeout if the attempt finishes during
+cleanup. If the grace expires, the CLI stops the worker. Any unfinished committed claim keeps its
+original attempt count and lease expiry. A worker that later runs against that database uses the
+normal lease recovery rules.
+
+{/* Evidence: crates/registry-breg/src/fixtures.rs; crates/registry-breg/src/postgres/proposal.rs;
+    crates/registry-bregctl/tests/wasm_test_lifecycle.rs. */}
+
+`captureResults` on that step maps one of the Action's effect IDs to a record capture, taken from
+the application's result links. The effect must be the only one on its Record type. A later step
+reads the record through that capture. The default starter registers a contact this way:
+
+```sh
+bregctl init directory
+```
+
+```yaml title="directory/tests/journeys.yaml" test-excerpt="directory/tests/journeys.yaml"
+      - id: await-registration
+        actor: editor
+        action: register-contact
+        accessProfile: directory-editor
+        claims:
+          principal: synthetic-directory-editor
+          scopes: [registry:directory:write]
+          purpose: directory-administration
+          directClaims: {jurisdiction: zone-a}
+        request: {type: proposal, transition: get, proposalCapture: registration-draft, waitSeconds: 10}
+        expect:
+          outcome: success
+          status: 200
+          fields: {state: applied, applicationStatus: {mode: automatic, state: applied}}
+        captureResults: {contact: registered-contact}
+```
+
+### Test a scripted Action Plan
+
 A scripted Action Plan has an offline loop, with input keyed by authored input ID:
 
 ```json title="correction-input.json" test-file
@@ -135,7 +184,10 @@ A passing run writes a [receipt](../../reference/glossary/#receipt) for that exa
 inputs. A refused step names the failure; repair it and rerun into a fresh receipt path.
 
 {/* Evidence: crates/registry-bregctl/src/lib.rs; crates/registry-bregctl/src/check.rs;
-    crates/registry-breg/src/fixtures.rs; products/breg/examples/facility/tests/journeys.yaml. */}
+    crates/registry-breg/src/fixtures.rs; crates/registry-breg/src/fixtures/proposals.rs;
+    products/breg/examples/facility/tests/journeys.yaml;
+    products/breg/examples/minimal/tests/journeys.yaml;
+    crates/registry-breg/tests/postgres_fixture_journeys.rs. */}
 
 ## Journey file keys
 
