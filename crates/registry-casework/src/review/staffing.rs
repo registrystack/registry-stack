@@ -256,6 +256,7 @@ impl CaseworkService {
                     continue;
                 }
                 row.display_reference = display_reference;
+                row.unread_messages = observations.unread_messages(record);
                 if query
                     .reference
                     .as_ref()

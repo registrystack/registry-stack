@@ -1323,6 +1323,11 @@ pub struct ReviewTask {
     /// through release and reassignment and clears when the task is decided.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marker: Option<ReviewTaskMarker>,
+    /// Party messages on the source's thread that no office reader has read
+    /// yet, as the caller's own source read returned it for this list. Present
+    /// only when positive. Computed for each read and never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_messages: Option<u32>,
 }
 
 /// What an ask of the applicant means for the task that made it.
@@ -3413,6 +3418,7 @@ mod tests {
             decided_by_caller: None,
             decision_receipt: None,
             marker: None,
+            unread_messages: None,
         }
     }
 

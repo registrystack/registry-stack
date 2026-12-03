@@ -654,7 +654,12 @@ fn append_message_openapi(
                 }
                 if path == "/v1/proposals/review-context" {
                     if let Some(properties) = schema.pointer_mut("/properties/items/items/oneOf/0/properties/context/properties/context/properties") {
-                        properties["messages"] = proposal_messages_schema(true);
+                        let mut messages = proposal_messages_schema(true);
+                        messages["properties"]["readerSide"] = json!({
+                            "enum":["party","official"],
+                            "description":"The reader's side whose read position supplied unread."
+                        });
+                        properties["messages"] = messages;
                     }
                 } else if let Some(parameter) =
                     operation["parameters"]

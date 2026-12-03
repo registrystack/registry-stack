@@ -122,6 +122,7 @@ impl ReviewContextProvider for SubstituteProvider {
         Ok(HumanDisplayObservation {
             additional_forms: Default::default(),
             messages: None,
+            office_unread_messages: None,
             answers: Default::default(),
             identity,
             reviewable: true,
