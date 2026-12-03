@@ -269,7 +269,7 @@ A caller whose principal only happens to equal an ordinary input of an Action wi
 A profile holds at most one entry for each party of an Action, and an entry without `party` cannot sit beside them.
 For one Proposal, the owner entry governs a caller who filed it, then the subject entry a caller who is its subject.
 The governing entry alone decides the operation and the projection, including `readableInputs` and attachments, so a self-filer always sees the owner entry's view.
-A subject entry may hold only `get`, `list`, `get-review-status`, `answer`, `add` and `cancel`.
+A subject entry may hold only `get`, `list`, `get-review-status`, `answer`, `add`, `message` and `cancel`.
 The subject cannot change what someone else filed.
 An operation the subject entry does not hold answers `403 profile.not-authorized` while the subject can still read the Proposal.
 A subject whose target has left their row boundary, and every other caller refused after a Proposal is found, gets a concealed `404 resource.not-found`.
@@ -511,7 +511,7 @@ compiled slot order. Correct that slot and read the Proposal again.
 
 Every Proposal document and lifecycle event carries a derived `turn`:
 
-- `party`: the caller who drives the Proposal acts next. A draft, a blocked application that needs corrected input, and a submission whose Review ended without an approval it can use (changes requested, an expired approval, a failed review submission, a provider end) are the party's turn.
+- `party`: the caller who drives the Proposal acts next. A draft, a blocked application that needs corrected input, a submission whose Review ended without an approval it can use (changes requested, an expired approval, a failed review submission, a provider end), and an open Proposal with an office message the party has not read are the party's turn.
 - `official`: a reviewer or applier acts next. Review in progress or being retried, an approved or review-free manual submission awaiting Apply, and an automatic application blocked on a dependency outage are an official's turn.
 - `nobody`: no one needs to act. The Proposal is `applied`, `cancelled` or `rejected`, or its automatic application is queued or running.
 
@@ -528,7 +528,8 @@ Proposal Get, list items and command responses also serve a derived `status` whe
 
 `status` and `turn` come from one pure rule over the lifecycle state, the current submission's review progress and its application status. Nothing stores either value.
 Lifecycle events carry `turn` but do not carry `status`. An older retained command receipt can replay without `status`.
-`bregctl explain lifecycle` lists each state's possible statuses and turns with their conditions in its `v1alpha9` explanation format.
+`bregctl explain lifecycle` lists each state's possible statuses and turns with their conditions in its `v1alpha10` explanation format.
+An unread office message changes only the turn: the status and every offered command stay as they were.
 It says whose move the work waits on, not who is authorised to make it: the links still decide what the current caller may do.
 List Proposals by turn with `GET /v1/proposals?turn=party` (or `official`, `nobody`).
 There is no `status` query filter.
@@ -894,7 +895,7 @@ Each download link uses the reviewer's own authority and carries the exact revie
 Additions follow Proposal detail retention and share attachment byte verification and cleanup.
 Revise starts a submission version with no additions.
 Use the `added` hook transition to observe the value-free `proposal.added` event.
-Proposal hooks without a `transitions` filter also receive `added`, `asked` and `answered`.
+Proposal hooks without a `transitions` filter also receive `added`, `asked`, `answered` and `messaged`.
 Configure an explicit transition filter if your receiver cannot accept those events.
 
 {/* Evidence: crates/registry-breg/src/contract.rs AdditionSlotSource;
@@ -987,6 +988,129 @@ A feed cursor reset checks stored asks before fetching them again, including aft
     crates/registry-breg/src/review_store/asks.rs answer_time;
     crates/registry-breg/src/review_store/asks/delivery.rs;
     crates/registry-casework/src/review/source_answers.rs. */}
+
+## Ask for an additional form
+
+Declare `additionalForms` when a reviewer may need a few structured answers that the original
+request did not ask for.
+The applicant adds an entry to the current submission while its review is open; the submission
+version, the frozen effects and the effect digest stay the same.
+An applicant who needs to change the effects revises the submission instead.
+
+```yaml
+execution:
+  mode: proposal
+  proposal:
+    additionalForms:
+      household-details:
+        maximumCount: 1
+        inputs:
+          - id: household-size
+            type: int64
+            required: true
+            classification: restricted
+```
+
+An Action declares at most 8 forms, each with 1 to 16 inputs typed and validated like Action inputs,
+and `maximumCount` from 1 to 32 entries per submission, 8 by default.
+Forms need required review.
+A form's contract digest covers its input IDs, API names, types, classifications and schema, but
+not labels: the input ID carries the meaning, so a label-only change keeps earlier values visible.
+A changed contract withholds earlier values and marks those entries `contractChanged`.
+
+Grant `add` and list the form in `writableForms` to allow entries.
+Grant `get` and list it in `readableForms` to serve its entries on the Proposal document.
+These grants are independent: a profile that writes a form it cannot read sees the form without
+its entries.
+Follow `additionalForms.<formId>.links.add` with `If-Match` and `Idempotency-Key` and a body of
+`{"input":{...}}` keyed by each input's API name.
+The response carries the updated Proposal, its new ETag and `formEntryId`.
+An undeclared form gets `404 proposal.form-undeclared`. An entry after the review is decided or
+the submission is revised gets `412 precondition.failed`. See the
+[additional forms API reference](../../reference/breg-api/#additional-forms) for the shared byte budget
+and count refusals.
+
+A reviewer can name a form in a Casework ask with a `form` want, and the applicant answers by
+citing an uncited entry of the current submission in the answer's `formEntries`.
+To show entries in the review context, declare a field of type `additional-form`:
+
+```yaml
+reviewContext:
+  id: household-review
+  fields:
+    household:
+      type: additional-form
+      form: household-details
+```
+
+BReg serves that field only to a person reviewing for themselves.
+`bregctl check` refuses the field in the `readableContextFields` of an agent, service or task-grant
+profile with `breg.additional-form.context-reader-invalid`, and any other reader who is not a person
+reading for themselves is refused the review context.
+Form inputs stay out of audit and lifecycle events, and Proposal detail erasure covers the entry,
+its citations and the held responses that could replay it.
+
+{/* Evidence: crates/registry-breg/src/contract.rs AdditionalFormSource;
+    crates/registry-breg/src/immediate_actions.rs breg.additional-form.context-reader-invalid;
+    crates/registry-breg/src/api/proposals/forms.rs;
+    crates/registry-breg/src/mutation/proposal/forms.rs;
+    crates/registry-breg/tests/support/proposal_additions.rs;
+    crates/registry-breg/tests/proposal_additional_forms.rs. */}
+
+## Exchange messages with the office
+
+Declare `messages` to give each Proposal one thread between its party, the owner or the subject,
+and the office.
+The thread needs no review and stays with the Proposal across submissions.
+
+```yaml
+execution:
+  mode: proposal
+  proposal:
+    messages:
+      maximumCount: 200
+```
+
+`maximumCount` is 1 to 1000 messages for each side, 200 by default, so neither side can fill the
+thread and close it for the other.
+Declaring the thread does not change the Action revision, so Proposals in flight get it at
+activation.
+
+Grant `message` on a Proposal grant to read and write the thread.
+A message written under a party-bound entry comes `from: party`, under any other grant
+`from: official`; readers never learn which officer wrote.
+Only a verified person acting for themselves reads or writes, and `bregctl check` refuses `message`
+on an agent or service profile.
+The thread opens at the first Submit and closes for writes when the Proposal is applied, rejected or
+cancelled.
+
+Follow the promoted links in the Proposal's `messages` member, or in `context.messages` on a review
+context read with `include=messages`:
+
+- `POST /v1/proposals/{proposal_id}/messages` with `If-Match`, `Idempotency-Key` and `{"text":"..."}`.
+  Text is at most 2,000 UTF-8 bytes that display as written: no control character but a line break
+  or tab, a carriage return only before a line feed, and no reordering, zero-width or tag character.
+- `GET /v1/proposals/{proposal_id}/messages` pages newest first with `after` and `limit`, and carries
+  the thread's links.
+- `POST /v1/proposals/{proposal_id}/messages/read` with `{"through":"<message-id>"}`.
+
+A write and a mark-read each advance the Proposal revision and ETag, so refetch before the next
+command.
+A reviewer whose profile holds `message` without `get` receives the review context when it is readable and fits the 3 MiB receipt limit.
+BReg returns the thread alone if the Proposal has no current frozen submission, the Action has
+changed, or the complete response exceeds that limit.
+Use the review-context read to fetch any context you can still access.
+A receipt that includes the thread requires current `message` authority for the original thread side on replay.
+An office message the party has not read makes it the party's turn without changing the status.
+Show message text as plain text, never as markup.
+Writes emit `proposal.messaged` with `messageFrom` and no text; marking read emits no event.
+Messages follow the Proposal's retention, and erasing a submission clears its message text.
+
+{/* Evidence: crates/registry-breg/src/contract.rs ProposalMessagesSource;
+    crates/registry-breg/src/proposal_messages.rs valid_text;
+    crates/registry-breg/src/api/proposals/messages.rs;
+    crates/registry-breg/src/mutation/proposal/messages.rs hold_proposal_response, replay_proposal_disclosure;
+    crates/registry-breg/tests/postgres_proposal_messages.rs. */}
 
 ## Keep a supporting document on the record
 

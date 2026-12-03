@@ -73,6 +73,7 @@ pub(super) fn target_policies(
                     ProposalOperation::GetReviewContext => "get-review-context",
                     ProposalOperation::GetTaskGrantContext => "get-task-grant-context",
                     ProposalOperation::GetReviewStatus => "get-review-status",
+                    ProposalOperation::Message => "message",
                     ProposalOperation::GetApplicationActor => continue,
                 };
                 add_read_policies(

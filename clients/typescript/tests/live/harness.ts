@@ -1018,6 +1018,8 @@ function stageMainPlan(root: string, dhis2Origin: string): string {
         'read-updated-contact': 'editor',
         'start-registration': 'editor',
         'submit-registration': 'editor',
+        'await-registration': 'editor',
+        'read-registered-contact': 'editor',
       },
     },
     journeyFile: 'dev-journeys.yaml',

@@ -806,6 +806,44 @@ async fn matching_an_action_input_does_not_make_a_caller_the_proposal_subject() 
 }
 
 #[tokio::test]
+async fn ask_feed_refuses_a_form_id_on_an_answer_want_and_keeps_moving() {
+    let authority = Authority::start(false, true).await;
+    let fixture = fixture(&authority).await;
+    let id = submitted(&fixture, "ask-feed-want-contract").await;
+    let binding = retained_binding(&fixture, id).await;
+    accept(&fixture, id, &binding).await;
+    let (malformed, event) = announce(&authority, &binding);
+    authority
+        .state
+        .asks
+        .lock()
+        .unwrap()
+        .replies
+        .get_mut(&malformed)
+        .unwrap()
+        .1["wants"] = json!([{"kind":"answer","formId":"extra-details"}]);
+    let (valid, last) = announce(&authority, &binding);
+
+    assert!(worker(&fixture, &authority).await.unwrap());
+    let receipt = fixture.database.admin.query_one("SELECT state,error_code FROM registry_internal.registry_proposal_review_ask_feed_events WHERE event_id=$1", &[&event]).await.unwrap();
+    assert_eq!(receipt.get::<_, String>(0), "refused");
+    assert_eq!(receipt.get::<_, String>(1), "ask-protocol-refused");
+    let mirrored = fixture.database.admin.query_one("SELECT ask_id FROM registry_internal.registry_proposal_review_asks WHERE proposal_id=$1", &[&id]).await.unwrap();
+    assert_eq!(mirrored.get::<_, Uuid>(0), valid);
+    let checkpoint = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT cursor FROM registry_internal.registry_proposal_review_ask_feed_checkpoints",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(checkpoint.get::<_, Uuid>(0), last);
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn ask_feed_turn_uses_the_shared_awaiting_party_rule_and_lists_only_live_unanswered_asks() {
     let authority = Authority::start(false, true).await;
     let fixture = fixture(&authority).await;
@@ -848,7 +886,14 @@ async fn answer_fixture_with_verification(
     authority: &Authority,
     verification: registry_breg::attachment_verification::AttachmentVerification,
 ) -> client_http::ClientFixture {
-    let source = answer_source();
+    answer_fixture_from_source(authority, verification, answer_source()).await
+}
+
+async fn answer_fixture_from_source(
+    authority: &Authority,
+    verification: registry_breg::attachment_verification::AttachmentVerification,
+    source: Value,
+) -> client_http::ClientFixture {
     let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
     let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
     let bindings = authority.registry.clone();
@@ -934,6 +979,25 @@ async fn request_as(
     key: Option<&str>,
     body: Value,
 ) -> (StatusCode, HeaderMap, Value) {
+    let (status, headers, bytes) =
+        request_bytes_as(fixture, caller, method, path, etag, key, body).await;
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    (status, headers, value)
+}
+
+async fn request_bytes_as(
+    fixture: &client_http::ClientFixture,
+    caller: VerifiedRequestClaims,
+    method: &str,
+    path: &str,
+    etag: Option<&str>,
+    key: Option<&str>,
+    body: Value,
+) -> (StatusCode, HeaderMap, axum::body::Bytes) {
     use tower::ServiceExt;
     let mut req = axum::http::Request::builder()
         .method(method)
@@ -962,12 +1026,80 @@ async fn request_as(
     let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
         .await
         .unwrap();
-    let value = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes).unwrap()
+    (status, headers, bytes)
+}
+
+#[tokio::test]
+async fn applicant_message_replays_its_exact_receipt_after_answering_an_ask() {
+    let authority = Authority::start(false, true).await;
+    let mut source = answer_source();
+    source["actions"]["correct-name"]["execution"]["proposal"]["messages"] = json!({});
+    source["accessProfiles"]["clerk"]["permissions"]["proposals"][0]["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("message"));
+    let fixture = answer_fixture_from_source(
+        &authority,
+        registry_breg::attachment_verification::AttachmentVerification::Disabled,
+        source,
+    )
+    .await;
+    let id = submitted(&fixture, "message-with-open-ask").await;
+    let binding = retained_binding(&fixture, id).await;
+    accept(&fixture, id, &binding).await;
+    let (ask, _) = announce(&authority, &binding);
+    worker(&fixture, &authority).await.unwrap();
+
+    let (_, headers, _) = request(
+        &fixture,
+        "GET",
+        &format!("/v1/proposals/{id}"),
+        None,
+        None,
+        Value::Null,
+    )
+    .await;
+    let path = format!("/v1/proposals/{id}/messages");
+    let etag = headers["etag"].to_str().unwrap();
+    let body = json!({"text":"Thanks for the question."});
+    let send = || {
+        request_bytes_as(
+            &fixture,
+            applicant(),
+            "POST",
+            &path,
+            Some(etag),
+            Some("message-with-open-ask"),
+            body.clone(),
+        )
     };
-    (status, headers, value)
+    let (status, held_headers, held_bytes) = send().await;
+    assert_eq!(status, StatusCode::OK);
+    let held: Value = serde_json::from_slice(&held_bytes).unwrap();
+    assert_eq!(held["asks"][0]["state"], "open");
+    assert!(held["asks"][0].get("answer").is_none());
+
+    let (status, _, answered) = request(
+        &fixture,
+        "POST",
+        &format!("/v1/proposals/{id}/asks/{ask}/answer"),
+        Some(held_headers["etag"].to_str().unwrap()),
+        Some("answer-after-message"),
+        json!({"text":"The date is correct."}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    assert_eq!(answered["asks"][0]["state"], "answered");
+
+    let (status, replay_headers, replay_bytes) = send().await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(replay_headers["etag"], held_headers["etag"]);
+    assert_eq!(replay_bytes, held_bytes);
+    let live = read_applicant(&fixture, &format!("/v1/proposals/{id}")).await;
+    assert_eq!(live["asks"][0]["state"], "answered");
+    assert_eq!(live["messages"]["count"], 1);
+    assert_eq!(live["revision"], answered["revision"]);
+    fixture.finish().await;
 }
 
 #[tokio::test]
@@ -1851,6 +1983,20 @@ async fn an_empty_answer_to_an_ask_without_wants_is_invalid_without_changing_the
     .await;
     assert_eq!(after.1["etag"], headers["etag"]);
     assert_eq!(after.2["revision"], before["revision"]);
+    let (status, answered_headers, answered) = request(
+        &fixture,
+        "POST",
+        &format!("/v1/proposals/{id}/asks/{ask}/answer"),
+        Some(headers["etag"].to_str().unwrap()),
+        Some("nonempty-answer"),
+        json!({"text":"Synthetic applicant answer"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    assert_ne!(answered_headers["etag"], headers["etag"]);
+    assert_eq!(answered["submissionVersion"], before["submissionVersion"]);
+    assert_eq!(answered["effectDigest"], before["effectDigest"]);
+    assert_eq!(answered["asks"][0]["state"], "answered");
     fixture.finish().await;
 }
 
@@ -2228,8 +2374,38 @@ async fn agent_answer_fixture_with_checker(
     registry_platform_testing::MockIdp,
     registry_breg::auth::RegistryAuthenticator,
 ) {
-    let mut source = answer_source();
+    agent_answer_fixture_from_source(authority, checker, answer_source()).await
+}
+
+/// The agent fixture over `source`: its agent, task and staff profiles copy
+/// the source's reviewer and clerk.
+async fn agent_answer_fixture_from_source(
+    authority: &Authority,
+    checker: Arc<dyn registry_breg::task_grant::TaskGrantStatusChecker>,
+    mut source: Value,
+) -> (
+    client_http::ClientFixture,
+    registry_platform_testing::MockIdp,
+    registry_breg::auth::RegistryAuthenticator,
+) {
     let mut standing = source["accessProfiles"]["reviewer"].clone();
+    // No agent may hold a context field that shows an additional form.
+    let forms = source["actions"]["correct-name"]["execution"]["proposal"]["reviewContext"]
+        ["fields"]
+        .as_object()
+        .map(|fields| {
+            fields
+                .iter()
+                .filter(|(_, field)| field["type"] == "additional-form")
+                .map(|(name, _)| json!(name))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if let Some(readable) =
+        standing["permissions"]["proposals"][0]["readableContextFields"].as_array_mut()
+    {
+        readable.retain(|field| !forms.contains(field));
+    }
     standing["actorKind"] = json!("agent");
     standing["requesterClients"] = json!(["agent-client"]);
     standing["permissions"] = json!({"proposals":standing["permissions"]["proposals"].clone()});
@@ -2270,7 +2446,9 @@ async fn agent_answer_fixture_with_checker(
             profile["requesterClients"] = json!(["agent-client"]);
         }
         let grant = &mut profile["permissions"]["proposals"][0];
-        grant.as_object_mut().unwrap().remove("party");
+        for key in ["party", "readableForms", "writableForms"] {
+            grant.as_object_mut().unwrap().remove(key);
+        }
         grant["operations"] = operations;
         grant["readableInputs"] = inputs;
         grant["readableContextFields"] = json!([]);
@@ -2877,5 +3055,282 @@ async fn a_human_reviewer_without_answer_reads_answers_only_through_the_review_c
     let document: Value = serde_json::from_slice(&bytes).unwrap();
     assert!(document.get("asks").is_none(), "{document}");
     assert!(!String::from_utf8_lossy(&bytes).contains("The requested statement"));
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn a_form_want_discloses_only_the_cited_entry_in_live_review_context() {
+    let authority = Authority::start(false, true).await;
+    let mut source = answer_source();
+    source["actions"]["correct-name"]["execution"]["proposal"]["additionalForms"] = json!({
+        "household-details":{
+            "inputs":[{"id":"household-size","type":"int64","required":true,"classification":"restricted"}]
+        },
+        "housing-details":{
+            "inputs":[{"id":"rented","type":"boolean","required":true,"classification":"restricted"}]
+        }
+    });
+    let grant = &mut source["accessProfiles"]["clerk"]["permissions"]["proposals"][0];
+    grant["readableForms"] = json!(["household-details", "housing-details"]);
+    grant["writableForms"] = json!(["household-details", "housing-details"]);
+    let fixture = answer_fixture_from_source(
+        &authority,
+        registry_breg::attachment_verification::AttachmentVerification::Disabled,
+        source,
+    )
+    .await;
+    let id = submitted(&fixture, "ask-form").await;
+    let binding = retained_binding(&fixture, id).await;
+    accept(&fixture, id, &binding).await;
+    let (ask, _) = announce(&authority, &binding);
+    let want = json!({"kind":"form","form":"household-details"});
+    authority
+        .state
+        .asks
+        .lock()
+        .unwrap()
+        .replies
+        .get_mut(&ask)
+        .unwrap()
+        .1["wants"] = json!([want]);
+    assert!(worker(&fixture, &authority).await.unwrap());
+
+    let path = format!("/v1/proposals/{id}");
+    let (status, headers, before) = request(&fixture, "GET", &path, None, None, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{before}");
+    assert_eq!(before["asks"][0]["wants"], json!([want]));
+    let mut etag = headers["etag"].to_str().unwrap().to_owned();
+    let mut entries = Vec::new();
+    for (form, key, input) in [
+        (
+            "housing-details",
+            "wrong-form-entry",
+            json!({"rented":true}),
+        ),
+        (
+            "household-details",
+            "uncited-form-entry",
+            json!({"householdSize":7}),
+        ),
+        (
+            "household-details",
+            "cited-form-entry",
+            json!({"householdSize":4}),
+        ),
+    ] {
+        let (status, headers, value) = request(
+            &fixture,
+            "POST",
+            &format!("{path}/additional-forms/{form}"),
+            Some(&etag),
+            Some(key),
+            json!({"input":input}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        let items = value["additionalForms"][form]["items"].as_array().unwrap();
+        let entry = items.iter().find(|item| item["input"] == input).unwrap();
+        entries.push(entry["id"].clone());
+        etag = headers["etag"].to_str().unwrap().to_owned();
+    }
+
+    let answer_path = format!("{path}/asks/{ask}/answer");
+    for (key, cited) in [
+        ("missing-form", json!([])),
+        ("answer-wrong-form", json!([entries[0]])),
+    ] {
+        let (status, _, problem) = request(
+            &fixture,
+            "POST",
+            &answer_path,
+            Some(&etag),
+            Some(key),
+            json!({"text":"Additional details","formEntries":cited}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{problem}");
+        assert_eq!(problem["code"], "request.invalid", "{problem}");
+        assert_eq!(problem["fieldPath"], "/formEntries", "{problem}");
+    }
+    let (status, _, after) = request(
+        &fixture,
+        "POST",
+        &answer_path,
+        Some(&etag),
+        Some("form-answer"),
+        json!({"formEntries":[entries[2]]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert_eq!(after["submissionVersion"], before["submissionVersion"]);
+    assert_eq!(after["effectDigest"], before["effectDigest"]);
+    assert_eq!(after["asks"][0]["state"], "answered");
+
+    let (status, _, bytes) = reviewer_get(
+        &fixture,
+        &format!("{path}/review-context?accessProfile=reviewer&include=answers"),
+        "zone-a",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let context: Value = serde_json::from_slice(&bytes).unwrap();
+    let cited = context["context"]["asks"][0]["answer"]["formEntries"]
+        .as_array()
+        .unwrap();
+    assert_eq!(cited.len(), 1);
+    assert_eq!(cited[0]["id"], entries[2]);
+    assert_eq!(cited[0]["input"], json!({"householdSize":4}));
+    let retained_form_receipts: i64 = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT count(*) FROM registry_internal.registry_idempotency r
+         JOIN registry_internal.registry_proposal_idempotency_links l USING(key_reference)
+         WHERE l.proposal_id=$1 AND l.submission_version=1
+           AND convert_from(r.response_body, 'UTF8')::jsonb ? 'formEntryId'",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(retained_form_receipts, 3);
+    *authority.state.accepted.lock().unwrap() = Some(binding);
+    let (_, headers, _) = request(&fixture, "GET", &path, None, None, Value::Null).await;
+    let cancelled = request(
+        &fixture,
+        "POST",
+        &format!("{path}/cancel"),
+        headers["etag"].to_str().ok(),
+        Some("cancel-form-review"),
+        json!({}),
+    )
+    .await;
+    assert_eq!(cancelled.0, StatusCode::OK, "{}", cancelled.2);
+    worker(&fixture, &authority).await.unwrap();
+    let (mut migration, migration_task) = fixture.database.connect_migration().await;
+    let erasure = registry_breg::proposal_retention::erase_proposal_detail(
+        &mut migration,
+        &fixture.registry,
+        registry_breg::proposal_retention::ProposalDetailErasureScope {
+            action_id: "correct-name",
+            proposal_id: id,
+            submission_version: 1,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(serde_json::to_value(erasure).unwrap()["formEntries"], 3);
+    let row = fixture.database.admin.query_one(
+        "SELECT (SELECT count(*) FROM registry_internal.registry_proposal_form_entries
+                   WHERE proposal_id=$1 AND input IS NULL AND added_by IS NULL
+                     AND detail_erased_at IS NOT NULL),
+                (SELECT count(*) FROM registry_internal.registry_proposal_review_ask_form_entries
+                   WHERE proposal_id=$1),
+                (SELECT count(*) FROM registry_internal.registry_idempotency r
+                 JOIN registry_internal.registry_proposal_idempotency_links l USING(key_reference)
+                 WHERE l.proposal_id=$1 AND l.submission_version=1 AND r.response_body IS NOT NULL)",
+        &[&id],
+    ).await.unwrap();
+    assert_eq!(row.get::<_, i64>(0), 3);
+    assert_eq!(row.get::<_, i64>(1), 0);
+    assert_eq!(row.get::<_, i64>(2), 0);
+    drop(migration);
+    migration_task.abort();
+    fixture.finish().await;
+}
+
+/// A review-context field that shows an additional form serves its entries
+/// to a person reading for themselves. A service reading through a profile
+/// written for any kind is refused and receives no form value; agent,
+/// service and task-grant profiles cannot hold the field at all
+/// (`proposal_additional_forms.rs`).
+#[tokio::test]
+async fn a_form_context_field_serves_the_human_reviewer_and_refuses_a_non_person_reader() {
+    let authority = Authority::start(false, true).await;
+    let mut source = answer_source();
+    let proposal = &mut source["actions"]["correct-name"]["execution"]["proposal"];
+    proposal["additionalForms"] = json!({
+        "household-details":{
+            "inputs":[{"id":"household-size","type":"int64","required":true,"classification":"restricted"}]
+        }
+    });
+    proposal["reviewContext"]["fields"]["household"] =
+        json!({"type":"additional-form","form":"household-details"});
+    let grant = &mut source["accessProfiles"]["clerk"]["permissions"]["proposals"][0];
+    grant["readableForms"] = json!(["household-details"]);
+    grant["writableForms"] = json!(["household-details"]);
+    source["accessProfiles"]["reviewer"]["permissions"]["proposals"][0]["readableContextFields"] =
+        json!(["value", "household"]);
+    // A profile written for any kind may hold the field; a service using it
+    // still receives no form value.
+    let mut any_kind = source["accessProfiles"]["reviewer"].clone();
+    any_kind.as_object_mut().unwrap().remove("actorKind");
+    source["accessProfiles"]["any-kind-reviewer"] = any_kind;
+    let (fixture, _idp, _auth) =
+        agent_answer_fixture_from_source(&authority, Arc::new(ActiveTaskGrant), source).await;
+    let id = submitted(&fixture, "form-context").await;
+    let binding = retained_binding(&fixture, id).await;
+    accept(&fixture, id, &binding).await;
+    let path = format!("/v1/proposals/{id}");
+    let (status, headers, document) =
+        request(&fixture, "GET", &path, None, None, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{document}");
+    let (status, _, added) = request(
+        &fixture,
+        "POST",
+        &format!("{path}/additional-forms/household-details"),
+        Some(headers["etag"].to_str().unwrap()),
+        Some("context-form-entry"),
+        json!({"input":{"householdSize":6}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+
+    let (status, _, bytes) = reviewer_get(
+        &fixture,
+        &format!("{path}/review-context?accessProfile=reviewer"),
+        "zone-a",
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let context: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        context["context"]["fields"]["household"][0]["input"],
+        json!({"householdSize":6}),
+        "{context}"
+    );
+
+    let service = VerifiedRequestClaims::authenticated_with_actor_kind(
+        "sub",
+        "review-service",
+        BTreeSet::from(["proposal:review".into()]),
+        Some("registry-administration".into()),
+        BTreeMap::from([(
+            "jurisdiction".into(),
+            VerifiedClaimValue::direct_string("zone-a").unwrap(),
+        )]),
+        registry_platform_oidc::ActorKind::Service,
+    )
+    .unwrap();
+    let (status, _, refused) = request_as(
+        &fixture,
+        service,
+        "GET",
+        &format!("{path}/review-context?accessProfile=any-kind-reviewer"),
+        None,
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "{refused}");
+    assert!(
+        !refused.to_string().contains("householdSize"),
+        "a service received a form value"
+    );
     fixture.finish().await;
 }

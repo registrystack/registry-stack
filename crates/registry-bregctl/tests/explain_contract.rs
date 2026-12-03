@@ -59,7 +59,7 @@ fn envelope(contract: &str) -> (&'static str, &'static str) {
             "BRegEventsExplanation",
         ),
         "LifecycleExplanation" => (
-            "id.registrystack.org/formats/breg/lifecycle-explanation/v1alpha9",
+            "id.registrystack.org/formats/breg/lifecycle-explanation/v1alpha10",
             "BRegLifecycleExplanation",
         ),
         _ => panic!("unknown contract {contract}"),
@@ -653,7 +653,7 @@ fn explain_lifecycle_matches_contract() {
     let report = explain_lifecycle_report();
     assert_eq!(
         report["explanation"]["apiVersion"],
-        "id.registrystack.org/formats/breg/lifecycle-explanation/v1alpha9"
+        "id.registrystack.org/formats/breg/lifecycle-explanation/v1alpha10"
     );
     let submitted = &report["explanation"]["lifecycles"][0]["states"][1];
     assert_eq!(submitted["statuses"].as_array().unwrap().len(), 4);

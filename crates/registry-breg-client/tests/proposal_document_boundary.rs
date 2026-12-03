@@ -2000,6 +2000,7 @@ async fn answer_commands_bind_the_selected_ask_and_validate_before_tokens_or_io(
     assert_eq!(fixture.token.0.load(Ordering::SeqCst), tokens);
     assert_eq!(fixture.requests.load(Ordering::SeqCst), requests);
     let body = BRegProposalAnswerRequest {
+        form_entries: Vec::new(),
         text: Some("explanation".into()),
         additions: vec![],
     };

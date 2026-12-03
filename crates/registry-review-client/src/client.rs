@@ -212,6 +212,7 @@ impl ClientResponse for ReviewResultFeedPage {
 enum ReviewAskWantWire {
     Answer {},
     Document {},
+    Form { form: String },
 }
 
 #[derive(Deserialize, Serialize)]

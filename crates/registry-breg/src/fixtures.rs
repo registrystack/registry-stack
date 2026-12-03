@@ -249,6 +249,11 @@ pub enum FixtureError {
     ResponseTooLarge,
     ResponseShapeRefused,
     ExpectationMismatch,
+    /// A Proposal Get step's `waitSeconds` ran out before its response
+    /// matched the step's expectation.
+    ProposalWaitTimedOut {
+        wait_seconds: u8,
+    },
     ExecutionRefused,
     RuntimeSetup(SchemaTestRuntimeSetupError),
     CandidateBindingRefused,
@@ -348,6 +353,12 @@ impl fmt::Display for FixtureError {
                 "journeys[{journey_index}] `{journey_id}`: {message}"
             );
         }
+        if let Self::ProposalWaitTimedOut { wait_seconds } = self {
+            return write!(
+                formatter,
+                "fixture.proposal.wait-timed-out: the Proposal step did not complete with a matching response within waitSeconds ({wait_seconds}). Check that the Action applies automatically and that the expected fields are the applied ones"
+            );
+        }
         if let Self::ExpectedFieldNotReadable {
             step_id,
             field,
@@ -402,6 +413,7 @@ impl fmt::Display for FixtureError {
             | Self::ReceiptDocument(_)
             | Self::JourneyRefused { .. }
             | Self::ExpectedFieldNotReadable { .. }
+            | Self::ProposalWaitTimedOut { .. }
             | Self::RequiredActionInputMissing { .. } => {
                 unreachable!("handled above")
             }
@@ -465,8 +477,11 @@ struct StepSource {
     #[cfg_attr(feature = "schema", schemars(with = "Option<LocalId>"))]
     capture: Option<String>,
     /// Maps disclosed Action result aliases to distinct local capture aliases.
-    /// Capture aliases must be unique throughout the journey, including earlier
-    /// captures; the reader checks this semantic rule.
+    /// On a Proposal get or apply step, maps an effect ID to a record capture
+    /// taken from the application's result links; the effect must be the
+    /// Action's only effect on its Record type. Capture aliases must be unique
+    /// throughout the journey, including earlier captures; the reader checks
+    /// this semantic rule.
     #[serde(default, deserialize_with = "members::local_id_map")]
     #[cfg_attr(
         feature = "schema",
@@ -508,6 +523,15 @@ enum ActionSource {
         input: Map<String, Value>,
         #[serde(default)]
         idempotency_key: Option<String>,
+        /// The text a `message` step writes to the Proposal's thread.
+        #[serde(default)]
+        text: Option<String>,
+        /// On a Get step, how long the schema test runs the built-in
+        /// application executor and reads the Proposal again until the
+        /// response matches the step's expectation.
+        #[serde(default)]
+        #[cfg_attr(feature = "schema", schemars(with = "Option<BoundedU32<1, 60>>"))]
+        wait_seconds: Option<u8>,
     },
     Import {
         #[serde(deserialize_with = "members::http_objects")]
@@ -1121,6 +1145,9 @@ struct ValidatedStep {
     expect: ExpectationSource,
     problem_bindings: FixtureProblemBindings,
     capture: Option<String>,
+    /// Result captures: for an Invoke, alias by effect ID; for a Proposal
+    /// step, alias by the effect's Record type, which validation proved names
+    /// that effect alone, since result links carry no effect ID.
     capture_results: BTreeMap<String, String>,
 }
 
@@ -3693,6 +3720,32 @@ async fn execute_schema_test_with_issuers(
     let mut runtime =
         SchemaTestRuntime::new(database, config, compiled, issuers, initial_facts.clone()).await?;
 
+    let result = run_schema_test_journeys(&mut runtime, suite, &credential_map).await;
+    if let Some(worker) = runtime.application_worker.take() {
+        worker
+            .shutdown(config.operational_timeouts().shutdown_grace)
+            .await;
+    }
+    result?;
+
+    let final_facts = database_execution_facts(&runtime.pool).await?;
+    if final_facts != runtime.initial_facts || !runtime.readiness.is_ready().await {
+        return Err(FixtureError::CandidateBindingRefused);
+    }
+    let successful = SuccessfulFixtureJourneys {
+        registry_revision: suite.registry_revision.clone(),
+        file_sha256: suite.file_sha256.clone(),
+        journey_ids: sorted_journey_ids(suite),
+        candidate_binding_sha256: candidate_binding_sha256(&candidate),
+    };
+    build_schema_test_receipt(&candidate, suite, &successful)
+}
+
+async fn run_schema_test_journeys(
+    runtime: &mut SchemaTestRuntime,
+    suite: &ValidatedFixtureJourneys,
+    credential_map: &CredentialMap,
+) -> Result<(), FixtureError> {
     let mut bearer_index = 0usize;
     let mut observations = BTreeMap::new();
     for (journey_index, journey) in suite.journeys.iter().enumerate() {
@@ -3705,44 +3758,62 @@ async fn execute_schema_test_with_issuers(
             let bearer = credential_map
                 .get(&(journey.id.clone(), step.id.clone()))
                 .ok_or_else(|| step_failure(FixtureError::RequestConstructionRefused))?;
-            runtime
-                .authenticate_exact(step, bearer.as_str())
-                .await
-                .map_err(&step_failure)?;
             let bearer_token = bearer.as_str();
-            let response = if matches!(step.action, ActionSource::Import { .. }) {
-                runtime
-                    .execute_import(step, &observations, bearer_token)
-                    .await
-                    .map_err(&step_failure)?
-            } else {
-                let request = fixture_request(&journey.id, step, &observations, bearer_token)
-                    .map_err(&step_failure)?;
-                runtime
-                    .app
-                    .call(request)
-                    .await
-                    .map_err(|error| match error {})?
+            let wait = proposals::wait_seconds(step).map(|wait_seconds| {
+                let deadline = tokio::time::Instant::now()
+                    + std::time::Duration::from_secs(u64::from(wait_seconds));
+                (deadline, wait_seconds)
+            });
+            let execute = async {
+                runtime.authenticate_exact(step, bearer_token).await?;
+                let response = if matches!(step.action, ActionSource::Import { .. }) {
+                    runtime
+                        .execute_import(step, &observations, bearer_token)
+                        .await?
+                } else if let Some((deadline, wait_seconds)) = wait {
+                    runtime
+                        .await_proposal(
+                            &journey.id,
+                            step,
+                            &observations,
+                            bearer_token,
+                            deadline,
+                            wait_seconds,
+                        )
+                        .await?
+                } else {
+                    let request = fixture_request(&journey.id, step, &observations, bearer_token)?;
+                    runtime
+                        .app
+                        .call(request)
+                        .await
+                        .map_err(|error| match error {})?
+                };
+                let actual = response.status().as_u16();
+                if actual != step.expect.status {
+                    let (problem_code, problem_detail) = response_problem(response).await;
+                    return Err(FixtureError::ResponseStatusMismatch {
+                        expected: step.expect.status,
+                        actual,
+                        problem_code,
+                        problem_detail,
+                    });
+                }
+                accept_response(
+                    step,
+                    response,
+                    &mut observations,
+                    Some(&runtime.pool),
+                    false,
+                )
+                .await
             };
-            let actual = response.status().as_u16();
-            if actual != step.expect.status {
-                let (problem_code, problem_detail) = response_problem(response).await;
-                return Err(step_failure(FixtureError::ResponseStatusMismatch {
-                    expected: step.expect.status,
-                    actual,
-                    problem_code,
-                    problem_detail,
-                }));
-            }
-            accept_response(
-                step,
-                response,
-                &mut observations,
-                Some(&runtime.pool),
-                false,
-            )
-            .await
-            .map_err(step_failure)?;
+            let result = if let Some((deadline, wait_seconds)) = wait {
+                run_proposal_wait_step(deadline, wait_seconds, execute).await
+            } else {
+                execute.await
+            };
+            result.map_err(step_failure)?;
             bearer_index += 1;
         }
         observations.clear();
@@ -3750,17 +3821,41 @@ async fn execute_schema_test_with_issuers(
     if bearer_index != credential_map.len() {
         return Err(FixtureError::ExecutionRefused);
     }
-    let final_facts = database_execution_facts(&runtime.pool).await?;
-    if final_facts != runtime.initial_facts || !runtime.readiness.is_ready().await {
-        return Err(FixtureError::CandidateBindingRefused);
+    Ok(())
+}
+
+async fn run_proposal_wait_step<T>(
+    deadline: tokio::time::Instant,
+    wait_seconds: u8,
+    step: impl std::future::Future<Output = Result<T, FixtureError>>,
+) -> Result<T, FixtureError> {
+    match tokio::time::timeout_at(deadline, step).await {
+        // A ready future can win even if it finished after the deadline.
+        Ok(result) if tokio::time::Instant::now() < deadline => result,
+        _ => Err(FixtureError::ProposalWaitTimedOut { wait_seconds }),
     }
-    let successful = SuccessfulFixtureJourneys {
-        registry_revision: suite.registry_revision.clone(),
-        file_sha256: suite.file_sha256.clone(),
-        journey_ids: sorted_journey_ids(suite),
-        candidate_binding_sha256: candidate_binding_sha256(&candidate),
-    };
-    build_schema_test_receipt(&candidate, suite, &successful)
+}
+
+async fn read_proposal_wait_response(
+    app: &mut Router,
+    request: Request<Body>,
+    expected_status: u16,
+    expected_fields: &Map<String, Value>,
+) -> Result<Option<Response<Body>>, FixtureError> {
+    let response = app.call(request).await.map_err(|error| match error {})?;
+    if response.status().as_u16() != expected_status {
+        return Ok(Some(response));
+    }
+    let (parts, body) = response.into_parts();
+    let bytes = to_bytes(body, MAX_RESPONSE_BYTES)
+        .await
+        .map_err(|_| FixtureError::ResponseTooLarge)?;
+    let matched = serde_json::from_slice::<Value>(&bytes).is_ok_and(|document| {
+        expected_fields
+            .iter()
+            .all(|(key, value)| document.get(key) == Some(value))
+    });
+    Ok(matched.then(|| Response::from_parts(parts, Body::from(bytes))))
 }
 
 /// The problem code and detail a status mismatch may name. A code is kept
@@ -3823,6 +3918,10 @@ struct SchemaTestRuntime {
     package_revision: String,
     schema_fingerprint: String,
     import_authority: ImportAuthorityOperatorService,
+    /// The mutation service behind `app`, which a waiting Proposal step
+    /// drives through the built-in application executor.
+    mutations: Arc<PostgresRecordMutationService>,
+    application_worker: Option<proposals::ApplicationWorker>,
     #[cfg(feature = "wasm")]
     _wasm_runtime: crate::wasm_runtime::ConfiguredWasmRuntime,
 }
@@ -3965,7 +4064,7 @@ impl SchemaTestRuntime {
                 cursor_codec,
             )
             .with_postgres_revisions(revisions)
-            .with_postgres_mutations(mutations),
+            .with_postgres_mutations(Arc::clone(&mutations)),
         );
         let app = crate::startup::with_request_timeout_for_test(
             crate::api::authenticated_router(service, Arc::clone(&authenticator)),
@@ -3981,9 +4080,50 @@ impl SchemaTestRuntime {
             package_revision: expected.package_digest,
             schema_fingerprint: expected.schema_fingerprint,
             import_authority,
+            mutations,
+            application_worker: None,
             #[cfg(feature = "wasm")]
             _wasm_runtime: wasm_runtime,
         })
+    }
+
+    /// Read a Proposal until the response matches the step's expectation or
+    /// the step deadline expires. Before each read the built-in executor runs
+    /// the production automatic-application path until it has no due work or
+    /// the step's deadline expires. Steps without a wait never start an attempt.
+    async fn await_proposal(
+        &mut self,
+        journey_id: &str,
+        step: &ValidatedStep,
+        observations: &BTreeMap<String, Observation>,
+        token: &str,
+        deadline: tokio::time::Instant,
+        wait_seconds: u8,
+    ) -> Result<Response<Body>, FixtureError> {
+        while tokio::time::Instant::now() < deadline {
+            let worker = self.application_worker.get_or_insert_with(|| {
+                proposals::ApplicationWorker::spawn(Arc::clone(&self.mutations))
+            });
+            if worker.run_once(deadline).await? {
+                continue;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            let request = fixture_request(journey_id, step, observations, token)?;
+            if let Some(response) = read_proposal_wait_response(
+                &mut self.app,
+                request,
+                step.expect.status,
+                &step.expect.fields,
+            )
+            .await?
+            {
+                return Ok(response);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        Err(FixtureError::ProposalWaitTimedOut { wait_seconds })
     }
 
     async fn authenticate_exact(
@@ -4668,7 +4808,11 @@ async fn accept_response(
         }
     }
     if !step.capture_results.is_empty() {
-        capture_immediate_action_results(step, &document, observations)?;
+        if let ActionSource::Proposal { .. } = step.action {
+            proposals::capture_results(step, &document, observations)?;
+        } else {
+            capture_immediate_action_results(step, &document, observations)?;
+        }
     }
     if let Some(capture) = step.capture.as_ref() {
         let kind = capture_observation_kind(step, &headers, &document)?;
@@ -6503,6 +6647,56 @@ mod tests {
         load_package, prepare_package, prepare_package_with_project_assets, PackageBuildRequest,
         PackageLoadContext, PackageMigrationPlanInput, PackageModuleSource, PackageSourceFile,
     };
+
+    #[tokio::test]
+    async fn proposal_wait_deadline_covers_delayed_get_and_body_independently() {
+        struct PendingBody;
+        impl futures_core::Stream for PendingBody {
+            type Item = Result<axum::body::Bytes, std::convert::Infallible>;
+
+            fn poll_next(
+                self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Option<Self::Item>> {
+                std::task::Poll::Pending
+            }
+        }
+
+        for (path, app) in [
+            (
+                "/get",
+                Router::new().route(
+                    "/get",
+                    axum::routing::get(std::future::pending::<Response<Body>>),
+                ),
+            ),
+            (
+                "/body",
+                Router::new().route(
+                    "/body",
+                    axum::routing::get(|| async { Body::from_stream(PendingBody) }),
+                ),
+            ),
+        ] {
+            let mut app = app;
+            let request = Request::get(path).body(Body::empty()).unwrap();
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(20);
+            let fields = Map::from_iter([("state".to_owned(), json!("applied"))]);
+            let result = run_proposal_wait_step(
+                deadline,
+                1,
+                read_proposal_wait_response(&mut app, request, 200, &fields),
+            )
+            .await;
+            assert!(
+                matches!(
+                    result,
+                    Err(FixtureError::ProposalWaitTimedOut { wait_seconds: 1 })
+                ),
+                "{path} must report the step deadline"
+            );
+        }
+    }
 
     #[test]
     fn fixture_refusals_distinguish_missing_claim_from_refused_credential() {

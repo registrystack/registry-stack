@@ -39,10 +39,14 @@ pub fn proposal_event_schema() -> Value {
             "submissionVersion":{"type":"integer","minimum":1,"maximum":4294967295u64},
             "revision":{"type":"integer","minimum":1,"maximum":9007199254740991u64},
             "fromState":{"anyOf":[states.clone(),{"const":"none"}]},"state":states,
-            "transition":{"type":"string","enum":["started","edited","submitted","revised","rebased","retried","cancelled","applied","rejected","review-returned","added","asked","answered"]},
+            "transition":{"type":"string","enum":["started","edited","submitted","revised","rebased","retried","cancelled","applied","rejected","review-returned","added","asked","answered","messaged"]},
             "effectDigest":nullable_digest.clone(),"authorityKind":{"enum":["caller","system","review"]},
             "systemApplyGrantRevision":nullable_digest,
-            "turn":{"type":"string","enum":["party","official","nobody"]}}})
+            "turn":{"type":"string","enum":["party","official","nobody"]},
+            "messageFrom":{"enum":["party","official"]}},
+        "if":{"properties":{"transition":{"const":"messaged"}}},
+        "then":{"required":["messageFrom"]},
+        "else":{"not":{"required":["messageFrom"]}}})
 }
 
 pub fn source_hooks(
@@ -336,6 +340,7 @@ pub fn matching_transitions(
         ProposalEventTransition::Added,
         ProposalEventTransition::Asked,
         ProposalEventTransition::Answered,
+        ProposalEventTransition::Messaged,
     ]
     .into_iter()
     .filter(|transition| transitions.is_empty() || transitions.contains(transition))

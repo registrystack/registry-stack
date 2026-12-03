@@ -2650,7 +2650,7 @@ pub async fn serve_until_shutdown(
             BackgroundTask::AttachmentVerificationWorker,
             worker.run(worker_shutdown_rx.clone()),
             worker_shutdown_rx.clone(),
-            task_stopped_tx.clone(),
+            Some(task_stopped_tx.clone()),
         )
     });
     let mut record_timer_worker = record_timer_worker.map(|worker| {
@@ -2658,7 +2658,7 @@ pub async fn serve_until_shutdown(
             BackgroundTask::RecordTimerWorker,
             worker.run(worker_shutdown_rx.clone()),
             worker_shutdown_rx.clone(),
-            task_stopped_tx.clone(),
+            Some(task_stopped_tx.clone()),
         )
     });
     let mut review_worker = review_worker.map(|worker| {
@@ -2666,7 +2666,7 @@ pub async fn serve_until_shutdown(
             BackgroundTask::ReviewWorker,
             worker.run(worker_shutdown_rx.clone()),
             worker_shutdown_rx.clone(),
-            task_stopped_tx.clone(),
+            Some(task_stopped_tx.clone()),
         )
     });
     let mut evidence_worker = evidence_retention.map(|worker| {
@@ -2674,7 +2674,7 @@ pub async fn serve_until_shutdown(
             BackgroundTask::EvidenceRetention,
             worker.run(worker_shutdown_rx.clone()),
             worker_shutdown_rx.clone(),
-            task_stopped_tx.clone(),
+            Some(task_stopped_tx.clone()),
         )
     });
     let mut external_projection_worker =
@@ -2683,7 +2683,7 @@ pub async fn serve_until_shutdown(
                 BackgroundTask::ExternalProjectionRetention,
                 backend.run_retention(last_success, worker_shutdown_rx.clone()),
                 worker_shutdown_rx.clone(),
-                task_stopped_tx.clone(),
+                Some(task_stopped_tx.clone()),
             )
         });
     let mut external_refresh_worker = external_refresh.map(|(service, last_success)| {
@@ -2695,7 +2695,7 @@ pub async fn serve_until_shutdown(
                 worker_shutdown_rx.clone(),
             ),
             worker_shutdown_rx.clone(),
-            task_stopped_tx.clone(),
+            Some(task_stopped_tx.clone()),
         )
     });
     let mut access_log_worker = access_log_retention.map(|(pool, last_success)| {
@@ -2707,7 +2707,7 @@ pub async fn serve_until_shutdown(
                 worker_shutdown_rx.clone(),
             ),
             worker_shutdown_rx.clone(),
-            task_stopped_tx.clone(),
+            Some(task_stopped_tx.clone()),
         )
     });
     let mut worker = hook_worker.map(|worker| {
@@ -2715,7 +2715,7 @@ pub async fn serve_until_shutdown(
             BackgroundTask::HookWorker,
             worker.run(worker_shutdown_rx.clone()),
             worker_shutdown_rx.clone(),
-            task_stopped_tx.clone(),
+            Some(task_stopped_tx.clone()),
         )
     });
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -2731,7 +2731,7 @@ pub async fn serve_until_shutdown(
                     .await
             },
             worker_shutdown_rx.clone(),
-            task_stopped_tx.clone(),
+            Some(task_stopped_tx.clone()),
         )
     });
     // Only the supervisors hold senders, so the stop branch below is disabled
@@ -2843,10 +2843,9 @@ enum ServeExit {
     TaskStopped,
 }
 
-/// One background task `serve` owns. The task runs under a supervisor that
-/// reports how it ended; serve cancels the task itself and joins the
-/// supervisor, so a joined supervisor means the task has stopped too.
-struct SupervisedTask {
+/// One owned background task. The supervisor reports how it ended. Joining
+/// the supervisor also proves the task stopped.
+pub(crate) struct SupervisedTask {
     task: BackgroundTask,
     supervisor: tokio::task::JoinHandle<()>,
     cancel: tokio::task::AbortHandle,
@@ -2855,16 +2854,15 @@ struct SupervisedTask {
 
 impl SupervisedTask {
     /// Run `future` under a supervisor. A panic is always reported. A return
-    /// before `shutdown` turns true is reported and sent on `stopped`, which
-    /// ends serve; a return after it is the requested stop. Only the shutdown
-    /// grace timeout cancels a task, and serve reports that timeout itself.
+    /// before `shutdown` turns true is reported and sent to the optional
+    /// owner notification channel. A return after it is the requested stop.
     /// A task's own output, such as the metrics listener's accept error,
     /// counts as a return.
-    fn spawn<F>(
+    pub(crate) fn spawn<F>(
         task: BackgroundTask,
         future: F,
         shutdown: watch::Receiver<bool>,
-        stopped: mpsc::UnboundedSender<BackgroundTask>,
+        stopped: Option<mpsc::UnboundedSender<BackgroundTask>>,
     ) -> Self
     where
         F: Future + Send + 'static,
@@ -2883,10 +2881,9 @@ impl SupervisedTask {
                 return;
             }
             OperationalEvent::BackgroundTaskStopped(task, stop).emit();
-            if !requested {
-                // serve holds the receiver until it has joined every
-                // supervisor, so a refused send means serve is already
-                // stopping and has nothing left to end.
+            if let Some(stopped) = stopped.filter(|_| !requested) {
+                // Serve holds the receiver until its supervisors join.
+                // A refused send means serve is already stopping.
                 let _ = stopped.send(task);
             }
         });
@@ -2900,7 +2897,7 @@ impl SupervisedTask {
 
     /// Wait for the supervisor once. A supervisor that panicked is reported
     /// as its task panicking.
-    async fn join(&mut self) {
+    pub(crate) async fn join(&mut self) {
         if self.joined {
             return;
         }
@@ -2911,9 +2908,15 @@ impl SupervisedTask {
         }
     }
 
-    async fn abort_and_join(&mut self) {
+    pub(crate) async fn abort_and_join(&mut self) {
         self.cancel.abort();
         self.join().await;
+    }
+}
+
+impl Drop for SupervisedTask {
+    fn drop(&mut self) {
+        self.cancel.abort();
     }
 }
 

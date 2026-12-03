@@ -743,7 +743,7 @@ fn proposal_pre_io_record(
     let allowed = match event.method {
         HttpMethod::Get => matches!(
             operation,
-            "get" | "list" | "get-review-context" | "get-review-status"
+            "get" | "list" | "get-review-context" | "get-review-status" | "message"
         ),
         HttpMethod::Post => matches!(
             operation,
@@ -758,6 +758,7 @@ fn proposal_pre_io_record(
                 | "cancel"
                 | "apply"
                 | "get-task-grant-context"
+                | "message"
         ),
         HttpMethod::Patch | HttpMethod::Delete => operation == "edit",
     };
