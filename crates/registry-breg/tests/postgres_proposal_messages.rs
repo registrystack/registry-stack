@@ -782,11 +782,12 @@ async fn the_applicant_and_the_reviewer_exchange_messages_and_an_unread_answer_i
         .as_str()
         .expect("a second page")
         .to_owned();
+    let encoded_cursor: String = cursor.bytes().map(|byte| format!("%{byte:02X}")).collect();
     let (status, _, rest) = request(
         &fixture,
         citizen(CITIZEN),
         "GET",
-        &format!("/v1/proposals/{id}/messages?accessProfile=citizen&limit=1&after={cursor}"),
+        &format!("/v1/proposals/{id}/messages?accessProfile=citizen&%6Cimit=%2B1&%63ursor={encoded_cursor}"),
         None,
         None,
         Value::Null,
@@ -913,6 +914,124 @@ async fn the_owner_and_the_subject_post_and_read_and_a_neighbour_gets_not_found(
     for item in list(&fixture, citizen(NEIGHBOUR), "").await {
         assert_ne!(item["id"], id.to_string());
     }
+    fixture.finish().await;
+}
+
+#[tokio::test]
+async fn thread_page_faults_follow_visibility_and_are_audited() {
+    let fixture = fixture().await;
+    let id = filed(
+        &fixture,
+        citizen(CITIZEN),
+        "apply-for-licence",
+        CITIZEN,
+        "page-faults",
+    )
+    .await;
+    let unknown = Uuid::new_v4();
+    for (query, code, location) in [
+        ("limit=1&%6Cimit=2", "request.invalid", "limit"),
+        ("limit=1&limit=2", "request.invalid", "limit"),
+        ("limit=%GG", "request.invalid", "limit"),
+        ("limit=0", "request.invalid", "limit"),
+        ("limit=51", "request.invalid", "limit"),
+        ("cursor=01", "query.cursor-invalid", "cursor"),
+        ("cursor=%2B1", "query.cursor-invalid", "cursor"),
+        ("cursor=1&%63ursor=2", "request.invalid", "cursor"),
+        ("cursor=opaque-canary", "query.cursor-invalid", "cursor"),
+        ("cursor=1&after=opaque-canary", "query.invalid", "query"),
+        ("cursor=1&%61fter=%GG", "query.invalid", "query"),
+        ("malformed-canary", "query.invalid", "query"),
+    ] {
+        let path = |id| format!("/v1/proposals/{id}/messages?{query}&accessProfile=citizen");
+        let concealed = |mut body: Value| {
+            body.as_object_mut().unwrap().remove("traceId");
+            body
+        };
+        let (status, _, hidden) = request(
+            &fixture,
+            citizen(NEIGHBOUR),
+            "GET",
+            &path(id),
+            None,
+            None,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{query}: {hidden}");
+        let (status, _, missing) = request(
+            &fixture,
+            citizen(NEIGHBOUR),
+            "GET",
+            &path(unknown),
+            None,
+            None,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{query}: {missing}");
+        assert_eq!(hidden["code"], "resource.not-found");
+        assert_eq!(concealed(hidden), concealed(missing));
+
+        let audit_start = fixture.audit_capture.entries().len();
+        let (status, _, fault) = request(
+            &fixture,
+            citizen(CITIZEN),
+            "GET",
+            &path(id),
+            None,
+            None,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {fault}");
+        assert_eq!(fault["code"], code, "{query}: {fault}");
+        assert_eq!(fault["fieldPath"], location, "{query}: {fault}");
+        assert!(!fault.to_string().contains("canary"), "{fault}");
+        let entries = fixture.audit_capture.entries();
+        let entries = &entries[audit_start..];
+        assert!(
+            entries.iter().any(|entry| {
+                let record = &entry["record"];
+                record["traceId"] == fault["traceId"]
+                    && record["phase"] == "refusal"
+                    && record["operationId"] == "proposals.apply-for-licence.message"
+                    && record["selectedAccessProfile"] == "citizen"
+            }),
+            "{entries:?}"
+        );
+        let audit = serde_json::to_string(entries).unwrap();
+        assert!(!audit.contains("opaque-canary") && !audit.contains("malformed-canary"));
+    }
+    let (_, etag, _) = get(&fixture, citizen(CITIZEN), id).await;
+    for (suffix, location) in [("", "/text"), ("/read", "/through")] {
+        let (status, _, fault) = request(
+            &fixture,
+            citizen(CITIZEN),
+            "POST",
+            &format!("/v1/proposals/{id}/messages{suffix}?accessProfile=citizen"),
+            etag.as_deref(),
+            Some("missing-thread-body-member"),
+            json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{fault}");
+        assert_eq!(fault["code"], "request.invalid", "{fault}");
+        assert_eq!(fault["fieldPath"], location, "{fault}");
+    }
+    fixture.audit_capture.fail_after(0);
+    let (status, _, fault) = request(
+        &fixture,
+        citizen(CITIZEN),
+        "GET",
+        &format!("/v1/proposals/{id}/messages?accessProfile=citizen&limit=1&limit=2"),
+        None,
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{fault}");
+    assert!(fault.get("fieldPath").is_none(), "{fault}");
     fixture.finish().await;
 }
 
@@ -1862,6 +1981,20 @@ async fn bounded_office_staff_get_the_same_answer_for_a_hidden_proposal_and_an_u
             (
                 "GET",
                 format!("/v1/proposals/{target}/messages?accessProfile=district&limit=0"),
+                None,
+                None,
+                Value::Null,
+            ),
+            (
+                "GET",
+                format!("/v1/proposals/{target}/messages?limit=1&limit=2&accessProfile=district"),
+                None,
+                None,
+                Value::Null,
+            ),
+            (
+                "GET",
+                format!("/v1/proposals/{target}/messages?cursor=%GG&accessProfile=district"),
                 None,
                 None,
                 Value::Null,

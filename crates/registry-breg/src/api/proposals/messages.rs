@@ -10,7 +10,7 @@ async fn admit(
     service: &HttpService,
     id: &str,
     claims: &VerifiedRequestClaims,
-    raw: Option<&str>,
+    selected: Result<Option<String>, ()>,
     method: HttpMethod,
     correlation: &RequestCorrelation,
 ) -> Result<(Uuid, CompiledAction, ProposalAuthority), Response> {
@@ -21,7 +21,7 @@ async fn admit(
         Ok(id) if !id.is_nil() => id,
         _ => return Err(concealed(FailedCheck::Visibility)),
     };
-    let selected = selected_profile(raw).map_err(|_| concealed(FailedCheck::Visibility))?;
+    let selected = selected.map_err(|_| concealed(FailedCheck::Visibility))?;
     let (action, authority) = authorize_target(
         service,
         mutations,
@@ -109,7 +109,7 @@ pub(in crate::api) async fn write(
         &service,
         &id,
         &claims,
-        raw_query.as_deref(),
+        selected_profile(raw_query.as_deref()),
         HttpMethod::Post,
         &correlation,
     )
@@ -136,7 +136,7 @@ pub(in crate::api) async fn write(
             .map_err(|_| invalid_request())?;
         let value = parse_json_strict(&bytes).map_err(|_| invalid_request())?;
         let text = match value.as_object() {
-            Some(object) if object.len() == 1 => object.get("text"),
+            Some(object) if object.len() <= 1 => object.get("text"),
             _ => return Err(invalid_request()),
         };
         let text = text
@@ -205,31 +205,11 @@ pub(in crate::api) async fn list(
     Authenticated(claims): Authenticated,
     RawQuery(raw_query): RawQuery,
 ) -> Response {
-    // `after` and `limit` page the thread; every other parameter selects
-    // the access profile as on any Proposal read.
-    let mut after = None;
-    let mut limit = None;
-    let mut ordinary = Vec::new();
-    for pair in raw_query.as_deref().unwrap_or("").split('&') {
-        if pair.is_empty() {
-            continue;
-        }
-        let Some((name, value)) = pair.split_once('=') else {
-            return concealed(FailedCheck::Visibility);
-        };
-        match name {
-            "after" if after.is_none() => after = Some(value.to_owned()),
-            "limit" if limit.is_none() => limit = Some(value.to_owned()),
-            "after" | "limit" => return invalid_request(),
-            _ => ordinary.push(pair),
-        }
-    }
-    let ordinary = (!ordinary.is_empty()).then(|| ordinary.join("&"));
     let (id, _, authority) = match admit(
         &service,
         &id,
         &claims,
-        ordinary.as_deref(),
+        proposal_admission_profile(raw_query.as_deref()),
         HttpMethod::Get,
         &correlation,
     )
@@ -241,30 +221,15 @@ pub(in crate::api) async fn list(
     let Some(mutations) = &service.mutations else {
         return concealed(FailedCheck::Visibility);
     };
-    let before = match after.as_deref().map(str::parse::<i64>) {
-        None => None,
-        Some(Ok(position)) if position > 0 => Some(position),
-        Some(_) => {
+    let (before, limit) = match page_inputs(raw_query.as_deref()) {
+        Ok(page) => page,
+        Err(error) => {
             return admitted_http_refusal(
                 mutations,
                 &authority,
                 HttpMethod::Get,
                 &correlation,
-                fixed_problem(crate::problem::ProblemCode::QueryCursorInvalid),
-            )
-            .await
-        }
-    };
-    let limit = match limit.as_deref().map(str::parse::<i64>) {
-        None => crate::proposal_messages::DOCUMENT_ITEMS,
-        Some(Ok(limit)) if (1..=crate::proposal_messages::MAX_PAGE_ITEMS).contains(&limit) => limit,
-        Some(_) => {
-            return admitted_http_refusal(
-                mutations,
-                &authority,
-                HttpMethod::Get,
-                &correlation,
-                invalid_request(),
+                error.problem(),
             )
             .await
         }
@@ -277,6 +242,77 @@ pub(in crate::api) async fn list(
         Err(MutationError::MembershipPreconditionFailed) => concealed(FailedCheck::Membership),
         Err(MutationError::PreconditionFailed) => concealed(FailedCheck::Visibility),
         Err(error) => proposal_target_problem(error),
+    }
+}
+
+/// Parse the page inputs only after the bounded profile selection and visibility check.
+fn page_inputs(raw: Option<&str>) -> Result<(Option<i64>, i64), PageError> {
+    let mut cursor = None;
+    let mut limit = None;
+    for pair in raw.into_iter().flat_map(|query| query.split('&')) {
+        let (name, value) = pair.split_once('=').ok_or(PageError::InvalidQuery)?;
+        let name = percent_decode(name).map_err(|_| PageError::InvalidQuery)?;
+        let (slot, parameter) = match name.as_str() {
+            "accessProfile" => continue,
+            "cursor" => (&mut cursor, "cursor"),
+            "limit" => (&mut limit, "limit"),
+            "after" => return Err(PageError::RetiredAfter),
+            _ => return Err(PageError::InvalidQuery),
+        };
+        if slot.replace(value).is_some() {
+            return Err(PageError::Parameter(ProblemCode::RequestInvalid, parameter));
+        }
+    }
+    let position = |value| {
+        percent_decode(value)
+            .ok()
+            .and_then(|value| value.parse::<i64>().ok())
+    };
+    let before = cursor
+        .map(|value| {
+            percent_decode(value)
+                .ok()
+                .filter(|value| matches!(value.as_bytes().first(), Some(b'1'..=b'9')))
+                .and_then(|value| value.parse::<i64>().ok())
+                .ok_or(PageError::Parameter(
+                    ProblemCode::QueryCursorInvalid,
+                    "cursor",
+                ))
+        })
+        .transpose()?;
+    let limit = limit
+        .map(|value| {
+            position(value)
+                .filter(|limit| (1..=crate::proposal_messages::MAX_PAGE_ITEMS).contains(limit))
+                .ok_or(PageError::Parameter(ProblemCode::RequestInvalid, "limit"))
+        })
+        .transpose()?
+        .unwrap_or(crate::proposal_messages::DOCUMENT_ITEMS);
+    Ok((before, limit))
+}
+
+enum PageError {
+    InvalidQuery,
+    RetiredAfter,
+    Parameter(ProblemCode, &'static str),
+}
+
+impl PageError {
+    fn problem(self) -> Response {
+        match self {
+            Self::InvalidQuery => invalid_query_at("query"),
+            Self::RetiredAfter => invalid_query_at_with_detail(
+                "query",
+                "The Proposal thread takes `cursor` for its page position; `after` is not accepted.",
+            ),
+            Self::Parameter(code, parameter) => crate::correlation::problem_response_with_field_path(
+                StatusCode::BAD_REQUEST,
+                code.title(),
+                code.description(),
+                code.code(),
+                parameter,
+            ),
+        }
     }
 }
 
@@ -293,7 +329,7 @@ pub(in crate::api) async fn mark_read(
         &service,
         &id,
         &claims,
-        raw_query.as_deref(),
+        selected_profile(raw_query.as_deref()),
         HttpMethod::Post,
         &correlation,
     )
@@ -314,7 +350,7 @@ pub(in crate::api) async fn mark_read(
             .map_err(|_| invalid_request())?;
         let value = parse_json_strict(&bytes).map_err(|_| invalid_request())?;
         match value.as_object() {
-            Some(object) if object.len() == 1 => object
+            Some(object) if object.len() <= 1 => object
                 .get("through")
                 .and_then(Value::as_str)
                 .and_then(|id| Uuid::parse_str(id).ok())

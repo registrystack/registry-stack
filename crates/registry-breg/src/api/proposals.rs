@@ -2318,7 +2318,7 @@ pub(super) async fn list(
     let Some(mutations) = &service.mutations else {
         return concealed(FailedCheck::Visibility);
     };
-    let selected = match proposal_list_admission_profile(raw_query.as_deref()) {
+    let selected = match proposal_admission_profile(raw_query.as_deref()) {
         Ok(selected) => selected,
         Err(()) => {
             return audited_list_concealment(
@@ -2400,7 +2400,7 @@ pub(super) async fn list(
         Ok(query) => query,
         Err(QueryParseError::InvalidAt("top")) => {
             return invalid_query_at_with_detail(
-                "top",
+                "query",
                 "The Proposal list takes `limit` for its page size; `top` is not accepted.",
             );
         }
@@ -2416,7 +2416,7 @@ pub(super) async fn list(
     }
 }
 
-fn proposal_list_admission_profile(raw: Option<&str>) -> Result<Option<String>, ()> {
+fn proposal_admission_profile(raw: Option<&str>) -> Result<Option<String>, ()> {
     let Some(raw) = raw else { return Ok(None) };
     if raw.len() > MAX_RAW_QUERY_BYTES {
         return Err(());
@@ -2454,7 +2454,6 @@ fn proposal_list_parameter(name: &str) -> Option<&'static str> {
         "target" => Some("target"),
         "cursor" => Some("cursor"),
         "limit" => Some("limit"),
-        "top" => Some("top"),
         _ => None,
     }
 }
@@ -2476,6 +2475,9 @@ fn parse_proposal_list_query(raw: Option<&str>) -> Result<ProposalListQuery, Que
     for pair in raw.split('&') {
         let (name, value) = pair.split_once('=').ok_or(QueryParseError::Invalid)?;
         let name = percent_decode(name).map_err(|_| QueryParseError::Invalid)?;
+        if name == "top" {
+            return Err(QueryParseError::InvalidAt("top"));
+        }
         let value = percent_decode(value).map_err(|_| proposal_list_error(&name))?;
         if !seen.insert(name.clone()) {
             return Err(proposal_list_error(&name));
@@ -2517,7 +2519,6 @@ fn parse_proposal_list_query(raw: Option<&str>) -> Result<ProposalListQuery, Que
                     .filter(|limit| (1..=100).contains(limit))
                     .ok_or(QueryParseError::InvalidAt("limit"))?;
             }
-            "top" => return Err(QueryParseError::InvalidAt("top")),
             _ if proposal_list_parameter(&name).is_some() => {
                 return Err(proposal_list_error(&name));
             }

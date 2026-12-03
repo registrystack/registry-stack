@@ -182,6 +182,15 @@ impl RequestLocation {
         }
     }
 
+    /// The `input` member of an Action or Proposal body.
+    #[must_use]
+    pub fn input() -> Self {
+        Self {
+            pointer: "/input".to_owned(),
+            scope: Scope::Input,
+        }
+    }
+
     /// One declared input of an Action or Proposal body. The caller passes
     /// only a compiled input API name; an over-long name falls back to
     /// `/input`.
@@ -189,10 +198,7 @@ impl RequestLocation {
     pub fn action_input(api_name: &str) -> Self {
         let pointer = format!("/input/{}", escape_segment(api_name));
         if pointer.chars().count() > MAX_FIELD_PATH_CHARS {
-            return Self {
-                pointer: "/input".to_owned(),
-                scope: Scope::Input,
-            };
+            return Self::input();
         }
         Self {
             pointer,

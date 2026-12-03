@@ -226,6 +226,12 @@ fn message_openapi_describes_the_three_routes_and_their_preconditions() {
     let thread = &api["paths"]["/v1/proposals/{proposal_id}/messages"];
     let send = &thread["post"];
     assert_eq!(thread["get"]["operationId"], "proposals.list-messages");
+    let parameters = thread["get"]["parameters"].as_array().unwrap();
+    assert!(parameters.iter().any(|entry| entry["name"] == "cursor"));
+    assert!(parameters.iter().all(|entry| entry["name"] != "after"));
+    assert!(thread["get"]
+        .pointer("/responses/400/content/application~1problem+json/examples/query.invalid")
+        .is_some());
     assert_eq!(send["operationId"], "proposals.message");
     for header in ["If-Match", "Idempotency-Key"] {
         assert!(send["parameters"].as_array().unwrap().iter().any(|entry| {
