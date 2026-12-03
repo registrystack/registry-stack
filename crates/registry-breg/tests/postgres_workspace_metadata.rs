@@ -49,7 +49,7 @@ async fn real_postgres_workspace_metadata_mutation_and_replay_contract() {
     assert_eq!(patch["request"]["mutationSemantics"], "direct");
     assert_eq!(
         patch["request"]["patchOperations"],
-        json!(["add", "replace", "remove", "test"])
+        json!(["add", "replace", "test"])
     );
     assert_eq!(batch["path"], "/v1/records/assets:batch");
     assert_eq!(
@@ -108,22 +108,70 @@ async fn real_postgres_workspace_metadata_mutation_and_replay_contract() {
         .with_draft(jsonschema::Draft::Draft202012)
         .compile(patch_schema)
         .unwrap();
-    for document in [
-        json!([{"op":"add","path":"/data/label","value":"Value"}]),
-        json!([{"op":"replace","path":"/data/label","value":"Value"}]),
-        json!([{"op":"remove","path":"/data/label"}]),
-        json!([{"op":"test","path":"/data/label","value":"Value"}]),
-        json!([{"op":"move","path":"/data/label","from":"/data/assetCode"}]),
-        json!([{"op":"copy","path":"/data/label","from":"/data/assetCode"}]),
-        json!([{"op":"remove","path":"/data/label","value":null}]),
-        json!([{"op":"replace","path":"/data/label"}]),
-        json!([{"op":"add","path":"/data/label","value":null,"extra":true}]),
-        json!([]),
+    let placement_validator = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&placement["request"]["schema"])
+        .unwrap();
+    assert!(placement_validator.is_valid(&json!([{"op":"remove","path":"/data/validTo"}])));
+
+    for (document, schema_accepts, parser_accepts) in [
+        (
+            json!([{"op":"add","path":"/data/label","value":"Value"}]),
+            true,
+            true,
+        ),
+        (
+            json!([{"op":"replace","path":"/data/label","value":"Value"}]),
+            true,
+            true,
+        ),
+        (json!([{"op":"remove","path":"/data/label"}]), false, true),
+        // The effective Patch schema requires at least one mutation.
+        (
+            json!([{"op":"test","path":"/data/label","value":"Value"}]),
+            false,
+            true,
+        ),
+        (
+            json!([
+                {"op":"test","path":"/data/label","value":"Value"},
+                {"op":"replace","path":"/data/label","value":"Revised"}
+            ]),
+            true,
+            true,
+        ),
+        (
+            json!([{"op":"move","path":"/data/label","from":"/data/assetCode"}]),
+            false,
+            false,
+        ),
+        (
+            json!([{"op":"copy","path":"/data/label","from":"/data/assetCode"}]),
+            false,
+            false,
+        ),
+        (
+            json!([{"op":"remove","path":"/data/label","value":null}]),
+            false,
+            false,
+        ),
+        (json!([{"op":"replace","path":"/data/label"}]), false, false),
+        (
+            json!([{"op":"add","path":"/data/label","value":null,"extra":true}]),
+            false,
+            false,
+        ),
+        (json!([]), false, false),
     ] {
         assert_eq!(
             validator.is_valid(&document),
+            schema_accepts,
+            "unexpected effective Patch schema result: {document}"
+        );
+        assert_eq!(
             parse_json_patch_document(document.clone()).is_ok(),
-            "schema and parser disagree: {document}"
+            parser_accepts,
+            "unexpected JSON Patch parser result: {document}"
         );
     }
     let planner_token = harness.token_with_scopes("site-planning", &[], &["asset:plan"]);
