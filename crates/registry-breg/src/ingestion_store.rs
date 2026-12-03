@@ -1130,18 +1130,10 @@ pub(crate) async fn commit_chunk(
 /// Every result row of a batch answer carries the record id and revision.
 fn receipt_records(receipt: &[u8]) -> Option<Vec<(Uuid, i64)>> {
     let value = parse_json_strict(receipt).ok()?;
-    let results = value.get("results")?.as_array()?;
-    let mut records = Vec::with_capacity(results.len());
-    for result in results {
-        let id = result.get("recordId")?.as_str()?;
-        let revision_identifier = result.get("revisionIdentifier")?.as_str()?;
-        let revision = revision_identifier
-            .parse::<i64>()
-            .ok()
-            .filter(|revision| *revision > 0 && revision.to_string() == revision_identifier)?;
-        records.push((Uuid::parse_str(id).ok()?, revision));
-    }
-    Some(records)
+    crate::batch_result::results(&value)?
+        .iter()
+        .map(crate::batch_result::position)
+        .collect()
 }
 
 fn valid_receipt(receipt: &[u8]) -> bool {
@@ -1159,10 +1151,10 @@ pub(crate) fn receipt_field_bindings(
     receipt: &[u8],
 ) -> Option<String> {
     let value = parse_json_strict(receipt).ok()?;
-    let results = value.get("results")?.as_array()?;
+    let results = crate::batch_result::results(&value)?;
     let mut bindings = serde_json::Map::new();
     for result in results {
-        let data = result.get("domainData")?.as_object()?;
+        let data = result.pointer("/record/domainData")?.as_object()?;
         for member in data.keys() {
             let field = entity
                 .stored_fields
@@ -1608,6 +1600,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_nested_receipt_links_its_exact_record_revision() {
+        let id = Uuid::from_u128(1);
+        let receipt = format!(
+            r#"{{"results":[{{"operation":"patch","etag":"\"breg-test\"","record":{{"recordId":"{id}","revisionId":"9007199254740993","domainData":{{}}}}}}]}}"#
+        );
+        assert_eq!(
+            receipt_records(receipt.as_bytes()),
+            Some(vec![(id, 9_007_199_254_740_993)])
+        );
+    }
+
     fn bindings_registry() -> crate::model::CompiledRegistry {
         let fixture = r#"{
           "apiVersion":"id.registrystack.org/formats/breg/project/v1alpha1",
@@ -1640,8 +1644,8 @@ mod tests {
         let registry = bindings_registry();
         let entity = registry.entities().get("entry").expect("fixture entity");
         let receipt = br#"{"results":[
-            {"recordId":"11111111-1111-4111-8111-111111111111",
-             "revisionIdentifier":"1","domainData":{"serialNumber":"SN-1","tenant":"a"}}]}"#;
+            {"record":{"recordId":"11111111-1111-4111-8111-111111111111",
+             "revisionId":"1","domainData":{"serialNumber":"SN-1","tenant":"a"}}}]}"#;
         let bindings = receipt_field_bindings(entity, receipt).expect("the map derives");
         assert_eq!(
             bindings, r#"{"serialNumber":"serial-code","tenant":"tenant"}"#,
@@ -1663,8 +1667,8 @@ mod tests {
         assert_eq!(
             receipt_field_bindings(
                 entity,
-                br#"{"results":[{"recordId":"11111111-1111-4111-8111-111111111111",
-                     "revisionIdentifier":"1","domainData":{"ghost":"x"}}]}"#,
+                br#"{"results":[{"record":{"recordId":"11111111-1111-4111-8111-111111111111",
+                     "revisionId":"1","domainData":{"ghost":"x"}}}]}"#,
             ),
             None,
             "a member no stored field produces cannot be bound"
@@ -1772,7 +1776,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         let receipt = format!(
-            r#"{{"results":[{{"recordId":"11111111-1111-4111-8111-111111111111","revisionIdentifier":"1","domainData":{{{members}}}}}]}}"#
+            r#"{{"results":[{{"record":{{"recordId":"11111111-1111-4111-8111-111111111111","revisionId":"1","domainData":{{{members}}}}}}}]}}"#
         );
         let bindings = receipt_field_bindings(entity, receipt.as_bytes()).expect("the map derives");
         // Every entry is a quoted 64-byte api name, a colon, a quoted 64-byte
