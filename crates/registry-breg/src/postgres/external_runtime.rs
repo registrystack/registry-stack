@@ -3125,11 +3125,70 @@ mod postgres_tests {
     }
 
     #[tokio::test]
+    async fn retired_external_paging_is_disclosed_only_for_admitted_views() {
+        use axum::http::StatusCode;
+
+        let served = Served::new(Duration::from_secs(2)).await;
+        served.publish_all().await;
+        let caller = reader("reader-principal", &["allowed"]);
+        let (status, page) = served.get("&limit=1", caller.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let cursor = page["nextCursor"].as_str().unwrap();
+        let (status, page) = served
+            .get(&format!("&cursor={cursor}"), caller.clone())
+            .await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+
+        for query in [
+            "&$top=1".to_owned(),
+            "&limit=1&%24top=private-canary".to_owned(),
+            format!("&%24skiptoken={cursor}"),
+            "&$skiptoken=one&$skiptoken=two".to_owned(),
+        ] {
+            let (status, problem) = served.get(&query, caller.clone()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+            assert_eq!(problem["code"], "query.invalid");
+            assert_eq!(problem["fieldPath"], "query");
+            assert!(!problem.to_string().contains("private-canary"));
+            let (status, _, problem) = served
+                .send(
+                    &format!("/v1/external-views/view/link/records?accessProfile=unknown{query}"),
+                    caller.clone(),
+                )
+                .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{problem}");
+            assert_ne!(problem["code"], "query.invalid");
+        }
+        for selection in [
+            "",
+            "&accessProfile",
+            "&%61ccessProfile=%ff",
+            "&accessProfile=",
+            "&accessProfile=reader&%61ccessProfile=reader",
+        ] {
+            let (status, _, problem) = served
+                .send(
+                    &format!("/v1/external-views/view/link/records?%24top=1{selection}"),
+                    caller.clone(),
+                )
+                .await;
+            if selection.is_empty() {
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+                assert_eq!(problem["fieldPath"], "query");
+            } else {
+                assert_eq!(status, StatusCode::NOT_FOUND, "{selection}");
+                assert_eq!(problem["code"], "resource.not-found");
+            }
+        }
+        served.fixture.cleanup().await;
+    }
+
+    #[tokio::test]
     async fn a_scope_lock_timeout_is_unavailable_never_incomplete_or_an_invalid_cursor() {
         let served = Served::new(Duration::from_millis(300)).await;
         served.publish_all().await;
         let caller = reader("reader-principal", &["allowed"]);
-        let (status, first) = served.get("&$top=1", caller.clone()).await;
+        let (status, first) = served.get("&limit=1", caller.clone()).await;
         assert_eq!(status, axum::http::StatusCode::OK, "{first}");
         let cursor = first["nextCursor"].as_str().unwrap().to_owned();
 
@@ -3144,11 +3203,11 @@ mod postgres_tests {
             )
             .await
             .unwrap();
-        let (status, problem) = served.get("&$top=1", caller.clone()).await;
+        let (status, problem) = served.get("&limit=1", caller.clone()).await;
         assert_eq!(status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(problem["code"], "source.unavailable", "{problem}");
         let (status, problem) = served
-            .get(&format!("&$skiptoken={cursor}"), caller.clone())
+            .get(&format!("&cursor={cursor}"), caller.clone())
             .await;
         assert_eq!(status, axum::http::StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(problem["code"], "source.unavailable", "{problem}");
@@ -3160,7 +3219,7 @@ mod postgres_tests {
             .await
             .unwrap();
 
-        let (status, next) = served.get(&format!("&$skiptoken={cursor}"), caller).await;
+        let (status, next) = served.get(&format!("&cursor={cursor}"), caller).await;
         assert_eq!(status, axum::http::StatusCode::OK, "{next}");
         assert_eq!(labels(&next).len(), 1);
         served.fixture.cleanup().await;
@@ -3171,7 +3230,7 @@ mod postgres_tests {
         let served = Served::new(Duration::from_secs(2)).await;
         served.publish_all().await;
         let caller = reader("reader-principal", &["allowed"]);
-        let ordered = "&$top=1&$orderby=label%20asc&$count=true";
+        let ordered = "&limit=1&$orderby=label%20asc&$count=true";
         let (status, first) = served.get(ordered, caller.clone()).await;
         assert_eq!(status, axum::http::StatusCode::OK, "{first}");
         assert_eq!(labels(&first), ["first"]);
@@ -3185,13 +3244,13 @@ mod postgres_tests {
             .publish_label(&served.scope, "third", "thirdly")
             .await;
         let (status, second) = served
-            .get(&format!("&$skiptoken={cursor}"), caller.clone())
+            .get(&format!("&cursor={cursor}"), caller.clone())
             .await;
         assert_eq!(status, axum::http::StatusCode::OK, "{second}");
         assert_eq!(labels(&second), ["second"]);
         assert_eq!(second["count"], 3);
         let cursor = second["nextCursor"].as_str().unwrap().to_owned();
-        let (status, third) = served.get(&format!("&$skiptoken={cursor}"), caller).await;
+        let (status, third) = served.get(&format!("&cursor={cursor}"), caller).await;
         assert_eq!(status, axum::http::StatusCode::OK, "{third}");
         assert_eq!(labels(&third), ["thirdly"]);
         assert!(third.get("nextCursor").is_none());
@@ -3304,12 +3363,12 @@ mod postgres_tests {
 
         // A continuation of a plain list is as plain as its first page.
         let mut seen = BTreeMap::new();
-        let (status, first) = served.get("&$top=2", caller.clone()).await;
+        let (status, first) = served.get("&limit=2", caller.clone()).await;
         assert_eq!(status, axum::http::StatusCode::OK, "{first}");
         seen.extend(availabilities(&first));
         let cursor = first["nextCursor"].as_str().unwrap().to_owned();
         let (status, second) = served
-            .get(&format!("&$skiptoken={cursor}"), caller.clone())
+            .get(&format!("&cursor={cursor}"), caller.clone())
             .await;
         assert_eq!(status, axum::http::StatusCode::OK, "{second}");
         assert_eq!(second["status"], "unavailable", "{second}");
@@ -3468,7 +3527,7 @@ mod postgres_tests {
         let served = Served::new(Duration::from_secs(2)).await;
         served.publish_all().await;
         let (status, first) = served
-            .get("&$top=1", reader("reader-principal", &["allowed"]))
+            .get("&limit=1", reader("reader-principal", &["allowed"]))
             .await;
         assert_eq!(status, axum::http::StatusCode::OK, "{first}");
         let cursor = first["nextCursor"].as_str().unwrap().to_owned();
@@ -3482,7 +3541,7 @@ mod postgres_tests {
                 "another row boundary",
             ),
         ] {
-            let (status, problem) = served.get(&format!("&$skiptoken={cursor}"), caller).await;
+            let (status, problem) = served.get(&format!("&cursor={cursor}"), caller).await;
             assert_eq!(
                 status,
                 axum::http::StatusCode::BAD_REQUEST,
@@ -3495,7 +3554,7 @@ mod postgres_tests {
         }
         let (status, next) = served
             .get(
-                &format!("&$skiptoken={cursor}"),
+                &format!("&cursor={cursor}"),
                 reader("reader-principal", &["allowed"]),
             )
             .await;
@@ -4860,7 +4919,7 @@ mod postgres_tests {
             ),
             (root_refresh(ROOTS[3].0, "desk"), desk_client()),
             (
-                format!("{}&$top=1", root_refresh(ROOTS[0].0, "desk")),
+                format!("{}&limit=1", root_refresh(ROOTS[0].0, "desk")),
                 desk_client(),
             ),
         ] {

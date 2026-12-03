@@ -454,7 +454,6 @@ pub struct BRegContinuationProjection {
     /// Logical Base Registry Engine record route segment.
     pub route: String,
     /// Opaque Base Registry Engine `cursor`.
-    #[serde(alias = "skiptoken")]
     pub cursor: String,
     /// Representation selected for the original page.
     pub format: BRegRecordFormat,
@@ -1222,10 +1221,7 @@ mod tests {
         let fields = legacy.as_object_mut().unwrap();
         let cursor = fields.remove("cursor").unwrap();
         fields.insert("skiptoken".to_owned(), cursor.clone());
-        assert_eq!(
-            serde_json::from_value::<BRegContinuation>(legacy.clone()).unwrap(),
-            continuation
-        );
+        assert!(serde_json::from_value::<BRegContinuation>(legacy.clone()).is_err());
         legacy["cursor"] = cursor;
         assert!(serde_json::from_value::<BRegContinuation>(legacy).is_err());
     }
