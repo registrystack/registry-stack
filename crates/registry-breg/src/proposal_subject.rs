@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::{
     ActionExecutionSource, ActionPlanSource, ActionSource, BoundaryOperator, EntitySource,
-    FieldTypeSource, MembershipRowBoundarySource, Operation, RegistryProject, RowBoundarySource,
+    FieldTypeSource, Operation, ProjectAccessProfileSource, ProposalOperation, RegistryProject,
+    RowBoundarySource,
 };
 use crate::diagnostics::Diagnostic;
 
@@ -16,7 +17,7 @@ fn refuse(location: &str, record_type: &str, field: &str, errors: &mut Vec<Diagn
         "breg.proposal.subject-field-write",
         location,
         &format!(
-            "`{record_type}.{field}` names the subject of a Proposal, so whoever writes it chooses who may follow that Proposal. Grant this write without row boundaries to staff who may decide who a Record is about, bound it on `{field}` by the profile's own principal claim, or make the change through a Proposal Action"
+            "`{record_type}.{field}` names the subject of a Proposal, so whoever writes it chooses who may follow that Proposal. Grant this write without row boundaries to staff who may decide who a Record is about, bound it on `{field}` by the profile's own principal claim, or use a Proposal Action with required review or manual application"
         ),
     ));
 }
@@ -53,15 +54,15 @@ fn subject_fields(
 /// with no boundary at all is unrestricted by the author's choice.
 fn bounded_off_field(
     rows: &[RowBoundarySource],
-    memberships: &[MembershipRowBoundarySource],
+    has_memberships: bool,
     field: &str,
-    principal_claim: Option<&str>,
+    principal_claim: &str,
 ) -> bool {
-    (!rows.is_empty() || !memberships.is_empty())
+    (!rows.is_empty() || has_memberships)
         && !rows.iter().any(|row| {
             row.field == field
                 && row.operator == BoundaryOperator::Equals
-                && Some(row.claim.as_str()) == principal_claim
+                && row.claim == principal_claim
         })
 }
 
@@ -95,34 +96,61 @@ fn plan_sets_field(action: &ActionSource, record_type: &str, field: &str) -> boo
     }
 }
 
+fn plan_target_grants<'a>(
+    profile: &'a ProjectAccessProfileSource,
+    record_type: &'a str,
+) -> impl Iterator<Item = (&'static str, &'a str, &'a [RowBoundarySource], bool)> {
+    let actions = profile.permissions.actions.iter().filter_map(move |grant| {
+        let target = grant
+            .targets
+            .iter()
+            .find(|target| target.entity == record_type)?;
+        Some((
+            "actions",
+            grant.action.as_str(),
+            target.row_boundaries.as_slice(),
+            !target.membership_row_boundaries.is_empty(),
+        ))
+    });
+    // Submit freezes the plan under its own target grant and can enqueue
+    // automatic application. Draft edits cannot freeze a plan, and recovery
+    // uses the plan already frozen by Submit.
+    let proposals = profile
+        .permissions
+        .proposals
+        .iter()
+        .filter(|grant| grant.operations.contains(&ProposalOperation::Submit))
+        .filter_map(move |grant| {
+            let target = grant
+                .targets
+                .iter()
+                .find(|target| target.record_type == record_type)?;
+            Some((
+                "proposals",
+                grant.action.as_str(),
+                target.row_boundaries.as_slice(),
+                !target.membership_row_boundaries.is_empty(),
+            ))
+        });
+    actions.chain(proposals)
+}
+
 /// Refuse a bounded grant that can set a field a Proposal subject is read
-/// from: a direct Create, Batch, Import or Patch of it, or an Action whose
-/// plan sets it with no person deciding. Unrestricted grants, grants bounded
-/// on the field by their own principal, and reviewed or manually applied
-/// Proposal Actions stay admitted.
+/// from: a direct Create, Batch, Import or Patch of it, or an Action or
+/// Proposal Submit grant whose plan sets it with no person deciding.
+/// Unrestricted grants, grants bounded on the field by their own principal,
+/// and reviewed or manually applied Proposal Actions stay admitted.
 pub(crate) fn validate_field_writes(
     project: &RegistryProject,
     actions: &BTreeMap<String, crate::immediate_actions::CollectedActionSource>,
     entities: &BTreeMap<String, EntitySource>,
     errors: &mut Vec<Diagnostic>,
 ) {
-    let principal_claim = |profile: &str| {
-        project
-            .access_profiles
-            .iter()
-            .find(|candidate| candidate.id == profile)
-            .map(|candidate| candidate.principal_claim.as_str())
-    };
     for (record_type, field) in subject_fields(actions) {
         let Some(entity) = entities.get(&record_type) else {
             continue;
         };
         for grant in &entity.access_profiles {
-            let memberships = grant
-                .membership_boundaries
-                .iter()
-                .map(|boundary| boundary.entry())
-                .collect::<Vec<_>>();
             let writes = grant.operations.iter().any(|operation| {
                 matches!(
                     operation,
@@ -132,9 +160,9 @@ pub(crate) fn validate_field_writes(
             if writes
                 && bounded_off_field(
                     &grant.row_boundaries,
-                    &memberships,
+                    !grant.membership_boundaries.is_empty(),
                     &field,
-                    principal_claim(&grant.id),
+                    &grant.principal_claim,
                 )
             {
                 refuse(
@@ -149,26 +177,18 @@ pub(crate) fn validate_field_writes(
             }
         }
         for profile in &project.access_profiles {
-            for grant in &profile.permissions.actions {
-                let Some(target) = grant
-                    .targets
-                    .iter()
-                    .find(|target| target.entity == record_type)
-                else {
-                    continue;
-                };
-                if bounded_off_field(
-                    &target.row_boundaries,
-                    &target.membership_row_boundaries,
-                    &field,
-                    Some(profile.principal_claim.as_str()),
-                ) && actions.get(&grant.action).is_some_and(|collected| {
-                    plan_sets_field(&collected.source, &record_type, &field)
-                }) {
+            for (surface, action, rows, has_memberships) in
+                plan_target_grants(profile, &record_type)
+            {
+                if bounded_off_field(rows, has_memberships, &field, &profile.principal_claim)
+                    && actions.get(action).is_some_and(|collected| {
+                        plan_sets_field(&collected.source, &record_type, &field)
+                    })
+                {
                     refuse(
                         &format!(
-                            "accessProfiles[id={}].permissions.actions[action={}].targets[recordType={record_type}]",
-                            profile.id, grant.action
+                            "accessProfiles[id={}].permissions.{surface}[action={action}].targets[recordType={record_type}]",
+                            profile.id
                         ),
                         &record_type,
                         &field,
@@ -177,5 +197,41 @@ pub(crate) fn validate_field_writes(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_targets_include_action_and_proposal_write_permissions() {
+        let target = serde_json::json!({"recordType":"entry","rowBoundaries":"unrestricted"});
+        let profile = serde_json::from_value(serde_json::json!({
+            "id":"editor", "principalClaim":"sub", "requiredScopes":["entry:edit"],
+            "permissions": {
+                "actions":[
+                    {"action":"update-entry", "operations":["invoke"], "targets":[target.clone()]},
+                    {"action":"propose-change", "operations":["start"], "targets":[target.clone()]}
+                ],
+                "proposals":[
+                    {"action":"propose-change", "operations":["submit"], "targets":[target.clone()]},
+                    {"action":"previous-change", "operations":["get","list"], "targets":[target.clone()]},
+                    {"action":"review-draft", "operations":["get","edit"], "targets":[target]}
+                ]
+            }
+        }))
+        .expect("profile parses");
+
+        assert_eq!(
+            plan_target_grants(&profile, "entry")
+                .map(|(surface, action, ..)| (surface, action))
+                .collect::<Vec<_>>(),
+            [
+                ("actions", "update-entry"),
+                ("actions", "propose-change"),
+                ("proposals", "propose-change"),
+            ]
+        );
     }
 }
