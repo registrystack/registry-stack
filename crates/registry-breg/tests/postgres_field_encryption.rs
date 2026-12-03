@@ -1730,14 +1730,20 @@ async fn sealed_idempotency_bodies_serve_plaintext_and_replay_exactly() {
         .is_some_and(|snapshot| !snapshot.is_empty()));
     assert_eq!(batch_json["results"][0]["operation"], "create");
     assert_eq!(
-        batch_json["results"][0]["domainData"]["secret"],
+        batch_json["results"][0]["record"]["domainData"]["secret"],
         "sigma-five"
     );
-    assert_eq!(batch_json["results"][0]["domainData"]["code"], "TUV-8888");
-    assert_eq!(batch_json["results"][1]["operation"], "patch");
-    assert_eq!(batch_json["results"][1]["recordId"], json!(record_id));
     assert_eq!(
-        batch_json["results"][1]["domainData"]["secret"],
+        batch_json["results"][0]["record"]["domainData"]["code"],
+        "TUV-8888"
+    );
+    assert_eq!(batch_json["results"][1]["operation"], "patch");
+    assert_eq!(
+        batch_json["results"][1]["record"]["recordId"],
+        json!(record_id)
+    );
+    assert_eq!(
+        batch_json["results"][1]["record"]["domainData"]["secret"],
         "omega-four"
     );
     let cached_batch = cached_response_body(&server, "batch").await;

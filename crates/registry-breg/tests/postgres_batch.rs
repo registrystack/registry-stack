@@ -149,27 +149,26 @@ async fn real_postgres_batch_is_bounded_authorized_atomic_and_exactly_replayable
         .expect("ordered batch results");
     assert_eq!(items.len(), 2);
     assert_eq!(items[0]["operation"], "create");
-    assert_eq!(items[0]["domainData"]["label"], "batch-created");
-    assert_eq!(items[0]["revisionIdentifier"], "1");
-    assert_eq!(items[1]["recordId"], seed_id);
+    assert_eq!(items[0]["record"]["domainData"]["label"], "batch-created");
+    assert_eq!(items[0]["record"]["revisionId"], "1");
+    assert_eq!(items[1]["record"]["recordId"], seed_id);
     assert_eq!(items[1]["operation"], "patch");
-    assert_eq!(items[1]["domainData"]["label"], "batch-patched");
-    assert_eq!(items[1]["revisionIdentifier"], "2");
+    assert_eq!(items[1]["record"]["domainData"]["label"], "batch-patched");
+    assert_eq!(items[1]["record"]["revisionId"], "2");
     assert!(items
         .iter()
-        .all(|item| item["domainData"].get("secret").is_none()));
+        .all(|item| item["record"]["domainData"].get("secret").is_none()));
     assert!(items.iter().all(|item| {
         let object = item.as_object().expect("batch result is an object");
-        object.len() == 5
-            && [
-                "operation",
-                "recordId",
-                "revisionIdentifier",
-                "etag",
-                "domainData",
-            ]
-            .iter()
-            .all(|member| object.contains_key(*member))
+        let record = object["record"].as_object().expect("nested Record");
+        object.len() == 3
+            && ["operation", "record", "etag"]
+                .iter()
+                .all(|member| object.contains_key(*member))
+            && record.len() == 3
+            && ["recordId", "revisionId", "domainData"]
+                .iter()
+                .all(|member| record.contains_key(*member))
     }));
     let after = effect_counts(&database, table).await;
     assert_eq!(after.current, before.current + 1);

@@ -105,9 +105,15 @@ async fn real_postgres_mutations_use_only_governed_api_field_names() {
         .await;
     assert_eq!(batch.status(), StatusCode::OK);
     let batch = response_json(batch).await;
-    assert_eq!(batch["results"][0]["domainData"]["assetCode"], "A-102");
-    assert_eq!(batch["results"][1]["domainData"]["assetCode"], "A-103");
-    assert!(batch["results"][0]["domainData"]
+    assert_eq!(
+        batch["results"][0]["record"]["domainData"]["assetCode"],
+        "A-102"
+    );
+    assert_eq!(
+        batch["results"][1]["record"]["domainData"]["assetCode"],
+        "A-103"
+    );
+    assert!(batch["results"][0]["record"]["domainData"]
         .get("asset-code")
         .is_none());
 
