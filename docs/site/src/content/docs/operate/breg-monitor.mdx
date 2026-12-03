@@ -162,7 +162,7 @@ curl -s http://127.0.0.1:9464/metrics
 ```
 
 After one readiness probe and two requests without a token, the scrape held these samples (help
-text and histogram lines omitted, and the other 44 `breg_request_refusals_total` checks showing 0):
+text and histogram lines omitted, and the other 45 `breg_request_refusals_total` checks showing 0):
 
 ```text
 breg_http_requests_total{route="/ready",method="GET",status="success"} 1

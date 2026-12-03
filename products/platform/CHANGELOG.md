@@ -91,6 +91,9 @@
 
 - Publish the `ghcr.io/registrystack/registry-session` container image and its candidate-bound security evidence from v0.52.0.
 
+- The default refusal recorder publishes 45 shared checks. Only BReg adds
+  `membership` as an admission check, for a total of 46.
+
 ## 0.51.0 - 2026-12-03
 
 - `rstack dev check` refuses incompatible owner reports and mismatched identity facts.
@@ -149,7 +152,6 @@
   The runner pins the checked numeric address in the generated product URLs.
   Verified TLS remains the default. Production and `provision` keep their
   existing transport rules.
-- The closed set of refusal checks includes `membership` in the admission class.
 
 ## 0.50.0 - 2026-12-01
 
