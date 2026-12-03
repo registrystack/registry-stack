@@ -28,7 +28,7 @@ RUST_BUILDER_PIP = "python3-pip=25.1.1+dfsg-1"
 RUST_BUILDER_ZIG_REQUIREMENTS = "release/requirements/ziglang-0.12.1.txt"
 RUST_BUILDER_HASHED_INSTALL = "--require-hashes"
 RUNTIME_PACKAGE_INSTALLER = Path("release/scripts/install-runtime-packages.sh")
-# The Debian packages every runtime image overlays on the Distroless base, each
+# The standard Debian package overlay on the Distroless cc base, each package
 # fixed by version and per-architecture checksum and fetched from a dated
 # snapshot.debian.org archive. The installer carries the same list.
 RUNTIME_PACKAGES = {
@@ -74,29 +74,65 @@ RUNTIME_PACKAGES = {
     },
 }
 
+# These two Rust runtimes use the vendor's base without OpenSSL. Keep the GCC
+# unwinder from stable Debian, including its exact gcc-14-base dependency.
+BASE_NOSSL_GCC_PACKAGES = {
+    "gcc-14-base": {
+        "archive": "debian",
+        "snapshot": "20261114T144101Z",
+        "pool": "pool/main/g/gcc-14",
+        "version": "14.2.0-19",
+        "sha256": {
+            "amd64": "5b6825de4263824b78c4c51f6476414f3b4e89c2ab63e81dc8b9b5501e867cf6",
+            "arm64": "34ee90679b018c0e64234747a4c4c0ae6b7f63541115037465a8627c2dfbc594",
+        },
+    },
+    "libgcc-s1": {
+        "archive": "debian",
+        "snapshot": "20261114T144101Z",
+        "pool": "pool/main/g/gcc-14",
+        "version": "14.2.0-19",
+        "sha256": {
+            "amd64": "3c71917b490d1a17aed43196a2787a256ecf060526cdb20216a74bedc061b150",
+            "arm64": "1108bc87879833d6d9a145f22a4a15cddb34e065b4b5f4b97bee586adbac2851",
+        },
+    },
+}
+BASE_NOSSL_PACKAGES = {
+    "libc6": RUNTIME_PACKAGES["libc6"],
+    **BASE_NOSSL_GCC_PACKAGES,
+    "zlib1g": RUNTIME_PACKAGES["zlib1g"],
+    "libzstd1": RUNTIME_PACKAGES["libzstd1"],
+}
+
 
 def archive_version(version: str) -> str:
     """Return a Debian version as package file names spell it, without its epoch."""
     return version.split(":", 1)[-1]
 
 
-RUNTIME_PACKAGE_ADDS = tuple(
-    "ADD --checksum=sha256:{checksum} "
-    "https://snapshot.debian.org/archive/{archive}/{snapshot}/{pool}/"
-    "{name}_{version}_{architecture}.deb "
-    "/workspace/runtime-packages/{name}_{version}_{architecture}.deb".format(
-        checksum=package["sha256"][architecture],
-        archive=package["archive"],
-        snapshot=package["snapshot"],
-        pool=package["pool"],
-        name=name,
-        version=archive_version(package["version"]),
-        architecture=architecture,
+def runtime_package_adds(packages: dict) -> tuple[str, ...]:
+    return tuple(
+        "ADD --checksum=sha256:{checksum} "
+        "https://snapshot.debian.org/archive/{archive}/{snapshot}/{pool}/"
+        "{name}_{version}_{architecture}.deb "
+        "/workspace/runtime-packages/{name}_{version}_{architecture}.deb".format(
+            checksum=package["sha256"][architecture],
+            archive=package["archive"],
+            snapshot=package["snapshot"],
+            pool=package["pool"],
+            name=name,
+            version=archive_version(package["version"]),
+            architecture=architecture,
+        )
+        for name, package in packages.items()
+        for architecture in ("amd64", "arm64")
     )
-    for name, package in RUNTIME_PACKAGES.items()
-    for architecture in ("amd64", "arm64")
-)
+
+
+RUNTIME_PACKAGE_ADDS = runtime_package_adds(RUNTIME_PACKAGES)
 RUNTIME_PACKAGE_ADD_INSTRUCTIONS = "\n".join(RUNTIME_PACKAGE_ADDS)
+BASE_NOSSL_PACKAGE_ADDS = runtime_package_adds(BASE_NOSSL_PACKAGES)
 RUNTIME_PACKAGE_MOUNT = (
     "--mount=type=bind,source=release/scripts/install-runtime-packages.sh,"
     "target=/workspace/install-runtime-packages.sh,readonly"
@@ -105,6 +141,7 @@ RUNTIME_PACKAGE_COMMAND = (
     "/workspace/install-runtime-packages.sh "
     "/workspace/runtime-root /workspace/runtime-packages"
 )
+BASE_NOSSL_PACKAGE_COMMAND = f"{RUNTIME_PACKAGE_COMMAND} base-nossl"
 RUNTIME_ROOT_NORMALIZATION = (
     'find /workspace/runtime-root -exec touch -h '
     '--date="@${SOURCE_DATE_EPOCH}" {} +'
@@ -120,6 +157,14 @@ DISTROLESS_RUNTIME = (
     "gcr.io/distroless/cc-debian13:nonroot@sha256:"
     "cb87acc574abe719b6e5c547384defa2f7b1f24af9605d3f618cf852495d8be2"
 )
+DISTROLESS_BASE_NOSSL = (
+    "gcr.io/distroless/base-nossl-debian13:nonroot@sha256:"
+    "4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5"
+)
+BASE_NOSSL_DOCKERFILES = {
+    Path("release/docker/Dockerfile.coordinator"),
+    Path("release/docker/Dockerfile.registry-session"),
+}
 DOCKERFILE_FRONTEND = (
     "docker/dockerfile:1.7@sha256:"
     "a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e"
@@ -280,8 +325,14 @@ def require(
         failures.append(f"{relative}: missing {detail}: {needle!r}")
 
 
-def runtime_stage(text: str) -> str:
-    marker = f"FROM {DISTROLESS_RUNTIME} AS runtime"
+def runtime_base(relative: Path) -> str:
+    if relative in BASE_NOSSL_DOCKERFILES:
+        return DISTROLESS_BASE_NOSSL
+    return DISTROLESS_RUNTIME
+
+
+def runtime_stage(text: str, relative: Path) -> str:
+    marker = f"FROM {runtime_base(relative)} AS runtime"
     offset = text.find(marker)
     return text[offset:] if offset >= 0 else ""
 
@@ -331,6 +382,68 @@ def named_stage(instructions: tuple[str, ...], name: str) -> tuple[str, ...]:
         len(instructions),
     )
     return instructions[start:end]
+
+
+def check_base_nossl_recipe(text: str, relative: Path, failures: list[str]) -> None:
+    """Bind the overlay and all files that enter each base-nossl runtime."""
+    instructions = normalized_instructions(text)
+    preparation = named_stage(instructions, "runtime-root")
+    runtime = named_stage(instructions, "runtime")
+    contract = HTTP_PROBE_DOCKERFILES[relative]
+    binary = contract["binary"]
+    tool = contract.get("tool")
+    binaries = (binary, tool) if tool else (binary,)
+    root = "/workspace/runtime-root"
+    service = f"registry-{binary.removeprefix('registry-')}"
+    workdir = f"/var/lib/{service}"
+    licenses = f"{root}/licenses/{binary}"
+    exposed_ports = ("EXPOSE 8108",) if binary == "coordinator" else ()
+
+    package_adds = tuple(line for line in preparation if line.startswith("ADD "))
+    if package_adds != BASE_NOSSL_PACKAGE_ADDS:
+        failures.append(f"{relative}: expected exactly the fixed runtime package inputs")
+
+    binary_installs = tuple(
+        f"&& install -m 0755 /workspace/image-bin/{name} {root}/usr/local/bin/{name}"
+        for name in binaries
+    )
+    run = " ".join(
+        (
+            "RUN --mount=type=bind,source=dist/image-bin,target=/workspace/image-bin",
+            "--mount=type=bind,source=LICENSE,target=/workspace/LICENSE",
+            "--mount=type=bind,source=THIRD_PARTY_NOTICES,target=/workspace/THIRD_PARTY_NOTICES,readonly",
+            RUNTIME_PACKAGE_MOUNT,
+            BASE_NOSSL_PACKAGE_COMMAND,
+            f"&& mkdir -p {root}/etc/{service} {licenses} {root}/usr/local/bin {root}{workdir}",
+            *binary_installs,
+            f"&& install -m 0644 /workspace/LICENSE {licenses}/LICENSE",
+            f"&& install -m 0644 /workspace/THIRD_PARTY_NOTICES {licenses}/THIRD_PARTY_NOTICES",
+            f"&& chown -R 65532:65532 {root}{workdir}",
+            f"&& chmod 0700 {root}{workdir}",
+            f"&& {RUNTIME_ROOT_NORMALIZATION}",
+        )
+    )
+    expected_preparation = (
+        f"FROM {DEBIAN_PREPARATION} AS runtime-root",
+        "ARG SOURCE_DATE_EPOCH",
+        *package_adds,
+        run,
+    )
+    expected_runtime = (
+        f"FROM {DISTROLESS_BASE_NOSSL} AS runtime",
+        'LABEL org.registrystack.runtime.uid="65532" org.registrystack.runtime.gid="65532"',
+        f"COPY --from=runtime-root {root}/ /",
+        f"WORKDIR {workdir}",
+        *exposed_ports,
+        contract["entrypoint"],
+        contract["command"],
+    )
+    if preparation != expected_preparation:
+        failures.append(f"{relative}: expected exactly the fixed runtime preparation instructions")
+    if runtime != expected_runtime:
+        failures.append(f"{relative}: expected exactly the fixed runtime instructions")
+    if instructions != ("ARG SOURCE_DATE_EPOCH=0", *preparation, *runtime):
+        failures.append(f"{relative}: expected only runtime-root and runtime stages")
 
 
 def check_repository(root: Path = ROOT) -> list[str]:
@@ -384,7 +497,7 @@ def check_repository(root: Path = ROOT) -> list[str]:
             "runtime package file metadata",
         ),
     ]
-    for name, package in RUNTIME_PACKAGES.items():
+    for name, package in (RUNTIME_PACKAGES | BASE_NOSSL_GCC_PACKAGES).items():
         installer_requirements += [
             (
                 f"install_package {name} {package['version']} \\\n",
@@ -403,6 +516,10 @@ def check_repository(root: Path = ROOT) -> list[str]:
 
     for relative in DOCKERFILES:
         text = texts[relative]
+        base_nossl = relative in BASE_NOSSL_DOCKERFILES
+        package_command = (
+            BASE_NOSSL_PACKAGE_COMMAND if base_nossl else RUNTIME_PACKAGE_COMMAND
+        )
         bases = FROM_RE.findall(text)
         if not bases:
             failures.append(f"{relative}: no FROM instruction found")
@@ -415,7 +532,7 @@ def check_repository(root: Path = ROOT) -> list[str]:
 
         require(
             text,
-            f"FROM {DISTROLESS_RUNTIME} AS runtime",
+            f"FROM {runtime_base(relative)} AS runtime",
             relative,
             "Distroless Debian 13 non-root final runtime",
             failures,
@@ -429,18 +546,21 @@ def check_repository(root: Path = ROOT) -> list[str]:
         )
         require(
             text,
-            RUNTIME_PACKAGE_COMMAND,
+            f"{package_command} \\\n",
             relative,
             "fixed runtime package overlay",
             failures,
         )
-        for runtime_package_add in RUNTIME_PACKAGE_ADDS:
-            if text.count(runtime_package_add) != 1:
-                failures.append(
-                    f"{relative}: fixed runtime package input must appear exactly once: "
-                    f"{runtime_package_add!r}"
-                )
-        runtime = runtime_stage(text)
+        if base_nossl:
+            check_base_nossl_recipe(text, relative, failures)
+        else:
+            for runtime_package_add in RUNTIME_PACKAGE_ADDS:
+                if text.count(runtime_package_add) != 1:
+                    failures.append(
+                        f"{relative}: fixed runtime package input must appear exactly once: "
+                        f"{runtime_package_add!r}"
+                    )
+        runtime = runtime_stage(text, relative)
         for forbidden in ("\nRUN ", "apt-get", "/bin/sh", "curl ", "wget "):
             if forbidden in runtime:
                 failures.append(
@@ -625,7 +745,7 @@ def check_repository(root: Path = ROOT) -> list[str]:
                 f"{relative}: each adopter runtime must mount the fixed runtime "
                 "package installer"
             )
-        if text.count(RUNTIME_PACKAGE_COMMAND) != 2:
+        if text.count(f"{RUNTIME_PACKAGE_COMMAND} \\\n") != 2:
             failures.append(
                 f"{relative}: each adopter runtime must install the fixed runtime "
                 "package overlay"
@@ -653,7 +773,7 @@ def check_repository(root: Path = ROOT) -> list[str]:
                     )
 
     for relative, contract in HTTP_PROBE_DOCKERFILES.items():
-        runtime = runtime_stage(texts[relative])
+        runtime = runtime_stage(texts[relative], relative)
         binary = contract["binary"]
         require(
             texts[relative],

@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SUPPORTING_IMAGES = {
     "registry-session": {
+        "base": "base-nossl-debian13",
         "workdir": "/var/lib/registry-session",
         "command": 'CMD ["--runtime-config", "/etc/registry-session/runtime.yaml"]',
     },
@@ -87,8 +88,9 @@ class SupportingReleaseImageTests(unittest.TestCase):
         for name, contract in SUPPORTING_IMAGES.items():
             with self.subTest(name=name):
                 dockerfile = self.dockerfile(name)
+                base = contract.get("base", "cc-debian13")
                 self.assertIn(
-                    "gcr.io/distroless/cc-debian13:nonroot@sha256:", dockerfile
+                    f"gcr.io/distroless/{base}:nonroot@sha256:", dockerfile
                 )
                 self.assertIn('org.registrystack.runtime.uid="65532"', dockerfile)
                 self.assertIn('org.registrystack.runtime.gid="65532"', dockerfile)
@@ -115,7 +117,7 @@ class SupportingReleaseImageTests(unittest.TestCase):
                 f"/workspace/runtime-root/usr/local/bin/{binary}",
                 dockerfile,
             )
-        self.assertIn("gcr.io/distroless/cc-debian13:nonroot@sha256:", dockerfile)
+        self.assertIn("gcr.io/distroless/base-nossl-debian13:nonroot@sha256:", dockerfile)
         self.assertIn('org.registrystack.runtime.uid="65532"', dockerfile)
         self.assertIn("/licenses/coordinator/THIRD_PARTY_NOTICES", dockerfile)
         self.assertIn("WORKDIR /var/lib/registry-coordinator", dockerfile)
