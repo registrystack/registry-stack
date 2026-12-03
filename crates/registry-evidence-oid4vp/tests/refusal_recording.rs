@@ -54,10 +54,7 @@ fn count(service: &VerifierService, check: FailedCheck) -> u64 {
 }
 
 fn total(service: &VerifierService) -> u64 {
-    FailedCheck::ALL
-        .iter()
-        .map(|check| count(service, *check))
-        .sum()
+    FailedCheck::shared().map(|check| count(service, check)).sum()
 }
 
 /// What a caller sent that must never reach a log line.
@@ -121,8 +118,8 @@ async fn each_refusal_is_counted_and_logged_under_its_check() {
 
     let harness = Harness::new(&Options::default()).await;
     let (server, service) = harness.server().await;
-    // Nothing is counted before a refusal, and every member is declared.
-    for check in FailedCheck::ALL {
+    // Nothing is counted before a refusal, and every shared check is declared.
+    for check in FailedCheck::shared() {
         assert_eq!(count(&service, check), 0);
     }
     let issuer = harness.idp.issuer().to_string();

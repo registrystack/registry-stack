@@ -409,7 +409,7 @@ mod tests {
             .lines()
             .filter(|line| line.starts_with("adapter_request_refusals_total{check=\""))
             .count();
-        assert_eq!(declared, registry_platform_authcommon::FailedCheck::COUNT);
+        assert_eq!(declared, registry_platform_authcommon::FailedCheck::shared().count());
     }
 
     /// The refusal line a scope refusal writes, driven through the recording

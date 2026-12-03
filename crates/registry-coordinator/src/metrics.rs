@@ -586,7 +586,7 @@ mod tests {
                 sample.as_str()
             )
         }));
-        expected.extend(FailedCheck::ALL.map(|check| {
+        expected.extend(FailedCheck::shared().map(|check| {
             format!(
                 "coordinator_request_refusals_total{{check=\"{}\"}}",
                 check.as_str()
@@ -672,7 +672,7 @@ mod tests {
         let refusals_by_check: String = std::iter::once(
             "# HELP coordinator_request_refusals_total Requests refused, by the check that failed.\n# TYPE coordinator_request_refusals_total counter\n".to_owned(),
         )
-        .chain(FailedCheck::ALL.map(|check| {
+        .chain(FailedCheck::shared().map(|check| {
             format!(
                 "coordinator_request_refusals_total{{check=\"{}\"}} {}\n",
                 check.as_str(),
