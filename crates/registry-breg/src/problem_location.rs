@@ -429,9 +429,11 @@ mod tests {
         assert!(is_query_parameter_location("cursor"));
         assert!(is_query_parameter_location("pendingManualApplication"));
         assert!(is_query_parameter_location("inputDigest"));
-        assert!(is_query_parameter_location("top"));
-        assert!(is_query_parameter_location("after"));
+        assert!(is_query_parameter_location("status"));
         assert!(is_query_parameter_location("query"));
+        for retired in ["$top", "$skiptoken", "top", "after"] {
+            assert!(!is_query_parameter_location(retired), "{retired}");
+        }
         assert!(!is_query_parameter_location("$expand"));
         assert!(!is_query_parameter_location("select"));
         assert!(!is_query_parameter_location("unknownCanary"));
