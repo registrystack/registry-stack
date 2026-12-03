@@ -815,7 +815,7 @@ test('BReg canonical as-of continuations omit first-page query options', async (
       'x-registry-queryKind': 'as-of',
       parameters: [
         { in: 'query', name: 'accessProfile', schema: { type: 'string' } },
-        { in: 'query', name: 'asOf', required: true, schema: { type: 'string', format: 'date' } },
+        { in: 'query', name: 'asOf', required: false, schema: { type: 'string', format: 'date' } },
         { in: 'query', name: 'limit', schema: { type: 'integer', minimum: 1 } },
         { in: 'query', name: 'cursor', schema: { type: 'string' } },
       ],
