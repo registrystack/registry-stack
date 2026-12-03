@@ -7,6 +7,7 @@ import re
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 from bootstrap import ensure_built
@@ -93,6 +94,17 @@ def receipt_wire() -> dict:
     }
 
 
+RECEIPT_BYTES = (
+    Path(__file__).resolve().parents[3]
+    / "registry-breg-client/tests/fixtures/ordinary-ingestion-receipt.json"
+).read_bytes()
+MALFORMED_RECEIPTS = {
+    "duplicate": RECEIPT_BYTES.replace(b'"marker": 1', b'"marker": 1, "marker": 2'),
+    "missing": RECEIPT_BYTES.replace(b'"erased": false,', b""),
+    "mistyped": RECEIPT_BYTES.replace(b'"replayed": true', b'"replayed": "true"'),
+}
+
+
 class IngestionRunTests(unittest.TestCase):
     def setUp(self) -> None:
         self.requests = []
@@ -105,7 +117,8 @@ class IngestionRunTests(unittest.TestCase):
                 self.record(b"")
                 path = self.path.split("?")[0]
                 if "/chunks/0/receipt" in path:
-                    self.answer(200, {"receipt": receipt_wire()})
+                    profile = dict(parse_qsl(urlsplit(self.path).query)).get("accessProfile")
+                    self.answer_bytes(200, MALFORMED_RECEIPTS.get(profile, RECEIPT_BYTES))
                 elif re.search(r"/ingestion-runs/[0-9a-f-]+$", path):
                     self.answer(200, {"run": run_wire(status="cancelled")})
                 elif "/chunks/1/receipt" in path:
@@ -159,7 +172,9 @@ class IngestionRunTests(unittest.TestCase):
                 )
 
             def answer(self, status: int, document: dict) -> None:
-                body = json.dumps(document, separators=(",", ":")).encode()
+                self.answer_bytes(status, json.dumps(document, separators=(",", ":")).encode())
+
+            def answer_bytes(self, status: int, body: bytes) -> None:
                 self.send_response(status)
                 self.send_header("content-type", "application/json")
                 self.send_header("traceparent", TRACEPARENT)
@@ -377,7 +392,10 @@ class IngestionRunTests(unittest.TestCase):
 
     def test_chunk_receipt_reads_one_retained_and_reports_one_erased(self) -> None:
         retained = self.client.ingestion_chunk_receipt("people", RUN_ID, 0, "importer.v1")
-        self.assertIs(retained["value"]["replayed"], False)
+        expected = dict(receipt_wire(), replayed=True)
+        expected["batch"]["results"][0]["futureItem"] = True
+        self.assertEqual(retained["value"], expected)
+        self.assertIs(retained["value"]["replayed"], True)
         self.assertEqual(len(retained["value"]["batch"]["results"]), 1)
         self.assertTrue(
             self.requests[-1][1].endswith(
@@ -390,6 +408,12 @@ class IngestionRunTests(unittest.TestCase):
         self.assertEqual(raised.exception.kind, "problem")
         self.assertEqual(raised.exception.code, "ingestion.receipt-erased")
         self.assertEqual(raised.exception.status, 410)
+        for profile in MALFORMED_RECEIPTS:
+            with self.subTest(profile=profile):
+                with self.assertRaises(BaseRegistryClientError) as malformed:
+                    self.client.ingestion_chunk_receipt("people", RUN_ID, 0, profile)
+                self.assertEqual(malformed.exception.kind, "protocol")
+        self.assertEqual(len(self.requests), 5)
 
     def test_ingestion_access_reason_is_per_exchange(self) -> None:
         reason = " Synthetic review é 🧭 "
