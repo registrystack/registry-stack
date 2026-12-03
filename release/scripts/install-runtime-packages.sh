@@ -2,7 +2,7 @@
 set -eu
 
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
-	echo "usage: $0 <runtime-root> <package-dir> [base-nossl]" >&2
+	echo "usage: $0 <runtime-root> <package-dir> [cc|base-nossl]" >&2
 	exit 2
 fi
 
@@ -71,6 +71,12 @@ cc)
 	install_package libssl3t64 3.5.7-1~deb13u3 \
 		ff16bc048bcd7d1b256094450b79c77947d8e76fe2a24bd99b91021d591fa074 \
 		d0681293a160392186c6ef85a165e40603d1628a099936137d24d391bd591f97
+	install_package zlib1g 1:1.3.dfsg+really1.3.1-1+deb13u1 \
+		8c27c342230503b73dfde629642c3b352e87b554e06d60cf58772f236a305ceb \
+		0e41b3d7ad8ad7fcd36dd4d61ca91a70018478fc4af652e044f4be770784ddff
+	install_package libzstd1 1.5.7+dfsg-1+deb13u1 \
+		23a6f8a774d5dceda5f759b4ecdcdd652dfbefbf8271912e6a7ab0ee3250dc75 \
+		ab5ad90f986b315bfa12be50f438aa3453e32da3b29540844d2d847800d2ce08
 	;;
 base-nossl)
 	# Keep GCC's unwinder available to glibc and ordinary runtime callers.
@@ -82,9 +88,3 @@ base-nossl)
 		1108bc87879833d6d9a145f22a4a15cddb34e065b4b5f4b97bee586adbac2851
 	;;
 esac
-install_package zlib1g 1:1.3.dfsg+really1.3.1-1+deb13u1 \
-	8c27c342230503b73dfde629642c3b352e87b554e06d60cf58772f236a305ceb \
-	0e41b3d7ad8ad7fcd36dd4d61ca91a70018478fc4af652e044f4be770784ddff
-install_package libzstd1 1.5.7+dfsg-1+deb13u1 \
-	23a6f8a774d5dceda5f759b4ecdcdd652dfbefbf8271912e6a7ab0ee3250dc75 \
-	ab5ad90f986b315bfa12be50f438aa3453e32da3b29540844d2d847800d2ce08

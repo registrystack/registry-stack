@@ -101,8 +101,6 @@ BASE_NOSSL_GCC_PACKAGES = {
 BASE_NOSSL_PACKAGES = {
     "libc6": RUNTIME_PACKAGES["libc6"],
     **BASE_NOSSL_GCC_PACKAGES,
-    "zlib1g": RUNTIME_PACKAGES["zlib1g"],
-    "libzstd1": RUNTIME_PACKAGES["libzstd1"],
 }
 
 
