@@ -3979,6 +3979,13 @@ mod tests {
             assert!(error.is_instance_of::<BaseRegistryClientError>(py));
             let kind: String = error.value(py).getattr("kind").unwrap().extract().unwrap();
             assert_eq!(kind, "protocol");
+            let outcome_unknown: bool = error
+                .value(py)
+                .getattr("outcome_unknown")
+                .unwrap()
+                .extract()
+                .unwrap();
+            assert!(outcome_unknown);
         });
     }
 }
