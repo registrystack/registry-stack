@@ -1266,7 +1266,7 @@ async fn closed_query_grammar_reaches_record_service_as_compiled_query() {
     assert_eq!(mis_cased_filter.status(), StatusCode::BAD_REQUEST);
     let problem = body_json(mis_cased_filter).await;
     assert_eq!(problem["code"], "query.invalid");
-    assert_eq!(problem["fieldPath"], "query");
+    assert!(problem.get("fieldPath").is_none());
     assert_eq!(harness.records.calls(), before);
 }
 
