@@ -181,6 +181,46 @@ class BRegActionBinding: ...
 class BRegTombstoneBinding: ...
 class BRegBatchBinding: ...
 
+class BRegBatchRecord(TypedDict):
+    recordId: str
+    revisionId: str  # Exact decimal string.
+    domainData: dict[str, JsonValue]
+
+class BRegBatchResult(TypedDict):
+    operation: Literal["create", "patch"]
+    record: BRegBatchRecord
+    etag: str
+
+class BRegBatchReceipt(TypedDict):
+    snapshot: str
+    results: list[BRegBatchResult]
+
+class BRegIngestionChunkReceipt(TypedDict):
+    chunkIndex: int
+    digest: str
+    replayed: bool
+    erased: Literal[False]
+    batch: BRegBatchReceipt
+
+class BRegIngestionChunkSubmission(TypedDict):
+    run: dict[str, Any]
+    receipt: BRegIngestionChunkReceipt
+
+class _CompleteOutcomeMetadata(TypedDict):
+    kind: Literal["complete"]
+    trace_id: str
+    etag: str | None
+    location: str | None
+
+class BRegBatchCompleteOutcome(_CompleteOutcomeMetadata):
+    value: BRegBatchReceipt
+
+class BRegIngestionChunkSubmissionOutcome(_CompleteOutcomeMetadata):
+    value: BRegIngestionChunkSubmission
+
+class BRegIngestionChunkReceiptOutcome(_CompleteOutcomeMetadata):
+    value: BRegIngestionChunkReceipt
+
 IngestionRunStatus = Literal["open", "complete", "cancelled", "blocked"]
 
 class BRegIngestionChunk:
@@ -779,7 +819,7 @@ class BaseRegistryClient:
         *,
         change_context: dict[str, JsonValue] | None = None,
         access_reason: str | None = None,
-    ) -> dict[str, Any]: ...
+    ) -> BRegBatchCompleteOutcome: ...
     def create_ingestion_run(
         self,
         record_route: str,
@@ -814,7 +854,7 @@ class BaseRegistryClient:
         profile_id: str,
         *,
         access_reason: str | None = None,
-    ) -> dict[str, Any]: ...
+    ) -> BRegIngestionChunkSubmissionOutcome: ...
     def cancel_ingestion_run(
         self,
         record_route: str,
@@ -831,7 +871,7 @@ class BaseRegistryClient:
         profile_id: str,
         *,
         access_reason: str | None = None,
-    ) -> dict[str, Any]: ...
+    ) -> BRegIngestionChunkReceiptOutcome: ...
 
 __version__: str
 
