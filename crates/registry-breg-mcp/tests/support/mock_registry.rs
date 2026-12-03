@@ -418,6 +418,23 @@ fn application_record(identifier: Uuid, application: &Application, headers: &Hea
     value
 }
 
+fn current_application_record(
+    identifier: Uuid,
+    application: &Application,
+    headers: &HeaderMap,
+) -> Value {
+    let mut value = application_record(identifier, application, headers);
+    let turn = match value["state"].as_str() {
+        Some("draft") => "party",
+        // The submitted fixtures model a submission waiting for review.
+        Some("submitted") => "official",
+        Some("applied" | "cancelled" | "rejected") => "nobody",
+        state => panic!("unexpected fixture proposal state: {state:?}"),
+    };
+    value["turn"] = json!(turn);
+    value
+}
+
 async fn metadata(
     State(state): State<Shared>,
     RawQuery(query): RawQuery,
@@ -595,7 +612,7 @@ async fn get_application(
     with_etag(
         json_response(
             StatusCode::OK,
-            &application_record(identifier, &application, &headers),
+            &current_application_record(identifier, &application, &headers),
             None,
         ),
         application.revision,
@@ -688,7 +705,7 @@ async fn list_applications(
                 .get("target")
                 .is_none_or(|target| app.data["address"].as_str() == Some(target.as_ref()))
         })
-        .map(|(id, app)| application_record(*id, app, &headers))
+        .map(|(id, app)| current_application_record(*id, app, &headers))
         .collect();
     json_response(StatusCode::OK, &json!({"items":items}), None)
 }
