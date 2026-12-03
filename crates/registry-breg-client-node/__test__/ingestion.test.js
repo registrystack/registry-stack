@@ -126,6 +126,20 @@ before(async () => {
         return answer(200, { runs: [runWire()], hasMore: false, nextCursor: null });
       }
       if (request.method === 'POST' && path.endsWith('/chunks')) {
+        if (new URL(request.url, 'http://localhost').searchParams.get('accessProfile') === 'refused.v1') {
+          response.statusCode = 400;
+          response.setHeader('content-type', 'application/problem+json');
+          response.setHeader('cache-control', 'no-store');
+          return response.end(JSON.stringify({
+            type: 'https://id.registrystack.org/problems/registry-breg/request/invalid',
+            title: 'Bad Request',
+            status: 400,
+            detail: 'The ingestion request body is invalid.',
+            code: 'request.invalid',
+            fieldPath: '/prefixDigest',
+            traceId: TRACE_ID,
+          }));
+        }
         const run = JSON.stringify(runWire({ committedItems: 1, nextChunkIndex: 1 }));
         return answerBytes(200, `{"run":${run},"receipt":${receiptBytes}}`);
       }
@@ -342,6 +356,20 @@ test('submitIngestionChunk sends the encoded chunk under the run profile', async
     client.submitIngestionChunk('people', RUN_ID, chunk, 'Invalid Profile'),
     (error) => error instanceof BaseRegistryClientError && error.kind === 'invalid-request',
   );
+});
+
+test('submitIngestionChunk retains the fixed request Problem location', async () => {
+  const client = new BaseRegistryClient({ baseUrl });
+  const chunk = encodeIngestionChunk(0, ITEMS, PREFIX_DIGEST);
+  await assert.rejects(client.submitIngestionChunk('people', RUN_ID, chunk, 'refused.v1'), (error) => {
+    assert.ok(error instanceof BaseRegistryClientError);
+    assert.equal(error.kind, 'problem');
+    assert.equal(error.code, 'request.invalid');
+    assert.equal(error.status, 400);
+    assert.equal(error.fieldPath, '/prefixDigest');
+    assert.equal(error.traceId, TRACE_ID);
+    return true;
+  });
 });
 
 test('ingestionChunkReceipt reads one retained receipt and reports an erased one', async () => {

@@ -156,6 +156,19 @@ class IngestionRunTests(unittest.TestCase):
                 if path.endswith("/v1/records/people/ingestion-runs"):
                     self.answer(201, {"run": run_wire()})
                 elif path.endswith("/chunks"):
+                    profile = dict(parse_qsl(urlsplit(self.path).query)).get("accessProfile")
+                    if profile == "refused.v1":
+                        problem = {
+                            "type": "https://id.registrystack.org/problems/registry-breg/request/invalid",
+                            "title": "Bad Request",
+                            "status": 400,
+                            "detail": "The ingestion request body is invalid.",
+                            "code": "request.invalid",
+                            "fieldPath": "/prefixDigest",
+                            "traceId": TRACE_ID,
+                        }
+                        self.answer_bytes(400, json.dumps(problem).encode(), "application/problem+json")
+                        return
                     run = json.dumps(run_wire(committedItems=1, nextChunkIndex=1)).encode()
                     self.answer_bytes(200, b'{"run":' + run + b',"receipt":' + RECEIPT_BYTES + b"}")
                 elif path.endswith("/cancel"):
@@ -172,9 +185,9 @@ class IngestionRunTests(unittest.TestCase):
             def answer(self, status: int, document: dict) -> None:
                 self.answer_bytes(status, json.dumps(document, separators=(",", ":")).encode())
 
-            def answer_bytes(self, status: int, body: bytes) -> None:
+            def answer_bytes(self, status: int, body: bytes, media_type: str = "application/json") -> None:
                 self.send_response(status)
-                self.send_header("content-type", "application/json")
+                self.send_header("content-type", media_type)
                 self.send_header("traceparent", TRACEPARENT)
                 self.send_header("cache-control", "no-store")
                 self.send_header("vary", "authorization, accept")
@@ -387,6 +400,17 @@ class IngestionRunTests(unittest.TestCase):
         with self.assertRaises(BaseRegistryClientError) as raised:
             self.client.submit_ingestion_chunk("people", RUN_ID, chunk, "Invalid Profile")
         self.assertEqual(raised.exception.kind, "invalid-request")
+
+    def test_submit_ingestion_chunk_retains_the_fixed_request_problem_location(self) -> None:
+        chunk = encode_ingestion_chunk(0, ITEMS, PREFIX_DIGEST)
+        with self.assertRaises(BaseRegistryClientError) as raised:
+            self.client.submit_ingestion_chunk("people", RUN_ID, chunk, "refused.v1")
+        error = raised.exception
+        self.assertEqual(error.kind, "problem")
+        self.assertEqual(error.code, "request.invalid")
+        self.assertEqual(error.status, 400)
+        self.assertEqual(error.field_path, "/prefixDigest")
+        self.assertEqual(error.trace_id, TRACE_ID)
 
     def test_chunk_receipt_reads_one_retained_and_reports_one_erased(self) -> None:
         retained = self.client.ingestion_chunk_receipt("people", RUN_ID, 0, "importer.v1")
