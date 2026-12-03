@@ -27,6 +27,10 @@ mod derived_upgrade_tests;
 mod compiler_upgrade_tests;
 
 #[cfg(feature = "tooling")]
+#[path = "postgres_package/reconcile_predecessor.rs"]
+mod reconcile_predecessor_tests;
+
+#[cfg(feature = "tooling")]
 #[path = "postgres_package/reference_upgrade.rs"]
 mod reference_upgrade_tests;
 

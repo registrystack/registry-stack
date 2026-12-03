@@ -7770,7 +7770,7 @@ async fn reconcile_with_catalog(
         config: &database.migration_config,
         target_package: package,
         current,
-        current_catalog,
+        current_catalog: registry_breg::migration_reconcile::ReconcileActiveCatalog::Compiled(current_catalog),
         migration_role: &database.migration_role,
         runtime_role: &database.runtime_role,
         timeouts: ReconcileTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
