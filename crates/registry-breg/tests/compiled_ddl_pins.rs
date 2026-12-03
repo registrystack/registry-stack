@@ -104,8 +104,12 @@
 //! The generated project SDK passes `limit` to the native list calls, which
 //! changes the packaged SDK and artifact revisions. SQL and Action pins stay
 //! fixed.
-//! The Proposal additional form and message OpenAPI problems move the
-//! artifact revisions while preserving the SQL and Action fingerprints.
+//! The shared OpenAPI Problem schema adds `proposal.form-undeclared`,
+//! `proposal.form-limit-reached`, and `proposal.message-limit-reached`.
+//! Every fixture includes that schema in `generated/openapi.json`, so the
+//! canonical artifact inventory produces a different revision for each fixture
+//! even when it declares no Proposal Actions. DDL and Action definition
+//! fingerprints are computed independently of OpenAPI.
 
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -139,7 +143,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
         ddl_sha256: "43acdae956eb2f932fb22a2cccc5cee5ed19cf806f2f28bbc677eff219d00b99",
-        revision: "sha256:2ab48b17d42c7e06b9ca0bb33de9d3e17e7864656dc98fee4c15f386e55ddf55",
+        revision: "sha256:9f676cf2e5a97a63587659604a6a12c022b318856fa40a0ca34bdb6393387caf",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -150,7 +154,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "6439a877ee6508b999a77242542695d8ccddc6d80518699d90eddc32b305780b",
-        revision: "sha256:9b46e4f5bf7d5d115411768b94b44db919c84648adc4cb6c5d8d9b976d3c6d6f",
+        revision: "sha256:b645293f26040f1cb62f8d445b22bff0bb4a030dcfd2dd8f9d5330dc09e88d03",
     },
     Fixture {
         name: "household-contact-actions",
@@ -161,7 +165,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "f82f2f8376df97fb184c04d31c8e42c291f7a03dbd909828e1bf61612106de35",
-        revision: "sha256:a75cbc6e65d24415a55a5a949b01bfbbe68c3588ff2749b8ae7f68cd2934aa42",
+        revision: "sha256:c432a662014b64d65be228e667b5b48b8b164f661aabe6711e44c07c365ce1c8",
     },
 ];
 
