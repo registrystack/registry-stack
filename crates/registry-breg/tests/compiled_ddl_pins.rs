@@ -110,6 +110,10 @@
 //! canonical artifact inventory produces a different revision for each fixture
 //! even when it declares no Proposal Actions. DDL and Action definition
 //! fingerprints are computed independently of OpenAPI.
+//! Effective PATCH request schemas in OpenAPI move the compiled revisions of
+//! Organization Membership Access, Facility, and Household Contact. Asset
+//! Registration exposes no PATCH operation and retains its exact revision.
+//! DDL and Action fingerprints stay fixed.
 
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -154,7 +158,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "6439a877ee6508b999a77242542695d8ccddc6d80518699d90eddc32b305780b",
-        revision: "sha256:b645293f26040f1cb62f8d445b22bff0bb4a030dcfd2dd8f9d5330dc09e88d03",
+        revision: "sha256:7793a749c1ff75b9767cea3787adfc268bd38e9ba1ef906f0c700b2632ba9e2e",
     },
     Fixture {
         name: "household-contact-actions",
@@ -165,7 +169,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "f82f2f8376df97fb184c04d31c8e42c291f7a03dbd909828e1bf61612106de35",
-        revision: "sha256:c432a662014b64d65be228e667b5b48b8b164f661aabe6711e44c07c365ce1c8",
+        revision: "sha256:bd6519bef876a12c56f66351d35f90eccff4c3b176a56fa7801ad8d1489ca06c",
     },
 ];
 
