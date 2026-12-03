@@ -488,7 +488,7 @@ pub(crate) fn append_proposal_openapi(
             "type":"object","additionalProperties":false,"required":["items"],"properties":{"items":{
                 "type":"array","minItems":1,"maxItems":100,"items":{"oneOf":[
                     {"type":"object","additionalProperties":false,"required":["id","status","context"],"properties":{
-                        "id":{"type":"string","format":"uuid"},"status":{"const":"visible"},"context":task_review_document_schema()}},
+                        "id":{"type":"string","format":"uuid"},"status":{"const":"visible"},"context":compact_review_document_schema()}},
                     {"type":"object","additionalProperties":false,"required":["id","status"],"properties":{
                         "id":{"type":"string","format":"uuid"},"status":{"const":"concealed"}}}
                 ]}}}});
@@ -1106,6 +1106,12 @@ fn operation_document(
 }
 
 fn task_review_document_schema() -> Value {
+    let mut schema = compact_review_document_schema();
+    schema["properties"]["policy"] = review_policy_binding_schema();
+    schema
+}
+
+fn compact_review_document_schema() -> Value {
     let mut schema = review_document_schema(true);
     schema["properties"]["context"]["properties"]
         .as_object_mut()
@@ -1114,8 +1120,18 @@ fn task_review_document_schema() -> Value {
     schema
 }
 
+fn review_policy_binding_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["id","version","digest"],
+        "properties":{"id":{"type":"string"},"version":{"type":"string"},"digest":{"type":"string"}}})
+}
+
 fn review_document_schema(context: bool) -> Value {
-    let mut properties = json!({"id":{"type":"string","format":"uuid"},"actionId":{"type":"string"},"actionRevision":{"type":"string"},"submissionVersion":{"type":"integer","minimum":1},"revision":{"type":"integer","minimum":1},"effectDigest":{"type":"string"},"subject":{"type":"object","additionalProperties":false,"required":["source","subjectType","id","version","digest"],"properties":{"source":{"type":"string"},"subjectType":{"const":"proposal"},"id":{"type":"string","format":"uuid"},"version":{"type":"string"},"digest":{"type":"string"}}},"context":{"type":"object","additionalProperties":false,"required":["reference"],"properties":{"reference":{"type":"string"}}},"authority":{"type":"string"},"policy":{"type":"object","additionalProperties":false,"required":["id","version","digest"],"properties":{"id":{"type":"string"},"version":{"type":"string"},"digest":{"type":"string"}}},"reviewable":{"type":"boolean"},"result":{"type":"object","additionalProperties":false,"required":["state"],"properties":{"state":{"enum":["pending","approved","rejected","changes-requested","answered","cancelled","superseded","expired"]},"resultId":{"type":"string","format":"uuid"},"completedAt":{"type":"string","format":"date-time"},"availableUntil":{"type":"string","format":"date-time"}}}});
+    let mut properties = json!({"id":{"type":"string","format":"uuid"},"actionId":{"type":"string"},"actionRevision":{"type":"string"},"submissionVersion":{"type":"integer","minimum":1},"revision":{"type":"integer","minimum":1},"effectDigest":{"type":"string"},"subject":{"type":"object","additionalProperties":false,"required":["source","subjectType","id","version","digest"],"properties":{"source":{"type":"string"},"subjectType":{"const":"proposal"},"id":{"type":"string","format":"uuid"},"version":{"type":"string"},"digest":{"type":"string"}}},"context":{"type":"object","additionalProperties":false,"required":["reference"],"properties":{"reference":{"type":"string"}}},"authority":{"type":"string"},"reviewable":{"type":"boolean"},"result":{"type":"object","additionalProperties":false,"required":["state"],"properties":{"state":{"enum":["pending","approved","rejected","changes-requested","answered","cancelled","superseded","expired"]},"resultId":{"type":"string","format":"uuid"},"completedAt":{"type":"string","format":"date-time"},"availableUntil":{"type":"string","format":"date-time"}}}});
+    properties["policy"] = json!({"oneOf":[
+        {"type":"object","additionalProperties":false,"required":["id"],
+            "properties":{"id":{"type":"string"}}},
+        review_policy_binding_schema()
+    ]});
     properties["context"]["properties"]["contract"] = json!({
         "type":"object","additionalProperties":false,
         "required":["id","revision","schemaDigest"],
