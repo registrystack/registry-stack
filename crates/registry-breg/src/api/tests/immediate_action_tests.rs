@@ -1636,13 +1636,17 @@ async fn proposal_metadata_serves_party_entries_writable_inputs_and_reader_effec
     );
     let action = &reader["actions"][0];
     assert_eq!(action["routes"], json!({}));
+    assert_eq!(action["subject"], json!({"input":"holder"}));
     assert_eq!(
         action["resultEffects"],
         json!([{"effect":"issued","recordType":"licence","operation":"create"}]),
         "{action}"
     );
     assert_eq!(action["writableInputs"], json!([]));
-    BRegMetadata::from_slice(&serde_json::to_vec(&reader).unwrap()).unwrap();
+    let metadata = BRegMetadata::from_slice(&serde_json::to_vec(&reader).unwrap()).unwrap();
+    assert_eq!(metadata.actions()[0].inputs().len(), 1);
+    assert_eq!(metadata.actions()[0].inputs()[0].identifier(), "holder");
+    assert_eq!(metadata.actions()[0].subject_input(), Some("holder"));
 }
 
 async fn response_json(response: Response) -> Value {
