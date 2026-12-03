@@ -691,6 +691,7 @@ class MutationParityTests(unittest.TestCase):
             batch,
             [{"operation": "create", "data": {"legalName": "Batch Ltd"}}],
             "batch-1",
+            access_reason="Review é",
             change_context={
                 "kind": "correction",
                 "reason_code": "verified-source",
@@ -712,6 +713,7 @@ class MutationParityTests(unittest.TestCase):
         method, path, headers, body = self.requests[-1]
         self.assertEqual((method, path), ("POST", "/v1/records/companies:batch?accessProfile=company-writer"))
         self.assertEqual(headers["idempotency-key"], "batch-1")
+        self.assertEqual(headers["registry-access-reason"], "UmV2aWV3IMOp")
         self.assertEqual(
             json.loads(body),
             {
@@ -731,6 +733,7 @@ class MutationParityTests(unittest.TestCase):
             "batch-patch-1",
         )
         self.assertEqual(receipt["value"]["results"][0]["operation"], "patch")
+        self.assertNotIn("registry-access-reason", self.requests[-1][2])
         self.assertEqual(
             json.loads(self.requests[-1][3]),
             {

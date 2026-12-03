@@ -1,5 +1,6 @@
 """Exercise the durable ingestion-run surface through the Python binding."""
 
+import base64
 import hashlib
 import json
 import re
@@ -95,6 +96,8 @@ def receipt_wire() -> dict:
 class IngestionRunTests(unittest.TestCase):
     def setUp(self) -> None:
         self.requests = []
+        self.access_reasons = []
+        access_reasons = self.access_reasons
         requests = self.requests
 
         class Handler(BaseHTTPRequestHandler):
@@ -150,6 +153,7 @@ class IngestionRunTests(unittest.TestCase):
                     self.answer(404, {})
 
             def record(self, body: bytes) -> None:
+                access_reasons.append(self.headers.get_all("registry-access-reason"))
                 requests.append(
                     (self.command, self.path, self.headers.get("content-type"), body)
                 )
@@ -386,6 +390,44 @@ class IngestionRunTests(unittest.TestCase):
         self.assertEqual(raised.exception.kind, "problem")
         self.assertEqual(raised.exception.code, "ingestion.receipt-erased")
         self.assertEqual(raised.exception.status, 410)
+
+    def test_ingestion_access_reason_is_per_exchange(self) -> None:
+        reason = " Synthetic review é 🧭 "
+        encoded = base64.urlsafe_b64encode(reason.encode()).decode().rstrip("=")
+        chunk = encode_ingestion_chunk(0, ITEMS, PREFIX_DIGEST)
+        self.client.create_ingestion_run("people", REQUEST, access_reason=reason)
+        self.client.list_ingestion_runs("people", access_reason=reason)
+        self.client.read_ingestion_run("people", RUN_ID, access_reason=reason)
+        self.client.submit_ingestion_chunk(
+            "people", RUN_ID, chunk, "importer.v1", access_reason=reason
+        )
+        self.client.ingestion_chunk_receipt(
+            "people", RUN_ID, 0, "importer.v1", access_reason=reason
+        )
+        self.client.cancel_ingestion_run("people", RUN_ID, access_reason=reason)
+        self.assertEqual(self.access_reasons, [[encoded]] * 6)
+        for _, path, _, body in self.requests:
+            for canary in (reason, encoded):
+                self.assertNotIn(canary, path)
+                self.assertNotIn(canary.encode(), body)
+
+        self.client.list_ingestion_runs("people")
+        self.assertIsNone(self.access_reasons[-1])
+        invalid = "synthetic\nprivate"
+        with self.assertRaises(BaseRegistryClientError) as raised:
+            self.client.list_ingestion_runs("people", access_reason=invalid)
+        self.assertEqual(raised.exception.kind, "invalid-request")
+        self.assertNotIn("private", str(raised.exception))
+        self.assertNotIn(
+            base64.urlsafe_b64encode(invalid.encode()).decode().rstrip("="),
+            str(raised.exception),
+        )
+        for malformed in ("canary\ud800", "\udc00canary"):
+            with self.assertRaises(BaseRegistryClientError) as raised:
+                self.client.list_ingestion_runs("people", access_reason=malformed)
+            self.assertEqual(raised.exception.kind, "invalid-request")
+            self.assertNotIn("canary", str(raised.exception))
+        self.assertEqual(len(self.requests), 7)
 
 
 if __name__ == "__main__":

@@ -7,11 +7,11 @@ use std::{sync::Arc, time::Duration};
 
 use breg_client_sdk::{
     event_record_view_from_json, verify_hook_delivery as verify_core_hook_delivery,
-    BRegActionAvailabilityRequest, BRegActionBinding, BRegActionInvocationRequest,
-    BRegActionTargetConditions, BRegActionTargetConditionsRequest, BRegAsOfContinuation,
-    BRegAsOfContinuationProjection, BRegAsOfListRequest, BRegBatchBinding, BRegBatchBuilder,
-    BRegBoundingBox, BRegChangeContext, BRegComplete, BRegContinuation, BRegContinuationProjection,
-    BRegCreateBinding, BRegCreateRequest, BRegCurrentContinuation,
+    BRegAccessReason, BRegActionAvailabilityRequest, BRegActionBinding,
+    BRegActionInvocationRequest, BRegActionTargetConditions, BRegActionTargetConditionsRequest,
+    BRegAsOfContinuation, BRegAsOfContinuationProjection, BRegAsOfListRequest, BRegBatchBinding,
+    BRegBatchBuilder, BRegBoundingBox, BRegChangeContext, BRegComplete, BRegContinuation,
+    BRegContinuationProjection, BRegCreateBinding, BRegCreateRequest, BRegCurrentContinuation,
     BRegCurrentContinuationProjection, BRegCurrentListRequest, BRegDirectWrite, BRegEtag,
     BRegEventRecordError, BRegGeoJsonContinuation, BRegGeoJsonContinuationProjection,
     BRegGeoJsonListRequest, BRegGeoJsonOptions, BRegHookDelivery as CoreHookDelivery,
@@ -791,6 +791,20 @@ fn batch_request(
     builder
         .build()
         .map_err(|error| invalid(py, error.to_string()))
+}
+
+fn parse_access_reason(
+    py: Python<'_>,
+    value: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Option<BRegAccessReason>> {
+    value
+        .map(|value| {
+            let invalid_text = || invalid(py, "the access reason must be a valid Unicode string");
+            let text = value.cast::<PyString>().map_err(|_| invalid_text())?;
+            let reason = text.to_str().map_err(|_| invalid_text())?;
+            BRegAccessReason::new(reason).map_err(|error| sdk_error(py, error))
+        })
+        .transpose()
 }
 
 fn ingestion_error(py: Python<'_>, error: BRegIngestionError) -> PyErr {
@@ -3641,7 +3655,8 @@ impl BaseRegistryClient {
         complete_value(py, &value.value, &value.metadata)
     }
 
-    #[pyo3(signature = (binding, items, idempotency_key, *, change_context=None))]
+    #[pyo3(signature = (binding, items, idempotency_key, *, change_context=None, access_reason=None))]
+    #[allow(clippy::too_many_arguments)]
     fn batch_records<'py>(
         &self,
         py: Python<'py>,
@@ -3649,7 +3664,9 @@ impl BaseRegistryClient {
         items: &Bound<'_, PyAny>,
         idempotency_key: &str,
         change_context: Option<&Bound<'_, PyAny>>,
+        access_reason: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let access_reason = parse_access_reason(py, access_reason)?;
         let request = batch_request(py, &binding.inner, items, change_context)?;
         let key = BRegIdempotencyKey::parse(idempotency_key)
             .map_err(|error| invalid(py, error.to_string()))?;
@@ -3658,7 +3675,12 @@ impl BaseRegistryClient {
         let value = py
             .detach(|| {
                 self.runtime
-                    .block_on(self.inner.batch_records(&binding, request.as_ref(), &key))
+                    .block_on(self.inner.batch_records_with_access_reason(
+                        &binding,
+                        request.as_ref(),
+                        &key,
+                        access_reason.as_ref(),
+                    ))
             })
             .map_err(|error| sdk_error(py, error))?;
         complete_value(py, &value.value, &value.metadata)
@@ -3667,26 +3689,31 @@ impl BaseRegistryClient {
     /// Announce one whole input and open a durable ingestion run for it. The
     /// run request names the access profile, which the client selects for the
     /// exchange.
+    #[pyo3(signature = (record_route, request, *, access_reason=None))]
     fn create_ingestion_run<'py>(
         &self,
         py: Python<'py>,
         record_route: &str,
         request: &Bound<'_, PyAny>,
+        access_reason: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let access_reason = parse_access_reason(py, access_reason)?;
         let request = Arc::new(ingestion_run_request(py, request)?);
         let value = py
             .detach(|| {
-                self.runtime.block_on(
-                    self.inner
-                        .create_ingestion_run(record_route, request.as_ref()),
-                )
+                self.runtime
+                    .block_on(self.inner.create_ingestion_run_with_access_reason(
+                        record_route,
+                        request.as_ref(),
+                        access_reason.as_ref(),
+                    ))
             })
             .map_err(|error| sdk_error(py, error))?;
         complete_value(py, &value.value, &value.metadata)
     }
 
     /// Read one bounded page of ingestion runs for one record route.
-    #[pyo3(signature = (record_route, *, limit=None, cursor=None, status=None, input_digest=None, access_profile=None))]
+    #[pyo3(signature = (record_route, *, limit=None, cursor=None, status=None, input_digest=None, access_profile=None, access_reason=None))]
     #[allow(clippy::too_many_arguments)]
     fn list_ingestion_runs<'py>(
         &self,
@@ -3697,35 +3724,45 @@ impl BaseRegistryClient {
         status: Option<String>,
         input_digest: Option<String>,
         access_profile: Option<String>,
+        access_reason: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let access_reason = parse_access_reason(py, access_reason)?;
         let query =
             ingestion_run_list_query(py, limit, cursor, status, input_digest, access_profile)?;
         let value = py
             .detach(|| {
                 self.runtime
-                    .block_on(self.inner.list_ingestion_runs(record_route, &query))
+                    .block_on(self.inner.list_ingestion_runs_with_access_reason(
+                        record_route,
+                        &query,
+                        access_reason.as_ref(),
+                    ))
             })
             .map_err(|error| sdk_error(py, error))?;
         complete_value(py, &value.value, &value.metadata)
     }
 
     /// Read the current durable state of one ingestion run.
-    #[pyo3(signature = (record_route, run_id, access_profile=None))]
+    #[pyo3(signature = (record_route, run_id, access_profile=None, *, access_reason=None))]
     fn read_ingestion_run<'py>(
         &self,
         py: Python<'py>,
         record_route: &str,
         run_id: &str,
         access_profile: Option<&str>,
+        access_reason: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let access_reason = parse_access_reason(py, access_reason)?;
         let run_id = ingestion_run_identifier(py, run_id)?;
         let value = py
             .detach(|| {
-                self.runtime.block_on(self.inner.read_ingestion_run(
-                    record_route,
-                    run_id,
-                    access_profile,
-                ))
+                self.runtime
+                    .block_on(self.inner.read_ingestion_run_with_access_reason(
+                        record_route,
+                        run_id,
+                        access_profile,
+                        access_reason.as_ref(),
+                    ))
             })
             .map_err(|error| sdk_error(py, error))?;
         complete_value(py, &value.value, &value.metadata)
@@ -3734,6 +3771,8 @@ impl BaseRegistryClient {
     /// Submit one bounded chunk of an open ingestion run under the run's
     /// access profile. A resubmitted chunk replays its retained receipt
     /// instead of executing twice.
+    #[pyo3(signature = (record_route, run_id, chunk, profile_id, *, access_reason=None))]
+    #[allow(clippy::too_many_arguments)]
     fn submit_ingestion_chunk<'py>(
         &self,
         py: Python<'py>,
@@ -3741,39 +3780,47 @@ impl BaseRegistryClient {
         run_id: &str,
         chunk: PyRef<'_, IngestionChunk>,
         profile_id: &str,
+        access_reason: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let access_reason = parse_access_reason(py, access_reason)?;
         let run_id = ingestion_run_identifier(py, run_id)?;
         let chunk = Arc::clone(&chunk.inner);
         let value = py
             .detach(|| {
-                self.runtime.block_on(self.inner.submit_ingestion_chunk(
-                    record_route,
-                    run_id,
-                    chunk.as_ref(),
-                    profile_id,
-                ))
+                self.runtime
+                    .block_on(self.inner.submit_ingestion_chunk_with_access_reason(
+                        record_route,
+                        run_id,
+                        chunk.as_ref(),
+                        profile_id,
+                        access_reason.as_ref(),
+                    ))
             })
             .map_err(|error| sdk_error(py, error))?;
         complete_value(py, &value.value, &value.metadata)
     }
 
     /// Cancel an open ingestion run. Committed chunks stay committed.
-    #[pyo3(signature = (record_route, run_id, access_profile=None))]
+    #[pyo3(signature = (record_route, run_id, access_profile=None, *, access_reason=None))]
     fn cancel_ingestion_run<'py>(
         &self,
         py: Python<'py>,
         record_route: &str,
         run_id: &str,
         access_profile: Option<&str>,
+        access_reason: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let access_reason = parse_access_reason(py, access_reason)?;
         let run_id = ingestion_run_identifier(py, run_id)?;
         let value = py
             .detach(|| {
-                self.runtime.block_on(self.inner.cancel_ingestion_run(
-                    record_route,
-                    run_id,
-                    access_profile,
-                ))
+                self.runtime
+                    .block_on(self.inner.cancel_ingestion_run_with_access_reason(
+                        record_route,
+                        run_id,
+                        access_profile,
+                        access_reason.as_ref(),
+                    ))
             })
             .map_err(|error| sdk_error(py, error))?;
         complete_value(py, &value.value, &value.metadata)
@@ -3782,7 +3829,8 @@ impl BaseRegistryClient {
     /// Read the retained receipt of one committed chunk under the run's
     /// access profile. An erased receipt answers with the
     /// `ingestion.receipt-erased` problem instead.
-    #[pyo3(signature = (record_route, run_id, chunk_index, profile_id))]
+    #[pyo3(signature = (record_route, run_id, chunk_index, profile_id, *, access_reason=None))]
+    #[allow(clippy::too_many_arguments)]
     fn ingestion_chunk_receipt<'py>(
         &self,
         py: Python<'py>,
@@ -3790,16 +3838,20 @@ impl BaseRegistryClient {
         run_id: &str,
         chunk_index: u64,
         profile_id: &str,
+        access_reason: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
+        let access_reason = parse_access_reason(py, access_reason)?;
         let run_id = ingestion_run_identifier(py, run_id)?;
         let value = py
             .detach(|| {
-                self.runtime.block_on(self.inner.ingestion_chunk_receipt(
-                    record_route,
-                    run_id,
-                    chunk_index,
-                    profile_id,
-                ))
+                self.runtime
+                    .block_on(self.inner.ingestion_chunk_receipt_with_access_reason(
+                        record_route,
+                        run_id,
+                        chunk_index,
+                        profile_id,
+                        access_reason.as_ref(),
+                    ))
             })
             .map_err(|error| sdk_error(py, error))?;
         complete_value(py, &value.value, &value.metadata)

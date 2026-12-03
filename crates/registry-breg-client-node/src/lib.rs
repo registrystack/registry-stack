@@ -9,26 +9,26 @@ use read_cancellation::ReadCancellation;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use napi::{
-    bindgen_prelude::{Buffer, Either, Null},
+    bindgen_prelude::{Buffer, Either, Null, Utf16String},
     Error as NapiError, Result,
 };
 use napi_derive::napi;
 use registry_breg_client::{
     event_record_view_from_json, verify_hook_delivery as verify_core_hook_delivery,
-    BRegActionAvailabilityRequest, BRegActionBinding, BRegActionInvocationRequest,
-    BRegActionTargetConditions as CoreActionTargetConditions, BRegActionTargetConditionsRequest,
-    BRegAsOfContinuation, BRegAsOfContinuationProjection, BRegAsOfListRequest, BRegBatchBinding,
-    BRegBatchBuilder, BRegBatchRequest, BRegBoundingBox, BRegChangeContext, BRegComplete,
-    BRegContinuation, BRegContinuationProjection, BRegCreateBinding, BRegCreateRequest,
-    BRegCurrentContinuation, BRegCurrentContinuationProjection, BRegCurrentListRequest,
-    BRegDirectWrite, BRegEtag, BRegEventRecordError, BRegGeoJsonContinuation,
-    BRegGeoJsonContinuationProjection, BRegGeoJsonListRequest, BRegGeoJsonOptions,
-    BRegHookDelivery as CoreHookDelivery, BRegHookFreshness, BRegHookVerificationError,
-    BRegIngestionChunk as CoreIngestionChunk, BRegIngestionError,
-    BRegIngestionPrefixDigest as CoreIngestionPrefixDigest, BRegIngestionRunListQuery,
-    BRegIngestionRunRequest, BRegListRequest, BRegLookupRequest, BRegMetadata as CoreMetadata,
-    BRegMetadataSelectionError, BRegMetadataSelectionErrorKind, BRegPage, BRegPatchBinding,
-    BRegPatchRequest, BRegPreparedAction as CorePreparedAction,
+    BRegAccessReason, BRegActionAvailabilityRequest, BRegActionBinding,
+    BRegActionInvocationRequest, BRegActionTargetConditions as CoreActionTargetConditions,
+    BRegActionTargetConditionsRequest, BRegAsOfContinuation, BRegAsOfContinuationProjection,
+    BRegAsOfListRequest, BRegBatchBinding, BRegBatchBuilder, BRegBatchRequest, BRegBoundingBox,
+    BRegChangeContext, BRegComplete, BRegContinuation, BRegContinuationProjection,
+    BRegCreateBinding, BRegCreateRequest, BRegCurrentContinuation,
+    BRegCurrentContinuationProjection, BRegCurrentListRequest, BRegDirectWrite, BRegEtag,
+    BRegEventRecordError, BRegGeoJsonContinuation, BRegGeoJsonContinuationProjection,
+    BRegGeoJsonListRequest, BRegGeoJsonOptions, BRegHookDelivery as CoreHookDelivery,
+    BRegHookFreshness, BRegHookVerificationError, BRegIngestionChunk as CoreIngestionChunk,
+    BRegIngestionError, BRegIngestionPrefixDigest as CoreIngestionPrefixDigest,
+    BRegIngestionRunListQuery, BRegIngestionRunRequest, BRegListRequest, BRegLookupRequest,
+    BRegMetadata as CoreMetadata, BRegMetadataSelectionError, BRegMetadataSelectionErrorKind,
+    BRegPage, BRegPatchBinding, BRegPatchRequest, BRegPreparedAction as CorePreparedAction,
     BRegPreparedCreate as CorePreparedCreate, BRegProtocolFailure, BRegRawDocument,
     BRegRecordFormat, BRegRecordOptions, BRegRelationshipContinuation,
     BRegRelationshipContinuationProjection, BRegRelationshipListRequest, BRegReleaseSelection,
@@ -2075,6 +2075,17 @@ fn batch_request(binding: &BRegBatchBinding, value: Value) -> Result<BRegBatchRe
     builder
         .build()
         .map_err(|error| binding_error("invalid-request", error.to_string()))
+}
+
+fn parse_access_reason(value: Option<&[u16]>) -> Result<Option<BRegAccessReason>> {
+    value
+        .map(|code_units| {
+            let reason = String::from_utf16(code_units).map_err(|_| {
+                binding_error("invalid-request", "the access reason must be valid Unicode")
+            })?;
+            BRegAccessReason::new(&reason).map_err(client_error)
+        })
+        .transpose()
 }
 
 fn ingestion_error(error: BRegIngestionError) -> NapiError {
@@ -4240,13 +4251,20 @@ impl BaseRegistryClient {
         binding: &BatchBinding,
         request: Value,
         idempotency_key: String,
+        access_reason: Option<Utf16String>,
     ) -> Result<CompleteOutcome> {
+        let access_reason = parse_access_reason(access_reason.as_deref())?;
         let request = batch_request(&binding.inner, request)?;
         let key = registry_breg_client::BRegIdempotencyKey::parse(idempotency_key)
             .map_err(|error| binding_error("invalid-request", error.to_string()))?;
         let BRegComplete { value, metadata } = self
             .inner
-            .batch_records(&binding.inner, &request, &key)
+            .batch_records_with_access_reason(
+                &binding.inner,
+                &request,
+                &key,
+                access_reason.as_ref(),
+            )
             .await
             .map_err(client_error)?;
         complete_value(value, metadata)
@@ -4260,11 +4278,17 @@ impl BaseRegistryClient {
         &self,
         record_route: String,
         request: Value,
+        access_reason: Option<Utf16String>,
     ) -> Result<CompleteOutcome> {
+        let access_reason = parse_access_reason(access_reason.as_deref())?;
         let request = ingestion_run_request(request)?;
         let BRegComplete { value, metadata } = self
             .inner
-            .create_ingestion_run(&record_route, &request)
+            .create_ingestion_run_with_access_reason(
+                &record_route,
+                &request,
+                access_reason.as_ref(),
+            )
             .await
             .map_err(client_error)?;
         complete_value(value, metadata)
@@ -4276,11 +4300,13 @@ impl BaseRegistryClient {
         &self,
         record_route: String,
         query: Option<Value>,
+        access_reason: Option<Utf16String>,
     ) -> Result<CompleteOutcome> {
+        let access_reason = parse_access_reason(access_reason.as_deref())?;
         let query = ingestion_run_list_query(query.as_ref())?;
         let BRegComplete { value, metadata } = self
             .inner
-            .list_ingestion_runs(&record_route, &query)
+            .list_ingestion_runs_with_access_reason(&record_route, &query, access_reason.as_ref())
             .await
             .map_err(client_error)?;
         complete_value(value, metadata)
@@ -4293,11 +4319,18 @@ impl BaseRegistryClient {
         record_route: String,
         run_id: String,
         access_profile: Option<String>,
+        access_reason: Option<Utf16String>,
     ) -> Result<CompleteOutcome> {
+        let access_reason = parse_access_reason(access_reason.as_deref())?;
         let run_id = ingestion_run_identifier(run_id)?;
         let BRegComplete { value, metadata } = self
             .inner
-            .read_ingestion_run(&record_route, run_id, access_profile.as_deref())
+            .read_ingestion_run_with_access_reason(
+                &record_route,
+                run_id,
+                access_profile.as_deref(),
+                access_reason.as_ref(),
+            )
             .await
             .map_err(client_error)?;
         complete_value(value, metadata)
@@ -4313,12 +4346,20 @@ impl BaseRegistryClient {
         run_id: String,
         chunk: &IngestionChunk,
         profile_id: String,
+        access_reason: Option<Utf16String>,
     ) -> Result<CompleteOutcome> {
+        let access_reason = parse_access_reason(access_reason.as_deref())?;
         let run_id = ingestion_run_identifier(run_id)?;
         let chunk = Arc::clone(&chunk.inner);
         let BRegComplete { value, metadata } = self
             .inner
-            .submit_ingestion_chunk(&record_route, run_id, chunk.as_ref(), &profile_id)
+            .submit_ingestion_chunk_with_access_reason(
+                &record_route,
+                run_id,
+                chunk.as_ref(),
+                &profile_id,
+                access_reason.as_ref(),
+            )
             .await
             .map_err(client_error)?;
         complete_value(value, metadata)
@@ -4331,11 +4372,18 @@ impl BaseRegistryClient {
         record_route: String,
         run_id: String,
         access_profile: Option<String>,
+        access_reason: Option<Utf16String>,
     ) -> Result<CompleteOutcome> {
+        let access_reason = parse_access_reason(access_reason.as_deref())?;
         let run_id = ingestion_run_identifier(run_id)?;
         let BRegComplete { value, metadata } = self
             .inner
-            .cancel_ingestion_run(&record_route, run_id, access_profile.as_deref())
+            .cancel_ingestion_run_with_access_reason(
+                &record_route,
+                run_id,
+                access_profile.as_deref(),
+                access_reason.as_ref(),
+            )
             .await
             .map_err(client_error)?;
         complete_value(value, metadata)
@@ -4351,7 +4399,9 @@ impl BaseRegistryClient {
         run_id: String,
         chunk_index: i64,
         profile_id: String,
+        access_reason: Option<Utf16String>,
     ) -> Result<CompleteOutcome> {
+        let access_reason = parse_access_reason(access_reason.as_deref())?;
         let run_id = ingestion_run_identifier(run_id)?;
         let chunk_index = ingestion_chunk_index(
             chunk_index,
@@ -4359,7 +4409,13 @@ impl BaseRegistryClient {
         )?;
         let BRegComplete { value, metadata } = self
             .inner
-            .ingestion_chunk_receipt(&record_route, run_id, chunk_index, &profile_id)
+            .ingestion_chunk_receipt_with_access_reason(
+                &record_route,
+                run_id,
+                chunk_index,
+                &profile_id,
+                access_reason.as_ref(),
+            )
             .await
             .map_err(client_error)?;
         complete_value(value, metadata)
@@ -4920,13 +4976,20 @@ impl BaseRegistryClient {
         binding: &BatchBinding,
         request_json: String,
         idempotency_key: String,
+        access_reason: Option<Utf16String>,
     ) -> Result<JsonOutcome> {
+        let access_reason = parse_access_reason(access_reason.as_deref())?;
         let request = batch_request(&binding.inner, exact_input(&request_json)?)?;
         let key = registry_breg_client::BRegIdempotencyKey::parse(idempotency_key)
             .map_err(|error| binding_error("invalid-request", error.to_string()))?;
         let BRegComplete { value, metadata } = self
             .inner
-            .batch_records(&binding.inner, &request, &key)
+            .batch_records_with_access_reason(
+                &binding.inner,
+                &request,
+                &key,
+                access_reason.as_ref(),
+            )
             .await
             .map_err(client_error)?;
         complete_json_value(value, metadata)

@@ -26,7 +26,8 @@ use crate::mutation::{
     validate_json_values, MAXIMUM_BREG_MUTATION_BODY_BYTES, MAXIMUM_BREG_PATCH_OPERATIONS,
 };
 use crate::{
-    BRegBatchOperation, BRegComplete, BRegRawDocument, BaseRegistryClient, BaseRegistryClientError,
+    BRegAccessReason, BRegBatchOperation, BRegComplete, BRegRawDocument, BaseRegistryClient,
+    BaseRegistryClientError,
 };
 
 /// The chunk-planning algorithm this client derives chunk digests for. A run
@@ -1499,6 +1500,17 @@ impl BaseRegistryClient {
         record_route: &str,
         request: &BRegIngestionRunRequest,
     ) -> Result<BRegComplete<BRegIngestionRun>, BaseRegistryClientError> {
+        self.create_ingestion_run_with_access_reason(record_route, request, None)
+            .await
+    }
+
+    /// Like [Self::create_ingestion_run], with an optional access reason for this request.
+    pub async fn create_ingestion_run_with_access_reason(
+        &self,
+        record_route: &str,
+        request: &BRegIngestionRunRequest,
+        access_reason: Option<&BRegAccessReason>,
+    ) -> Result<BRegComplete<BRegIngestionRun>, BaseRegistryClientError> {
         validate_record_route(record_route)?;
         let pairs = access_profile_query(Some(request.profile_id()))?;
         let raw = self
@@ -1508,6 +1520,7 @@ impl BaseRegistryClient {
                 request.body().to_vec(),
                 Some(crate::client::APPLICATION_JSON),
                 reqwest::StatusCode::CREATED,
+                access_reason,
             )
             .await?;
         decode_envelope(
@@ -1529,11 +1542,23 @@ impl BaseRegistryClient {
         record_route: &str,
         query: &BRegIngestionRunListQuery,
     ) -> Result<BRegComplete<BRegIngestionRunPage>, BaseRegistryClientError> {
+        self.list_ingestion_runs_with_access_reason(record_route, query, None)
+            .await
+    }
+
+    /// Like [Self::list_ingestion_runs], with an optional access reason for this request.
+    pub async fn list_ingestion_runs_with_access_reason(
+        &self,
+        record_route: &str,
+        query: &BRegIngestionRunListQuery,
+        access_reason: Option<&BRegAccessReason>,
+    ) -> Result<BRegComplete<BRegIngestionRunPage>, BaseRegistryClientError> {
         validate_record_route(record_route)?;
         let raw = self
             .ingestion_get_json(
                 &["v1", "records", record_route, "ingestion-runs"],
                 &query.query_pairs(),
+                access_reason,
             )
             .await?;
         decode_envelope(
@@ -1553,6 +1578,18 @@ impl BaseRegistryClient {
         run_id: Uuid,
         access_profile: Option<&str>,
     ) -> Result<BRegComplete<BRegIngestionRun>, BaseRegistryClientError> {
+        self.read_ingestion_run_with_access_reason(record_route, run_id, access_profile, None)
+            .await
+    }
+
+    /// Like [Self::read_ingestion_run], with an optional access reason for this request.
+    pub async fn read_ingestion_run_with_access_reason(
+        &self,
+        record_route: &str,
+        run_id: Uuid,
+        access_profile: Option<&str>,
+        access_reason: Option<&BRegAccessReason>,
+    ) -> Result<BRegComplete<BRegIngestionRun>, BaseRegistryClientError> {
         validate_record_route(record_route)?;
         let run_identifier = run_id.to_string();
         let pairs = access_profile_query(access_profile)?;
@@ -1566,6 +1603,7 @@ impl BaseRegistryClient {
                     &run_identifier,
                 ],
                 &pairs,
+                access_reason,
             )
             .await?;
         decode_envelope(raw, reqwest::StatusCode::OK.as_u16(), &["run"], |object| {
@@ -1587,6 +1625,25 @@ impl BaseRegistryClient {
         chunk: &BRegIngestionChunk,
         profile_id: &str,
     ) -> Result<BRegComplete<BRegIngestionChunkSubmission>, BaseRegistryClientError> {
+        self.submit_ingestion_chunk_with_access_reason(
+            record_route,
+            run_id,
+            chunk,
+            profile_id,
+            None,
+        )
+        .await
+    }
+
+    /// Like [Self::submit_ingestion_chunk], with an optional access reason for this request.
+    pub async fn submit_ingestion_chunk_with_access_reason(
+        &self,
+        record_route: &str,
+        run_id: Uuid,
+        chunk: &BRegIngestionChunk,
+        profile_id: &str,
+        access_reason: Option<&BRegAccessReason>,
+    ) -> Result<BRegComplete<BRegIngestionChunkSubmission>, BaseRegistryClientError> {
         validate_record_route(record_route)?;
         let run_identifier = run_id.to_string();
         let pairs = access_profile_query(Some(profile_id))?;
@@ -1604,6 +1661,7 @@ impl BaseRegistryClient {
                 chunk.body().to_vec(),
                 Some(crate::client::APPLICATION_JSON),
                 reqwest::StatusCode::OK,
+                access_reason,
             )
             .await?;
         decode_envelope(
@@ -1631,6 +1689,18 @@ impl BaseRegistryClient {
         run_id: Uuid,
         access_profile: Option<&str>,
     ) -> Result<BRegComplete<BRegIngestionRun>, BaseRegistryClientError> {
+        self.cancel_ingestion_run_with_access_reason(record_route, run_id, access_profile, None)
+            .await
+    }
+
+    /// Like [Self::cancel_ingestion_run], with an optional access reason for this request.
+    pub async fn cancel_ingestion_run_with_access_reason(
+        &self,
+        record_route: &str,
+        run_id: Uuid,
+        access_profile: Option<&str>,
+        access_reason: Option<&BRegAccessReason>,
+    ) -> Result<BRegComplete<BRegIngestionRun>, BaseRegistryClientError> {
         validate_record_route(record_route)?;
         let run_identifier = run_id.to_string();
         let pairs = access_profile_query(access_profile)?;
@@ -1648,6 +1718,7 @@ impl BaseRegistryClient {
                 Vec::new(),
                 None,
                 reqwest::StatusCode::OK,
+                access_reason,
             )
             .await?;
         decode_envelope(raw, reqwest::StatusCode::OK.as_u16(), &["run"], |object| {
@@ -1668,6 +1739,25 @@ impl BaseRegistryClient {
         chunk_index: u64,
         profile_id: &str,
     ) -> Result<BRegComplete<BRegIngestionChunkReceipt>, BaseRegistryClientError> {
+        self.ingestion_chunk_receipt_with_access_reason(
+            record_route,
+            run_id,
+            chunk_index,
+            profile_id,
+            None,
+        )
+        .await
+    }
+
+    /// Like [Self::ingestion_chunk_receipt], with an optional access reason for this request.
+    pub async fn ingestion_chunk_receipt_with_access_reason(
+        &self,
+        record_route: &str,
+        run_id: Uuid,
+        chunk_index: u64,
+        profile_id: &str,
+        access_reason: Option<&BRegAccessReason>,
+    ) -> Result<BRegComplete<BRegIngestionChunkReceipt>, BaseRegistryClientError> {
         validate_record_route(record_route)?;
         let run_identifier = run_id.to_string();
         let chunk = chunk_index.to_string();
@@ -1685,6 +1775,7 @@ impl BaseRegistryClient {
                     "receipt",
                 ],
                 &pairs,
+                access_reason,
             )
             .await?;
         decode_envelope(
