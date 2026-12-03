@@ -450,7 +450,7 @@ class PublicReleaseVerifierTest(TestCase):
         host_images = {"registry-session", "coordinator"}
         self.assertTrue(host_images.isdisjoint(candidate._candidate_image_names("0.51.0")))
         expected = candidate._candidate_image_names("0.52.0")
-        self.assertTrue(host_images <= expected)
+        self.assertLessEqual(host_images, expected)
         for name in host_images:
             self.assertIn(f"grype/{name}.grype.json", candidate._security_evidence_required_files(expected))
 
