@@ -287,7 +287,7 @@ fn generated_numbers(results: &Value) -> Vec<&str> {
         .expect("ordered mutation results")
         .iter()
         .map(|result| {
-            result["domainData"]["number"]
+            result["record"]["domainData"]["number"]
                 .as_str()
                 .expect("generated number")
         })
