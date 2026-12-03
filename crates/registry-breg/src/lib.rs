@@ -49,6 +49,8 @@ pub mod audit;
 pub mod auth;
 pub(crate) mod authoring_integrity;
 #[cfg(feature = "runtime")]
+mod batch_result;
+#[cfg(feature = "runtime")]
 pub mod cli;
 #[cfg(feature = "runtime")]
 pub(crate) mod commit_evidence;

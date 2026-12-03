@@ -88,6 +88,70 @@ impl BatchItemMember {
     }
 }
 
+/// Fixed members of the ingestion run and chunk request envelopes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum IngestionMember {
+    Operation,
+    ProfileId,
+    PackageRevision,
+    SchemaFingerprint,
+    InputDigest,
+    InputLength,
+    ItemCount,
+    ChunkCount,
+    ChunkAlgorithmVersion,
+    ChunkIndex,
+    Items,
+    Digest,
+    PrefixDigest,
+}
+
+impl IngestionMember {
+    pub(crate) const RUN: [Self; 9] = [
+        Self::Operation,
+        Self::ProfileId,
+        Self::PackageRevision,
+        Self::SchemaFingerprint,
+        Self::InputDigest,
+        Self::InputLength,
+        Self::ItemCount,
+        Self::ChunkCount,
+        Self::ChunkAlgorithmVersion,
+    ];
+    pub(crate) const CHUNK: [Self; 4] = [
+        Self::ChunkIndex,
+        Self::Items,
+        Self::Digest,
+        Self::PrefixDigest,
+    ];
+
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Operation => "operation",
+            Self::ProfileId => "profileId",
+            Self::PackageRevision => "packageRevision",
+            Self::SchemaFingerprint => "schemaFingerprint",
+            Self::InputDigest => "inputDigest",
+            Self::InputLength => "inputLength",
+            Self::ItemCount => "itemCount",
+            Self::ChunkCount => "chunkCount",
+            Self::ChunkAlgorithmVersion => "chunkAlgorithmVersion",
+            Self::ChunkIndex => "chunkIndex",
+            Self::Items => "items",
+            Self::Digest => "digest",
+            Self::PrefixDigest => "prefixDigest",
+        }
+    }
+
+    #[cfg(feature = "runtime")]
+    pub(crate) fn location(self) -> RequestLocation {
+        RequestLocation {
+            pointer: format!("/{}", self.name()),
+            scope: Scope::Batch,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Scope {
     /// Relative to a create body or a batch create item: `/data...`.
@@ -280,6 +344,14 @@ pub fn is_record_request_location(path: &str) -> bool {
         return false;
     }
     if matches!(path, "/items" | "/changeContext") {
+        return true;
+    }
+    if path.strip_prefix('/').is_some_and(|name| {
+        IngestionMember::RUN
+            .into_iter()
+            .chain(IngestionMember::CHUNK)
+            .any(|member| member.name() == name)
+    }) {
         return true;
     }
     let segments = match path.strip_prefix('/') {
