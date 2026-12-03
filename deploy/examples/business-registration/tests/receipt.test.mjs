@@ -1,12 +1,20 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { BrowserAuthorizationHeaders } from './browser-authorization.mjs'
+import { BrowserAuthorizationEvidence, readBrowserAuthorizationRecords } from './browser-authorization.mjs'
+import { browserEvidenceHeader, createBrowserHeaderRecorder, startBrowserEdge } from './browser-edge.mjs'
 import { assertReceipt } from './receipt.mjs'
+
+const recordedRequests = [
+  { id: 'app-1', headerNames: [] },
+  { id: 'issuer-1', headerNames: [] },
+]
+const browserAuthorization = { observedRequestIds: ['app-1', 'issuer-1'], recordedRequests }
 
 const baseline = {
   distinctSubjects: true,
@@ -17,6 +25,7 @@ const baseline = {
   first: { signOut: 303, recordAfterSignOut: 401, staleCookieSent: true, staleCookie: 401, signInRequired: true },
   second: { sameSubjectAfterFirstSignOut: true, owningRead: 200 },
   noBrowserAuthorizationHeader: true,
+  browserAuthorization,
 }
 
 const casework = {
@@ -28,6 +37,7 @@ const casework = {
   reviewerAdminRefusal: { status: 403, code: 'profile.not-authorized' },
   citizenCaseworkRefusal: { status: 403, code: 'profile.not-authorized' },
   noBrowserAuthorizationHeader: true,
+  browserAuthorization,
 }
 
 test('baseline receipt pins the two registrar sessions and logout', () => {
@@ -78,57 +88,300 @@ test('Casework receipt pins both positive reads and product refusals', () => {
   }
 })
 
-function observedRequest(inspect, method = 'GET', resourceType = 'document') {
-  return {
-    method: () => method,
-    resourceType: () => resourceType,
-    headerValue(name) {
-      assert.equal(name, 'authorization')
-      return inspect()
-    },
-  }
-}
-
-test('browser authorization inspection accepts resolved null for every request', async () => {
-  const headers = new BrowserAuthorizationHeaders()
-  headers.observe(observedRequest(async () => null))
-  headers.observe(observedRequest(async () => null, 'POST', 'fetch'))
-  await headers.assertAbsent()
+test('a positive browser receipt requires complete edge evidence without Authorization', () => {
+  const withEvidence = evidence => assertReceipt('breg', { ...baseline, browserAuthorization: evidence })
+  for (const evidence of [
+    undefined,
+    { ...browserAuthorization, observedRequestIds: ['app-1', 'issuer-3'] },
+    { ...browserAuthorization, observedRequestIds: ['app-1', 'issuer-1', 'app-1'] },
+    { ...browserAuthorization, recordedRequests: [...recordedRequests, recordedRequests[0]] },
+    { ...browserAuthorization, recordedRequests: [{ id: 'app-1', headerNames: ['authorization'] }, recordedRequests[1]] },
+    { ...browserAuthorization, recordedRequests: [...recordedRequests, { id: 'app-2', headerNames: ['authorization'] }] },
+    { ...browserAuthorization, recordedRequests: [...recordedRequests, { id: 'app-2', headerNames: [], private: 'redaction canary' }] },
+  ]) assert.throws(() => withEvidence(evidence))
 })
 
-test('an unresolved browser authorization inspection fails at the aggregate deadline', { timeout: 1_000 }, async () => {
-  const headers = new BrowserAuthorizationHeaders()
-  headers.observe(observedRequest(async () => null))
-  headers.observe(observedRequest(() => new Promise(() => {}), 'POST', 'fetch'))
-  await assert.rejects(headers.assertAbsent(20), {
-    message: 'request #2 (POST fetch): Authorization header inspection pending after 20 ms',
+test('each edge ledger scope starts at one and has no sequence gaps', () => {
+  for (const ids of [
+    ['app-2', 'issuer-1'],
+    ['app-1', 'issuer-2'],
+    ['app-1', 'issuer-1', 'app-3'],
+    ['app-1', 'issuer-1', 'issuer-3', 'issuer-2'],
+  ]) {
+    const evidence = { observedRequestIds: ids, recordedRequests: ids.map(id => ({ id, headerNames: [] })) }
+    assert.throws(() => assertReceipt('breg', { ...baseline, browserAuthorization: evidence }), {
+      message: 'Browser edge record sequence is incomplete or out of order.',
+    })
+  }
+})
+
+test('the stopped edge ledger must agree with the browser receipt at final validation', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'reference-final-edge-'))
+  try {
+    const report = join(scratch, 'report.json')
+    const edgeLog = join(scratch, 'edge.jsonl')
+    writeFileSync(report, JSON.stringify(baseline))
+    const command = [fileURLToPath(new URL('./receipt.mjs', import.meta.url)), 'breg', report, edgeLog]
+    const save = rows => writeFileSync(edgeLog, rows.map(row => JSON.stringify(row) + '\n').join(''))
+    save(recordedRequests)
+    assert.equal(spawnSync(process.execPath, command).status, 0)
+    save([...recordedRequests, { id: 'app-2', headerNames: ['authorization'] }])
+    const forbidden = spawnSync(process.execPath, command, { encoding: 'utf8' })
+    assert.equal(forbidden.status, 1)
+    assert.match(forbidden.stderr, /Authorization header present at the browser edge/)
+    save([...recordedRequests, { id: 'app-2', headerNames: [] }])
+    const late = spawnSync(process.execPath, command, { encoding: 'utf8' })
+    assert.equal(late.status, 1)
+    assert.match(late.stderr, /Browser edge records changed after browser finalization/)
+  } finally {
+    rmSync(scratch, { recursive: true })
+  }
+})
+
+test('browser authorization records match each observed request across both origins', async () => {
+  const observed = new BrowserAuthorizationEvidence(10)
+  const app = {}
+  const issuer = {}
+  observed.observe(app, 'app')
+  observed.observe(issuer, 'issuer')
+  observed.observeResponse(issuer, 'issuer-1')
+  observed.observeResponse(app, 'app-1')
+  await observed.waitForResponses()
+  assert.deepEqual(observed.receipt(recordedRequests), browserAuthorization)
+})
+
+test('an unresolved browser marker fails at the aggregate deadline even with an edge record', { timeout: 1_000 }, async () => {
+  const observed = new BrowserAuthorizationEvidence(10)
+  const app = {}
+  const issuer = {}
+  observed.observe(app, 'app')
+  observed.observe(issuer, 'issuer')
+  observed.observeResponse(app, 'app-1')
+  await observed.waitForResponses(20)
+  observed.observeResponse(issuer, 'issuer-1')
+  assert.throws(() => observed.receipt(recordedRequests), {
+    message: 'request #2: no matching edge response marker within the inspection deadline',
   })
 })
 
-test('browser authorization inspection reports every failure using request metadata', { timeout: 1_000 }, async () => {
-  const headers = new BrowserAuthorizationHeaders()
-  headers.observe(observedRequest(async () => ''))
-  headers.observe(observedRequest(async () => { throw new Error('inspection failed') }, 'POST', 'fetch'))
-  headers.observe(observedRequest(() => new Promise(() => {}), 'GET', 'stylesheet'))
-  headers.observe(observedRequest(async () => null))
-  await new Promise(setImmediate)
-  await assert.rejects(headers.assertAbsent(20), {
+test('missing and wrong-origin markers are reported using only request ordinals', async () => {
+  const observed = new BrowserAuthorizationEvidence(10)
+  const app = {}
+  const issuer = {}
+  const other = {}
+  observed.observe(app, 'app')
+  observed.observe(issuer, 'issuer')
+  observed.observe(other, undefined)
+  observed.observeResponse(app, 'issuer-1')
+  observed.observeResponse(issuer, 'redaction canary')
+  observed.observeResponse(other, 'app-1')
+  await observed.waitForResponses()
+  assert.throws(() => observed.receipt(recordedRequests), {
     message: [
-      'request #1 (GET document): Authorization header present',
-      'request #2 (POST fetch): Authorization header inspection rejected',
-      'request #3 (GET stylesheet): Authorization header inspection pending after 20 ms',
+      'request #1: no matching edge response marker within the inspection deadline',
+      'request #2: no matching edge response marker within the inspection deadline',
+      'request #3: no matching edge response marker within the inspection deadline',
     ].join('\n'),
   })
 })
 
-test('browser authorization inspection includes requests observed while it waits', { timeout: 1_000 }, async () => {
-  const headers = new BrowserAuthorizationHeaders()
-  const first = Promise.withResolvers()
-  headers.observe(observedRequest(() => first.promise))
-  const checked = headers.assertAbsent()
-  headers.observe(observedRequest(async () => '', 'POST', 'fetch'))
-  first.resolve(null)
-  await assert.rejects(checked, {
-    message: 'request #2 (POST fetch): Authorization header present',
+test('the edge proof includes requests observed during the wait and finalization', { timeout: 1_000 }, async () => {
+  const observed = new BrowserAuthorizationEvidence(10)
+  const app = {}
+  const issuer = {}
+  const late = {}
+  observed.observe(app, 'app')
+  const checked = observed.waitForResponses(500)
+  observed.observe(issuer, 'issuer')
+  observed.observeResponse(app, 'app-1')
+  setImmediate(() => observed.observeResponse(issuer, 'issuer-1'))
+  await checked
+  observed.observe(late, 'issuer')
+  assert.throws(() => observed.receipt(recordedRequests), {
+    message: 'request #3: no matching edge response marker within the inspection deadline',
   })
+})
+
+test('absent or malformed private edge records cannot establish browser authorization', async () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'reference-edge-record-'))
+  try {
+    const path = join(scratch, 'record.jsonl')
+    for (const data of [undefined, '', '{"id":"redaction canary"}', 'malformed redaction canary\n']) {
+      if (data !== undefined) writeFileSync(path, data)
+      await assert.rejects(readBrowserAuthorizationRecords(path, 10), {
+        message: 'Browser edge records missing, incomplete, or invalid.',
+      })
+    }
+    writeFileSync(path, recordedRequests.map(row => JSON.stringify(row) + '\n').join(''))
+    assert.deepEqual(await readBrowserAuthorizationRecords(path, 10), recordedRequests)
+    await assert.rejects(readBrowserAuthorizationRecords(path, 1))
+  } finally {
+    rmSync(scratch, { recursive: true })
+  }
+})
+
+test('a live ingress request carrying Authorization prevents a checked receipt', async () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'reference-edge-header-'))
+  const path = join(scratch, 'record.jsonl')
+  writeFileSync(path, '', { flag: 'wx', mode: 0o600 })
+  const record = createBrowserHeaderRecorder(path)
+  const server = createServer((request, response) => {
+    response.setHeader(browserEvidenceHeader, record(request.url === '/issuer' ? 'issuer' : 'app', request.rawHeaders))
+    response.end('Synthetic test response')
+  })
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    const origin = `http://127.0.0.1:${server.address().port}`
+    const observedRequestIds = []
+    for (const route of ['/app', '/issuer']) {
+      const response = await fetch(origin + route)
+      observedRequestIds.push(response.headers.get(browserEvidenceHeader))
+      await response.text()
+    }
+    const readEvidence = async () => ({ observedRequestIds, recordedRequests: await readBrowserAuthorizationRecords(path, 10) })
+    assertReceipt('breg', { ...baseline, browserAuthorization: await readEvidence() })
+
+    const forbidden = await fetch(origin + '/app', { headers: { Authorization: '' } })
+    const forbiddenId = forbidden.headers.get(browserEvidenceHeader)
+    await forbidden.text()
+    const evidence = await readEvidence()
+    assert.deepEqual(evidence.recordedRequests.at(-1), { id: forbiddenId, headerNames: ['authorization'] })
+    assert.throws(() => assertReceipt('breg', { ...baseline, browserAuthorization: evidence }), {
+      message: `${forbiddenId}: Authorization header present at the browser edge`,
+    })
+  } finally {
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+    rmSync(scratch, { recursive: true })
+  }
+})
+
+test('the edge recorder inspects raw field names without interpreting values', async () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'reference-raw-headers-'))
+  try {
+    const path = join(scratch, 'record.jsonl')
+    writeFileSync(path, '', { flag: 'wx', mode: 0o600 })
+    const record = createBrowserHeaderRecorder(path)
+    record('app', ['x-fixture', 'Authorization'])
+    record('app', ['x-fixture', 'synthetic-only', 'aUtHoRiZaTiOn', ''])
+    record('issuer', ['AUTHORIZATION', 'synthetic-only', 'Authorization', ''])
+    assert.deepEqual(await readBrowserAuthorizationRecords(path, 10), [
+      { id: 'app-1', headerNames: [] },
+      { id: 'app-2', headerNames: ['authorization'] },
+      { id: 'issuer-1', headerNames: ['authorization'] },
+    ])
+  } finally {
+    rmSync(scratch, { recursive: true })
+  }
+})
+
+function makeCertificate(directory, name) {
+  const key = join(directory, name + '.key')
+  const cert = join(directory, name + '.crt')
+  const openssl = spawnSync('openssl', [
+    'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-noenc', '-days', '1',
+    '-subj', '/CN=reference-fixture', '-addext', 'subjectAltName=IP:127.0.0.1,DNS:identity.reference.test',
+    '-keyout', key, '-out', cert,
+  ], { stdio: 'ignore' })
+  assert.equal(openssl.status, 0, 'Generate a disposable test certificate')
+  return { key, cert }
+}
+
+function prepareEdgeTls(directory) {
+  const local = makeCertificate(directory, 'local')
+  for (const scope of ['app', 'issuer']) {
+    const tls = join(directory, scope + '-tls')
+    mkdirSync(tls)
+    copyFileSync(local.key, join(tls, scope + '.key'))
+    copyFileSync(local.cert, join(tls, scope + '.crt'))
+  }
+  mkdirSync(join(directory, 'trust'))
+  copyFileSync(local.cert, join(directory, 'trust', 'https-ca.pem'))
+  return local.cert
+}
+
+test('each HTTPS ingress uses a byte bound without truncating the header list', async () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'reference-ingress-limits-'))
+  try {
+    prepareEdgeTls(scratch)
+    const edge = await startBrowserEdge(scratch, [1, 2], [0, 0], assert.fail)
+    try {
+      for (const server of edge.servers) {
+        assert.equal(server.maxHeadersCount, 0)
+        assert.equal(server.maxHeaderSize, 16 * 1024)
+      }
+    } finally {
+      await edge.close()
+    }
+  } finally {
+    rmSync(scratch, { recursive: true })
+  }
+})
+
+test('a listener close callback error fails edge teardown', async () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'reference-ingress-close-'))
+  try {
+    prepareEdgeTls(scratch)
+    const edge = await startBrowserEdge(scratch, [1, 2], [0, 0], assert.fail)
+    const [first, second] = edge.servers
+    const close = first.close.bind(first)
+    first.close = callback => close(() => callback(new Error('synthetic listener close error')))
+    await assert.rejects(edge.close(), { message: 'Browser edge did not shut down cleanly.' })
+    assert.equal(first.listening, false)
+    assert.equal(second.listening, false)
+  } finally {
+    rmSync(scratch, { recursive: true })
+  }
+})
+
+test('upstream TLS refuses an untrusted fixture certificate under an inherited override', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'reference-upstream-tls-'))
+  try {
+    const trusted = prepareEdgeTls(scratch)
+    const untrusted = makeCertificate(scratch, 'untrusted')
+    const module = new URL('./browser-edge.mjs', import.meta.url).href
+    const script = `
+      import assert from 'node:assert/strict'
+      import { readFileSync } from 'node:fs'
+      import { createServer, get } from 'node:https'
+      import { startBrowserEdge } from ${JSON.stringify(module)}
+
+      const [directory, trusted, key, cert] = process.argv.slice(2)
+      let upstreamRequests = 0
+      const upstream = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, (_, response) => {
+        upstreamRequests++
+        response.end('Synthetic fixture response')
+      })
+      await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+      const port = upstream.address().port
+      const failure = Promise.withResolvers()
+      const edge = await startBrowserEdge(directory, [port, port], [0, 0], failure.resolve)
+      try {
+        const forwarded = await new Promise(resolve => {
+          get({ hostname: '127.0.0.1', port: edge.servers[0].address().port,
+            ca: readFileSync(trusted), rejectUnauthorized: true }, response => {
+            response.resume()
+            resolve(true)
+          }).on('error', () => resolve(false))
+        })
+        assert.equal(forwarded, false, 'An untrusted upstream must not deliver a response')
+        await failure.promise
+        assert.equal(upstreamRequests, 0)
+      } finally {
+        await edge.close()
+        upstream.closeAllConnections()
+        await new Promise(resolve => upstream.close(resolve))
+      }
+    `
+    const result = spawnSync(process.execPath, ['--input-type=module', '-', scratch, trusted, untrusted.key, untrusted.cert], {
+      input: script,
+      env: { ...process.env, NODE_TLS_REJECT_UNAUTHORIZED: '0' },
+      encoding: 'utf8',
+      timeout: 10_000,
+    })
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stdout, '')
+  } finally {
+    rmSync(scratch, { recursive: true })
+  }
 })

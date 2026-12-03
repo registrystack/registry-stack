@@ -5,7 +5,8 @@ import { createHash, randomUUID, X509Certificate } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { BrowserAuthorizationError, BrowserAuthorizationHeaders } from './browser-authorization.mjs'
+import { BrowserAuthorizationError, BrowserAuthorizationEvidence, readBrowserAuthorizationRecords } from './browser-authorization.mjs'
+import { browserEvidenceFilename, browserEvidenceHeader, maxBrowserEvidenceRows } from './browser-edge.mjs'
 import { assertReceipt } from './receipt.mjs'
 
 const [playwright, config, passwords, bundle, profile = 'breg', ...compose] = process.argv.slice(2)
@@ -21,17 +22,16 @@ const registrars = [
   { username: 'reference-registrar', password: 'REGISTRAR_PASSWORD' },
   { username: 'reference-registrar-two', password: 'SECOND_REGISTRAR_PASSWORD' },
 ]
-const authorizationHeaders = new BrowserAuthorizationHeaders()
+const authorizationEvidence = new BrowserAuthorizationEvidence(maxBrowserEvidenceRows)
 
 async function signIn(person, path = '/apply/', expectedSignIn = 'registrar') {
   const context = await browser.newContext()
-  const page = await context.newPage()
-  page.setDefaultTimeout(15_000)
   const authorizations = new Map()
   const starts = []
   context.on('request', request => {
-    authorizationHeaders.observe(request)
     const url = new URL(request.url())
+    const scope = url.origin === origin ? 'app' : url.origin === issuer ? 'issuer' : undefined
+    authorizationEvidence.observe(request, scope)
     if (url.origin === origin && url.pathname === '/session/sign-in') starts.push(request)
     if (request.method() === 'GET' && url.origin === issuer && url.pathname === '/oauth2/authorize'
       && url.searchParams.get('redirect_uri') === origin + '/session/callback') {
@@ -40,6 +40,12 @@ async function signIn(person, path = '/apply/', expectedSignIn = 'registrar') {
       if (state) authorizations.set(state, url.searchParams.getAll('resource'))
     }
   })
+  context.on('response', response => {
+    const id = response.fromServiceWorker() ? undefined : response.headers()[browserEvidenceHeader]
+    authorizationEvidence.observeResponse(response.request(), id)
+  })
+  const page = await context.newPage()
+  page.setDefaultTimeout(15_000)
   await page.goto(origin + path)
   await page.waitForURL(url => url.origin === issuer)
   await page.getByRole('textbox', { name: /username/i }).fill(person.username)
@@ -189,11 +195,8 @@ try {
   } else {
     report = await checkBaseline()
   }
-  startStage('check browser authorization headers')
-  await authorizationHeaders.assertAbsent()
-  report.noBrowserAuthorizationHeader = true
-  startStage('validate browser report')
-  assertReceipt(profile, report)
+  startStage('collect browser edge response markers')
+  await authorizationEvidence.waitForResponses()
 } catch (error) {
   reportFailure(error)
 } finally {
@@ -207,7 +210,19 @@ try {
     }
   }
 }
-if (report && !process.exitCode) console.log(JSON.stringify(report, null, 2))
+if (report && !process.exitCode) {
+  try {
+    startStage('check browser authorization headers')
+    const records = await readBrowserAuthorizationRecords(join(config, browserEvidenceFilename), maxBrowserEvidenceRows)
+    report.browserAuthorization = authorizationEvidence.receipt(records)
+    report.noBrowserAuthorizationHeader = true
+    startStage('validate browser report')
+    assertReceipt(profile, report)
+    console.log(JSON.stringify(report, null, 2))
+  } catch (error) {
+    reportFailure(error)
+  }
+}
 
 async function checkBaseline() {
   startStage('sign in the first registrar')
