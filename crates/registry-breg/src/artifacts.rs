@@ -2617,7 +2617,7 @@ fn openapi_document(input: OpenApiDocumentInput<'_>) -> Result<Value, Diagnostic
         };
         let request_schema_ref = openapi_input_schema_id(&entity.id, route.operation);
         if matches!(route.operation, Operation::Create | Operation::Batch) {
-            let writable_fields = writable_fields_for_route(route, entity);
+            let writable_fields = create_writable_fields_for_route(route, entity);
             input_schemas.insert(
                 request_schema_ref.clone(),
                 openapi_entity_input_schema(entity, Some(&writable_fields)),
@@ -3497,11 +3497,11 @@ fn read_query_parameters(
     if route.query_kind == Some(CompiledQueryKind::AsOf) {
         parameters.push(query_parameter(
             "asOf",
-            true,
+            false,
             false,
             temporal_value_schema(route, query, access_profiles)
                 .expect("as-of routes have a compiled temporal binding"),
-            "The date to read on a date interval, or a strict UTC RFC3339 instant on a timestamp interval.",
+            "Required on the first page: a date on a date interval or a strict UTC RFC3339 instant on a timestamp interval. Omit on continuation requests, which carry only cursor and the applicable access profile.",
         ));
     }
     if query_profiles_for_route(route, query, access_profiles)
@@ -3606,7 +3606,7 @@ fn operation_request_body(spec: OpenApiOperationSpec<'_>) -> Option<Value> {
                 "data": {"$ref": format!("#/components/schemas/{}", spec.request_schema_ref)}
             }
         }))),
-        Operation::Patch => Some(json_patch_request_body()),
+        Operation::Patch => Some(json_patch_request_body(route_patch_schema(spec))),
         Operation::Lookup => Some(json_request_body(json!({
             "type": "object",
             "additionalProperties": false,
@@ -3637,7 +3637,7 @@ fn operation_request_body(spec: OpenApiOperationSpec<'_>) -> Option<Value> {
                 spec.request_schema_ref,
                 batch.maximum_items,
                 allow_create,
-                allow_patch,
+                allow_patch.then(|| route_patch_schema(spec)),
             ))
         }
         Operation::Get
@@ -3660,10 +3660,10 @@ fn json_request_body(schema: Value) -> Value {
     })
 }
 
-fn json_patch_request_body() -> Value {
+fn json_patch_request_body(schema: Value) -> Value {
     json!({
         "required": true,
-        "content": {"application/json-patch+json": {"schema": json_patch_array_schema()}}
+        "content": {"application/json-patch+json": {"schema": schema}}
     })
 }
 
@@ -3671,13 +3671,13 @@ fn batch_request_body(
     schema_ref: &str,
     maximum_items: u16,
     allow_create: bool,
-    allow_patch: bool,
+    patch_schema: Option<Value>,
 ) -> Value {
     json_request_body(batch_input_schema(
         json!({"$ref": format!("#/components/schemas/{schema_ref}")}),
         maximum_items,
         allow_create,
-        allow_patch,
+        patch_schema,
     ))
 }
 
@@ -3687,13 +3687,13 @@ pub(crate) fn openapi_batch_input_schema(
     writable_fields: Option<&BTreeSet<String>>,
     maximum_items: u16,
     allow_create: bool,
-    allow_patch: bool,
+    patch_schema: Option<Value>,
 ) -> Value {
     batch_input_schema(
         openapi_entity_input_schema(entity, writable_fields),
         maximum_items,
         allow_create,
-        allow_patch,
+        patch_schema,
     )
 }
 
@@ -3701,7 +3701,7 @@ fn batch_input_schema(
     create_data_schema: Value,
     maximum_items: u16,
     allow_create: bool,
-    allow_patch: bool,
+    patch_schema: Option<Value>,
 ) -> Value {
     json!({
         "type": "object",
@@ -3713,7 +3713,7 @@ fn batch_input_schema(
                 create_data_schema,
                 maximum_items,
                 allow_create,
-                allow_patch,
+                patch_schema,
             )
         }
     })
@@ -3725,7 +3725,7 @@ pub(crate) fn openapi_batch_items_schema(
     create_data_schema: Value,
     maximum_items: u16,
     allow_create: bool,
-    allow_patch: bool,
+    patch_schema: Option<Value>,
 ) -> Value {
     let mut item_schemas = Vec::new();
     if allow_create {
@@ -3739,7 +3739,7 @@ pub(crate) fn openapi_batch_items_schema(
             }
         }));
     }
-    if allow_patch {
+    if let Some(patch_schema) = patch_schema {
         item_schemas.push(json!({
             "type": "object",
             "additionalProperties": false,
@@ -3748,7 +3748,7 @@ pub(crate) fn openapi_batch_items_schema(
                 "operation": {"const": "patch"},
                 "recordId": {"type": "string", "format": "uuid"},
                 "ifMatch": {"type": "string", "minLength": 6, "maxLength": 256, "pattern": "^\\\"breg-[\\x21\\x23-\\x7E]+\\\"$"},
-                "patch": json_patch_array_schema(),
+                "patch": patch_schema,
             }
         }));
     }
@@ -3802,25 +3802,106 @@ fn bounded_text_schema(max_bytes: usize) -> Value {
     })
 }
 
-pub(crate) fn json_patch_array_schema() -> Value {
-    json!({
-        "type": "array",
-        "minItems": 1,
-        "maxItems": 128,
-        "items": {
+fn route_patch_schema(spec: OpenApiOperationSpec<'_>) -> Value {
+    match spec.access_profiles {
+        OpenApiAccessProfiles::All => json_patch_array_schema(
+            spec.entity,
+            spec.route.access_profiles.iter().map(String::as_str),
+        ),
+        OpenApiAccessProfiles::Selected(profile_id) => {
+            json_patch_array_schema(spec.entity, [profile_id])
+        }
+    }
+    .0
+}
+
+pub(crate) fn is_patch_writable_field(
+    entity: &CompiledEntity,
+    writable_fields: &BTreeSet<String>,
+    field: &crate::model::CompiledStoredField,
+) -> bool {
+    writable_fields.contains(&field.logical.id)
+        && !entity.is_generated_identifier_immutable(&field.logical.id)
+}
+
+pub(crate) fn json_patch_array_schema<'a>(
+    entity: &CompiledEntity,
+    profile_ids: impl IntoIterator<Item = &'a str>,
+) -> (Value, Vec<&'static str>) {
+    let mut writable_paths = BTreeSet::new();
+    let mut removable_paths = BTreeSet::new();
+    let mut testable_paths = BTreeSet::new();
+    for profile_id in profile_ids {
+        let profile = &entity.access_profiles[profile_id];
+        if !profile.operations.contains(&Operation::Patch) {
+            continue;
+        }
+        let readable =
+            crate::disclosure::plan(entity, profile_id).response_fields(&profile.readable_fields);
+        for field in &entity.stored_fields {
+            let id = &field.logical.id;
+            let path = format!(
+                "/data/{}",
+                registry_platform_yaml::escape_pointer_segment(&field.logical.api_name)
+            );
+            if is_patch_writable_field(entity, &profile.writable_fields, field) {
+                writable_paths.insert(path.clone());
+                if !field.required {
+                    removable_paths.insert(path.clone());
+                }
+            }
+            if field.logical.encryption.is_none() && readable.contains(id) {
+                testable_paths.insert(path);
+            }
+        }
+    }
+
+    let mut operations = Vec::new();
+    let mut branches = Vec::new();
+    for (operation, paths) in [
+        ("add", &writable_paths),
+        ("replace", &writable_paths),
+        ("remove", &removable_paths),
+        ("test", &testable_paths),
+    ] {
+        if paths.is_empty() {
+            continue;
+        }
+        operations.push(operation);
+        let mut branch = json!({
             "type": "object",
             "additionalProperties": false,
             "required": ["op", "path"],
             "properties": {
-                "op": {"type": "string", "enum": ["add", "replace", "remove", "test"]},
-                "path": {"type": "string"},
-                "value": true
-            },
-            "if": {"properties": {"op": {"const": "remove"}}},
-            "then": {"not": {"required": ["value"]}},
-            "else": {"required": ["value"]}
+                "op": {"const": operation},
+                "path": {"type": "string", "enum": paths}
+            }
+        });
+        if operation != "remove" {
+            branch["required"] = json!(["op", "path", "value"]);
+            branch["properties"]["value"] = json!(true);
         }
-    })
+        branches.push(branch);
+    }
+
+    let items = if branches.is_empty() {
+        json!(false)
+    } else {
+        json!({"oneOf": branches})
+    };
+    (
+        json!({
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 128,
+            "items": items,
+            "not": {"items": {
+                "required": ["op"],
+                "properties": {"op": {"const": "test"}}
+            }}
+        }),
+        operations,
+    )
 }
 
 fn operation_responses(spec: OpenApiOperationSpec<'_>) -> Value {
@@ -5112,11 +5193,15 @@ fn batch_permissions(spec: OpenApiOperationSpec<'_>) -> (bool, bool) {
     }
 }
 
-fn writable_fields_for_route(route: &CompiledRoute, entity: &CompiledEntity) -> BTreeSet<String> {
+fn create_writable_fields_for_route(
+    route: &CompiledRoute,
+    entity: &CompiledEntity,
+) -> BTreeSet<String> {
     route
         .access_profiles
         .iter()
         .filter_map(|profile_id| entity.access_profiles.get(profile_id))
+        .filter(|profile| profile.operations.contains(&Operation::Create))
         .flat_map(|profile| profile.writable_fields.iter().cloned())
         .collect()
 }

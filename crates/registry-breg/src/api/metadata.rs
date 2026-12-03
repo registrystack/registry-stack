@@ -43,16 +43,26 @@ fn operation(
         || (surface.route.operation == Operation::Batch
             && profile.operations.contains(&Operation::Patch))
     {
-        &profile.writable_fields
+        surface
+            .entity
+            .stored_fields
+            .iter()
+            .filter(|field| {
+                crate::artifacts::is_patch_writable_field(
+                    surface.entity,
+                    &profile.writable_fields,
+                    field,
+                )
+            })
+            .map(|field| field.logical.id.clone())
+            .collect::<BTreeSet<_>>()
     } else {
-        &empty
+        BTreeSet::new()
     };
-    let create = create.clone();
-    let patch = patch.clone();
     let fields = surface
         .readable_fields
         .iter()
-        .chain(&create)
+        .chain(create)
         .chain(&patch)
         .cloned()
         .collect::<BTreeSet<_>>();
@@ -309,7 +319,8 @@ fn temporal_metadata(query: &CompiledQueryOperation) -> Value {
         CompiledQueryKind::AsOf => json!({
             "mode": "as-of",
             "parameter": "asOf",
-            "required": true,
+            "required": false,
+            "requiredOnFirstPage": true,
             "schema": query
                 .temporal
                 .as_ref()
@@ -399,12 +410,16 @@ fn request(surface: &AuthorizedSurface<'_>, query: Option<&CompiledQueryOperatio
             value["body"] = json!("json_patch");
             value["contentType"] = json!("application/json-patch+json");
             value["patchPathPrefix"] = json!("/data/");
-            value["patchOperations"] = json!(["add", "replace", "remove", "test"]);
+            let (schema, operations) = crate::artifacts::json_patch_array_schema(
+                surface.entity,
+                [surface.context.selected_profile()],
+            );
+            value["patchOperations"] = json!(operations);
             value["removeSemantics"] = json!("set_null");
             value["ifMatchRequired"] = json!(true);
             value["idempotencyKeyRequired"] = json!(true);
             value["mutationSemantics"] = json!("direct");
-            value["schema"] = crate::artifacts::json_patch_array_schema();
+            value["schema"] = schema;
         }
         Operation::Tombstone => {
             value["body"] = json!("none");
@@ -432,7 +447,13 @@ fn request(surface: &AuthorizedSurface<'_>, query: Option<&CompiledQueryOperatio
                 Some(&profile_batch_writable_fields(surface)),
                 batch.maximum_items,
                 profile.operations.contains(&Operation::Create),
-                profile.operations.contains(&Operation::Patch),
+                profile.operations.contains(&Operation::Patch).then(|| {
+                    crate::artifacts::json_patch_array_schema(
+                        surface.entity,
+                        [surface.context.selected_profile()],
+                    )
+                    .0
+                }),
             );
         }
         Operation::Lookup => {
