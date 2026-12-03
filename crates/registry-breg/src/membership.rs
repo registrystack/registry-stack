@@ -73,6 +73,7 @@ pub(crate) fn validate(
                         | Operation::Tombstone
                         | Operation::Batch
                         | Operation::Import
+                        | Operation::Reference
                 )
             }) || (!profile.writable_fields.is_empty()
                 && !writes

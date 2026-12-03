@@ -105,6 +105,11 @@ __SUBJECT__-consent-link-steward:
       operations: [create, get, list, patch]
       readableFields: [subject, principal, active]
       writableFields: [subject, principal, active]
+    # A link names its subject. The steward may name any subject and reads none.
+    - recordType: __SUBJECT__
+      rowBoundaries: unrestricted
+      operations: [reference]
+      readableFields: []
 __SUBJECT__-consent-recipient:
   principalClaim: __CLAIM__
   requiredScopes: ['consent:__SUBJECT__:read']

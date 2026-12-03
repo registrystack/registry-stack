@@ -3333,6 +3333,7 @@ fn operation_response_shape(spec: OpenApiOperationSpec<'_>) -> &'static str {
         Operation::Import => {
             unreachable!("import routes are served only by the ingestion-run surface")
         }
+        Operation::Reference => unreachable!("a reference grant has no route"),
     }
 }
 
@@ -3431,6 +3432,7 @@ fn operation_parameters(
         Operation::Import => {
             unreachable!("import routes are served only by the ingestion-run surface")
         }
+        Operation::Reference => unreachable!("a reference grant has no route"),
     }
     parameters
 }
@@ -3639,6 +3641,7 @@ fn operation_request_body(spec: OpenApiOperationSpec<'_>) -> Option<Value> {
         Operation::Import => {
             unreachable!("import routes are served only by the ingestion-run surface")
         }
+        Operation::Reference => unreachable!("a reference grant has no route"),
     }
 }
 
@@ -3891,6 +3894,7 @@ fn operation_responses(spec: OpenApiOperationSpec<'_>) -> Value {
         Operation::Import => {
             unreachable!("import routes are served only by the ingestion-run surface")
         }
+        Operation::Reference => unreachable!("a reference grant has no route"),
         Operation::Invoke | Operation::Start => success_response(
             "Action accepted",
             StatusResponseHeaders::ActionMutation,
@@ -5358,6 +5362,7 @@ pub(crate) fn operation_name(operation: Operation) -> &'static str {
         Operation::Invoke => "invoke",
         Operation::Start => "start",
         Operation::Import => "import",
+        Operation::Reference => "reference",
     }
 }
 

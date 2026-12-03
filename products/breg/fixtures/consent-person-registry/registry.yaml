@@ -210,6 +210,10 @@ accessProfiles:
         operations: [create, get, list, patch]
         readableFields: [subject, principal, active]
         writableFields: [subject, principal, active]
+      - recordType: person
+        rowBoundaries: unrestricted
+        operations: [reference]
+        readableFields: []
   person-consent-recipient:
     principalClaim: registry_principal
     requiredScopes: ['consent:person:read']
