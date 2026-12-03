@@ -4931,7 +4931,8 @@ async fn workspace_temporal_capabilities_and_no_store_cover_success_and_refusal(
         .find(|operation| operation["query"]["kind"] == "as-of")
         .unwrap();
     assert_eq!(as_of["query"]["temporal"]["parameter"], "asOf");
-    assert_eq!(as_of["query"]["temporal"]["required"], true);
+    assert_eq!(as_of["query"]["temporal"]["required"], false);
+    assert_eq!(as_of["query"]["temporal"]["requiredOnFirstPage"], true);
     assert_eq!(
         as_of["query"]["temporal"]["schema"],
         json!({"type": "string", "format": "date"}),
