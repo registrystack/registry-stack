@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Operator transport binding and inert producer export. Never a source action bridge.
+use registry_breg_client::{BaseRegistryClientConfig, PeerPolicy};
 use registry_casework_core::{ReviewContextContract, ReviewContextError};
-use registry_platform_config::sha256_uri;
+use registry_platform_config::{sha256_uri, Posture};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::time::Duration;
 
 pub const DESCRIPTION_API_VERSION: &str =
     "id.registrystack.org/formats/casework/breg-context-export/v1alpha1";
@@ -139,6 +141,21 @@ const RESOURCE_URI_RULE: &str =
     "the resource must be one absolute URI without a fragment or userinfo";
 
 impl BregBinding {
+    fn client_config(
+        &self,
+        posture: Posture,
+    ) -> Result<BaseRegistryClientConfig, ReviewContextError> {
+        let peer = match posture {
+            Posture::Production => PeerPolicy::RefuseDevelopmentPeer,
+            Posture::Development => PeerPolicy::AcceptDevelopmentPeer,
+        };
+        let base_url = url::Url::parse(&self.base_url).map_err(|_| ReviewContextError::Invalid)?;
+        // Keep the SDK receive budget aligned with BReg's context batch framing.
+        Ok(BaseRegistryClientConfig::new(base_url, peer)
+            .with_attempt_timeout(Duration::from_secs(30))
+            .with_connect_timeout(Duration::from_secs(10)))
+    }
+
     /// Checks the binding as provider construction reads it, without
     /// resolving a secret or reading a context export. The client identifier
     /// is a secret, so the identity check runs with a stand-in; the key and
@@ -326,15 +343,11 @@ pub fn build_provider(
     policy: &registry_casework_core::ReviewContextProviderPolicy,
     description: &[u8],
     secrets: &registry_platform_config::SecretResolver,
-    posture: registry_platform_config::Posture,
+    posture: Posture,
 ) -> Result<crate::BregContextProvider, ReviewContextError> {
-    use registry_breg_client::{
-        BaseRegistryClient, BaseRegistryClientConfig, PeerPolicy, PrivateKeyJwt,
-        PrivateKeyJwtConfig,
-    };
-    use registry_platform_config::Posture;
+    use registry_breg_client::{BaseRegistryClient, PrivateKeyJwt, PrivateKeyJwtConfig};
     use registry_platform_crypto::PrivateJwk;
-    use std::{sync::Arc, time::Duration};
+    use std::sync::Arc;
     if description.is_empty() || description.len() > 1024 * 1024 {
         return Err(ReviewContextError::Invalid);
     }
@@ -395,18 +408,9 @@ pub fn build_provider(
         token = token.with_scopes(scopes.clone());
     }
     let token = PrivateKeyJwt::new(token).map_err(|_| ReviewContextError::Invalid)?;
-    let peer = match posture {
-        Posture::Production => PeerPolicy::RefuseDevelopmentPeer,
-        Posture::Development => PeerPolicy::AcceptDevelopmentPeer,
-    };
-    // The SDK response bound covers complete BReg context batches and scalar form projections.
-    let config = BaseRegistryClientConfig::new(
-        url::Url::parse(&binding.base_url).map_err(|_| ReviewContextError::Invalid)?,
-        peer,
-    )
-    .with_token_provider(Arc::new(token))
-    .with_attempt_timeout(Duration::from_secs(30))
-    .with_connect_timeout(Duration::from_secs(10));
+    let config = binding
+        .client_config(posture)?
+        .with_token_provider(Arc::new(token));
     let client = BaseRegistryClient::new(config).map_err(|_| ReviewContextError::Invalid)?;
     let mut provider = crate::BregContextProvider::new(
         policy.id.clone(),
@@ -495,6 +499,17 @@ mod tests {
             "scopes": ["registry:proposal:review"],
             "generation": "casework-source-v1"
         })
+    }
+
+    #[test]
+    fn provider_client_config_keeps_the_sdk_response_budget() {
+        use registry_breg_client::DEFAULT_MAXIMUM_RESPONSE_BYTES;
+
+        let binding: BregBinding = serde_json::from_value(offline_binding()).unwrap();
+        let config = binding.client_config(Posture::Development).unwrap();
+        let rendered = format!("{config:?}");
+        let field = format!("maximum_response_bytes: {DEFAULT_MAXIMUM_RESPONSE_BYTES},");
+        assert!(rendered.contains(&field), "expected {field} in {rendered}");
     }
 
     #[test]
