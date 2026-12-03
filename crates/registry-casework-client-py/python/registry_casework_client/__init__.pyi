@@ -417,6 +417,7 @@ class ValidationDetail(TypedDict):
 class CaseworkClientError(Exception):
     kind: CaseworkErrorKind
     code: CaseworkProblemCode | None
+    problem_type: str | None
     detail: str | None
     status: SafeInteger | None
     trace_id: str | None

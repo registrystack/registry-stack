@@ -1,0 +1,101 @@
+[
+  {
+    "name": "future",
+    "status": 409,
+    "headers": {},
+    "body": "{\"type\":\"https://id.registrystack.org/problems/registry-casework/review/future-safe\",\"status\":409,\"code\":\"review.future-safe\",\"traceId\":\"0123456789abcdef0123456789abcdef\",\"title\":\"Synthetic future title\",\"detail\":\"Synthetic future detail\",\"futureMember\":{\"prose\":\"Synthetic future extension\"}}",
+    "direct": true,
+    "delegated": true
+  },
+  {
+    "name": "future-server-error",
+    "status": 503,
+    "headers": {},
+    "body": "{\"type\":\"https://id.registrystack.org/problems/registry-casework/review/future-safe\",\"status\":503,\"code\":\"review.future-safe\",\"traceId\":\"0123456789abcdef0123456789abcdef\",\"title\":\"Synthetic future title\",\"detail\":\"Synthetic future detail\",\"futureMember\":{\"prose\":\"Synthetic future extension\"}}",
+    "direct": true,
+    "delegated": true
+  },
+  {
+    "name": "future-wrong-casework-type",
+    "status": 409,
+    "headers": {},
+    "body": "{\"type\":\"https://id.registrystack.org/problems/registry-casework/review/unrelated\",\"status\":409,\"code\":\"review.future-safe\",\"traceId\":\"0123456789abcdef0123456789abcdef\",\"title\":\"Synthetic future title\",\"detail\":\"Synthetic future detail\",\"futureMember\":{\"prose\":\"Synthetic future extension\"}}",
+    "direct": false,
+    "delegated": false
+  },
+  {
+    "name": "body-status-mismatch",
+    "status": 409,
+    "headers": {},
+    "body": "{\"type\":\"https://id.registrystack.org/problems/registry-casework/review/future-safe\",\"status\":400,\"code\":\"review.future-safe\",\"traceId\":\"0123456789abcdef0123456789abcdef\",\"title\":\"Synthetic future title\",\"detail\":\"Synthetic future detail\",\"futureMember\":{\"prose\":\"Synthetic future extension\"}}",
+    "direct": false,
+    "delegated": false
+  },
+  {
+    "name": "generic",
+    "status": 409,
+    "headers": {},
+    "body": "{\"type\":\"https://provider.example/problems/future-safe\",\"status\":409,\"code\":\"provider.future-safe\",\"traceId\":\"0123456789abcdef0123456789abcdef\",\"title\":\"Synthetic future title\",\"detail\":\"Synthetic future detail\",\"futureMember\":{\"prose\":\"Synthetic future extension\"}}",
+    "direct": false,
+    "delegated": true
+  },
+  {
+    "name": "known-changed-prose",
+    "status": 400,
+    "headers": {},
+    "body": "{\"type\":\"https://id.registrystack.org/problems/registry-casework/request/invalid\",\"status\":400,\"code\":\"request.invalid\",\"traceId\":\"0123456789abcdef0123456789abcdef\",\"title\":\"Synthetic future title\",\"detail\":\"Synthetic future detail\",\"futureMember\":{\"prose\":\"Synthetic future extension\"}}",
+    "direct": true,
+    "delegated": true
+  },
+  {
+    "name": "known-wrong-type",
+    "status": 400,
+    "headers": {},
+    "body": "{\"type\":\"https://provider.example/problems/future-safe\",\"status\":400,\"code\":\"request.invalid\",\"traceId\":\"0123456789abcdef0123456789abcdef\",\"title\":\"Synthetic future title\",\"detail\":\"Synthetic future detail\",\"futureMember\":{\"prose\":\"Synthetic future extension\"}}",
+    "direct": false,
+    "delegated": false
+  },
+  {
+    "name": "known-wrong-status",
+    "status": 409,
+    "headers": {},
+    "body": "{\"type\":\"https://id.registrystack.org/problems/registry-casework/request/invalid\",\"status\":409,\"code\":\"request.invalid\",\"traceId\":\"0123456789abcdef0123456789abcdef\",\"title\":\"Synthetic future title\",\"detail\":\"Synthetic future detail\",\"futureMember\":{\"prose\":\"Synthetic future extension\"}}",
+    "direct": false,
+    "delegated": false
+  },
+  {
+    "name": "success-status",
+    "status": 201,
+    "headers": {},
+    "body": "{\"type\":\"https://id.registrystack.org/problems/registry-casework/review/future-safe\",\"status\":201,\"code\":\"review.future-safe\",\"traceId\":\"0123456789abcdef0123456789abcdef\",\"title\":\"Synthetic future title\",\"detail\":\"Synthetic future detail\",\"futureMember\":{\"prose\":\"Synthetic future extension\"}}",
+    "direct": false,
+    "delegated": false
+  },
+  {
+    "name": "redirect-status",
+    "status": 302,
+    "headers": {},
+    "body": "{\"type\":\"https://id.registrystack.org/problems/registry-casework/review/future-safe\",\"status\":302,\"code\":\"review.future-safe\",\"traceId\":\"0123456789abcdef0123456789abcdef\",\"title\":\"Synthetic future title\",\"detail\":\"Synthetic future detail\",\"futureMember\":{\"prose\":\"Synthetic future extension\"}}",
+    "direct": false,
+    "delegated": false
+  },
+  {
+    "name": "unpaired-validation",
+    "status": 400,
+    "headers": {
+      "registry-review-validation-path": "$.display",
+      "registry-casework-validation-path": "$.display"
+    },
+    "body": "{\"type\":\"https://id.registrystack.org/problems/registry-casework/request/invalid\",\"status\":400,\"code\":\"request.invalid\",\"traceId\":\"0123456789abcdef0123456789abcdef\",\"title\":\"Synthetic future title\",\"detail\":\"Synthetic future detail\",\"futureMember\":{\"prose\":\"Synthetic future extension\"}}",
+    "direct": false,
+    "delegated": false
+  },
+  {
+    "name": "wrong-trace",
+    "status": 409,
+    "headers": {},
+    "body": "{\"type\":\"https://id.registrystack.org/problems/registry-casework/review/future-safe\",\"status\":409,\"code\":\"review.future-safe\",\"traceId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"title\":\"Synthetic future title\",\"detail\":\"Synthetic future detail\",\"futureMember\":{\"prose\":\"Synthetic future extension\"}}",
+    "direct": false,
+    "delegated": false
+  }
+]

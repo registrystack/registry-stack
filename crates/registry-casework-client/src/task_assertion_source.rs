@@ -356,6 +356,7 @@ mod tests {
             let error = assertion_error(CaseworkClientError::Problem {
                 status,
                 code: CaseworkProblemCode::Unknown("remote-private-canary".into()),
+                problem_type: None,
                 detail: Some("remote-private-canary".into()),
                 trace_id: Some("remote-private-canary".into()),
                 validation: None,
