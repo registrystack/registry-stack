@@ -1003,11 +1003,11 @@ applications that parse JSON numbers losslessly.
 ### BReg error contract
 
 Python raises `breg.BaseRegistryClientError`, an `Exception`, with `kind`, `code`, `problem_type`,
-`refusal_code`, `reason_code`, `field_path`, `constraint`, `status`, `trace_id`, `transport_kind`,
-`token_kind`, and the boolean `outcome_unknown`. An absent member is `None`. Node rejects with
-`breg.BaseRegistryClientError`, an `Error` with `kind`, the boolean `outcomeUnknown`, and the
-optional `code`, `problemType`, `refusalCode`, `reasonCode`, `fieldPath`, `constraint`, `status`, `traceId`,
-`transportKind`, and `tokenKind`.
+`refusal_code`, `reason_code`, `guard_reason`, `field_path`, `constraint`, `status`, `trace_id`,
+`transport_kind`, `token_kind`, and the boolean `outcome_unknown`. An absent member is `None`.
+Node rejects with `breg.BaseRegistryClientError`, an `Error` with `kind`, the boolean `outcomeUnknown`, and the
+optional `code`, `problemType`, `refusalCode`, `reasonCode`, `guardReason`, `fieldPath`,
+`constraint`, `status`, `traceId`, `transportKind`, and `tokenKind`.
 
 | Kind | Meaning |
 | --- | --- |
@@ -1055,6 +1055,8 @@ See the [error tables](../breg-client-capabilities/#errors) for the fields carri
     crates/registry-breg-client/tests/write_http_boundary.rs,
     row_local_constraint_conflicts_remain_typed,
     crates/registry-breg-client-node/__test__/binding.test.js;
+    crates/registry-breg-client-node/__test__/action-refusals.test.js;
+    crates/registry-breg-client-py/tests/python/test_action_refusals.py;
     crates/registry-breg-client-py/tests/python/test_errors.py,
     test_unknown_problem_codes_fall_back_to_http_status_semantics;
     crates/registry-breg-client/tests/proposal_response_http_boundary.rs,
@@ -1297,7 +1299,8 @@ carry no registered recovery meaning.
 
 When you call the shared Rust Review client directly, read the status and `ReviewProblem` from
 `ReviewClientError::Problem`. Read the provider's code from `problem.code.as_str()` and its type
-URI from `problem.problem_type()`.
+URI from `problem.problem_type()`. Rust's `Display` and `Debug` output both include the provider's
+code for this error. The `Debug` output also includes the validation details when present.
 
 `review.policy-mismatch` is a `409` refusal of the expected policy binding. Validation details name
 a bounded field `path` and closed `reason`, such as `policy-not-allowed`, `schema-mismatch`,
