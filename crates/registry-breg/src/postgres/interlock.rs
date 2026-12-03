@@ -475,11 +475,10 @@ impl DedicatedApplyConnection {
         Ok(())
     }
 
-    /// Installs engine-owned catalog additions carried by an exact verified
-    /// package feature transition. No package-authored SQL is accepted; the
-    /// installation commits only after the target managed catalog verifies in
-    /// the same transaction.
-    pub(crate) async fn install_successor_engine_features(
+    /// Reconciles engine-owned schema and runtime grants without executing
+    /// package DDL. It commits only if the managed catalog matches the exact
+    /// verified target in the same transaction.
+    pub(crate) async fn reconcile_exact_target_catalog(
         &mut self,
         registry: &CompiledRegistry,
         target: &ExpectedRegistryIdentity,
