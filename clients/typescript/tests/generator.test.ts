@@ -704,3 +704,178 @@ for (const status of ['200', '401', '403', 'default']) {
     assert.throws(() => generate(JSON.stringify(input)), /x-registry-empty-answer.*404.*410/u)
   })
 }
+
+test('BReg permits open Patch values only on effective operation branches', async t => {
+  const operation = (op: string, value: boolean | undefined, path: string) => ({
+    type: 'object',
+    additionalProperties: false,
+    required: ['op', 'path', ...(value === undefined ? [] : ['value'])],
+    properties: {
+      op: { const: op },
+      path: { type: 'string', enum: [path] },
+      ...(value === undefined ? {} : { value }),
+    },
+  })
+  const patch = {
+    type: 'array',
+    minItems: 1,
+    maxItems: 128,
+    items: { oneOf: [
+      operation('add', true, '/data/editable'),
+      operation('replace', true, '/data/editable'),
+      operation('remove', undefined, '/data/editable'),
+      operation('test', true, '/data/readable'),
+    ] },
+  }
+  const item = (name: string) => ({
+    type: 'object',
+    required: ['operation', 'patch'],
+    properties: { operation: { const: name }, patch },
+  })
+  const request = (id: string, media: string, schema: object) => ({
+    operationId: id,
+    requestBody: { required: true, content: { [media]: { schema } } },
+    responses: { 200: { description: 'Accepted' } },
+  })
+  const direct = (schema: object) => ({ patch: request('patchRecord', 'application/json-patch+json', schema) })
+  const group = (id: string, items: object[]) => ({ post: request(id, 'application/json', {
+    type: 'object',
+    required: ['items'],
+    properties: { items: { type: 'array', items: { oneOf: items } } },
+  }) })
+  const directPath = '/v1/records/enrolments/{record_id}'
+  const batchPath = '/v1/records/enrolments:batch'
+  const chunkPath = '/v1/records/enrolments/ingestion-runs/{run_id}/chunks'
+  const create = {
+    type: 'object',
+    required: ['operation', 'data'],
+    properties: { operation: { const: 'create' }, data: { type: 'string' } },
+  }
+  const settings = { breg: true }
+  const source = {
+    ...document({ type: 'string' }),
+    paths: {
+      [directPath]: direct(patch),
+      [batchPath]: group('batchRecords', [create, item('patch')]),
+      [chunkPath]: group('submitChunk', [item('patch')]),
+    },
+  }
+  const output = generate(JSON.stringify(source), settings)
+  assert.match(output, /"patchRecord": .*"value": JsonValue/u)
+  assert.match(output, /"batchRecords": .*"value": JsonValue/u)
+  assert.match(output, /"submitChunk": .*"value": JsonValue/u)
+
+  const add = operation('add', true, '/data/editable')
+  for (const [name, branch] of [
+    ['optional op', { ...add, required: ['path', 'value'] }],
+    ['optional path', { ...add, required: ['op', 'value'] }],
+    ['untyped path', { ...add, properties: { ...add.properties, path: { enum: ['/data/editable'] } } }],
+    ['missing path', { ...add, properties: { op: add.properties.op, value: true } }],
+  ] as const) {
+    await t.test('refuses open value with ' + name, () => {
+      const schema = { ...patch, items: { oneOf: [branch] } }
+      assert.throws(() => generate(JSON.stringify({
+        ...source, paths: { [directPath]: direct(schema) },
+      }), settings), /oneOf\/0\/properties\/value: unconstrained schema/u)
+    })
+  }
+  for (const [path, id, items] of [
+    [batchPath, 'batchRecords', [create]],
+    [chunkPath, 'submitChunk', []],
+  ] as const) {
+    await t.test('refuses open value with optional operation in ' + id, () => {
+      const optionalOperation = { ...item('patch'), required: ['patch'] }
+      assert.throws(() => generate(JSON.stringify({
+        ...source, paths: { [path]: group(id, [...items, optionalOperation]) },
+      }), settings), /properties\/patch\/items\/oneOf\/0\/properties\/value: unconstrained schema/u)
+    })
+  }
+
+  const remove = { ...patch, items: { oneOf: [operation('remove', true, '/data/editable')] } }
+  assert.throws(() => generate(JSON.stringify({
+    ...source, paths: { [directPath]: direct(remove) },
+  }), settings), /oneOf\/0\/properties\/value: unconstrained schema/u)
+  assert.throws(() => generate(JSON.stringify({
+    ...source, paths: { [chunkPath]: group('submitChunk', [item('create')]) },
+  }), settings), /oneOf\/0\/properties\/value: unconstrained schema/u)
+  assert.throws(() => generate(JSON.stringify({
+    ...source, paths: { [batchPath]: group('batchRecords', [{ ...create, properties: {
+      ...create.properties, data: true,
+    } }]) },
+  }), settings), /oneOf\/0\/properties\/data: unconstrained schema/u)
+})
+
+test('BReg canonical as-of continuations omit first-page query options', async (t) => {
+  const path = '/v1/records/enrolments:as-of'
+  const operationId = 'records.enrolments.asOf'
+  const source = {
+    ...document({ type: 'string' }),
+    paths: { [path]: { get: {
+      operationId,
+      'x-registry-queryKind': 'as-of',
+      parameters: [
+        { in: 'query', name: 'accessProfile', schema: { type: 'string' } },
+        { in: 'query', name: 'asOf', required: true, schema: { type: 'string', format: 'date' } },
+        { in: 'query', name: 'limit', schema: { type: 'integer', minimum: 1 } },
+        { in: 'query', name: 'cursor', schema: { type: 'string' } },
+      ],
+      responses: {
+        200: { description: 'As-of page', content: { 'application/json': { schema: {
+          type: 'object',
+          required: ['items', 'pageInfo'],
+          properties: {
+            items: { type: 'array', items: { type: 'string' } },
+            pageInfo: { type: 'object', properties: { nextCursor: { type: ['string', 'null'] } } },
+          },
+        } } } },
+      },
+    } } },
+  }
+  const text = JSON.stringify(source)
+  const entry = fileURLToPath(new URL('../generated/breg-minimal.ts', import.meta.url))
+  const output = generate(text, { breg: true, coreImport: '../core.ts', schemaImport: '../schema.ts' }) + `
+declare const client: Client
+client.call('records.enrolments.asOf', { query: { asOf: '2026-01-01', limit: 3 } })
+client.call('records.enrolments.asOf', { query: { cursor: 'next', accessProfile: 'operator' } })
+// @ts-expect-error a first page needs asOf
+client.call('records.enrolments.asOf', { query: { limit: 3 } })
+// @ts-expect-error an exclusive cursor carries asOf
+client.call('records.enrolments.asOf', { query: { asOf: '2026-01-01', cursor: 'next' } })
+// @ts-expect-error an exclusive cursor carries the original page size
+client.call('records.enrolments.asOf', { query: { cursor: 'next', limit: 3 } })
+`
+  const options: ts.CompilerOptions = {
+    strict: true, noEmit: true, skipLibCheck: true, types: [],
+    target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.NodeNext, allowImportingTsExtensions: true,
+  }
+  const host = ts.createCompilerHost(options)
+  const readFile = host.readFile
+  host.readFile = name => name === entry ? output : readFile(name)
+  assert.equal(ts.formatDiagnostics(ts.getPreEmitDiagnostics(ts.createProgram([entry], options, host)), host), '')
+
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'registry-as-of-')))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const root = dirname(fileURLToPath(new URL('../generate.ts', import.meta.url)))
+  const file = join(dir, 'client.ts')
+  writeFileSync(file, generate(text, {
+    breg: true, coreImport: join(root, 'core.ts'), schemaImport: join(root, 'schema.ts'),
+  }))
+  const { Client } = await import(file)
+  const { Transport, allPages } = await import('../core.ts')
+  const seen: URL[] = []
+  const client = new Client(new Transport({
+    baseUrl: 'https://registry.example', token: () => 'fixture',
+    fetch: async url => {
+      seen.push(new URL(String(url)))
+      return seen.length === 1
+        ? Response.json({ items: ['first'], pageInfo: { nextCursor: 'opaque+/=' } })
+        : Response.json({ items: ['second'], pageInfo: { nextCursor: null } })
+    },
+  }))
+  const query = { accessProfile: 'operator', asOf: '2026-01-01', limit: 3 }
+  assert.deepEqual(await allPages(cursor => client.records_enrolments_asOfPage({ query }, cursor)), ['first', 'second'])
+  assert.deepEqual(seen.map(url => [url.pathname, Object.fromEntries(url.searchParams)]), [
+    [path, { ...query, limit: '3' }],
+    [path, { accessProfile: 'operator', cursor: 'opaque+/=' }],
+  ])
+})
