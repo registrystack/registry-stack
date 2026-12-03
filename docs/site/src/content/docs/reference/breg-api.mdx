@@ -106,6 +106,7 @@ that served it, the value `breg --version` prints. The concealed 404 does not ca
     crates/registry-breg/src/api/actions.rs; crates/registry-breg/src/immediate_actions.rs;
     crates/registry-breg/src/api/attachments.rs, mutate();
     crates/registry-breg/src/api/ingestion.rs, routes(), parse_list_query(), create_run_answer(), list_runs_answer();
+    crates/registry-breg/src/postgres/mutation.rs, list_ingestion_runs();
     crates/registry-breg/src/api/access_log.rs;
     crates/registry-breg/src/api/gis.rs;
     crates/registry-breg/tests/startup_http.rs. */}
@@ -213,9 +214,10 @@ checks answers `400 query.cursor-invalid`. With `$count`, the response carries t
 ## Query options
 
 Options apply only where the grant permits them: `$select` draws from `readableFields`, `$filter`
-from `filterableFields`, `$orderby` from `sortableFields`, and `$count` needs `allowCount`. Anything
-else answers `400 query.invalid` with `fieldPath` naming the parameter. An unknown field and a
-withheld field return the same problem, and the field itself is never named.
+from `filterableFields`, `$orderby` from `sortableFields`, and `$count` needs `allowCount`.
+A `400 query.invalid` response can name the offending parameter in `fieldPath`.
+Some query faults report the whole query or omit the location.
+An unknown field and a withheld field return the same problem, and the field itself is never named.
 
 A grant that sets `requiredFilters` also refuses a list, and a `$count`, whose `$filter` does not
 pin every field of one listed set with a top-level `eq` predicate. The answer is
@@ -336,8 +338,9 @@ bounded by its `batch.maximumItems` and `batch.maximumBytes`:
 }
 ```
 
-The response is `{"snapshot", "results"}`. Each result carries `operation`, `recordId`,
-`revisionIdentifier`, `etag`, and `domainData`.
+The response carries `snapshot` and lists its `results` in request order. Each result contains
+`operation`, a Record under `record`, and its quoted strong `etag`. Read `record.recordId`,
+`record.revisionId`, and `record.domainData`. Keep the revision ID as a decimal string.
 
 `changeContext` is optional and covers the whole batch; an item-level override is refused. A
 `correction` requires a nonempty `reasonCode`. `reasonCode` holds at most 64 UTF-8 bytes,
@@ -347,9 +350,9 @@ violated constraint rolls back every item.
 
 ### Idempotency
 
-Send `Idempotency-Key` (1 to 256 visible ASCII bytes, without a comma or semicolon) on any create,
-patch, tombstone, or batch. Proposal starts and transitions, attachment changes, immediate Actions,
-and statistics publications require it.
+Send `Idempotency-Key` (1 to 256 visible ASCII bytes, without a comma or semicolon) on Record create,
+patch, tombstone, or `:batch` requests. Proposal starts and transitions, attachment changes,
+immediate Actions, and statistics publications require it.
 
 - Keys are scoped to the verified issuer and principal; two callers never share one.
 - A spent key answers `409 idempotency.key-reused` on any different request: the binding names the
@@ -373,10 +376,12 @@ and statistics publications require it.
 
 An ingestion run is the durable checkpoint of one bulk load that the client drives one chunk at a
 time. The client keeps the source; the server keeps the checkpoint and never recomputes the source.
-Only a chunk submission advances a run, and every operation rechecks the caller's authority against
-the compiled batch route. A run is visible only to the issuer and principal that created it;
-another caller's run and an unknown run answer the same 404. Run responses carry operational
-metadata only, never source rows or record values. Every ingestion response carries
+Only a chunk submission advances the checkpoint. Every request rechecks the caller's authority
+against the Record type's compiled bulk route (`batch` or `import`).
+Listing, reading, submitting chunks, cancelling, and recovering receipts require the creator's
+verified issuer and principal and the run's bound profile and access context.
+After route admission, another caller's run and an unknown run answer the same 404 on routes that
+take a run ID. A run document carries operational metadata only. Every ingestion response carries
 `Cache-Control: no-store`.
 
 Send a valid [`Registry-Access-Reason`](#access-reason) header on each Batch-backed ingestion
@@ -384,14 +389,17 @@ request when its grant requires a reason. A Batch-backed chunk can also supply t
 referenced Record type whose grant requires one. Import-backed ingestion ignores the header.
 BReg discards the reason text after validation for ingestion.
 
-The ingestion routes refuse an `Idempotency-Key` header with `400 request.invalid`. The server
-derives each chunk's attempt key from the run ID, input digest, chunk index, and chunk digest, so
-resubmitting the exact chunk is always safe. For the procedure, see
+After admission, the three POST handlers (create, submit chunk, and cancel) refuse an
+`Idempotency-Key` header with `400 request.invalid`. The server derives a fresh chunk's attempt key
+from the run ID, input digest, chunk index, and chunk digest. For the procedure, see
 [load records through an import window](../../operate/breg-data/#load-records-through-an-import-window).
 
-{/* Evidence: crates/registry-breg/src/api/ingestion.rs, create_run(), submit_chunk(), ingestion_response(),
+{/* Evidence: crates/registry-breg/src/api/ingestion.rs, create_run(), submit_chunk(), cancel_run(), ingestion_response(),
     admit_ingestion(), ingestion_openapi_publishes_the_selected_grants_reason_precondition;
-    crates/registry-breg/src/ingestion_store.rs, IngestionRunRecord created_issuer and created_subject;
+    crates/registry-breg/src/postgres/mutation.rs, created_by(), visible_run(), and ingestion_context_reference();
+    crates/registry-breg/tests/postgres_ingestion_runs.rs, run_access_is_creator_scoped_and_possession_grants_nothing,
+    listing_runs_filters_by_the_callers_bound_access_context, run_reading_requires_the_runs_bound_access_context,
+    run_cancellation_requires_the_runs_bound_access_context, and run_receipts_replay_only_under_the_bound_access_context;
     crates/registry-breg/src/data.rs, ingestion_route() and ingestion_chunk_idempotency_key(). */}
 
 ### Create a run
@@ -427,7 +435,10 @@ Record type holds an open import authority for the profile whose remaining volum
 `412 precondition.failed` and no run exists.
 
 {/* Evidence: crates/registry-breg/src/api/ingestion.rs, parse_create_run_body(), MAX_RUN_DOCUMENT_BYTES, MAXIMUM_JAVASCRIPT_SAFE_INTEGER, create_run_schema();
-    crates/registry-breg/src/data.rs, CHUNK_ALGORITHM_VERSION. */}
+    crates/registry-breg/src/data.rs, CHUNK_ALGORITHM_VERSION;
+    crates/registry-breg/src/postgres/mutation.rs, create_ingestion_run_in();
+    crates/registry-breg/tests/postgres_import_authority.rs, an_import_run_is_refused_without_an_open_authority,
+    an_open_authority_admits_a_run_that_names_it, and a_batch_run_needs_no_authority. */}
 
 ### The run document
 
@@ -450,8 +461,8 @@ Record type holds an open import authority for the profile whose remaining volum
 `importAuthorityClosed`, `chunkMismatch`, `runNotOpen`, or `unavailable`. `invalidItem` and
 `refused` leave the checkpoint where it was: continue the remainder in a successor run.
 
-A run whose binding no longer matches the active package reports `blocked` with
-`activePackageChanged`. An import run whose authority closed, expired, or ran out of volume reports
+An open run whose binding no longer matches the active package reports `blocked` with
+`activePackageChanged`. Completed and cancelled runs keep their status. An import run whose authority closed, expired, or ran out of volume reports
 `blocked` with `importAuthorityClosed` at its next chunk, which commits nothing and answers
 `409 ingestion.run-blocked`. A blocked run stays readable and never resumes; continue in a successor
 run.
@@ -467,7 +478,7 @@ exactly these members:
 | Member | Rule |
 | --- | --- |
 | `chunkIndex` | Nonnegative integer. A fresh chunk must equal `nextChunkIndex`. |
-| `items` | 1 to `maximumItems` batch items, each the object the `:batch` route accepts, all with the run's operation. |
+| `items` | 1 to `maximumItems` items in the batch item format, all with the run's operation. |
 | `digest` | SHA-256 of the canonical JSON of `{"items": [...]}`, 64 lowercase hexadecimal characters. That canonical body must fit in `maximumBytes`. |
 | `prefixDigest` | SHA-256 of the source bytes from the start through the end of this chunk's last item. On the last chunk it must equal `inputDigest`. |
 
@@ -475,10 +486,15 @@ The chunking algorithm is greedy: each chunk takes as many consecutive source it
 `maximumItems` and `maximumBytes`, and every remaining chunk must still hold at least one item.
 
 A committed chunk answers `200` with `{"run", "receipt"}`. Its records, revisions, audit, receipt,
-and checkpoint advance commit in one transaction. A chunk index below `nextChunkIndex` is a replay:
-when its `digest` and `prefixDigest` equal the stored ones, the answer is the stored receipt with
-`replayed: true` and nothing is written. Any other mismatch of index, digest, prefix digest, count,
-or operation answers `409 ingestion.chunk-mismatch` and writes nothing.
+and checkpoint advance commit in one transaction.
+For an index below `nextChunkIndex`, BReg checks that the submitted items hash to `digest` and fit
+the run's byte bound, and that `digest` and `prefixDigest` match the committed chunk.
+With current route authority and the run's bound access context, an exact replay can recover a
+retained receipt even after the run closes or the package changes.
+A successful replay returns `replayed: true` and updates `lastAttempt` without writing any records
+or advancing the checkpoint.
+A submission that fails the chunk binding checks returns `409 ingestion.chunk-mismatch` without
+advancing the checkpoint.
 
 An item whose prospective row falls outside the run profile's row boundary, or whose reference
 target is missing, tombstoned, or outside the profile's reach, answers with a value-free
@@ -490,25 +506,29 @@ checkpoint unchanged.
 | `chunkIndex`, `digest` | The committed chunk. |
 | `replayed` | `true` when this answer replays an earlier commit. |
 | `erased` | Always `false` in a served receipt. |
-| `batch` | The `{"snapshot", "results"}` answer the chunk committed, projected to the fields the run's profile can read now. |
+| `batch` | The [Batch response](#batch) for the committed chunk, projected to the fields the run's profile can read now. |
 
-`GET /v1/records/{route}/ingestion-runs/{run_id}/chunks/{chunk_index}/receipt` returns the same
-receipt without resending the chunk. A receipt is erased with the record history it describes;
-then the read, and an exact replay of that chunk, answer `410 ingestion.receipt-erased`. The
-chunk's counts stay in the run.
+`GET /v1/records/{route}/ingestion-runs/{run_id}/chunks/{chunk_index}/receipt` recovers the retained
+receipt under the same authority without resending the chunk. It returns the receipt object directly.
+Read the ordered results under `batch.results` on both that object and the receipt returned by
+chunk submission.
+BReg erases the receipt with the record history it describes.
+An admitted receipt read or exact replay then answers `410 ingestion.receipt-erased`.
+The chunk's counts stay in the run.
 
 {/* Evidence: crates/registry-breg/src/api/ingestion.rs, parse_chunk_body(), valid_digest(), submit_chunk_schema(), ingestion_chunk_receipt_schema(), chunk_receipt();
     crates/registry-breg/src/data.rs, plan_chunks() and canonical_chunk_body();
     crates/registry-breg/src/mutation.rs, terminal-chunk check chunk_binding.prefix_digest != run.input_digest;
-    crates/registry-breg/src/postgres/mutation.rs, submit_ingestion_chunk_in() and receipt_json();
+    crates/registry-breg/src/postgres/mutation.rs, submit_ingestion_chunk_in(), ingestion_chunk_receipt_in(), and receipt_json();
     crates/registry-breg/tests/postgres_ingestion_runs.rs,
-    an_unavailable_ingestion_reference_is_a_value_free_precondition_refusal;
+    a_replayed_chunk_reports_the_replayed_attempt, a_committed_chunk_replays_after_the_package_lowers_the_batch_limits,
+    erasing_record_history_erases_the_receipt_that_describes_it, and an_unavailable_ingestion_reference_is_a_value_free_precondition_refusal;
     crates/registry-breg-client/src/ingestion.rs, BREG_INGESTION_CHUNK_ALGORITHM_VERSION. */}
 
 ### List, read, and cancel
 
-The list and read routes are in the [routes table](#routes). A restarting client rebuilds its
-plan from the run document alone and never resends a committed chunk.
+The list and read routes are in the [routes table](#routes).
+To resume, use `nextChunkIndex` from the run document with the original source.
 
 `POST /v1/records/{route}/ingestion-runs/{run_id}/cancel` takes an empty body with no
 `Content-Type` and cancels an `open` or `blocked` run, answering `200` with `{"run"}`. A `complete`
@@ -516,7 +536,8 @@ or `cancelled` run answers `409 ingestion.run-not-open`. The counts, committed p
 audit stay.
 
 {/* Evidence: crates/registry-breg/src/api/ingestion.rs, cancel handler and body_is_empty();
-    crates/registry-breg/src/ingestion_store.rs, cancel_run() status IN ('open', 'blocked'). */}
+    crates/registry-breg/src/ingestion_store.rs, cancel_run() status IN ('open', 'blocked');
+    crates/registry-bregctl/src/data_lifecycle.rs, load_or_start_ingestion() and submit_ingestion_chunks(). */}
 
 ## History reads
 
@@ -743,16 +764,22 @@ Use the promoted links in `messages` on a Proposal or
 - `POST /v1/proposals/{proposal_id}/messages` sends `{"text":"…"}` with
   `If-Match` and `Idempotency-Key`.
 - `GET /v1/proposals/{proposal_id}/messages` pages newest first. Pass the
-  previous response's `nextCursor` as `after` to continue.
+  previous response's `nextCursor` as `cursor` to continue.
 - `POST /v1/proposals/{proposal_id}/messages/read` sends
-  `{"through":"<message-id>"}`. This advances the caller's side of the
-  thread and takes neither command header.
+  `{"through":"<message-id>"}` without `If-Match` or `Idempotency-Key`.
+  The caller's read position moves only when `through` points to a later message.
+  Repeating Mark Read for the same or an earlier message leaves the position as it was.
+  A move advances the Proposal revision and ETag only while the Proposal is open
+  (`draft` or `submitted`).
+
+After writing a message or marking it read, refetch the Proposal ETag before your next conditional command.
 
 A reviewer with `get-review-context` can request `include=messages`.
 A full thread gets `409 proposal.message-limit-reached`.
 
 {/* Evidence: crates/registry-breg/src/api/proposals/messages.rs;
-    crates/registry-breg/src/proposal_messages.rs;
+    crates/registry-breg/src/proposal_messages.rs mark_read();
+    crates/registry-breg/src/mutation/proposal/messages.rs record_messages_read();
     crates/registry-breg/tests/postgres_proposal_messages.rs. */}
 
 ## Immediate actions
@@ -998,25 +1025,64 @@ A refusal is an RFC 9457 problem document with `Content-Type: application/proble
 ```
 
 Branch on `code`. `type` is the same code with each dot read as a path segment under
-`https://id.registrystack.org/problems/registry-breg/`. `detail` is the registered text of the code.
+`https://id.registrystack.org/problems/registry-breg/`. The problem code supplies the default `detail`.
 `traceId` is 32 hexadecimal characters that also appear in the request log and, for every journaled
 request, in its audit record. A request refused before admission for presenting no credential is
 counted on the metrics listener rather than journaled; see
 [scrape metrics](../../operate/breg-monitor/#scrape-metrics).
 
-`fieldPath` is present only when one member is at fault:
+`fieldPath` is optional and identifies the fault location when BReg provides one.
 
 | Refusal | `fieldPath` |
 | --- | --- |
 | Create body | `/data` for a missing `data` member or a field you may not write, known or not; `/data/<apiName>` for a missing required field or a wrong value of a field you may write. |
 | Patch document | `/<n>` for operation `n`, `/<n>/op`, `/<n>/path` for a path outside `/data/` or a field you may not write, known or not, and `/<n>/value`. |
 | Batch body | `/items`, `/changeContext`, `/items/<n>`, `/items/<n>/operation`, `/items/<n>/recordId`, `/items/<n>/ifMatch`, `/items/<n>/patch`, and the create and patch forms above under `/items/<n>` and `/items/<n>/patch`. |
+| Ingestion body | A fixed request member such as `/prefixDigest` after admission. Chunk item faults use the same locations under `/items/<n>` as Batch. |
 | Header | `Idempotency-Key` when it is missing or malformed; `If-Match` when a batch request sends one, because each batch item carries its own `ifMatch`. |
-| Query | The parameter: `$select`, `$filter`, `$orderby`, `limit`, `$count`, `cursor`, `bbox`, `accessProfile`, `asOf`, `snapshot`, or `validAt`; on statistics routes also `from`, `to`, or `status`. A revision route takes none but `accessProfile` and names the first other one you sent. |
+| Query | A recognised parameter such as `$filter` or `limit`, or the fixed location `query` for the whole query. |
 
-A name you sent is never echoed: an unknown member and a withheld one stop at the same location.
-An oversized or non-JSON body, an undefined query parameter, a malformed query string, and the
-lookup, ingestion, attachment, and GIS routes carry no `fieldPath`.
+Native Record reads can report recognised parameter syntax faults before checking route admission.
+Revision routes accept only `accessProfile` and can name the first recognised extra option they check.
+An unknown member and a withheld one stop at the same location without exposing the member name.
+An oversized or non-JSON body can carry no `fieldPath`.
+
+{/* Evidence: crates/registry-breg/src/problem_location.rs, IngestionMember and RequestLocation::batch_item;
+    crates/registry-breg/src/api/ingestion.rs, parse_create_run_body(), parse_chunk_body(), batch_refusal_problem();
+    crates/registry-breg/tests/postgres_ingestion_runs.rs, submit_reports_the_location_of_an_invalid_prefix_digest. */}
+
+The following retired paging spellings return `400 query.invalid` at `fieldPath: "query"` after
+the route's admission checks:
+
+- `$top` and `$skiptoken` on native Record get and list routes, including GeoJSON and related Record lists.
+  This also covers `:current`, `:as-of`, `:snapshot` and `POST /v1/records/{route}:lookup`.
+  The external-view Record collection, detail and root refresh routes follow the same rule.
+  So do `GET /v1/gis/collections/{collection}/items` and `GET /v1/statistics/{dataset}/releases`.
+- `top` on Proposal List (`GET /v1/proposals`). Use `limit`.
+- `after` on ingestion-run List (`GET /v1/records/{route}/ingestion-runs`) and
+  Thread List (`GET /v1/proposals/{proposal_id}/messages`). Use `cursor`.
+
+Proposal List, ingestion-run List, Thread List and statistics routes also use `query` for faults
+such as an unrecognised parameter name. Other routes, including native Record reads, can omit
+`fieldPath` for unknown parameters or malformed query strings.
+
+{/* Evidence: crates/registry-breg/src/api/mod.rs read_dispatch(), lookup_dispatch(), revision_dispatch(),
+    snapshot_dispatch(), audited_known_read_refusal(), has_retired_page_parameter();
+    crates/registry-breg/src/api/external_views.rs handle();
+    crates/registry-breg/src/api/gis.rs parse_items_query();
+    crates/registry-breg/src/api/statistics.rs statistics_invalid_query_at();
+    crates/registry-breg/src/api/proposals.rs parse_proposal_list_query();
+    crates/registry-breg/src/api/ingestion.rs parse_list_query();
+    crates/registry-breg/src/api/proposals/messages.rs page_inputs();
+    crates/registry-breg/tests/http_read_only.rs closed_query_grammar_reaches_record_service_as_compiled_query,
+    retired_get_paging_waits_for_admission_and_audit, retired_lookup_paging_waits_for_admission_and_audit,
+    retired_record_paging_has_a_fixed_location_after_admission, retired_snapshot_paging_is_disclosed_only_to_the_selected_profile,
+    retired_temporal_page_names_do_not_bypass_row_boundary_admission and retired_related_page_names_follow_path_admission_and_root_format_checks;
+    crates/registry-breg/tests/postgres_spatial_read.rs retired_geojson_and_gis_paging_has_a_fixed_location_after_admission;
+    crates/registry-breg/tests/postgres_statistics_http.rs statistical_http_full_journey_preserves_visibility_release_and_withdrawal_rules;
+    crates/registry-breg/tests/postgres_proposal.rs proposal_list_query_refusals_follow_authority_and_audit_concealment;
+    crates/registry-breg/tests/postgres_ingestion_runs.rs ingestion_list_query_refusals_follow_authority;
+    crates/registry-breg/tests/postgres_proposal_messages.rs thread_page_faults_follow_visibility_and_are_audited. */}
 
 A direct create, patch, or batch that violates an authored row-local constraint answers
 `409 mutation.conflict` and may add the declared location:
