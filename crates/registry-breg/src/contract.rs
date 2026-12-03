@@ -6535,7 +6535,7 @@ const PROJECT_REMOVED_KEYS: &[RemovedKey<'static>] = &[
     },
     RemovedKey {
         pointer: "/statisticalDatasets/*/id",
-        replacement: "Write statisticalDatasets as a mapping from each id to the rest of its entry, statisticalDatasets: {DATASET_ID: {unit: ...}}, with no id member.",
+        replacement: "Write statisticalDatasets as a mapping from each id to the rest of its entry, statisticalDatasets: {DATASET_ID: {recordType: ...}}, with no id member.",
     },
     RemovedKey {
         pointer: "/evidenceProviders/*/id",
