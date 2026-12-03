@@ -8101,6 +8101,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "runtime")]
     #[test]
     fn only_a_sealed_project_translates_historical_proposal_ownership() {
         let current = include_str!("../../../products/breg/examples/minimal/registry.yaml");
