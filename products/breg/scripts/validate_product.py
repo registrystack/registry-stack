@@ -208,7 +208,7 @@ POSTGRES_TEST_COMMANDS = (
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_startup",
 )
 POSTGRES_TLS_ENTRYPOINT = PRODUCT_ROOT / "scripts/test-postgres-tls.sh"
-POSTGRES_TLS_TEST_COMMAND = "cargo test --locked -p registry-breg --features postgres-tls-test --test postgres_tls"
+POSTGRES_TLS_TEST_COMMAND = "cargo test --locked -p registry-breg --features postgres-tls-test --lib --test postgres_tls"
 CI_WORKFLOW = REPOSITORY_ROOT / ".github/workflows/ci.yml"
 
 
@@ -683,7 +683,7 @@ def validate_postgres_tls_entrypoint(errors: list[str]) -> None:
         errors.append("PostgreSQL TLS entrypoint: temporary cleanup must be limited to /tmp")
     cargo_commands = [line.strip() for line in source.splitlines() if line.lstrip().startswith("cargo ")]
     if cargo_commands != [POSTGRES_TLS_TEST_COMMAND]:
-        errors.append("PostgreSQL TLS entrypoint: must run exactly the owned locked postgres_tls command")
+        errors.append("PostgreSQL TLS entrypoint: must run exactly the locked library and postgres_tls targets")
     if not CI_WORKFLOW.is_file():
         errors.append("PostgreSQL TLS entrypoint: CI workflow is missing")
         return
