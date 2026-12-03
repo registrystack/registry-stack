@@ -121,7 +121,7 @@ default identifiers of the chosen concepts that fit, in the order chosen.
 It is asked only where several chosen concepts fit a single-valued reference, after every concept's
 properties are settled, because a property may point at a concept chosen later.
 
-BReg follows each concept's primary parents (`is_a`) to match a reference target. BReg refuses an
+`bregctl` follows each concept's primary parents (`is_a`) to match a reference target. It refuses an
 explicit `Organization` target for `Enrollment.beneficiary`. PublicSchema connects `Organization`
 to the `Party` range through a mixin.
 
