@@ -142,10 +142,14 @@ the other verification mode's kind is refused.
 ### Error mapping
 
 A mapped failure surfaces to a caller as an `EvidenceClientError`, exported
-from the package root. Its `kind` is always present; `status`, `code`,
-`traceId`, `retryAfterSeconds`, `transportKind`, and `tokenKind` are present
-when the underlying failure carries them. `message` is human prose, not JSON:
-read it, do not parse it. `kind` is one of: `configuration`, `nonce`, `token`,
+from the package root. Its `kind` is always present. `status`, `code`,
+`problemType`, `traceId`, `retryAfterSeconds`, `transportKind`, and
+`tokenKind` appear when supplied by the underlying failure. A structurally
+valid future Problem keeps its identifiers as structured properties and
+uses the existing HTTP status category. Read the non-enumerable Problem
+`code` and `problemType` properties directly on the error.
+Read `message` as human prose and branch on `kind`. The kinds are
+`configuration`, `nonce`, `token`,
 `transport`, `denied`, `not-available`, `invalid-request`, `unavailable`,
 `protocol`, `development-peer`, `verification`.
 

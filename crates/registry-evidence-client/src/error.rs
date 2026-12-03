@@ -1,18 +1,24 @@
 //! One coarse failure type for the whole client.
 //!
-//! Every variant is deliberately uninformative about response content. A
-//! rendering carries the HTTP status, the closed public problem code, and the
-//! validated W3C trace identifier for support correlation, and nothing else. It
-//! never carries response bytes, a credential, a header value, a selector
-//! value, or a subject binding.
+//! Diagnostics use fixed text, the HTTP status, registered public problem
+//! codes, and the validated W3C trace identifier for support correlation.
+//! Consumers can explicitly read validated future identifiers as structured
+//! fields. Response prose, extension values and other response data are
+//! withheld.
+
+use std::fmt;
 
 use registry_evidence_verifier::verifier::VerificationError;
 use thiserror::Error;
 
-use crate::{nonce::NonceError, token::TokenError};
+use crate::{
+    nonce::NonceError,
+    problem::{problem_type_uri, registered_status},
+    token::TokenError,
+};
 pub use registry_platform_httputil::TransportKind;
 
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[derive(Error, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EvidenceClientError {
     #[error(
@@ -43,7 +49,7 @@ pub enum EvidenceClientError {
 
     /// The deployment refused the request. Authentication, authorization, and
     /// rate limiting are indistinguishable by design at the public boundary.
-    #[error("the deployment refused the request: status {status}, code {code}")]
+    #[error("the deployment refused the request: status {status}{}", diagnostic_code(.code))]
     Denied {
         status: u16,
         code: String,
@@ -59,9 +65,17 @@ pub enum EvidenceClientError {
     #[error("the deployment could not produce evidence for this request")]
     NotAvailable { trace_id: Option<String> },
 
+    /// A valid but unrecognized Problem with HTTP 422. It uses the same coarse
+    /// status fallback as `NotAvailable`, while retaining the distinct code.
+    #[error("the deployment refused the request: status 422")]
+    NotAvailableStatus {
+        code: String,
+        trace_id: Option<String>,
+    },
+
     /// The deployment rejected the request shape or named resource. Correct
     /// the request before sending another one.
-    #[error("the Evidence request is invalid: status {status}, code {code}")]
+    #[error("the Evidence request is invalid: status {status}{}", diagnostic_code(.code))]
     InvalidRequest {
         status: u16,
         code: String,
@@ -70,7 +84,7 @@ pub enum EvidenceClientError {
 
     /// The Evidence service or one of its authoritative sources is currently
     /// unavailable. A retry is a caller decision and requires a fresh request.
-    #[error("the Evidence service is unavailable: status {status}, code {code}")]
+    #[error("the Evidence service is unavailable: status {status}{}", diagnostic_code(.code))]
     Unavailable {
         status: u16,
         code: String,
@@ -111,8 +125,9 @@ impl EvidenceClientError {
     /// an enum this crate may extend: a metric label, a structured log field, or
     /// a language binding that carries the discriminant across a boundary. The
     /// rendered message is for people and may be reworded; these names are part
-    /// of the crate's contract and will not be renamed. A variant added later
-    /// brings a new name rather than reusing one of these.
+    /// of the crate's contract and will not be renamed. The
+    /// `not-available` kind covers the registered refusal and the HTTP 422
+    /// fallback.
     #[must_use]
     pub fn kind(&self) -> &'static str {
         match self {
@@ -122,11 +137,64 @@ impl EvidenceClientError {
             Self::Token(_) => "token",
             Self::Transport { .. } => "transport",
             Self::Denied { .. } => "denied",
-            Self::NotAvailable { .. } => "not-available",
+            Self::NotAvailable { .. } | Self::NotAvailableStatus { .. } => "not-available",
             Self::InvalidRequest { .. } => "invalid-request",
             Self::Unavailable { .. } => "unavailable",
             Self::Protocol { .. } => "protocol",
             Self::Verification(_) => "verification",
+        }
+    }
+
+    /// The explicit HTTP status attached to a refusal or protocol failure.
+    #[must_use]
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Self::Denied { status, .. }
+            | Self::InvalidRequest { status, .. }
+            | Self::Unavailable { status, .. }
+            | Self::Protocol { status, .. } => Some(*status),
+            Self::NotAvailableStatus { .. } => Some(422),
+            _ => None,
+        }
+    }
+
+    /// The structured Problem code attached to a classified refusal.
+    #[must_use]
+    pub fn problem_code(&self) -> Option<&str> {
+        match self {
+            Self::Denied { code, .. }
+            | Self::NotAvailableStatus { code, .. }
+            | Self::InvalidRequest { code, .. }
+            | Self::Unavailable { code, .. } => Some(code),
+            Self::Protocol { code, .. } => code.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The structured Problem type URI. Evidence requires the exact URI
+    /// derived from the validated code, so one identifier suffices to retain
+    /// both. Protocol failures expose no type.
+    #[must_use]
+    pub fn problem_type(&self) -> Option<String> {
+        match self {
+            Self::Protocol { .. } => None,
+            _ => self.problem_code().and_then(problem_type_uri),
+        }
+    }
+
+    /// The bounded wait indicated by the HTTP response, when actionable.
+    #[must_use]
+    pub fn retry_after_seconds(&self) -> Option<u64> {
+        match self {
+            Self::Denied {
+                retry_after_seconds,
+                ..
+            }
+            | Self::Protocol {
+                retry_after_seconds,
+                ..
+            } => *retry_after_seconds,
+            _ => None,
         }
     }
 
@@ -138,11 +206,31 @@ impl EvidenceClientError {
         match self {
             Self::Denied { trace_id, .. }
             | Self::NotAvailable { trace_id }
+            | Self::NotAvailableStatus { trace_id, .. }
             | Self::InvalidRequest { trace_id, .. }
             | Self::Unavailable { trace_id, .. }
             | Self::Protocol { trace_id, .. } => trace_id.as_deref(),
             _ => None,
         }
+    }
+}
+
+impl fmt::Debug for EvidenceClientError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("EvidenceClientError")
+            .field("kind", &self.kind())
+            .field("message", &format_args!("{self}"))
+            .field("trace_id", &self.trace_id())
+            .finish()
+    }
+}
+
+fn diagnostic_code(code: &str) -> String {
+    if registered_status(code).is_some() {
+        format!(", code {code}")
+    } else {
+        String::new()
     }
 }
 

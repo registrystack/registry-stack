@@ -31,6 +31,10 @@ from stub_server import StubRoute, StubServer  # noqa: E402
 PROBLEM_MEDIA_TYPE = "application/problem+json"
 EVIDENCE_JWS_MEDIA_TYPE = "application/jose+json"
 TRACE_ID = fixtures.TRACE_ID
+RESPONSE_FIXTURES = json.loads(
+    (_TESTS_DIR.parents[3] / "products/platform/fixtures/client-response-tolerance/evidence.json")
+    .read_text(encoding="utf-8")
+)
 
 
 class ErrorMappingTest(unittest.TestCase):
@@ -134,29 +138,107 @@ class ErrorMappingTest(unittest.TestCase):
         self.assertEqual(error.trace_id, TRACE_ID)
         self.assertIsNone(error.retry_after_seconds)
 
-    def test_unknown_valid_code_falls_back_by_status_and_preserves_code(self):
-        self.server.routes["POST /v1/evidence"] = StubRoute(
-            status=409,
-            headers={"Content-Type": PROBLEM_MEDIA_TYPE},
-            body=json.dumps({
-                "type": (
-                    "https://id.registrystack.org/problems/registry-evidence/"
-                    "request/future-conflict"
-                ),
-                "title": "Future request conflict",
-                "status": 409,
-                "detail": "The request conflicts with future service state.",
-                "code": "request.future-conflict",
-                "traceId": TRACE_ID,
-            }).encode("utf-8"),
+    def test_shared_problems_retain_validated_identifiers_through_status_fallback(self):
+        for fixture in RESPONSE_FIXTURES["problems"]:
+            with self.subTest(fixture=fixture["name"]):
+                self.server.routes["POST /v1/evidence"] = StubRoute(
+                    status=fixture["status"],
+                    headers={"Content-Type": PROBLEM_MEDIA_TYPE, "Retry-After": "2"},
+                    body=fixture["body"].encode("utf-8"),
+                )
+                calls = len(self.server.requests)
+                with self.assertRaises(revc.EvidenceClientError) as raised:
+                    self._send(self._client())
+                error = raised.exception
+                self.assertEqual(error.kind, fixture["kind"])
+                self.assertEqual(error.status, fixture["status"])
+                self.assertEqual(error.code, fixture.get("code"))
+                self.assertEqual(error.problem_type, fixture.get("problemType"))
+                self.assertEqual(error.trace_id, TRACE_ID)
+                self.assertEqual(error.retry_after_seconds, 2 if fixture["status"] == 429 else None)
+                diagnostics = str(error) + repr(error)
+                self.assertNotIn("Example problem", diagnostics)
+                if error.problem_type:
+                    self.assertNotIn(error.problem_type, diagnostics)
+                if "future-" in (error.code or ""):
+                    self.assertNotIn(error.code, diagnostics)
+                self.assertEqual(len(self.server.requests), calls + 1)
+
+    def test_shared_ordinary_responses_accept_additions_and_require_unique_complete_json(self):
+        client = self._client()
+        for name in ("additive", "duplicate", "missingRequired"):
+            with self.subTest(fixture=name):
+                self.server.routes["GET /v1/evidence-definitions"] = StubRoute(
+                    status=200,
+                    headers={"Content-Type": "application/json"},
+                    body=RESPONSE_FIXTURES["definitions"][name].encode("utf-8"),
+                )
+                self.server.routes["POST /v1/evidence/batch"] = StubRoute(
+                    status=200,
+                    headers={"Content-Type": "application/vnd.registrystack.evidence.request-batch+json"},
+                    body=RESPONSE_FIXTURES["requestBatch"][name].encode("utf-8"),
+                )
+                prepared = client.prepare_batch(fixtures.request_batch_spec())
+                holder_batch = RESPONSE_FIXTURES["holderBatch"][name].encode("utf-8")
+                if name == "additive":
+                    document = client.discover()
+                    self.assertEqual(document["schema"], "registry.evidence-definitions/v1")
+                    self.assertEqual(document["definitions"], [])
+                    self.assertNotIn("futureMember", document)
+                    batch = client.request_and_verify_batch(prepared)
+                    self.assertEqual(batch.items, [{"status": "not_available"}] * 2)
+                    parsed = revc.SdJwtVcBatchResponse.parse(holder_batch)
+                    self.assertEqual(list(parsed.credentials), ["credential-for-key-0", "credential-for-key-1"])
+                else:
+                    for invoke in (
+                        client.discover,
+                        lambda: client.request_and_verify_batch(prepared),
+                        lambda: revc.SdJwtVcBatchResponse.parse(holder_batch),
+                    ):
+                        with self.assertRaises(revc.ProtocolError) as raised:
+                            invoke()
+                        self.assertEqual(raised.exception.status, 200)
+
+    def test_shared_discovery_defaults_omitted_binding_mode_and_channel(self):
+        self.server.routes["GET /v1/evidence-definitions"] = StubRoute(
+            status=200,
+            headers={"Content-Type": "application/json"},
+            body=RESPONSE_FIXTURES["definitionsWithoutModes"].encode("utf-8"),
         )
-        with self.assertRaises(revc.InvalidRequestError) as raised:
-            self._send(self._client())
-        error = raised.exception
-        self.assertEqual(error.kind, "invalid-request")
-        self.assertEqual(error.status, 409)
-        self.assertEqual(error.code, "request.future-conflict")
-        self.assertEqual(error.trace_id, TRACE_ID)
+        definition, = self._client().discover()["definitions"]
+        self.assertNotIn("subjectBindingMode", definition)
+        self.assertNotIn("channel", definition)
+
+    def test_shared_ordinary_responses_refuse_wrong_json_types(self):
+        client = self._client()
+        routes = {
+            "definitions": ("GET /v1/evidence-definitions", "application/json"),
+            "requestBatch": (
+                "POST /v1/evidence/batch",
+                "application/vnd.registrystack.evidence.request-batch+json",
+            ),
+            "jwks": ("GET /.well-known/evidence/jwks.json", "application/jwk-set+json"),
+        }
+        for fixture in RESPONSE_FIXTURES["wrongShapes"]:
+            with self.subTest(fixture=fixture["name"]):
+                target = fixture["target"]
+                body = fixture["body"].encode("utf-8")
+                if target != "holderBatch":
+                    route, media_type = routes[target]
+                    self.server.routes[route] = StubRoute(
+                        status=200, headers={"Content-Type": media_type}, body=body,
+                    )
+                invoke = {
+                    "definitions": client.discover,
+                    "requestBatch": lambda: client.request_and_verify_batch(
+                        client.prepare_batch(fixtures.request_batch_spec())
+                    ),
+                    "jwks": client.fetch_jwks,
+                    "holderBatch": lambda: revc.SdJwtVcBatchResponse.parse(body),
+                }
+                with self.assertRaises(revc.ProtocolError) as raised:
+                    invoke[target]()
+                self.assertEqual(raised.exception.status, 200)
 
     def test_a_success_with_the_wrong_media_type_maps_to_protocol(self):
         self.server.routes["POST /v1/evidence"] = StubRoute(

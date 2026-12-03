@@ -69,7 +69,8 @@ impl From<EvidenceClientError> for IssuanceError {
                 Self::Unavailable
             }
             EvidenceClientError::Denied { .. } => Self::Refused,
-            EvidenceClientError::NotAvailable { .. } => Self::NotAvailable,
+            EvidenceClientError::NotAvailable { .. }
+            | EvidenceClientError::NotAvailableStatus { .. } => Self::NotAvailable,
             EvidenceClientError::Configuration { .. } | EvidenceClientError::Nonce(_) => {
                 Self::Configuration("the prepared request was refused before it was sent")
             }
@@ -367,6 +368,17 @@ mod tests {
             assert_eq!(issuer.issue(spec).await, expected, "{posture:?}");
         }
         server.abort();
+    }
+
+    #[test]
+    fn a_future_evidence_422_retains_the_existing_refusal_category() {
+        assert_eq!(
+            IssuanceError::from(EvidenceClientError::NotAvailableStatus {
+                code: "evidence.future-unavailable".to_owned(),
+                trace_id: None,
+            }),
+            IssuanceError::NotAvailable
+        );
     }
 
     #[test]

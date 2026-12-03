@@ -45,6 +45,7 @@ SETTABLE_EXCEPTION_ATTRIBUTES = {
     "kind",
     "status",
     "code",
+    "problem_type",
     "trace_id",
     "retry_after_seconds",
     "transport_kind",
