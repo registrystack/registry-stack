@@ -115,6 +115,10 @@ fn source() -> Value {
                 "permissions":{"proposals":[
                     {"action":"apply-for-licence","operations":["get-review-context","message"],
                         "readableContextFields":["holder"],"targets":targets()}]}},
+            "owner-review": {"principalClaim":"sub","requiredScopes":["licence:self"],"actorKind":"human",
+                "permissions":{"proposals":[
+                    {"action":"apply-for-licence","party":"owner","operations":["get-review-context","message"],
+                        "readableContextFields":["holder"],"targets":targets()}]}},
             // Written for any actor kind: only the human test keeps a
             // service with a reviewer's grant out of the thread.
             "relay": {"principalClaim":"sub","requiredScopes":["licence:relay"],
@@ -617,6 +621,7 @@ async fn the_applicant_and_the_reviewer_exchange_messages_and_an_unread_answer_i
     let thread = &context["context"]["messages"];
     assert_eq!(thread["count"], 1, "{context}");
     assert_eq!(thread["unread"], 1, "{context}");
+    assert!(thread.get("readerSide").is_none(), "{context}");
     assert_eq!(thread["items"][0]["text"], QUESTION);
     assert_eq!(thread["items"][0]["from"], "party");
     assert_eq!(thread["items"][0]["partyRole"], "owner");
@@ -676,6 +681,34 @@ async fn the_applicant_and_the_reviewer_exchange_messages_and_an_unread_answer_i
         "{:?}",
         listed[0]
     );
+
+    // The inbox batch reports the position that supplied the unread count.
+    // Neither side has marked the other side's message as read.
+    for (caller, profile, side) in [
+        (reviewer(), "reviewer", "official"),
+        (citizen(CITIZEN), "owner-review", "party"),
+    ] {
+        let (status, _, batch) = request(
+            &fixture,
+            caller,
+            "GET",
+            &format!("/v1/proposals/review-context?ids={id}&accessProfile={profile}"),
+            None,
+            None,
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{batch}");
+        let summary = &batch["items"][0]["context"]["context"]["messages"];
+        assert_eq!(summary["count"], 2, "{batch}");
+        assert_eq!(summary["unread"], 1, "{batch}");
+        assert_eq!(summary["readerSide"], side, "{batch}");
+        assert!(summary["lastSentAt"].is_string(), "{batch}");
+        assert!(summary.get("items").is_none(), "{batch}");
+        assert!(summary.get("links").is_none(), "{batch}");
+        let served = batch.to_string();
+        assert!(!served.contains(QUESTION) && !served.contains(ANSWER));
+    }
 
     // Mark-read moves the party's side forward; repeating it changes nothing.
     let through = answer["id"].as_str().unwrap().to_owned();
@@ -762,25 +795,6 @@ async fn the_applicant_and_the_reviewer_exchange_messages_and_an_unread_answer_i
     assert_eq!(status, StatusCode::OK, "{rest}");
     assert_eq!(rest["items"][0]["text"], QUESTION);
     assert!(rest.get("nextCursor").is_none() || rest["nextCursor"].is_null());
-
-    // The batch read the task inbox uses carries counts and never text.
-    let (status, _, batch) = request(
-        &fixture,
-        reviewer(),
-        "GET",
-        &format!("/v1/proposals/review-context?ids={id}&accessProfile=reviewer"),
-        None,
-        None,
-        Value::Null,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{batch}");
-    let summary = &batch["items"][0]["context"]["context"]["messages"];
-    assert_eq!(summary["count"], 2, "{batch}");
-    assert!(summary["lastSentAt"].is_string(), "{batch}");
-    assert!(summary.get("items").is_none(), "{batch}");
-    let served = batch.to_string();
-    assert!(!served.contains(QUESTION) && !served.contains(ANSWER));
 
     // Text never reaches audit.
     let audit = serde_json::to_string(&fixture.audit_capture.entries()).unwrap();

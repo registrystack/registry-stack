@@ -196,6 +196,13 @@ metadata cannot decode. `source.version-mismatch` names an incompatible peer;
 `source.version-unavailable` means the peer did not supply a usable version.
 Neither refusal echoes the peer's header or source data.
 
+The task list's optional `unreadMessages` count is the number of party messages
+past the office's shared read position. Casework uses the count only when the
+caller's admitted BReg batch display reports `readerSide: official` on that
+summary. Party-side summaries, older summaries without a reader side, zero
+counts, and delegated institutional reads omit the marker. It is computed on
+each list read and is never stored.
+
 ## Approval patterns
 
 Create a submitted-snapshot approval project with a shared pattern:

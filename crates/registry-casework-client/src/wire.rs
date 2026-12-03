@@ -783,6 +783,7 @@ response_wire!(ReviewTaskWire => registry_casework_core::ReviewTask {
     #[serde(default)] decided_by_caller: Option<bool>,
     #[serde(default)] decision_receipt: Option<ReviewDecisionReceiptWire>,
     #[serde(default, deserialize_with = "deserialize_optional_string_enum")] marker: Option<registry_casework_core::ReviewTaskMarker>,
+    #[serde(default)] unread_messages: Option<u32>,
 });
 
 #[derive(Deserialize, Serialize)]

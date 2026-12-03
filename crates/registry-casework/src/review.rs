@@ -805,7 +805,7 @@ impl CaseworkService {
                     {
                         // Ownership and queue can change during source I/O.
                         // Recheck both before releasing the current row.
-                        Ok(current)
+                        Ok(mut current)
                             if queue.is_none_or(|queue| current.queue == queue)
                                 && (!view.is_own_decisions()
                                     || current.decision_receipt.is_some())
@@ -815,6 +815,7 @@ impl CaseworkService {
                                     view.ownership(),
                                 ) =>
                         {
+                            current.unread_messages = observations.unread_messages(&record);
                             items.push(current);
                             disclosed = true;
                         }
@@ -3685,6 +3686,7 @@ impl PostgresStore {
             decided_by_caller: None,
             decision_receipt: None,
             marker: task_marker(metadata.get::<_, Option<String>>(4))?,
+            unread_messages: None,
         };
         let claim_event_id = Uuid::new_v4();
         {
@@ -4037,6 +4039,7 @@ impl PostgresStore {
             decided_by_caller: None,
             decision_receipt: None,
             marker: task_marker(metadata.get::<_, Option<String>>(4))?,
+            unread_messages: None,
         };
         insert_review_idempotency(
             &transaction,
@@ -4864,6 +4867,7 @@ impl PostgresStore {
             decided_by_caller: None,
             decision_receipt: None,
             marker: task_marker(metadata.get::<_, Option<String>>(4))?,
+            unread_messages: None,
         };
         let actor_ref = actor_reference(&actor.principal);
         let release_event_id = Uuid::new_v4();
@@ -5023,6 +5027,7 @@ impl PostgresStore {
             decided_by_caller: None,
             decision_receipt: None,
             marker: task_marker(metadata.get::<_, Option<String>>(4))?,
+            unread_messages: None,
         };
         check_task_holder(&task.state, &actor.principal).map_err(map_review_decision_error)?;
         let mut progress = ReviewProgress::new(
@@ -6127,6 +6132,7 @@ fn reviewer_task_from_row(
         decided_by_caller: None,
         decision_receipt: None,
         marker: task_marker(row.get::<_, Option<String>>("ask_marker"))?,
+        unread_messages: None,
     })
 }
 

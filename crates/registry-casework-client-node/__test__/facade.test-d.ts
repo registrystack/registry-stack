@@ -38,6 +38,7 @@ const missingPolicy: ReviewCreateRequest = { subject, requesterReference: 'propo
 void missingPolicy
 const query: ReviewStaffingQuery = { queue: 'review', ownership: 'assigned-to-me', subjectSource: subject.source, subjectType: subject.type, subjectId: subject.id, subjectVersion: subject.version, subjectDigest: subject.digest, sort: 'due', limit: 25 }
 void client.reviewTasks(token, profile, query).then(({ value }) => { const task: ReviewTask | undefined = value.items[0]; void task })
+void client.reviewTasks(token, profile, query).then(({ value }) => { const unread: number | undefined = value.items[0]?.unreadMessages; void unread })
 void client.nextReviewTask(token, profile, query).then(({ value }) => { const task: ReviewTask | null = value; void task })
 void client.reviewTaskHoldings(token, profile, query)
 void client.reviewPolicies(token, profile)

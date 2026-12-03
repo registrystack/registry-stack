@@ -1116,6 +1116,8 @@ export interface BRegProposalMessage {
 }
 export interface BRegProposalMessages {
   readonly count: number; readonly unread: number; readonly lastSentAt?: string;
+  /** Present on review-context batch summaries that identify the read position. */
+  readonly readerSide?: 'party' | 'official';
   readonly items?: ReadonlyArray<BRegProposalMessage>;
   readonly links?: Readonly<Partial<Record<'message' | 'markRead' | 'list', BRegProposalLink>>>;
 }

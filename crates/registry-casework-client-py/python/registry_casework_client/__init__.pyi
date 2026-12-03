@@ -591,6 +591,7 @@ class _ReviewTaskOptional(TypedDict, total=False):
     decidedByCaller: bool
     decisionReceipt: ReviewDecisionReceipt
     marker: ReviewTaskMarker
+    unreadMessages: SafeInteger
 class ReviewTask(_ReviewTaskOptional):
     subject: SubjectBinding
     requesterReference: str

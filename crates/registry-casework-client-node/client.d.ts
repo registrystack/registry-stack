@@ -324,6 +324,8 @@ export interface ReviewTask {
   decidedByCaller?: boolean
   decisionReceipt?: ReviewDecisionReceipt
   marker?: ReviewTaskMarker
+  /** Party messages on the source thread that no office reader has read, when positive. */
+  unreadMessages?: SafeInteger
 }
 export interface ReviewTaskPage { items: ReadonlyArray<ReviewTask>; nextCursor?: Uuid; status: PageStatus }
 export type SupervisoryReviewTaskState = 'open' | 'held' | 'decided'
