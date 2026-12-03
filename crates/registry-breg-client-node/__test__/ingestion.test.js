@@ -60,7 +60,7 @@ function receiptWire() {
     erased: false,
     batch: {
       snapshot: 'breg1_00000000-0000-4000-8000-000000000002',
-      results: [{ operation: 'create', recordId: RUN_ID, revisionIdentifier: '1', etag: '"breg-record-v1-abcdef012345"', domainData: { label: 'Example Ltd' } }],
+      results: [{ operation: 'create', record: { recordId: RUN_ID, revisionId: '9007199254740993', domainData: { label: 'Example Ltd' } }, etag: '"breg-record-v1-abcdef012345"' }],
     },
   };
 }
@@ -69,6 +69,7 @@ const receiptBytes = readFileSync(join(__dirname, '../../registry-breg-client/te
 const malformedReceipts = {
   duplicate: receiptBytes.toString().replace('"marker": 1', '"marker": 1, "marker": 2'),
   missing: receiptBytes.toString().replace('"erased": false,', ''),
+  missingrevision: receiptBytes.toString().replace('"revisionId": "9007199254740993",', ''),
   mistyped: receiptBytes.toString().replace('"replayed": true', '"replayed": "true"'),
 };
 
@@ -125,7 +126,8 @@ before(async () => {
         return answer(200, { runs: [runWire()], hasMore: false, nextCursor: null });
       }
       if (request.method === 'POST' && path.endsWith('/chunks')) {
-        return answer(200, { run: runWire({ committedItems: 1, nextChunkIndex: 1 }), receipt: receiptWire() });
+        const run = JSON.stringify(runWire({ committedItems: 1, nextChunkIndex: 1 }));
+        return answerBytes(200, `{"run":${run},"receipt":${receiptBytes}}`);
       }
       if (request.method === 'POST' && path.endsWith('/cancel')) {
         return answer(200, { run: runWire({ status: 'cancelled' }) });
@@ -328,7 +330,7 @@ test('submitIngestionChunk sends the encoded chunk under the run profile', async
   assert.equal(outcome.value.run.committedItems, 1);
   assert.equal(outcome.value.receipt.chunkIndex, 0);
   assert.equal(outcome.value.receipt.digest, CHUNK_DIGEST);
-  assert.equal(outcome.value.receipt.batch.snapshot, 'breg1_00000000-0000-4000-8000-000000000002');
+  assert.deepEqual(outcome.value.receipt, { ...receiptWire(), replayed: true });
   assert.equal(seen.at(-1).url, `/v1/records/people/ingestion-runs/${RUN_ID}/chunks?accessProfile=importer.v1`);
   assert.deepEqual(JSON.parse(seen.at(-1).body), {
     chunkIndex: 0,
@@ -347,7 +349,6 @@ test('ingestionChunkReceipt reads one retained receipt and reports an erased one
   const before = seen.length;
   const retained = await client.ingestionChunkReceipt('people', RUN_ID, 0, 'importer.v1');
   const expected = { ...receiptWire(), replayed: true };
-  expected.batch.results[0].futureItem = true;
   assert.deepEqual(retained.value, expected);
   assert.equal(retained.value.replayed, true);
   assert.equal(retained.value.batch.results.length, 1);

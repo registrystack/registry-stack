@@ -3253,9 +3253,11 @@ const ORDINARY_RECEIPT: &str = include_str!("fixtures/ordinary-ingestion-receipt
 
 #[tokio::test]
 async fn ordinary_batch_projects_additions_and_refuses_malformed_results() {
-    let mut batch = ingestion_receipt_wire()["batch"].clone();
-    batch["futureBatch"] = json!(null);
-    batch["results"][0]["futureItem"] = json!({"marker": 1});
+    let mut batch = serde_json::from_str::<Value>(ORDINARY_RECEIPT).unwrap()["batch"].clone();
+    batch["results"][0]["record"]["domainData"] = json!({"legalName": "Example Ltd"});
+    let mut expected = ordinary_receipt_projection()["batch"].clone();
+    expected["results"][0]["record"]["domainData"] =
+        batch["results"][0]["record"]["domainData"].clone();
 
     let batch_reply = |body| {
         MockResponse::json(StatusCode::OK, body)
@@ -3268,13 +3270,20 @@ async fn ordinary_batch_projects_additions_and_refuses_malformed_results() {
     ];
     for (field, invalid) in [
         ("operation", json!("patch")),
-        ("recordId", json!("bad-id")),
-        ("revisionIdentifier", json!(1)),
+        ("record", json!(null)),
         ("etag", json!(null)),
-        ("domainData", json!({"unreadable": true})),
     ] {
         let mut malformed = batch.clone();
         malformed["results"][0][field] = invalid;
+        replies.push(batch_reply(malformed));
+    }
+    for (field, invalid) in [
+        ("recordId", json!("bad-id")),
+        ("revisionId", json!(1)),
+        ("domainData", json!({"unreadable": true})),
+    ] {
+        let mut malformed = batch.clone();
+        malformed["results"][0]["record"][field] = invalid;
         replies.push(batch_reply(malformed));
     }
     let mut missing = batch.clone();
@@ -3311,11 +3320,8 @@ async fn ordinary_batch_projects_additions_and_refuses_malformed_results() {
         .await
         .unwrap()
         .value;
-    assert_eq!(
-        serde_json::to_value(receipt).unwrap(),
-        ingestion_receipt_wire()["batch"]
-    );
-    for index in 0..8 {
+    assert_eq!(serde_json::to_value(receipt).unwrap(), expected);
+    for index in 0..9 {
         let error = client
             .batch_records(
                 &binding,
@@ -3332,7 +3338,24 @@ async fn ordinary_batch_projects_additions_and_refuses_malformed_results() {
             }
         ));
     }
-    assert_eq!(fixture.requests.lock().unwrap().len(), 10);
+    assert_eq!(fixture.requests.lock().unwrap().len(), 11);
+}
+
+fn ordinary_receipt_projection() -> Value {
+    let mut expected: Value = serde_json::from_str(ORDINARY_RECEIPT).unwrap();
+    expected.as_object_mut().unwrap().remove("futureReceipt");
+    let batch = expected["batch"].as_object_mut().unwrap();
+    batch.remove("futureBatch");
+    let item = batch.get_mut("results").unwrap()[0]
+        .as_object_mut()
+        .unwrap();
+    item.remove("futureItem");
+    item.get_mut("record")
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("futureRecord");
+    expected
 }
 
 #[tokio::test]
@@ -3342,6 +3365,7 @@ async fn ordinary_ingestion_receipt_projects_shared_bare_reply_and_refuses_malfo
         ORDINARY_RECEIPT.replace(r#""marker": 1"#, r#""marker": 1, "marker": 2"#),
         ORDINARY_RECEIPT.replace(r#""erased": false,"#, ""),
         ORDINARY_RECEIPT.replace(r#""replayed": true"#, r#""replayed": "true""#),
+        ORDINARY_RECEIPT.replace(r#""revisionId": "9007199254740993","#, ""),
         format!(r#"{{"receipt": {ORDINARY_RECEIPT}}}"#),
     ];
     let fixture = test_client(
@@ -3362,14 +3386,11 @@ async fn ordinary_ingestion_receipt_projects_shared_bare_reply_and_refuses_malfo
         .await
         .unwrap()
         .value;
-    let mut expected: Value = serde_json::from_str(ORDINARY_RECEIPT).unwrap();
-    expected.as_object_mut().unwrap().remove("futureReceipt");
-    expected["batch"]
-        .as_object_mut()
-        .unwrap()
-        .remove("futureBatch");
-    assert_eq!(serde_json::to_value(receipt).unwrap(), expected);
-    for _ in 0..4 {
+    assert_eq!(
+        serde_json::to_value(receipt).unwrap(),
+        ordinary_receipt_projection()
+    );
+    for _ in 0..5 {
         let error = client
             .ingestion_chunk_receipt("company", run_id, 0, INGESTION_PROFILE)
             .await
@@ -3382,7 +3403,53 @@ async fn ordinary_ingestion_receipt_projects_shared_bare_reply_and_refuses_malfo
             }
         ));
     }
-    assert_eq!(fixture.requests.lock().unwrap().len(), 5);
+    assert_eq!(fixture.requests.lock().unwrap().len(), 6);
+}
+
+#[tokio::test]
+async fn ordinary_ingestion_submission_projects_shared_wrapped_reply() {
+    let mut run = ingestion_run_wire("open");
+    run["nextChunkIndex"] = json!(1);
+    run["committedItems"] = json!(1);
+    let response = |receipt: &str| {
+        let mut reply = ingestion_response(StatusCode::OK, Value::Null);
+        reply.body = format!(r#"{{"run":{run},"receipt":{receipt}}}"#).into_bytes();
+        reply
+    };
+    let malformed = ORDINARY_RECEIPT.replace(
+        r#""revisionId": "9007199254740993""#,
+        r#""revisionId": 9007199254740993"#,
+    );
+    let fixture = test_client(vec![response(ORDINARY_RECEIPT), response(&malformed)]).await;
+    let run_id = Uuid::parse_str(RECORD_ID).unwrap();
+    let chunk = BRegIngestionChunk::new(
+        0,
+        vec![json!({"operation": "create", "data": {"label": "Example Ltd"}})],
+        ingestion_prefix_digest(b"source-prefix"),
+    )
+    .unwrap();
+    let value = fixture
+        .client
+        .submit_ingestion_chunk("company", run_id, &chunk, INGESTION_PROFILE)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(
+        serde_json::to_value(value.receipt()).unwrap(),
+        ordinary_receipt_projection()
+    );
+    let error = fixture
+        .client
+        .submit_ingestion_chunk("company", run_id, &chunk, INGESTION_PROFILE)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        BaseRegistryClientError::Protocol {
+            failure: BRegProtocolFailure::Body,
+            ..
+        }
+    ));
 }
 
 #[tokio::test]

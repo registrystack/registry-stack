@@ -579,10 +579,14 @@ mod tests {
         let result = decode_result(
             &json!({
                 "operation": "patch",
-                "recordId": record_identifier,
-                "revisionIdentifier": "9007199254740993",
+                "record": {
+                    "recordId": record_identifier,
+                    "revisionId": "9007199254740993",
+                    "domainData": {"name":"Example"},
+                    "futureRecord": true
+                },
                 "etag": "\"breg-record-v1-abcdef012346\"",
-                "domainData": {"name":"Example"}
+                "futureItem": null
             }),
             BRegBatchOperation::Patch,
             &BTreeSet::from(["name".to_owned()]),
@@ -591,6 +595,19 @@ mod tests {
         assert_eq!(result.record_identifier(), record_identifier);
         assert_eq!(result.revision_identifier(), "9007199254740993");
         assert_eq!(result.domain_data()["name"], "Example");
+
+        assert!(
+            decode_result(
+                &json!({
+                    "operation": "patch",
+                    "record": {"recordId": record_identifier, "revisionId": 1, "domainData": {}},
+                    "etag": "\"breg-record-v1-abcdef012346\""
+                }),
+                BRegBatchOperation::Patch,
+                &BTreeSet::new(),
+            )
+            .is_err()
+        );
 
         assert!(
             decode_result(
@@ -608,18 +625,20 @@ mod tests {
             "legacy recordIdentifier spelling must be refused"
         );
 
-        assert!(decode_result(
-            &json!({
-                "operation": "patch",
-                "id": record_identifier,
-                "revision": 1,
-                "etag": "\"breg-record-v1-abcdef012346\"",
-                "data": {"name":"Example"}
-            }),
-            BRegBatchOperation::Patch,
-            &BTreeSet::from(["name".to_owned()]),
-        )
-        .is_err());
+        assert!(
+            decode_result(
+                &json!({
+                    "operation": "patch",
+                    "id": record_identifier,
+                    "revision": 1,
+                    "etag": "\"breg-record-v1-abcdef012346\"",
+                    "data": {"name":"Example"}
+                }),
+                BRegBatchOperation::Patch,
+                &BTreeSet::from(["name".to_owned()]),
+            )
+            .is_err()
+        );
     }
 
     #[test]

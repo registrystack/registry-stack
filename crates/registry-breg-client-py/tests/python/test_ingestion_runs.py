@@ -84,10 +84,12 @@ def receipt_wire() -> dict:
             "results": [
                 {
                     "operation": "create",
-                    "recordId": RUN_ID,
-                    "revisionIdentifier": "1",
+                    "record": {
+                        "recordId": RUN_ID,
+                        "revisionId": "9007199254740993",
+                        "domainData": {"label": "Example Ltd"},
+                    },
                     "etag": '"breg-record-v1-abcdef012345"',
-                    "domainData": {"label": "Example Ltd"},
                 }
             ],
         },
@@ -101,6 +103,7 @@ RECEIPT_BYTES = (
 MALFORMED_RECEIPTS = {
     "duplicate": RECEIPT_BYTES.replace(b'"marker": 1', b'"marker": 1, "marker": 2'),
     "missing": RECEIPT_BYTES.replace(b'"erased": false,', b""),
+    "missingrevision": RECEIPT_BYTES.replace(b'"revisionId": "9007199254740993",', b""),
     "mistyped": RECEIPT_BYTES.replace(b'"replayed": true', b'"replayed": "true"'),
 }
 
@@ -153,13 +156,8 @@ class IngestionRunTests(unittest.TestCase):
                 if path.endswith("/v1/records/people/ingestion-runs"):
                     self.answer(201, {"run": run_wire()})
                 elif path.endswith("/chunks"):
-                    self.answer(
-                        200,
-                        {
-                            "run": run_wire(committedItems=1, nextChunkIndex=1),
-                            "receipt": receipt_wire(),
-                        },
-                    )
+                    run = json.dumps(run_wire(committedItems=1, nextChunkIndex=1)).encode()
+                    self.answer_bytes(200, b'{"run":' + run + b',"receipt":' + RECEIPT_BYTES + b"}")
                 elif path.endswith("/cancel"):
                     self.answer(200, {"run": run_wire(status="cancelled")})
                 else:
@@ -368,8 +366,8 @@ class IngestionRunTests(unittest.TestCase):
         self.assertEqual(outcome["value"]["receipt"]["chunkIndex"], 0)
         self.assertEqual(outcome["value"]["receipt"]["digest"], CHUNK_DIGEST)
         self.assertEqual(
-            outcome["value"]["receipt"]["batch"]["snapshot"],
-            "breg1_00000000-0000-4000-8000-000000000002",
+            outcome["value"]["receipt"],
+            dict(receipt_wire(), replayed=True),
         )
         self.assertTrue(
             self.requests[-1][1].endswith(
@@ -393,7 +391,6 @@ class IngestionRunTests(unittest.TestCase):
     def test_chunk_receipt_reads_one_retained_and_reports_one_erased(self) -> None:
         retained = self.client.ingestion_chunk_receipt("people", RUN_ID, 0, "importer.v1")
         expected = dict(receipt_wire(), replayed=True)
-        expected["batch"]["results"][0]["futureItem"] = True
         self.assertEqual(retained["value"], expected)
         self.assertIs(retained["value"]["replayed"], True)
         self.assertEqual(len(retained["value"]["batch"]["results"]), 1)
