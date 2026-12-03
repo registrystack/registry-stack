@@ -1937,7 +1937,7 @@ async fn each_direct_write_under_a_reasoned_profile_logs_one_write_entry_with_it
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let second = body["results"][0]["recordId"]
+    let second = body["results"][0]["record"]["recordId"]
         .as_str()
         .unwrap_or_else(|| panic!("{body}"))
         .to_owned();

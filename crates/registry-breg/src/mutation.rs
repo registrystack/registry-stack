@@ -2323,10 +2323,8 @@ impl MutationTransaction {
                 BatchMutationItem::Create(_) => "create",
                 BatchMutationItem::Patch { .. } => "patch",
             },
-            "recordId": current.record_id,
-            "revisionIdentifier": current.record_revision.to_string(),
+            "record": crate::batch_result::record(&current.record_id, current.record_revision, data),
             "etag": etag,
-            "domainData": data,
         }))
     }
 

@@ -6808,10 +6808,10 @@ mod held_body_encryption_tests {
         let body = json!({
             "snapshot": snapshot,
             "results": [
-                {"operation": "create", "recordId": RECORD_ID,
-                 "revisionIdentifier": "3", "etag": "\"etag-one\"", "domainData": first},
-                {"operation": "patch", "recordId": OTHER_RECORD_ID,
-                 "revisionIdentifier": "4", "etag": "\"etag-two\"", "domainData": second}
+                {"operation": "create", "record": {"recordId": RECORD_ID,
+                 "revisionId": "3", "domainData": first}, "etag": "\"etag-one\""},
+                {"operation": "patch", "record": {"recordId": OTHER_RECORD_ID,
+                 "revisionId": "4", "domainData": second}, "etag": "\"etag-two\""}
             ]
         });
         let held = HeldResponse::from_json(200, &body, BTreeMap::new()).unwrap();
@@ -6822,20 +6822,22 @@ mod held_body_encryption_tests {
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
         let served = parse_json_strict(&bytes).unwrap();
-        // The erasure tombstone scan reads the snapshot and each item's record
-        // and revision identifiers directly from the body, beside the sealed
-        // members, so those positions survive opening unchanged.
+        // Erasure reaches the held answer through the snapshot. Its Record
+        // positions also survive opening unchanged.
         assert_eq!(served["snapshot"], json!(snapshot));
-        assert_eq!(served["results"][0]["recordId"], json!(RECORD_ID));
-        assert_eq!(served["results"][0]["revisionIdentifier"], json!("3"));
-        assert_eq!(served["results"][1]["recordId"], json!(OTHER_RECORD_ID));
-        assert_eq!(served["results"][1]["revisionIdentifier"], json!("4"));
+        assert_eq!(served["results"][0]["record"]["recordId"], json!(RECORD_ID));
+        assert_eq!(served["results"][0]["record"]["revisionId"], json!("3"));
         assert_eq!(
-            served["results"][0]["domainData"][&secret_key],
+            served["results"][1]["record"]["recordId"],
+            json!(OTHER_RECORD_ID)
+        );
+        assert_eq!(served["results"][1]["record"]["revisionId"], json!("4"));
+        assert_eq!(
+            served["results"][0]["record"]["domainData"][&secret_key],
             json!(FIRST_PLAINTEXT)
         );
         assert_eq!(
-            served["results"][1]["domainData"][&secret_key],
+            served["results"][1]["record"]["domainData"][&secret_key],
             json!(SECOND_PLAINTEXT)
         );
     }
@@ -6852,12 +6854,14 @@ mod held_body_encryption_tests {
                 let record_id = format!("00000000-0000-4000-8000-{position:012}");
                 json!({
                     "operation": "patch",
-                    "recordId": record_id,
-                    "revisionIdentifier": "2",
-                    "etag": format!("\"etag-{position}\""),
-                    "domainData": {
-                        secret_key.clone(): sealed_member(&service, &record_id, &plaintext),
+                    "record": {
+                        "recordId": record_id,
+                        "revisionId": "2",
+                        "domainData": {
+                            secret_key.clone(): sealed_member(&service, &record_id, &plaintext),
+                        },
                     },
+                    "etag": format!("\"etag-{position}\""),
                 })
             })
             .collect::<Vec<_>>();
@@ -6882,9 +6886,13 @@ mod held_body_encryption_tests {
             served["results"].as_array().unwrap().len(),
             usize::from(MAX_BATCH_ITEMS)
         );
-        assert_eq!(served["results"][0]["domainData"][&secret_key], plaintext);
         assert_eq!(
-            served["results"][usize::from(MAX_BATCH_ITEMS) - 1]["domainData"][&secret_key],
+            served["results"][0]["record"]["domainData"][&secret_key],
+            plaintext
+        );
+        assert_eq!(
+            served["results"][usize::from(MAX_BATCH_ITEMS) - 1]["record"]["domainData"]
+                [&secret_key],
             plaintext
         );
     }

@@ -777,32 +777,31 @@ pub(crate) fn open_batch_result_members(
         .any(|field| field.encryption.is_some());
     let mut opened = false;
     for item in results {
+        if !entity_opens_members && !retirement_possible {
+            continue;
+        }
+        let (record_id, _) =
+            crate::batch_result::position(item).ok_or(BatchOpenError::OpenFailed)?;
+        let data = item
+            .pointer_mut("/record/domainData")
+            .and_then(Value::as_object_mut)
+            .ok_or(BatchOpenError::OpenFailed)?;
         if entity_opens_members {
-            let record_id = item
-                .get("recordId")
-                .and_then(Value::as_str)
-                .filter(|identifier| !identifier.is_empty())
-                .ok_or(BatchOpenError::OpenFailed)?
-                .to_owned();
-            if let Some(data) = item.get_mut("domainData").and_then(Value::as_object_mut) {
-                let service = service.ok_or(BatchOpenError::KeyStateUnavailable)?;
-                open_member_map(entity, &record_id, data, service, true)
-                    .map_err(|_| BatchOpenError::OpenFailed)?;
-                opened = true;
-            }
+            let service = service.ok_or(BatchOpenError::KeyStateUnavailable)?;
+            open_member_map(entity, &record_id.to_string(), data, service, true)
+                .map_err(|_| BatchOpenError::OpenFailed)?;
+            opened = true;
         }
         if retirement_possible {
-            if let Some(data) = item.get_mut("domainData").and_then(Value::as_object_mut) {
-                // A member the entity opens itself now holds its opened
-                // plaintext, so only the members the pass would leave
-                // untouched can decide between caller data and ciphertext a
-                // successor package retired: those fail the answer closed.
-                let survives = data.iter().any(|(key, member)| {
-                    !opens_member_key(entity, key) && parse_envelope_member(member).is_some()
-                });
-                if survives {
-                    return Err(BatchOpenError::OpenFailed);
-                }
+            // A member the entity opens itself now holds its opened
+            // plaintext, so only the members the pass would leave
+            // untouched can decide between caller data and ciphertext a
+            // successor package retired: those fail the answer closed.
+            let survives = data.iter().any(|(key, member)| {
+                !opens_member_key(entity, key) && parse_envelope_member(member).is_some()
+            });
+            if survives {
+                return Err(BatchOpenError::OpenFailed);
             }
         }
     }
