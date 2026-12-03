@@ -58,6 +58,7 @@ enum Mode {
     TraceUppercase,
     TraceDuplicate,
     ChangedProblemProse,
+    DuplicateProbeExtension,
     UnknownProblem(u16, Option<ProblemChange>),
     Redirect,
     ConcealedNotFound,
@@ -110,6 +111,12 @@ async fn handler(State(state): State<TestState>, request: Request<Body>) -> Resp
         }
         Mode::Redirect => redirect_response(),
         Mode::ChangedProblemProse => changed_problem_prose(),
+        Mode::DuplicateProbeExtension => response(
+            StatusCode::OK,
+            "application/json",
+            br#"{"status":"alive","future":{"flag":true,"flag":false}}"#,
+            Some(TRACEPARENT),
+        ),
         Mode::UnknownProblem(status, change) => unknown_problem(status, change),
         Mode::ConcealedNotFound => registered_problem(BRegProblemCode::ResourceNotFound),
         Mode::TraceMissing => response(
@@ -1024,6 +1031,18 @@ async fn derived_response_limits_retain_credentials_and_leave_the_original_bound
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0].uri, requests[1].uri);
     assert_eq!(requests[0].authorization, requests[1].authorization);
+}
+
+#[tokio::test]
+async fn probe_status_rejects_duplicate_members_in_ignored_extensions() {
+    let (client, _) = test_client(Mode::DuplicateProbeExtension, None, 1024).await;
+    assert!(matches!(
+        client.health().await,
+        Err(BaseRegistryClientError::Protocol {
+            failure: BRegProtocolFailure::Body,
+            ..
+        })
+    ));
 }
 
 #[test]

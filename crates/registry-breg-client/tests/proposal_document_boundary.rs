@@ -63,6 +63,23 @@ impl Fixture {
             }))
             .fallback(any(|State((value, requests)): State<(Arc<Mutex<Value>>, Arc<AtomicUsize>)>| async move {
                 requests.fetch_add(1, Ordering::SeqCst);
+                let mut value = value.lock().unwrap().clone();
+                let supply_current_turn = |proposal: &mut Value| {
+                    let turn = match proposal["state"].as_str() {
+                        Some("draft") => "party",
+                        Some("submitted") => "official",
+                        Some("applied" | "cancelled" | "rejected") => "nobody",
+                        _ => return,
+                    };
+                    if proposal.get("turn").is_none() {
+                        proposal["turn"] = json!(turn);
+                    }
+                };
+                if let Some(items) = value.get_mut("items").and_then(Value::as_array_mut) {
+                    items.iter_mut().for_each(supply_current_turn);
+                } else {
+                    supply_current_turn(&mut value);
+                }
                 (
                     [
                         (
@@ -72,7 +89,7 @@ impl Fixture {
                         ("cache-control", "no-store"),
                         ("vary", "authorization, accept"),
                     ],
-                    Json(value.lock().unwrap().clone()),
+                    Json(value),
                 )
             }))
             .with_state((response.clone(), requests.clone()));
@@ -213,7 +230,7 @@ async fn retained_decision_follows_its_review_result() {
         cases.push((Value::Null, false));
         for (review, expected) in cases {
             fixture.answer(json!({"id":ID,"actionId":"correct","submissionVersion":1,
-                "current":true,"effectDigest":DIGEST,"review":review,"decision":decision}));
+                "current":true,"effectDigest":DIGEST,"review":review,"application":null,"decision":decision}));
             if fixture
                 .client
                 .read_proposal_submission(&held, 1)
@@ -641,7 +658,7 @@ async fn public_reasons_follow_the_review_text_rules_in_current_and_retained_rea
         let mut current = proposal("rejected");
         current["decision"] = decision.clone();
         let submission = json!({"id":ID,"actionId":"correct","submissionVersion":1,
-            "current":true,"effectDigest":DIGEST,"review":terminal("rejected"),"decision":decision});
+            "current":true,"effectDigest":DIGEST,"review":terminal("rejected"),"application":null,"decision":decision});
         (current, submission)
     };
     for reason in ["Public reason", " Padded, with \u{e9}", &"x".repeat(2000)] {
@@ -1712,13 +1729,17 @@ async fn application_ids_require_canonical_non_nil_identity_and_preserve_exact_r
         let mut invalid = receipt.clone();
         invalid["application"]["applicationId"] = json!(id);
         fixture.answer(invalid.clone());
-        for observed in [
-            fixture.client.get_proposal(&binding, ID).await,
-            fixture.client.read_proposal(&held).await,
+        for (observed, kind, unknown) in [
+            (
+                fixture.client.get_proposal(&binding, ID).await,
+                "protocol",
+                true,
+            ),
+            (fixture.client.read_proposal(&held).await, "protocol", true),
         ] {
             let error = observed.expect_err("malformed application identity must be refused");
-            assert_eq!(error.kind(), "invalid-request");
-            assert!(!error.is_outcome_unknown());
+            assert_eq!(error.kind(), kind);
+            assert_eq!(error.is_outcome_unknown(), unknown);
             assert!(!format!("{error:?}").contains(&id));
         }
         let error = fixture
@@ -1802,7 +1823,7 @@ async fn attachment_availability_uses_the_same_complete_unavailable_contract_as_
                     .err()
                     .unwrap()
                     .kind(),
-                "invalid-request"
+                "protocol"
             );
             assert_eq!(
                 fixture
@@ -1812,7 +1833,7 @@ async fn attachment_availability_uses_the_same_complete_unavailable_contract_as_
                     .err()
                     .unwrap()
                     .kind(),
-                "invalid-request"
+                "protocol"
             );
             fixture.answer(json!({"items":[invalid.clone()]}));
             assert!(fixture
@@ -1903,9 +1924,16 @@ async fn handoff_refusal_reads_only_an_allowlisted_code_on_a_submitted_proposal(
     let mut extra = with_refusal("submitted", "review.refused");
     extra["handoffRefusal"]["detail"] = json!("authority text");
     fixture.answer(extra);
-    if fixture.client.get_proposal(&binding, ID).await.is_ok() {
-        accepted.push("extra member".into());
-    }
+    let read = fixture
+        .client
+        .get_proposal(&binding, ID)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(
+        serde_json::to_value(&read).unwrap()["handoffRefusal"],
+        json!({"code": "review.refused"})
+    );
     assert!(accepted.is_empty(), "accepted: {accepted:?}");
 }
 
@@ -1950,10 +1978,22 @@ async fn submission_read_carries_only_an_allowlisted_handoff_refusal() {
         .unwrap()
         .get("handoffRefusal")
         .is_none());
+    fixture.answer(submission(Some(
+        json!({"code": "review.refused", "detail": "authority text"}),
+    )));
+    let read = fixture
+        .client
+        .read_proposal_submission(&held, 1)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(
+        serde_json::to_value(&read).unwrap()["handoffRefusal"],
+        json!({"code": "review.refused"})
+    );
     let mut accepted = vec![];
     for refusal in [
         json!({"code": "review.authority-text"}),
-        json!({"code": "review.refused", "detail": "authority text"}),
         json!("review.refused"),
     ] {
         fixture.answer(submission(Some(refusal.clone())));

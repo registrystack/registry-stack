@@ -45,6 +45,9 @@ test('a review-context thread write accepts each answer BReg gives a reviewer', 
     response.setHeader('vary', 'authorization, accept');
     response.setHeader('content-type', 'application/json');
     if (request.url.includes('/registry?')) return response.end(JSON.stringify(metadata));
+    if (request.method === 'GET' && request.url.includes(threadPath)) {
+      return response.end(JSON.stringify({items: [party], links: {}}));
+    }
     if (request.method === 'GET') return response.end(JSON.stringify(context([party])));
     observed += 1;
     const items = [mine(JSON.parse(requests.at(-1).body.toString()).text), party];
@@ -56,6 +59,11 @@ test('a review-context thread write accepts each answer BReg gives a reviewer', 
     const client = new BaseRegistryClient({ baseUrl: `http://127.0.0.1:${server.address().port}/tenant/` });
     const contract = await client.registryContract('reviewer');
     const binding = contract.selectProposalReviewContext('reviewer', 'correct');
+    const first = (await client.readProposalReviewById(binding, id)).value;
+    const page = await client.listProposalMessagesFromReview(binding, first, '7', 2);
+    assert.equal(page.value.items[0].id, question);
+    assert.deepEqual(Object.fromEntries(new URL(requests.at(-1).url, 'http://localhost').searchParams),
+      {accessProfile: 'reviewer', limit: '2', cursor: '7'});
     for (const [kind, member] of [['review', value => value.context.messages], ['proposal', value => value.messages],
       ['thread', value => value]]) {
       answer = kind;

@@ -170,7 +170,10 @@ class ActionRefusalTests(unittest.TestCase):
             }
         )
         self.assertEqual(retired.kind, "problem")
-        self.assertIsNone(retired.code)
+        self.assertEqual(retired.code, "idempotency.conflict")
+        self.assertEqual(retired.problem_type, "https://id.registrystack.org/problems/registry-breg/idempotency/conflict")
+        self.assertEqual(retired.status, 409)
+        self.assertFalse(retired.outcome_unknown)
 
     def test_a_refusal_outside_the_published_bounds_fails_closed(self) -> None:
         silent = refusal()

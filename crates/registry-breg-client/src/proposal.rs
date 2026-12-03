@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Distinct Proposal resources and exact, caller-controlled transition attempts.
 
-use crate::*;
+use crate::{client::ProblemContext, *};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -22,6 +22,7 @@ pub use asks::{
     BRegProposalAnswerRequest, BRegProposalAsk, BRegProposalAskAnswer, BRegProposalAskState,
     BRegProposalAskWant,
 };
+mod response;
 mod review_asks;
 mod review_document;
 pub use additions::{BRegProposalAddition, BRegProposalAdditionSlot};
@@ -689,6 +690,24 @@ impl BRegProposal {
         proposal.validate()?;
         Ok(proposal)
     }
+    pub(crate) fn from_response(bytes: &[u8]) -> Result<Self, BaseRegistryClientError> {
+        if bytes.len() > DEFAULT_MAXIMUM_RESPONSE_BYTES as usize {
+            return Err(refusal());
+        }
+        let proposal: Self = response::decode(bytes, response::proposal).map_err(|_| refusal())?;
+        proposal.validate()?;
+        Ok(proposal)
+    }
+    fn from_current_response(bytes: &[u8]) -> Result<Self, BaseRegistryClientError> {
+        let proposal = Self::from_response(bytes)?;
+        proposal.require_current_turn()?;
+        Ok(proposal)
+    }
+
+    fn require_current_turn(&self) -> Result<(), BaseRegistryClientError> {
+        self.turn.map(|_| ()).ok_or_else(refusal)
+    }
+
     fn validate(&self) -> Result<(), BaseRegistryClientError> {
         if !canonical_proposal_id(&self.id)
             || self.submission_version == 0
@@ -748,10 +767,12 @@ impl BRegProposal {
             };
             let valid_turn = self.turn.is_none_or(|turn| match status {
                 Status::Draft | Status::AwaitingParty => turn == BRegProposalTurn::Party,
-                Status::InReview => turn == BRegProposalTurn::Official,
-                Status::Approved | Status::Processing => {
-                    matches!(turn, BRegProposalTurn::Official | BRegProposalTurn::Nobody)
+                // An unread office message can give the party the turn
+                // without changing the underlying command status.
+                Status::InReview => {
+                    matches!(turn, BRegProposalTurn::Party | BRegProposalTurn::Official)
                 }
+                Status::Approved | Status::Processing => true,
                 Status::Applied | Status::Rejected | Status::Cancelled => {
                     turn == BRegProposalTurn::Nobody
                 }
@@ -1012,6 +1033,11 @@ impl BRegProposal {
         source: String,
         profile: &str,
     ) -> Result<Self, BaseRegistryClientError> {
+        self.check_link_profiles(profile)?;
+        Ok(self.bind(source))
+    }
+
+    fn check_link_profiles(&self, profile: &str) -> Result<(), BaseRegistryClientError> {
         if self
             .links
             .values()
@@ -1036,7 +1062,7 @@ impl BRegProposal {
         {
             return Err(refusal());
         }
-        Ok(self.bind(source))
+        Ok(())
     }
 }
 impl fmt::Debug for BRegProposal {
@@ -1377,8 +1403,13 @@ impl BaseRegistryClient {
         let response = self.proposal_exchange(&link, Some(body), None).await?;
         let value =
             crate::strict_json::from_slice(response.value.as_bytes()).map_err(|_| refusal())?;
+        let expected = serde_json::to_value(request).map_err(|_| refusal())?;
+        if value.get("request") != Some(&expected) {
+            return Err(refusal());
+        }
         let document: BRegProposalTaskContextDocument =
-            serde_json::from_value(value).map_err(|_| refusal())?;
+            response::decode_value(value, response::task_context)
+                .map_err(|_| invalid_response(&response.metadata))?;
         let fields = document.proposal.context.fields.as_ref().map(|fields| {
             fields
                 .keys()
@@ -1455,17 +1486,23 @@ impl BaseRegistryClient {
         } else {
             self.proposal_exchange(&link, None, None).await?
         };
-        let value =
-            crate::strict_json::from_slice(response.value.as_bytes()).map_err(|_| refusal())?;
-        let document: BRegProposalReviewDocument =
-            serde_json::from_value(value).map_err(|_| refusal())?;
         let is_context = binding.operation == "get-review-context";
+        let document: BRegProposalReviewDocument = response::decode(
+            response.value.as_bytes(),
+            if is_context {
+                response::review_context
+            } else {
+                response::review_status
+            },
+        )
+        .map_err(|_| refusal())?;
         if document.id != id
             || (!include_answers
                 && (!document.context.asks.is_empty() || document.context.messages.is_some()))
             || document.action_id != binding.action
             || !valid_review_document(&document, is_context, false)
             || !review_asks::profiles(&document, &binding.profile)
+            || !messages::links_match_profile(&document, &binding.profile)
         {
             return Err(refusal());
         }
@@ -1515,11 +1552,11 @@ impl BaseRegistryClient {
                     ("accessProfile".to_owned(), binding.profile.clone()),
                     ("ids".to_owned(), ids.join(",")),
                 ],
+                ProblemContext::Default,
             )
             .await?;
-        let value: serde_json::Value =
-            crate::strict_json::from_slice(response.value.as_bytes()).map_err(|_| refusal())?;
-        let batch: Batch = serde_json::from_value(value).map_err(|_| refusal())?;
+        let batch: Batch = response::decode(response.value.as_bytes(), response::review_batch)
+            .map_err(|_| refusal())?;
         if batch.items.len() != ids.len() {
             return Err(refusal());
         }
@@ -1566,12 +1603,16 @@ impl BaseRegistryClient {
             availability: None,
         };
         let response = self.proposal_exchange(&link, None, None).await?;
-        let proposal = BRegProposal::from_slice(response.value.as_bytes())?;
+        let invalid = || invalid_response(&response.metadata);
+        let proposal = BRegProposal::from_current_response(response.value.as_bytes())
+            .map_err(|_| invalid())?;
         if proposal.id != id {
-            return Err(refusal());
+            return Err(invalid());
         }
         Ok(BRegComplete {
-            value: proposal.bind_profile(self.source_binding(), &binding.profile)?,
+            value: proposal
+                .bind_profile(self.source_binding(), &binding.profile)
+                .map_err(|_| invalid())?,
             metadata: response.metadata,
         })
     }
@@ -1622,10 +1663,15 @@ impl BaseRegistryClient {
         } else {
             self.proposal_exchange(link, None, None).await?
         };
-        let value =
-            crate::strict_json::from_slice(response.value.as_bytes()).map_err(|_| refusal())?;
-        let document: BRegProposalReviewDocument =
-            serde_json::from_value(value).map_err(|_| refusal())?;
+        let document: BRegProposalReviewDocument = response::decode(
+            response.value.as_bytes(),
+            if operation == "reviewContext" {
+                response::review_context
+            } else {
+                response::review_status
+            },
+        )
+        .map_err(|_| refusal())?;
         if document.id != proposal.id
             || document.action_id != proposal.action_id
             || document.action_revision != proposal.action_revision
@@ -1637,6 +1683,7 @@ impl BaseRegistryClient {
                 .is_some_and(|digest| digest != document.effect_digest)
             || !valid_review_document(&document, operation == "reviewContext", include_progress)
             || !review_asks::profiles(&document, &link.access_profile)
+            || !messages::links_match_profile(&document, &link.access_profile)
         {
             return Err(refusal());
         }
@@ -1752,8 +1799,8 @@ impl BaseRegistryClient {
                 Some(response.metadata.trace_id().clone()),
             )
         };
-        let current =
-            BRegProposal::from_slice(response.value.as_bytes()).map_err(|_| invalid_receipt())?;
+        let current = BRegProposal::from_response(response.value.as_bytes())
+            .map_err(|_| invalid_receipt())?;
         if current.discloses_application_actor()
             || current.id != prior.id
             || current.action_id != prior.action_id
@@ -1854,11 +1901,11 @@ impl BaseRegistryClient {
             pairs.push(("limit".to_owned(), limit.to_string()));
         }
         let response = self
-            .proposal_list_exchange(&collection.path, &pairs)
+            .proposal_list_exchange(&collection.path, &pairs, ProblemContext::Default)
             .await?;
-        let value =
-            crate::strict_json::from_slice(response.value.as_bytes()).map_err(|_| refusal())?;
-        let mut page: BRegProposalPage = serde_json::from_value(value).map_err(|_| refusal())?;
+        let invalid = || invalid_response(&response.metadata);
+        let mut page: BRegProposalPage =
+            response::decode(response.value.as_bytes(), response::page).map_err(|_| invalid())?;
         if page.items.len() > query.limit.unwrap_or(50) as usize
             || page.next_cursor.as_ref().is_some_and(|cursor| {
                 !valid_cursor(cursor) || query.cursor.as_ref() == Some(cursor)
@@ -1867,7 +1914,8 @@ impl BaseRegistryClient {
             return Err(refusal());
         }
         for item in &mut page.items {
-            item.validate()?;
+            item.validate().map_err(|_| invalid())?;
+            item.require_current_turn().map_err(|_| invalid())?;
             if item.discloses_application_actor()
                 || query
                     .action
@@ -1883,20 +1931,8 @@ impl BaseRegistryClient {
             {
                 return Err(refusal());
             }
-            if item
-                .links
-                .values()
-                .chain(
-                    item.attachments
-                        .values()
-                        .flat_map(|slot| slot.links.values()),
-                )
-                .chain(item.addition_links())
-                .chain(item.asks.iter().flat_map(|ask| ask.links.values()))
-                .any(|link| link.access_profile != collection.profile)
-            {
-                return Err(refusal());
-            }
+            item.check_link_profiles(&collection.profile)
+                .map_err(|_| invalid())?;
             item.source = Some(self.source_binding());
         }
         Ok(BRegComplete {
@@ -1990,8 +2026,8 @@ impl BaseRegistryClient {
                 Some(response.metadata.trace_id().clone()),
             )
         };
-        let proposal =
-            BRegProposal::from_slice(response.value.as_bytes()).map_err(|_| invalid_receipt())?;
+        let proposal = BRegProposal::from_response(response.value.as_bytes())
+            .map_err(|_| invalid_receipt())?;
         if proposal.discloses_application_actor() || !transition_successor(&evidence, &proposal) {
             return Err(invalid_receipt());
         }
@@ -2012,7 +2048,8 @@ impl BaseRegistryClient {
         }
         let link = proposal.links.get("self").ok_or_else(refusal)?;
         let response = self.proposal_exchange(link, None, None).await?;
-        let current = BRegProposal::from_slice(response.value.as_bytes())?;
+        let current = BRegProposal::from_current_response(response.value.as_bytes())
+            .map_err(|_| invalid_response(&response.metadata))?;
         if current.id != proposal.id
             || current.action_id != proposal.action_id
             || current.action_revision != proposal.action_revision
@@ -2053,10 +2090,9 @@ impl BaseRegistryClient {
             availability: None,
         };
         let response = self.proposal_exchange(&link, None, None).await?;
-        let value =
-            crate::strict_json::from_slice(response.value.as_bytes()).map_err(|_| refusal())?;
         let submission: BRegProposalSubmission =
-            serde_json::from_value(value).map_err(|_| refusal())?;
+            response::decode(response.value.as_bytes(), response::retained_submission)
+                .map_err(|_| refusal())?;
         if submission.id != proposal.id
             || submission.action_id != proposal.action_id
             || submission.submission_version != version
@@ -2216,6 +2252,7 @@ fn valid_review_document(
         && document.subject.source.len() <= 512
         && !document.context.reference.is_empty()
         && document.context.reference.len() <= 2048
+        && document.context.additional_forms.len() <= 8
         && document.context.contract.as_ref().is_none_or(|contract| {
             contract.id.starts_with("urn:registry:breg:review-context:")
                 && contract.id.len() <= 2048
@@ -2418,19 +2455,11 @@ fn proposal_instant(value: &str) -> Option<OffsetDateTime> {
 fn canonical_proposal_id(value: &str) -> bool {
     Uuid::parse_str(value).is_ok_and(|id| !id.is_nil() && id.to_string() == value)
 }
-/// An available link carries no reason, and an unavailable one carries a
-/// recovery BReg pairs with its reason: a rejected review is revised while
-/// the Proposal is still submitted and read from its receipt once it is
-/// rejected, and a changed package is rebased. A closed Proposal names its
-/// state on every unavailable link, and an open one never gives either closed
-/// reason.
-fn valid_availability(
-    availability: &BRegAvailability,
-    revision: u64,
-    state: BRegProposalState,
-) -> bool {
+/// An available link carries no reason or recovery. On unavailable links,
+/// BReg pairs the reason with its recovery, such as rebase for a changed package.
+/// Thread replies may carry availability without a Proposal lifecycle state.
+fn valid_availability_pair(availability: &BRegAvailability, revision: u64) -> bool {
     use BRegAvailabilityReason as Reason;
-    use BRegProposalState as State;
     use BRegRecoveryHint as Recovery;
     availability.observed_revision == revision
         && match (
@@ -2471,6 +2500,21 @@ fn valid_availability(
             ),
             (false, _, _) => false,
         }
+}
+
+/// A closed Proposal names its state on every unavailable lifecycle link.
+/// An open Proposal never uses a closed-state reason. A rejected review is
+/// revised while the Proposal is submitted and read from its receipt once
+/// the Proposal is rejected.
+fn valid_availability(
+    availability: &BRegAvailability,
+    revision: u64,
+    state: BRegProposalState,
+) -> bool {
+    use BRegAvailabilityReason as Reason;
+    use BRegProposalState as State;
+    use BRegRecoveryHint as Recovery;
+    valid_availability_pair(availability, revision)
         && (availability.available
             || match (availability.reason, availability.recovery) {
                 (Some(Reason::AlreadyApplied), _) => state == State::Applied,
@@ -2667,6 +2711,14 @@ fn unavailable(availability: &BRegAvailability) -> BaseRegistryClientError {
         _ => return refusal(),
     })
 }
+fn invalid_response(metadata: &crate::BRegResponseMetadata) -> BaseRegistryClientError {
+    BaseRegistryClientError::protocol(
+        200,
+        BRegProtocolFailure::Body,
+        Some(metadata.trace_id().clone()),
+    )
+}
+
 fn refusal() -> BaseRegistryClientError {
     BaseRegistryClientError::invalid_request(
         "the Base Registry Engine Proposal contract or attempt is invalid",
@@ -2778,6 +2830,58 @@ mod tests {
         assert_eq!(token.0.load(Ordering::SeqCst), 0);
     }
 
+    #[tokio::test]
+    async fn task_context_refuses_disclosed_forms_or_messages() {
+        let subject = json!({"source":"invitation-source","subjectType":"proposal",
+            "id":ID,"version":"1","digest":REVISION});
+        let contract = json!({"id":"urn:registry:breg:review-context:invitation-source:book-visit:booking-context",
+            "revision":REVISION,"schemaDigest":REVISION});
+        let policy = json!({"id":"booking-review","version":"1","digest":REVISION});
+        let request: BRegProposalTaskContextRequest = serde_json::from_value(json!({
+            "expected":{"actionId":"book-visit","subject":subject,"contract":contract},
+            "requestId":"00000000-0000-4000-8000-000000000010",
+            "taskId":"00000000-0000-4000-8000-000000000011",
+            "taskRevision":3,"policy":policy,"purpose":"task-grant","fields":["applicationId"]
+        }))
+        .unwrap();
+        let reply = json!({"request":request,"proposal":{"id":ID,"actionId":"book-visit",
+            "actionRevision":REVISION,"submissionVersion":1,"revision":3,"effectDigest":REVISION,
+            "subject":subject,"authority":"review","policy":policy,"reviewable":true,
+            "context":{"reference":"opaque","contract":contract,"fields":{"applicationId":ID}}}});
+        let (client, responses, server) = proposal_response_client(reply.clone()).await;
+        let binding = BRegProposalTaskContextBinding::from_metadata(
+            &json!([{"actionId":"book-visit","accessProfile":"task-context",
+                "operations":["get-task-grant-context"],"readableContextFields":["applicationId"]}]),
+            &client.source_binding(), "task-context", "book-visit",
+        ).unwrap();
+        client
+            .read_proposal_task_grant_context(&binding, &request)
+            .await
+            .unwrap();
+        for (member, value) in [
+            ("additionalForms", json!({"extra":"extra"})),
+            ("messages", json!({"count":1,"unread":0})),
+        ] {
+            let mut response = reply.clone();
+            response["proposal"]["context"][member] = value;
+            *responses.lock().unwrap() = response;
+            let error = client
+                .read_proposal_task_grant_context(&binding, &request)
+                .await
+                .err()
+                .expect("task context must stay within the task projection");
+            assert_eq!(error.status(), Some(200));
+            assert!(matches!(
+                error,
+                BaseRegistryClientError::Protocol {
+                    failure: BRegProtocolFailure::Body,
+                    ..
+                }
+            ));
+        }
+        server.abort();
+    }
+
     async fn proposal_response_client(
         initial: Value,
     ) -> (
@@ -2789,19 +2893,29 @@ mod tests {
         use std::sync::{Arc, Mutex};
         let response = Arc::new(Mutex::new(initial));
         let app = Router::new()
-            .fallback(any(|State(value): State<Arc<Mutex<Value>>>| async move {
-                (
-                    [
-                        (
-                            "traceparent",
-                            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
-                        ),
-                        ("cache-control", "no-store"),
-                        ("vary", "authorization, accept"),
-                    ],
-                    Json(value.lock().unwrap().clone()),
-                )
-            }))
+            .fallback(any(
+                |State(value): State<Arc<Mutex<Value>>>, uri: axum::http::Uri| async move {
+                    let status = if uri.path().starts_with("/v1/actions/")
+                        && uri.path().ends_with("/proposals")
+                    {
+                        axum::http::StatusCode::CREATED
+                    } else {
+                        axum::http::StatusCode::OK
+                    };
+                    (
+                        status,
+                        [
+                            (
+                                "traceparent",
+                                "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+                            ),
+                            ("cache-control", "no-store"),
+                            ("vary", "authorization, accept"),
+                        ],
+                        Json(value.lock().unwrap().clone()),
+                    )
+                },
+            ))
             .with_state(response.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -2858,6 +2972,11 @@ mod tests {
             let mut current = document();
             current["revision"] = json!(revision);
             current["state"] = json!(state);
+            current["turn"] = json!(match state {
+                "draft" => "party",
+                "applied" => "nobody",
+                _ => "official",
+            });
             if state == "draft" {
                 current.as_object_mut().unwrap().remove("effectDigest");
             } else if state == "applied" {
@@ -2895,6 +3014,11 @@ mod tests {
             current["revision"] = json!(5);
             current["submissionVersion"] = json!(version);
             current["state"] = json!(state);
+            current["turn"] = json!(match state {
+                "draft" => "party",
+                "applied" => "nobody",
+                _ => "official",
+            });
             if state == "draft" {
                 current.as_object_mut().unwrap().remove("effectDigest");
             }
@@ -3389,7 +3513,9 @@ mod tests {
             );
         }
         for cursor in [ID.to_owned(), "x".repeat(512)] {
-            *response.lock().unwrap() = json!({"items":[document()],"nextCursor":cursor});
+            let mut item = document();
+            item["turn"] = json!("official");
+            *response.lock().unwrap() = json!({"items":[item],"nextCursor":cursor});
             let page = client
                 .list_proposals(&collection, &BRegProposalQuery::default())
                 .await
@@ -3744,6 +3870,13 @@ mod tests {
         absent.as_object_mut().unwrap().remove("handoff");
         assert_eq!(read(absent).await.unwrap(), None);
 
+        let mut extended = valid.clone();
+        extended["handoff"]["extra"] = json!(true);
+        assert_eq!(
+            read(extended).await.unwrap(),
+            read(valid.clone()).await.unwrap()
+        );
+
         let mut cases = Vec::new();
         for handoff in [
             json!({"state":"accepted"}),
@@ -3751,7 +3884,6 @@ mod tests {
             json!({"state":"pending","reason":"remote-refused"}),
             json!({"state":"failed","reason":"synthetic-internal-code"}),
             json!({"state":"settled"}),
-            json!({"state":"pending","extra":true}),
             json!({}),
             json!("pending"),
         ] {
@@ -4524,6 +4656,7 @@ mod tests {
     #[tokio::test]
     async fn proposal_get_accepts_both_sides_of_the_thread_and_enforces_message_bounds() {
         let mut value = document();
+        value["turn"] = json!("official");
         value["messages"] = json!({
             "count": 1001, "unread": 1000, "lastSentAt": "2026-12-01T10:00:00Z",
             "items": [{"id": ID, "from": "official", "mine": false,
@@ -4553,7 +4686,10 @@ mod tests {
             assert!(
                 matches!(
                     client.get_proposal(&binding, ID).await,
-                    Err(BaseRegistryClientError::InvalidRequest { .. })
+                    Err(BaseRegistryClientError::Protocol {
+                        failure: BRegProtocolFailure::Body,
+                        ..
+                    })
                 ),
                 "count={count}, unread={unread}"
             );
@@ -4669,6 +4805,11 @@ mod tests {
         for returned in states {
             let mut item = document();
             item["state"] = serde_json::to_value(returned).unwrap();
+            item["turn"] = json!(match returned {
+                BRegProposalState::Draft => "party",
+                BRegProposalState::Submitted => "official",
+                _ => "nobody",
+            });
             if returned == BRegProposalState::Draft {
                 item.as_object_mut().unwrap().remove("effectDigest");
             } else if returned == BRegProposalState::Applied {
@@ -4766,6 +4907,7 @@ mod tests {
         let ask_id = "00000000-0000-4000-8000-000000000099";
         let make_item = |profile: &str| {
             let mut item = document();
+            item["turn"] = json!("party");
             item["asks"] = json!([{
                 "id": ask_id,
                 "text": "Provide proof",

@@ -196,7 +196,7 @@ test('metadata-bound proposal get/list cancellation preserves opaque bindings an
       get: { method: 'GET', path: '/v1/proposals/{proposal_id}', accessProfiles: ['reader'] } } };
   const reads = [];
   let hold = true, observed = '\"breg-cancel-compatible-response\"';
-  const proposal = { id, actionId: 'correct', actionRevision: revision, submissionVersion: 1, revision: 1, state: 'draft',
+  const proposal = { id, actionId: 'correct', actionRevision: revision, submissionVersion: 1, revision: 1, state: 'draft', turn: 'party',
     links: { self: { method: 'GET', path: `/v1/proposals/${id}`, accessProfile: 'reader', operation: 'get' } } };
   const server = http.createServer((request, response) => {
     response.setHeader('content-type', 'application/json'); response.setHeader('traceparent', traceparent);
@@ -206,7 +206,7 @@ test('metadata-bound proposal get/list cancellation preserves opaque bindings an
     response.on('close', () => { entry.closed = true; });
     if (!hold) {
       if (observed !== null) response.setHeader('etag', observed);
-      response.end(JSON.stringify(request.url.split('?')[0] === '/v1/proposals' ? { items: [proposal], nextCursor: null } : proposal));
+      response.end(JSON.stringify(request.url.split('?')[0] === '/v1/proposals' ? { items: [proposal] } : proposal));
     }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

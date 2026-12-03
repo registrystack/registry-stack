@@ -423,11 +423,19 @@ impl BRegProblemCode {
                 "The record attachment slot already holds a file and is write-once."
             }
             Self::AttachmentTooLarge => "The file is larger than the attachment slot accepts.",
-            Self::AttachmentLimitReached => "The supporting document slot has reached its file limit.",
+            Self::AttachmentLimitReached => {
+                "The supporting document slot has reached its file limit."
+            }
             Self::AttachmentRequired => "The required attachment slot is empty.",
-            Self::AttachmentVerificationPending => "The attachment is awaiting verification. Refresh the Proposal before submitting.",
-            Self::AttachmentVerificationRejected => "The attachment was rejected by verification. Replace or remove the file before submitting.",
-            Self::AuthenticationRefused => "The bearer token or delivery signature was not accepted.",
+            Self::AttachmentVerificationPending => {
+                "The attachment is awaiting verification. Refresh the Proposal before submitting."
+            }
+            Self::AttachmentVerificationRejected => {
+                "The attachment was rejected by verification. Replace or remove the file before submitting."
+            }
+            Self::AuthenticationRefused => {
+                "The bearer token or delivery signature was not accepted."
+            }
             Self::ExternalViewIncomplete => {
                 "The external view's indexed coverage is incomplete for this request."
             }
@@ -448,12 +456,20 @@ impl BRegProblemCode {
                 "A production registry refuses task assertions issued in development."
             }
             Self::PreconditionFailed => "The mutation precondition failed.",
-            Self::ProposalReviewResultMismatch => "The current review result does not match the retained approval.",
-            Self::ProposalFormLimitReached => "The submission has reached the entry limit for this form.",
+            Self::ProposalReviewResultMismatch => {
+                "The current review result does not match the retained approval."
+            }
+            Self::ProposalFormLimitReached => {
+                "The submission has reached the entry limit for this form."
+            }
             Self::ProposalFormUndeclared => "The Action does not declare this additional form.",
             Self::ProposalMessageLimitReached => "This Proposal's message thread is full.",
-            Self::ProposalSubjectChanged => "The person this Proposal is about changed since it was first submitted. Cancel it and file a new Proposal.",
-            Self::ProposalSubjectNotCaller => "This Proposal names someone other than you as the person it is about, and your access profile files only for yourself.",
+            Self::ProposalSubjectChanged => {
+                "The person this Proposal is about changed since it was first submitted. Cancel it and file a new Proposal."
+            }
+            Self::ProposalSubjectNotCaller => {
+                "This Proposal names someone other than you as the person it is about, and your access profile files only for yourself."
+            }
             Self::PreconditionRequired => "The mutation precondition is required.",
             Self::ProfileNotAuthorized => "No access profile admits this caller for this request.",
             Self::ProposalRejected => {
@@ -572,7 +588,7 @@ impl std::fmt::Display for BRegProtocolFailure {
 /// detail codes through `refusal_code` or `reason_code`, and paths through
 /// `field_path`, and declared row-local constraints through `constraint`;
 /// none are rendered.
-#[derive(Clone, Debug, Error, PartialEq, Eq)]
+#[derive(Clone, Error, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BaseRegistryClientError {
     #[error(
@@ -597,12 +613,20 @@ pub enum BaseRegistryClientError {
         constraint: Option<Box<BRegConstraintViolation>>,
         refusal_code: Option<BRegRefusalCode>,
     },
-    /// A valid Problem whose code is newer than this client. Only HTTP status
-    /// and the validated trace identifier carry semantics; service text and
-    /// extensions are discarded.
-    #[error("Base Registry Engine refused or failed the request: status {status}, unrecognized problem code")]
-    UnrecognizedProblem { status: u16, trace_id: TraceId },
-    #[error("the Base Registry Engine response did not satisfy its wire contract: status {status}, {failure}; verify the server URL and use a matching BReg runtime and client before continuing")]
+    /// A valid Problem whose code is newer than this client. Its identifiers
+    /// are diagnostics. Recovery uses the actual HTTP status.
+    #[error(
+        "Base Registry Engine refused or failed the request: status {status}, unrecognized problem code"
+    )]
+    UnrecognizedProblem {
+        status: u16,
+        trace_id: TraceId,
+        code: Option<String>,
+        problem_type: Option<String>,
+    },
+    #[error(
+        "the Base Registry Engine response did not satisfy its wire contract: status {status}, {failure}; verify the server URL and use a matching BReg runtime and client before continuing"
+    )]
     Protocol {
         status: u16,
         failure: BRegProtocolFailure,
@@ -613,6 +637,24 @@ pub enum BaseRegistryClientError {
         /// `Display`, so a caller must read it explicitly for diagnostics.
         metadata: Option<BRegMetadataErrorKind>,
     },
+}
+
+impl std::fmt::Debug for BaseRegistryClientError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut debug = formatter.debug_struct("BaseRegistryClientError");
+        debug
+            .field("kind", &self.kind())
+            .field("status", &self.status())
+            .field("message", &format_args!("{self}"));
+        if let Self::Problem {
+            refusal_code: Some(code),
+            ..
+        } = self
+        {
+            debug.field("refusal_code", code);
+        }
+        debug.finish_non_exhaustive()
+    }
 }
 
 impl BaseRegistryClientError {
@@ -710,6 +752,26 @@ impl BaseRegistryClientError {
     pub fn problem_code(&self) -> Option<BRegProblemCode> {
         match self {
             Self::Problem { code, .. } => Some(*code),
+            _ => None,
+        }
+    }
+
+    /// The registered or validated unrecognized Problem code.
+    #[must_use]
+    pub fn problem_code_str(&self) -> Option<&str> {
+        match self {
+            Self::Problem { code, .. } => Some(code.code()),
+            Self::UnrecognizedProblem { code, .. } => code.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The validated type URI retained for an unfamiliar Problem.
+    /// Use [`Self::problem_code`] for a registered BReg problem code.
+    #[must_use]
+    pub fn problem_type(&self) -> Option<&str> {
+        match self {
+            Self::UnrecognizedProblem { problem_type, .. } => problem_type.as_deref(),
             _ => None,
         }
     }
@@ -978,6 +1040,10 @@ mod tests {
             let error = BaseRegistryClientError::UnrecognizedProblem {
                 status,
                 trace_id: TraceId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+                code: Some("future.refused".into()),
+                problem_type: Some(
+                    "https://id.registrystack.org/problems/registry-breg/future/refused".into(),
+                ),
             };
             assert_eq!(error.kind(), "problem");
             assert_eq!(error.status(), Some(status));
