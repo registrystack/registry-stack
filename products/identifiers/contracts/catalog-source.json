@@ -240,10 +240,70 @@
       "reason": "This synthetic Discovery Problem lets tests check that errors for unrecognised types have bounded, value-free display."
     },
     {
-      "path": "crates/registry-evidence-client-node/__test__/errors.test.js",
+      "path": "products/platform/fixtures/client-response-tolerance/evidence.json",
+      "uri": "https://id.registrystack.org/problems/registry-evidence/evidence/future-rate-limit",
+      "classification": "fixture",
+      "reason": "Synthetic Problem type used to test Evidence client response tolerance."
+    },
+    {
+      "path": "products/platform/fixtures/client-response-tolerance/evidence.json",
+      "uri": "https://id.registrystack.org/problems/registry-evidence/evidence/future-unavailable",
+      "classification": "fixture",
+      "reason": "Synthetic Problem type used to test Evidence client response tolerance."
+    },
+    {
+      "path": "products/platform/fixtures/client-response-tolerance/evidence.json",
+      "uri": "https://id.registrystack.org/problems/registry-evidence/future--request/conflict",
+      "classification": "fixture",
+      "reason": "Synthetic Problem type used to test Evidence client response tolerance."
+    },
+    {
+      "path": "products/platform/fixtures/client-response-tolerance/evidence.json",
+      "uri": "https://id.registrystack.org/problems/registry-evidence/future-request-/conflict",
+      "classification": "fixture",
+      "reason": "Synthetic Problem type used to test Evidence client response tolerance."
+    },
+    {
+      "path": "products/platform/fixtures/client-response-tolerance/evidence.json",
+      "uri": "https://id.registrystack.org/problems/registry-evidence/platform/task/development-assertion",
+      "classification": "fixture",
+      "reason": "Synthetic Problem type used to test Evidence client response tolerance."
+    },
+    {
+      "path": "products/platform/fixtures/client-response-tolerance/evidence.json",
+      "uri": "https://id.registrystack.org/problems/registry-evidence/request/future--conflict",
+      "classification": "fixture",
+      "reason": "Synthetic Problem type used to test Evidence client response tolerance."
+    },
+    {
+      "path": "products/platform/fixtures/client-response-tolerance/evidence.json",
       "uri": "https://id.registrystack.org/problems/registry-evidence/request/future-conflict",
       "classification": "fixture",
-      "reason": "This synthetic future-conflict Problem is a negative client-decoding fixture, not an active Evidence Problem."
+      "reason": "Synthetic Problem type used to test Evidence client response tolerance."
+    },
+    {
+      "path": "products/platform/fixtures/client-response-tolerance/evidence.json",
+      "uri": "https://id.registrystack.org/problems/registry-evidence/request/future-conflict-",
+      "classification": "fixture",
+      "reason": "Synthetic Problem type used to test Evidence client response tolerance."
+    },
+    {
+      "path": "products/platform/fixtures/client-response-tolerance/evidence.json",
+      "uri": "https://id.registrystack.org/problems/registry-evidence/request/future-family/conflict",
+      "classification": "fixture",
+      "reason": "Synthetic Problem type used to test Evidence client response tolerance."
+    },
+    {
+      "path": "products/platform/fixtures/client-response-tolerance/evidence.json",
+      "uri": "https://id.registrystack.org/problems/registry-evidence/request/future_conflict",
+      "classification": "fixture",
+      "reason": "Synthetic Problem type used to test Evidence client response tolerance."
+    },
+    {
+      "path": "products/platform/fixtures/client-response-tolerance/evidence.json",
+      "uri": "https://id.registrystack.org/problems/registry-evidence/service/future-unavailable",
+      "classification": "fixture",
+      "reason": "Synthetic Problem type used to test Evidence client response tolerance."
     },
     {
       "glob": "crates/registry-manifest-core/tests/**",
