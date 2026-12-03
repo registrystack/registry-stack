@@ -295,14 +295,14 @@ accessProfiles:
           readableInputs: [facility, address-line, city, postal-code]
           readableAttachments: [supporting-document]
           writableAttachments: [supporting-document]
-          ownership: caller
+          party: owner
           targets:
             - recordType: facility
               rowBoundaries: {rowBoundarySet: same-jurisdiction}
         - action: deactivate-facility
           operations: [get, list, edit, submit, revise, rebase, retry, cancel, get-review-status]
           readableInputs: [facility]
-          ownership: caller
+          party: owner
           targets:
             - recordType: facility
               rowBoundaries: {rowBoundarySet: same-jurisdiction}

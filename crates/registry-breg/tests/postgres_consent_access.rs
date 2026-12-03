@@ -1639,7 +1639,7 @@ async fn frozen_review_changes_require_current_consent_for_each_snapshot_subject
             "action":"reassign-enrolment","operations":["start"],"targets":targets
         }));
     steward["permissions"]["proposals"] = json!([{
-        "action":"reassign-enrolment","operations":["get","submit"],"ownership":"caller","targets":targets
+        "action":"reassign-enrolment","operations":["get","submit"],"party":"owner","targets":targets
     }]);
     let reviewer = &mut source["accessProfiles"][SCOPE];
     reviewer["permissions"]["proposals"] = json!([{

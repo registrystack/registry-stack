@@ -1317,14 +1317,14 @@ fn explain_access_names_membership_constraints_instead_of_unrestricted_rows() {
     let output = bregctl(&["explain", "access", path(&project)]);
     assert!(output.status.success(), "{output:?}");
     let human = String::from_utf8(output.stdout).unwrap();
-    let member = human
-        .split("profile member")
-        .nth(1)
-        .expect("the member profile is explained")
-        .split("profile steward")
-        .next()
-        .unwrap();
-    let aligned = member.split_whitespace().collect::<Vec<_>>().join(" ");
+    let aligned = human
+        .lines()
+        .skip_while(|line| line.trim() != "profile member")
+        .skip(1)
+        .take_while(|line| !line.trim_start().starts_with("profile "))
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>()
+        .join(" ");
     assert!(aligned.contains("row restrictions (all) governed membership required"));
     assert!(aligned.contains("membership restrictions (all)"));
     assert!(aligned.contains("membershipRecordType"));
@@ -1850,7 +1850,7 @@ accessProfiles:
   clerk:
     default: true
     principalClaim: registry_principal
-    requiredScopes: unrestricted
+    requiredScopes: [entry:write]
     permissions:
       records:
         - recordType: entry
@@ -1936,7 +1936,7 @@ journeys:
       - id: list-records
         recordType: record
         accessProfile: operator
-        claims: {principal: data-operator}
+        claims: {principal: data-operator, scopes: [records:write]}
         request: {type: list}
         expect: {outcome: success, status: 200, count: 0}
 "#;
@@ -2222,7 +2222,7 @@ accessProfiles:
           writableFields: []
   household-archiver:
     principalClaim: registry_principal
-    requiredScopes: unrestricted
+    requiredScopes: [household:archive]
     requiredPurposes: [household-archive]
     permissions:
       actions:
@@ -6810,7 +6810,7 @@ fn explain_access_human_reports_profile_gates_permissions_and_target_row_reach()
         "target contact: patch",
         "results contact-email",
         "Proposal profile directory-editor",
-        "ownership caller",
+        "party owner",
         "readable inputs email, jurisdiction, name",
         "writable inputs all Action inputs",
         "Target row reach:",
@@ -6857,10 +6857,7 @@ fn explain_access_human_reports_profile_gates_permissions_and_target_row_reach()
         .iter()
         .find(|block| block.contains("surface proposal_target"))
         .unwrap_or_else(|| panic!("missing Proposal target block in {human}"));
-    assert!(
-        proposal.contains("Proposal ownership caller only"),
-        "{proposal}"
-    );
+    assert!(proposal.contains("Proposal party owner only"), "{proposal}");
 }
 
 #[test]
@@ -6881,7 +6878,7 @@ fn explain_access_human_distinguishes_proposal_ownership_and_writable_inputs() {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    assert!(baseline.contains("ownership caller"), "{baseline}");
+    assert!(baseline.contains("party owner"), "{baseline}");
     assert!(
         baseline.contains("writable inputs all Action inputs"),
         "{baseline}"
@@ -6890,7 +6887,7 @@ fn explain_access_human_distinguishes_proposal_ownership_and_writable_inputs() {
     let mut narrowed = source;
     let permission =
         &mut narrowed["accessProfiles"]["directory-editor"]["permissions"]["proposals"][0];
-    permission.as_object_mut().unwrap().remove("ownership");
+    permission.as_object_mut().unwrap().remove("party");
     permission["writableInputs"] = json!(["email"]);
     let narrowed =
         TestProject::from_registry_source(serde_norway::to_string(&narrowed).unwrap().as_bytes());
@@ -6901,7 +6898,7 @@ fn explain_access_human_distinguishes_proposal_ownership_and_writable_inputs() {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    assert!(narrowed.contains("ownership unrestricted"), "{narrowed}");
+    assert!(narrowed.contains("party unrestricted"), "{narrowed}");
     assert!(narrowed.contains("writable inputs email"), "{narrowed}");
     assert_ne!(baseline, narrowed);
 }
@@ -7207,7 +7204,7 @@ accessProfiles:
   registrar:
     default: true
     principalClaim: registry_principal
-    requiredScopes: unrestricted
+    requiredScopes: [person:register]
     permissions:
       actions:
         - action: register-person
@@ -11687,7 +11684,7 @@ fn encrypted_package_module_bytes() -> Vec<u8> {
 }
 
 fn data_package_fixture() -> (TestProject, PathBuf) {
-    let module_bytes = br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"core","version":"1","recordTypes":{"record": {"primaryDataset":"data-registry","route":"records","mutationMode":"create-only","batch":{"maximumItems":2,"maximumBytes":400},"fields":[{"id":"code","type":"string","minimumLength":2,"maximumLength":16,"required":true,"classification":"internal"}],"accessProfiles":{"operator": {"principalClaim":"principal","operations":["create","batch","list"],"readableFields":["code"],"writableFields":["code"],"allowDataExport":true, "requiredScopes":"unrestricted","rowBoundaries":"unrestricted"}}}}}"#.to_vec();
+    let module_bytes = br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"core","version":"1","recordTypes":{"record": {"primaryDataset":"data-registry","route":"records","mutationMode":"create-only","batch":{"maximumItems":2,"maximumBytes":400},"fields":[{"id":"code","type":"string","minimumLength":2,"maximumLength":16,"required":true,"classification":"internal"}],"accessProfiles":{"operator": {"principalClaim":"principal","operations":["create","batch","list"],"readableFields":["code"],"writableFields":["code"],"allowDataExport":true, "requiredScopes":["records:write"],"rowBoundaries":"unrestricted"}}}}}"#.to_vec();
     let module = parse_module_json(&module_bytes).expect("data module parses");
     let module_digest = module_digest(&module);
     let project = TestProject::from_registry_source(

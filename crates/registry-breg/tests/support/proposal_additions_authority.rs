@@ -657,7 +657,7 @@ async fn additions_reviewer_cannot_download_a_file_missing_from_the_live_context
     reviewer["permissions"]["records"] = json!([]);
     let grant = &mut reviewer["permissions"]["proposals"][0];
     grant["operations"] = json!(["get-review-context"]);
-    grant.as_object_mut().unwrap().remove("ownership");
+    grant.as_object_mut().unwrap().remove("party");
     grant["readableInputs"] = json!([]);
     grant["readableAttachments"] = json!([]);
     grant["writableAttachments"] = json!([]);

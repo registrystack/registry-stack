@@ -1,0 +1,336 @@
+{
+  "development-availability": {
+    "body": {
+      "code": "resource.not-found",
+      "detail": "The requested resource was not found.",
+      "failedCheck": "membership",
+      "status": 404,
+      "title": "Not Found",
+      "traceId": "00000000000000000000000000000000",
+      "type": "https://id.registrystack.org/problems/registry-breg/resource/not-found"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-length": "263",
+      "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'",
+      "content-type": "application/problem+json",
+      "cross-origin-opener-policy": "same-origin",
+      "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()",
+      "referrer-policy": "no-referrer",
+      "registry-posture": "development",
+      "strict-transport-security": "max-age=63072000; includeSubDomains",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY"
+    },
+    "status": 404
+  },
+  "development-availability-claim": {
+    "body": {
+      "code": "resource.not-found",
+      "detail": "The requested resource was not found.",
+      "failedCheck": "row-boundary",
+      "status": 404,
+      "title": "Not Found",
+      "traceId": "00000000000000000000000000000000",
+      "type": "https://id.registrystack.org/problems/registry-breg/resource/not-found"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-length": "265",
+      "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'",
+      "content-type": "application/problem+json",
+      "cross-origin-opener-policy": "same-origin",
+      "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()",
+      "referrer-policy": "no-referrer",
+      "registry-posture": "development",
+      "strict-transport-security": "max-age=63072000; includeSubDomains",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY"
+    },
+    "status": 404
+  },
+  "development-availability-missing": {
+    "body": {
+      "code": "resource.not-found",
+      "detail": "The requested resource was not found.",
+      "failedCheck": "visibility",
+      "status": 404,
+      "title": "Not Found",
+      "traceId": "00000000000000000000000000000000",
+      "type": "https://id.registrystack.org/problems/registry-breg/resource/not-found"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-length": "263",
+      "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'",
+      "content-type": "application/problem+json",
+      "cross-origin-opener-policy": "same-origin",
+      "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()",
+      "referrer-policy": "no-referrer",
+      "registry-posture": "development",
+      "strict-transport-security": "max-age=63072000; includeSubDomains",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY"
+    },
+    "status": 404
+  },
+  "development-create-claim": {
+    "body": {
+      "code": "write.outside-boundary",
+      "detail": "The write falls outside what the selected access profile may write: its row boundary or a disclosure condition.",
+      "failedCheck": "row-boundary",
+      "status": 403,
+      "title": "Forbidden",
+      "traceId": "00000000000000000000000000000000",
+      "type": "https://id.registrystack.org/problems/registry-breg/write/outside-boundary"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-length": "347",
+      "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'",
+      "content-type": "application/problem+json",
+      "cross-origin-opener-policy": "same-origin",
+      "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()",
+      "referrer-policy": "no-referrer",
+      "registry-posture": "development",
+      "strict-transport-security": "max-age=63072000; includeSubDomains",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY"
+    },
+    "status": 403
+  },
+  "development-create-missing": {
+    "body": {
+      "code": "write.outside-boundary",
+      "detail": "The write falls outside what the selected access profile may write: its row boundary or a disclosure condition.",
+      "failedCheck": "membership",
+      "status": 403,
+      "title": "Forbidden",
+      "traceId": "00000000000000000000000000000000",
+      "type": "https://id.registrystack.org/problems/registry-breg/write/outside-boundary"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-length": "345",
+      "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'",
+      "content-type": "application/problem+json",
+      "cross-origin-opener-policy": "same-origin",
+      "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()",
+      "referrer-policy": "no-referrer",
+      "registry-posture": "development",
+      "strict-transport-security": "max-age=63072000; includeSubDomains",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY"
+    },
+    "status": 403
+  },
+  "development-generic-precondition": {
+    "body": {
+      "code": "precondition.failed",
+      "detail": "The mutation precondition failed.",
+      "status": 412,
+      "title": "Precondition Failed",
+      "traceId": "00000000000000000000000000000000",
+      "type": "https://id.registrystack.org/problems/registry-breg/precondition/failed"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-length": "244",
+      "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'",
+      "content-type": "application/problem+json",
+      "cross-origin-opener-policy": "same-origin",
+      "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()",
+      "referrer-policy": "no-referrer",
+      "registry-posture": "development",
+      "strict-transport-security": "max-age=63072000; includeSubDomains",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY"
+    },
+    "status": 412
+  },
+  "development-observed-precondition": {
+    "body": {
+      "code": "precondition.failed",
+      "detail": "The mutation precondition failed.",
+      "status": 412,
+      "title": "Precondition Failed",
+      "traceId": "00000000000000000000000000000000",
+      "type": "https://id.registrystack.org/problems/registry-breg/precondition/failed"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-length": "244",
+      "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'",
+      "content-type": "application/problem+json",
+      "cross-origin-opener-policy": "same-origin",
+      "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()",
+      "referrer-policy": "no-referrer",
+      "registry-posture": "development",
+      "strict-transport-security": "max-age=63072000; includeSubDomains",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY"
+    },
+    "status": 412
+  },
+  "production-availability": {
+    "body": {
+      "code": "resource.not-found",
+      "detail": "The requested resource was not found.",
+      "status": 404,
+      "title": "Not Found",
+      "traceId": "00000000000000000000000000000000",
+      "type": "https://id.registrystack.org/problems/registry-breg/resource/not-found"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-length": "236",
+      "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'",
+      "content-type": "application/problem+json",
+      "cross-origin-opener-policy": "same-origin",
+      "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()",
+      "referrer-policy": "no-referrer",
+      "strict-transport-security": "max-age=63072000; includeSubDomains",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY"
+    },
+    "status": 404
+  },
+  "production-availability-claim": {
+    "body": {
+      "code": "resource.not-found",
+      "detail": "The requested resource was not found.",
+      "status": 404,
+      "title": "Not Found",
+      "traceId": "00000000000000000000000000000000",
+      "type": "https://id.registrystack.org/problems/registry-breg/resource/not-found"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-length": "236",
+      "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'",
+      "content-type": "application/problem+json",
+      "cross-origin-opener-policy": "same-origin",
+      "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()",
+      "referrer-policy": "no-referrer",
+      "strict-transport-security": "max-age=63072000; includeSubDomains",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY"
+    },
+    "status": 404
+  },
+  "production-availability-missing": {
+    "body": {
+      "code": "resource.not-found",
+      "detail": "The requested resource was not found.",
+      "status": 404,
+      "title": "Not Found",
+      "traceId": "00000000000000000000000000000000",
+      "type": "https://id.registrystack.org/problems/registry-breg/resource/not-found"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-length": "236",
+      "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'",
+      "content-type": "application/problem+json",
+      "cross-origin-opener-policy": "same-origin",
+      "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()",
+      "referrer-policy": "no-referrer",
+      "strict-transport-security": "max-age=63072000; includeSubDomains",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY"
+    },
+    "status": 404
+  },
+  "production-create-claim": {
+    "body": {
+      "code": "write.outside-boundary",
+      "detail": "The write falls outside what the selected access profile may write: its row boundary or a disclosure condition.",
+      "status": 403,
+      "title": "Forbidden",
+      "traceId": "00000000000000000000000000000000",
+      "type": "https://id.registrystack.org/problems/registry-breg/write/outside-boundary"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-length": "318",
+      "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'",
+      "content-type": "application/problem+json",
+      "cross-origin-opener-policy": "same-origin",
+      "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()",
+      "referrer-policy": "no-referrer",
+      "strict-transport-security": "max-age=63072000; includeSubDomains",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY"
+    },
+    "status": 403
+  },
+  "production-create-missing": {
+    "body": {
+      "code": "write.outside-boundary",
+      "detail": "The write falls outside what the selected access profile may write: its row boundary or a disclosure condition.",
+      "status": 403,
+      "title": "Forbidden",
+      "traceId": "00000000000000000000000000000000",
+      "type": "https://id.registrystack.org/problems/registry-breg/write/outside-boundary"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-length": "318",
+      "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'",
+      "content-type": "application/problem+json",
+      "cross-origin-opener-policy": "same-origin",
+      "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()",
+      "referrer-policy": "no-referrer",
+      "strict-transport-security": "max-age=63072000; includeSubDomains",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY"
+    },
+    "status": 403
+  },
+  "production-generic-precondition": {
+    "body": {
+      "code": "precondition.failed",
+      "detail": "The mutation precondition failed.",
+      "status": 412,
+      "title": "Precondition Failed",
+      "traceId": "00000000000000000000000000000000",
+      "type": "https://id.registrystack.org/problems/registry-breg/precondition/failed"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-length": "244",
+      "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'",
+      "content-type": "application/problem+json",
+      "cross-origin-opener-policy": "same-origin",
+      "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()",
+      "referrer-policy": "no-referrer",
+      "strict-transport-security": "max-age=63072000; includeSubDomains",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY"
+    },
+    "status": 412
+  },
+  "production-observed-precondition": {
+    "body": {
+      "code": "precondition.failed",
+      "detail": "The mutation precondition failed.",
+      "status": 412,
+      "title": "Precondition Failed",
+      "traceId": "00000000000000000000000000000000",
+      "type": "https://id.registrystack.org/problems/registry-breg/precondition/failed"
+    },
+    "headers": {
+      "cache-control": "no-store",
+      "content-length": "244",
+      "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'",
+      "content-type": "application/problem+json",
+      "cross-origin-opener-policy": "same-origin",
+      "permissions-policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()",
+      "referrer-policy": "no-referrer",
+      "strict-transport-security": "max-age=63072000; includeSubDomains",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY"
+    },
+    "status": 412
+  }
+}

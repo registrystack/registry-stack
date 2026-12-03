@@ -987,7 +987,7 @@ fn module_bytes(variant: Variant) -> Vec<u8> {
         Variant::StatusRestricted => "restricted",
     };
     format!(
-        r#"{{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"core","version":"1","recordTypes":{{"asset":{{"primaryDataset":"history-migration-registry","route":"assets","mutationMode":"create-only","fields":[{{"id":"code","type":"string","required":true,"maximumLength":8,"classification":"internal"}},{{"id":"status","type":"string","required":true,"maximumLength":16,"classification":"{status_classification}"}}],"accessProfiles":{{"reader":{{"requiredScopes":"unrestricted","rowBoundaries":"unrestricted","principalClaim":"principal","operations":["create","get","list","revisions"],"revisionAccess":true,"readableFields":["code"],"writableFields":["code","status"]}}}}}}}}}}"#
+        r#"{{"apiVersion":"id.registrystack.org/formats/breg/module/v1alpha1","kind":"BRegModule","id":"core","version":"1","recordTypes":{{"asset":{{"primaryDataset":"history-migration-registry","route":"assets","mutationMode":"create-only","fields":[{{"id":"code","type":"string","required":true,"maximumLength":8,"classification":"internal"}},{{"id":"status","type":"string","required":true,"maximumLength":16,"classification":"{status_classification}"}}],"accessProfiles":{{"reader":{{"requiredScopes":["records:write"],"rowBoundaries":"unrestricted","principalClaim":"principal","operations":["create","get","list","revisions"],"revisionAccess":true,"readableFields":["code"],"writableFields":["code","status"]}}}}}}}}}}"#
     )
     .into_bytes()
 }
@@ -1209,7 +1209,7 @@ fn history_claims() -> VerifiedRequestClaims {
     VerifiedRequestClaims::authenticated(
         "principal",
         "package-reader",
-        BTreeSet::new(),
+        BTreeSet::from(["records:write".to_owned()]),
         Some("case-review".to_owned()),
         BTreeMap::new(),
     )

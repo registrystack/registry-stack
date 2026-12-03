@@ -1140,7 +1140,7 @@ fn compiled_bound_writer_registry() -> CompiledRegistry {
                 "actions": [
                     {"action": "set-person-phone", "operations": ["invoke"], "targets": targets},
                     {"action": "propose-person-phone", "operations": ["start"], "targets": targets}],
-                "proposals": [{"action": "propose-person-phone", "ownership": "caller",
+                "proposals": [{"action": "propose-person-phone", "party": "owner",
                     "operations": ["get", "list", "edit", "submit", "cancel", "apply"],
                     "readableInputs": ["person", "phone"], "targets": targets}]}})
     };
@@ -1318,7 +1318,7 @@ fn compiled_record_condition_writer_registry(
                 "actions": [
                     {"action": "write-person", "operations": ["invoke"], "targets": targets},
                     {"action": "propose-person", "operations": ["start"], "targets": targets}],
-                "proposals": [{"action": "propose-person", "ownership": "caller",
+                "proposals": [{"action": "propose-person", "party": "owner",
                     "operations": ["get", "list", "edit", "submit", "cancel", "apply"],
                     "readableInputs": if effect == "patch" { json!(["person", "phone", "protected"]) } else { json!(["phone", "protected"]) },
                     "targets": targets}]}})

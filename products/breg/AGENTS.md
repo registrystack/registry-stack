@@ -47,11 +47,15 @@ the old spelling.
 compound identifiers, concrete entity, route, and Rust-type names such as
 `group-membership` or `GroupMembership`, from `registry-breg`,
 `registry-bregctl`, and `registry-breg-client` production source. It does not
-forbid the bare words `membership` or `memberships`: `membershipBoundaries` is
-a generic, configured read-boundary mechanism, a one-hop join predicate over a
-configured entity, key field, principal field, and active flag, restricted to
-`get`, `lookup`, `list`, `revisions`, and `snapshot`, with at most eight
-boundaries per access profile (`crates/registry-breg/src/membership.rs`,
+forbid the bare words `membership` or `memberships`. A Record type declares
+its membership key, principal and active fields under `membership`. A
+`rowBoundaries` entry can require current membership through a stored
+reference or the Record's own `id`. The compiled predicate bounds reads,
+Record Create, Patch, Tombstone and Batch, and immediate Action and Proposal
+targets, with at most eight membership entries per grant. A membership source
+can itself be bounded one level deep, over a different source that has no
+membership entries. A profile bounded through a source cannot write the
+fields its probe reads (`crates/registry-breg/src/membership.rs`,
 `crates/registry-breg/src/contract.rs`).
 Domain-specific compounds such as `group-membership` remain forbidden.
 Changing the blocklist is a boundary decision: record it in this file.

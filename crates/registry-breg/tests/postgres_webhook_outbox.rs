@@ -738,7 +738,7 @@ fn compiled_registry() -> registry_breg::CompiledRegistry {
               "handler":{"type":"url","destinationId":"case-operations"}
             }]
           }},
-          "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+          "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
             "requiredPurposes":["case-management"],
             "permissions":{"records":[{
               "recordType":"case","operations":["create","patch","get","list"],

@@ -2255,6 +2255,12 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
             "The review rejected this Proposal, and a rejection is final. A review result of changes-requested is what lets a Proposal be revised for another attempt."
         }
         Code::ProposalReviewResultMismatch => "The current review result does not match the retained approval.",
+        Code::ProposalSubjectChanged => {
+            "The person this Proposal is about changed since it was first submitted. Cancel it and file a new Proposal."
+        }
+        Code::ProposalSubjectNotCaller => {
+            "This Proposal names someone other than you as the person it is about, and your access profile files only for yourself."
+        }
         Code::ProposalSubmissionExpired => {
             "The review result and application receipt of the submission are no longer retained."
         }

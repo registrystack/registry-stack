@@ -3021,7 +3021,7 @@ fn timer_ingestion_registry_with_operations(
         .remove("service-editor")
         .expect("the future-activation example has a service-editor profile");
     source["accessProfiles"]["operator"] = renamed;
-    source["accessProfiles"]["operator"]["requiredScopes"] = json!("unrestricted");
+    source["accessProfiles"]["operator"]["requiredScopes"] = json!(["records:write"]);
     source["accessProfiles"]["operator"]["requiredPurposes"] = json!(["case-management"]);
     source["accessProfiles"]["operator"]["permissions"]["records"][0]["operations"] =
         json!(operations);
@@ -5327,7 +5327,7 @@ fn operator_claims(principal: &str, jurisdiction: &str) -> VerifiedRequestClaims
     VerifiedRequestClaims::authenticated(
         "registry_principal",
         principal,
-        BTreeSet::new(),
+        BTreeSet::from(["records:write".to_owned()]),
         Some("case-management".to_owned()),
         BTreeMap::from([(
             "jurisdiction".to_owned(),
@@ -5373,7 +5373,7 @@ const FIXTURE_HEAD: &str = r#"{
   }},"#;
 
 const FIXTURE_TAIL: &str = r#"
-  "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+  "accessProfiles":{"operator": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
     "requiredPurposes":["case-management","case-review"],
     "permissions":{"records":[{
       "recordType":"widget","operations":["create","get","patch","batch"],
@@ -5381,7 +5381,7 @@ const FIXTURE_TAIL: &str = r#"
       "writableFields":["jurisdiction","label","quantity"],
       "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
     }]}
-  },"operator-minimal": {"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+  },"operator-minimal": {"principalClaim":"registry_principal","requiredScopes":["records:write"],
     "requiredPurposes":["case-management"],
     "permissions":{"records":[{
       "recordType":"widget","operations":["create","patch","batch"],
@@ -5473,7 +5473,7 @@ fn patch_only_registry() -> Arc<registry_breg::CompiledRegistry> {
           {"id":"label","type":"string","maximumLength":128,"required":true,"classification":"public"}
         ]
       }},
-      "accessProfiles":{"patcher": {"default":true,"principalClaim":"registry_principal","requiredScopes":"unrestricted",
+      "accessProfiles":{"patcher": {"default":true,"principalClaim":"registry_principal","requiredScopes":["records:write"],
         "requiredPurposes":["case-management"],
         "permissions":{
           "records":[

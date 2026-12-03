@@ -325,7 +325,7 @@ async fn stock_to_keycloak_preserves_native_proposal_issuer_isolation() {
         "permissions":{"records":[{"recordType":"record","operations":["create","get"],"readableFields":["label","district"],"writableFields":["label","district"],
         "rowBoundaries":[{"field":"district","claim":"districts","operator":"equals"}]}],
         "actions":[{"action":"correct-label","operations":["start"],"targets":[{"recordType":"record","rowBoundaries":[{"field":"district","claim":"districts","operator":"equals"}]}]}],
-        "proposals":[{"action":"correct-label","operations":["get","submit","apply"],"ownership":"caller","targets":[{"recordType":"record","rowBoundaries":[{"field":"district","claim":"districts","operator":"equals"}]}]}]}}}});
+        "proposals":[{"action":"correct-label","operations":["get","submit","apply"],"party":"owner","targets":[{"recordType":"record","rowBoundaries":[{"field":"district","claim":"districts","operator":"equals"}]}]}]}}}});
     let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
     let registry = compile_project(&project, &[], CompileProfile::Authoring).unwrap();
     let stock = authenticator(&registry, root, &journey.stock, &journey.audience);

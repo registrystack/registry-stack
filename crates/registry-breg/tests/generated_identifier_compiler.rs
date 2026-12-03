@@ -62,7 +62,7 @@ fn project_value() -> Value {
         }},
         "accessProfiles": {"editor": {
             "principalClaim": "registry_principal",
-            "requiredScopes": "unrestricted",
+            "requiredScopes": ["records:write"],
             "permissions": {"records": [{
                 "recordType": "record",
                 "operations": ["create", "get"],
@@ -409,7 +409,7 @@ fn fixed_actions_cannot_supply_server_generated_identifiers() {
     project["accessProfiles"] = json!({"operator": {
         "default": true,
         "principalClaim": "registry_principal",
-        "requiredScopes": "unrestricted",
+        "requiredScopes": ["records:write"],
         "permissions": {"actions": [{
             "action": "create-record",
             "operations": ["invoke"],
@@ -479,7 +479,7 @@ fn create_effect_bounds_include_server_generated_fields() {
         project["accessProfiles"] = json!({"operator": {
             "default": true,
             "principalClaim": "registry_principal",
-            "requiredScopes": "unrestricted",
+            "requiredScopes": ["records:write"],
             "permissions": {"actions": [{
                 "action": "create-record",
                 "operations": [operation],

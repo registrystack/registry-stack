@@ -33,9 +33,10 @@ use super::{
     },
     migration_ledger::statement_checksum,
     schema::{
-        compiled_pattern_field, connect_schema_test, execute_compiled_ddl_statement,
-        install_compiled_schema, is_spatial_candidate_view_sql, pattern_field_for_constraint,
-        reconcile_compiled_runtime_acl, refuse_existing_managed_objects,
+        compiled_membership_source, compiled_pattern_field, connect_schema_test,
+        execute_compiled_ddl_statement, install_compiled_schema, is_spatial_candidate_view_sql,
+        pattern_field_for_constraint, reconcile_compiled_runtime_acl,
+        refuse_existing_managed_objects,
     },
     verify_migration_role, ConnectionConfig, SqlIdentifier,
 };
@@ -193,6 +194,10 @@ pub async fn rehearse_successor_migration(
                     checksum,
                     kind: statement.kind,
                     pattern_field: compiled_pattern_field(candidate.registry(), &statement.id),
+                    membership_source: compiled_membership_source(
+                        candidate.registry(),
+                        &statement.id,
+                    ),
                     ordinal: i32::try_from(ordinal).ok()?,
                 },
             })
@@ -395,6 +400,7 @@ async fn rehearse_compiler_statement(
             transaction,
             statement.ddl.sql,
             statement.ddl.kind,
+            None,
             None,
             runtime_role,
         )

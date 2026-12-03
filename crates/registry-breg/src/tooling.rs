@@ -587,6 +587,7 @@ fn action_details(
         let Some(before) = before else {
             return details;
         };
+        details.extend(target_boundary_details(&before, &after));
         let codes = |input: &crate::model::CompiledActionInput| match &input.field_type {
             crate::contract::FieldTypeSource::VocabularyCode { values, .. } => json!(values),
             _ => Value::Null,
@@ -616,6 +617,84 @@ fn action_details(
             after: Value::Object(widened_after),
             reason: Some(ACTION_CODES_CHANGED.to_owned()),
         });
+    }
+    details
+}
+
+fn target_boundary_details(
+    before: &crate::model::CompiledAction,
+    after: &crate::model::CompiledAction,
+) -> Vec<AccessChangeDetail> {
+    use crate::model::CompiledActionExecution;
+    use serde_json::json;
+
+    let mut details = Vec::new();
+    let mut compare = |profile: &str, entity: &str, surface: &str, before, after| {
+        details.extend(
+            object_details(&before, &after, |field, left, right| {
+                (access_direction(field, left, right), None)
+            })
+            .into_iter()
+            .map(|mut detail| {
+                detail.reason = Some(format!("{surface} target {entity} in profile {profile}"));
+                detail
+            }),
+        );
+    };
+    for grant in &before.permissions {
+        let Some(next) = after
+            .permissions
+            .iter()
+            .find(|next| next.profile_id == grant.profile_id)
+        else {
+            continue;
+        };
+        for target in grant.entity_target_locks() {
+            let Some(other) = next
+                .entity_target_locks()
+                .find(|other| other.entity_id == target.entity_id)
+            else {
+                continue;
+            };
+            compare(
+                &grant.profile_id,
+                &target.entity_id,
+                "Action",
+                json!({"rowBoundaries": target.row_boundaries, "membershipBoundaries": target.membership_boundaries}),
+                json!({"rowBoundaries": other.row_boundaries, "membershipBoundaries": other.membership_boundaries}),
+            );
+        }
+    }
+    if let (
+        CompiledActionExecution::Proposal { proposal: before },
+        CompiledActionExecution::Proposal { proposal: after },
+    ) = (&before.execution, &after.execution)
+    {
+        for grant in &before.permissions {
+            let Some(next) = after
+                .permissions
+                .iter()
+                .find(|next| next.profile_id == grant.profile_id)
+            else {
+                continue;
+            };
+            for target in &grant.targets {
+                let Some(other) = next
+                    .targets
+                    .iter()
+                    .find(|other| other.entity_id == target.entity_id)
+                else {
+                    continue;
+                };
+                compare(
+                    &grant.profile_id,
+                    &target.entity_id,
+                    "Proposal",
+                    json!({"rowBoundaries": target.row_boundaries, "membershipBoundaries": target.membership_boundaries}),
+                    json!({"rowBoundaries": other.row_boundaries, "membershipBoundaries": other.membership_boundaries}),
+                );
+            }
+        }
     }
     details
 }

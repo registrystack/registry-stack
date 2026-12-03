@@ -4870,7 +4870,7 @@ fn statistics_registry_source() -> Value {
                 "readableFields":["subject","active","category","event-date","jurisdiction"],
                 "filterableFields":["subject","active","category","event-date","jurisdiction"],"allowCount":true,"rowBoundaries":"unrestricted"
             }],"datasets":[{"dataset":"records-by-category","operations":["publish","read-releases"]}]}},
-            "seed": {"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{"records":[{
+            "seed": {"principalClaim":"principal","requiredScopes":["records:write"],"permissions":{"records":[{
                 "recordType":"record","operations":["create"],
                 "writableFields":["subject","active","category","event-date","jurisdiction"],"rowBoundaries":"unrestricted"
             }]}},

@@ -3657,7 +3657,7 @@ fn module_bytes(plan: PlanChoice) -> Vec<u8> {
         plan,
         PlanChoice::SecondTable | PlanChoice::ThirdTable | PlanChoice::HookSecondTable
     ) {
-        r#","second-record":{"primaryDataset":"neutral-registry","route":"second-records","mutationMode":"create-only","fields":[{"id":"code","type":"string","maximumLength":8,"classification":"internal"}],"accessProfiles":{"writer": {"principalClaim":"principal","operations":["get","create"],"readableFields":["code"],"writableFields":["code"], "requiredScopes":"unrestricted","rowBoundaries":"unrestricted"}}}"#
+        r#","second-record":{"primaryDataset":"neutral-registry","route":"second-records","mutationMode":"create-only","fields":[{"id":"code","type":"string","maximumLength":8,"classification":"internal"}],"accessProfiles":{"writer": {"principalClaim":"principal","operations":["get","create"],"readableFields":["code"],"writableFields":["code"], "requiredScopes":["records:write"],"rowBoundaries":"unrestricted"}}}"#
     } else {
         ""
     };

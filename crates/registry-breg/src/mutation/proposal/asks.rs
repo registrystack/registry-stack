@@ -118,6 +118,7 @@ impl MutationTransaction {
             Some(current.common.access_profile()),
             ProposalAuthorityOperation::Lifecycle(ProposalOperation::Answer),
             Some(document.proposal_id),
+            self.party_selection(document, current),
         );
         // Questions and answers reach only the party who may answer on this
         // Proposal. The Answer admission carries the human test, so other Get

@@ -13,7 +13,7 @@ use crate::lifecycle::{
     ProposalReviewProgress, ProposalStatus, ProposalTurn, ProposalTurnContext,
 };
 use crate::model::{
-    CompiledActionExecution, CompiledProposalReview, ProposalOperation, ProposalOwnership,
+    CompiledActionExecution, CompiledProposalReview, ProposalOperation, ProposalParty,
 };
 use crate::postgres::{
     begin_proposal_transaction, ActionClaimContext, ProposalAuthority, ProposalAuthorityOperation,
@@ -92,6 +92,46 @@ fn check_current_proposal_grant(authority: &ProposalAuthority) -> Result<(), Mut
     Ok(())
 }
 
+async fn require_proposal_target_snapshot(
+    tx: &Transaction<'_>,
+    authority: &ProposalAuthority,
+    entity: &CompiledEntity,
+    id: Uuid,
+    snapshot: &Map<String, Value>,
+) -> Result<(), MutationError> {
+    if !authority
+        .authorizes_snapshot(entity, id, snapshot)
+        .map_err(|_| MutationError::PreconditionFailed)?
+    {
+        return Err(MutationError::PreconditionFailed);
+    }
+    super::membership::probe_action_memberships(
+        tx,
+        authority.common.access_profile(),
+        authority.target_membership(&entity.id),
+        Some(id),
+        snapshot,
+    )
+    .await
+}
+
+fn proposal_mutation_target_error(
+    operation: ProposalAuthorityOperation,
+    error: MutationError,
+) -> MutationError {
+    match (operation, error) {
+        (
+            ProposalAuthorityOperation::Lifecycle(
+                ProposalOperation::Answer | ProposalOperation::Add,
+            ),
+            MutationError::PreconditionFailed,
+        ) => MutationError::AuthorizationRefused(
+            registry_platform_authcommon::FailedCheck::Visibility,
+        ),
+        (_, error) => error,
+    }
+}
+
 /// The answer to a target context the database refused to install. A context
 /// `install_target` rejects means the caller may not read that target. A
 /// store failure means nobody knows yet, so it answers 503 instead of being
@@ -100,6 +140,25 @@ fn target_install_error(error: crate::postgres::PostgresKernelError) -> Mutation
     match error {
         crate::postgres::PostgresKernelError::Configuration(_) => MutationError::PreconditionFailed,
         _ => MutationError::Unavailable,
+    }
+}
+
+struct ProposalMembershipLocks {
+    document_revision: i64,
+    observed: BTreeMap<(String, Uuid), Vec<Option<Uuid>>>,
+    candidate_refusal: Option<MutationError>,
+    proofs: BTreeSet<super::membership::LockKey>,
+    sources: BTreeSet<String>,
+}
+
+impl ProposalMembershipLocks {
+    async fn recheck(&self, tx: &Transaction<'_>) -> Result<(), MutationError> {
+        for (helper, key) in &self.proofs {
+            if !super::membership::probe(tx, helper, *key).await? {
+                return Err(MutationError::MembershipPreconditionFailed);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -122,6 +181,7 @@ fn validate_attachment_authority(
         .iter()
         .find(|grant| {
             grant.profile_id == authority.common.access_profile()
+                && grant.party == authority.party
                 && grant.operations.contains(&operation)
         })
         .ok_or(MutationError::PreconditionFailed)?;
@@ -215,10 +275,8 @@ fn validate_input_write_authority(
     let CompiledActionExecution::Proposal { proposal } = &action.execution else {
         return Err(MutationError::InvalidRequest);
     };
-    let Some(writable) = proposal
-        .permissions
-        .iter()
-        .find(|grant| grant.profile_id == authority.common.access_profile())
+    let Some(writable) = authority
+        .permission(proposal)
         .and_then(|grant| grant.writable_inputs.as_ref())
     else {
         return Ok(());
@@ -229,6 +287,36 @@ fn validate_input_write_authority(
         )),
         None => Ok(()),
     }
+}
+
+/// Once a subject is bound, Edit, Revise and Rebase restate its input exactly:
+/// answers, files and messages on the Proposal belong to one person. To name
+/// someone else, cancel and file again.
+fn validate_bound_subject_input(
+    action: &CompiledAction,
+    document: &ProposalDocument,
+    values: &Map<String, Value>,
+) -> Result<(), MutationError> {
+    let CompiledActionExecution::Proposal { proposal } = &action.execution else {
+        return Err(MutationError::InvalidRequest);
+    };
+    let (Some(subject), Some(_)) = (&proposal.subject, &document.header.subject_reference) else {
+        return Ok(());
+    };
+    let Some(declared) = action.inputs.iter().find(|input| input.id == subject.input) else {
+        return Err(MutationError::InvalidRequest);
+    };
+    if values.get(&declared.id)
+        != document
+            .input
+            .as_ref()
+            .and_then(|prior| prior.get(&declared.id))
+    {
+        return Err(MutationError::InvalidRequestAt(
+            crate::problem_location::RequestLocation::action_input(&declared.api_name),
+        ));
+    }
+    Ok(())
 }
 
 /// The API name of the first declared input outside `writable` whose value
@@ -471,7 +559,8 @@ impl MutationTransaction {
         let document =
             proposal_store::load_document(tx, id, proposal_store::DocumentLock::Update).await?;
         self.authorize_proposal_document(tx, registry, &document, input.authority)
-            .await?;
+            .await
+            .map_err(|error| proposal_mutation_target_error(input.operation, error))?;
         let (binding, _) = self
             .proposal_document_binding(tx, registry, input, Some(&document))
             .await?;
@@ -620,6 +709,18 @@ impl MutationTransaction {
             },
         )?;
         let entry = disclosure.annotate(entry, correlation);
+        let entry = match authority.party {
+            Some(party) => {
+                let mut record = entry.record().clone();
+                record["partyRole"] = json!(party);
+                registry_platform_audit::AuditEntry::response(
+                    crate::audit::AUDIT_SCHEMA,
+                    correlation.request_id().to_string(),
+                    record,
+                )
+            }
+            None => entry,
+        };
         self.audit
             .append(entry)
             .await
@@ -731,8 +832,7 @@ impl MutationTransaction {
         let CompiledActionExecution::Proposal { proposal: policy } = &action.execution else {
             return Err(MutationError::InvalidRequest);
         };
-        let response_contract=policy.permissions.iter().find(|permission|
-            permission.profile_id==input.authority.common.access_profile())
+        let response_contract=input.authority.permission(policy)
             .map(|permission|{
                 let mut contract=json!({"operations":permission.operations,
                     "readableAttachments":permission.readable_attachments,"writableAttachments":permission.writable_attachments});
@@ -816,6 +916,62 @@ impl MutationTransaction {
             "breg-proposal-owner-v1",
             &[&self.expected.database_id, issuer, principal],
         )
+    }
+
+    /// The internal reference a bound subject is stored and matched under.
+    ///
+    /// Never project this value in a response, event, export or log. Like
+    /// the owner reference it is an unkeyed hash, and person identifiers are
+    /// often a small enough space to enumerate. No issuer takes part: the
+    /// stored value comes from the register, not from a token.
+    pub(crate) fn proposal_subject_reference(&self, value: &str) -> String {
+        crate::idempotency::sha256_reference(
+            "breg-proposal-subject-reference-v1",
+            &[&self.expected.database_id, value],
+        )
+    }
+
+    /// The keyed, database-scoped pseudonym audit records for a bound subject.
+    pub(crate) fn proposal_subject_pseudonym(&self, value: &str) -> Result<String, MutationError> {
+        self.audit
+            .profile()
+            .key_hasher()
+            .audit_reference_hash(
+                "breg-proposal-subject-v1",
+                &self.expected.database_id,
+                value,
+            )
+            .map_err(|_| MutationError::Unavailable)
+    }
+
+    /// Whether `principal` is the subject bound as `subject_reference`. Only
+    /// a person acting for themselves is ever matched: `person` carries the
+    /// admission's human test.
+    pub(crate) fn proposal_subject_matches(
+        &self,
+        subject_reference: Option<&str>,
+        principal: &str,
+        person: bool,
+    ) -> bool {
+        person
+            && subject_reference
+                .is_some_and(|stored| stored == self.proposal_subject_reference(principal))
+    }
+
+    /// The entry of the caller's profile that governs them on `document`.
+    pub(crate) fn party_selection(
+        &self,
+        document: &ProposalDocument,
+        authority: &ProposalAuthority,
+    ) -> crate::api::proposals::PartySelection {
+        crate::api::proposals::PartySelection::Proposal {
+            owner: document.header.owner_reference == self.proposal_owner_of(&authority.common),
+            subject: self.proposal_subject_matches(
+                document.header.subject_reference.as_deref(),
+                authority.common.principal(),
+                authority.person,
+            ),
+        }
     }
 
     /// The owner reference of the caller `authority` names.
@@ -927,18 +1083,37 @@ impl MutationTransaction {
         authority: &ProposalAuthority,
         lock_targets: bool,
     ) -> Result<(), MutationError> {
-        let action = proposal_action(registry, &document.action_id)?;
         if let Some(check) = proposal_document_refusal(
             &document.action_id,
             authority.common.action_id(),
             authority.proposal_scope.as_ref(),
             document.proposal_id,
-            authority.ownership,
+            authority.party,
             &document.header.owner_reference,
             || self.proposal_owner_of(&authority.common),
+            || {
+                self.proposal_subject_matches(
+                    document.header.subject_reference.as_deref(),
+                    authority.common.principal(),
+                    authority.person,
+                )
+            },
         ) {
             return Err(MutationError::AuthorizationRefused(check));
         }
+        self.check_proposal_targets(tx, registry, document, authority, lock_targets)
+            .await
+    }
+
+    async fn check_proposal_targets(
+        &self,
+        tx: &Transaction<'_>,
+        registry: &CompiledRegistry,
+        document: &ProposalDocument,
+        authority: &ProposalAuthority,
+        lock_targets: bool,
+    ) -> Result<(), MutationError> {
+        let action = proposal_action(registry, &document.action_id)?;
         for (entity_id, id) in &document.input_targets {
             let entity = registry
                 .entities()
@@ -1017,12 +1192,7 @@ impl MutationTransaction {
                     )
                 );
             let row = load_proposal_row(tx, entity, *id, lock).await?;
-            if !authority
-                .authorizes_snapshot(entity, *id, &row.data)
-                .map_err(|_| MutationError::PreconditionFailed)?
-            {
-                return Err(MutationError::PreconditionFailed);
-            }
+            require_proposal_target_snapshot(tx, authority, entity, *id, &row.data).await?;
         }
         if document.header.state == "submitted" && !document.header.current_proposal_erased {
             let workflow =
@@ -1061,12 +1231,14 @@ impl MutationTransaction {
                     .entities()
                     .get(&target.entity_id)
                     .ok_or(MutationError::PreconditionFailed)?;
-                if !authority
-                    .authorizes_snapshot(entity, target.record_id, &target.after)
-                    .map_err(|_| MutationError::PreconditionFailed)?
-                {
-                    return Err(MutationError::PreconditionFailed);
-                }
+                require_proposal_target_snapshot(
+                    tx,
+                    authority,
+                    entity,
+                    target.record_id,
+                    &target.after,
+                )
+                .await?;
             }
         }
         if document.header.state == "applied" {
@@ -1104,12 +1276,7 @@ impl MutationTransaction {
                     .await
                     .map_err(target_install_error)?;
                 let current = load_proposal_row(tx, entity, id, false).await?;
-                if !authority
-                    .authorizes_snapshot(entity, id, &current.data)
-                    .map_err(|_| MutationError::PreconditionFailed)?
-                {
-                    return Err(MutationError::PreconditionFailed);
-                }
+                require_proposal_target_snapshot(tx, authority, entity, id, &current.data).await?;
             }
         }
         Ok(())
@@ -1136,8 +1303,14 @@ impl MutationTransaction {
         let tx = guarded.transaction();
         let document =
             proposal_store::load_document(tx, id, proposal_store::DocumentLock::None).await?;
-        self.authorize_proposal_document(tx, registry, &document, input.authority)
-            .await?;
+        self.check_proposal_document(
+            tx,
+            registry,
+            &document,
+            input.authority,
+            !input.authority.locks_membership(),
+        )
+        .await?;
         let (binding, _) = self
             .proposal_document_binding(tx, registry, input, Some(&document))
             .await?;
@@ -1153,6 +1326,7 @@ impl MutationTransaction {
                 0,
                 &[],
                 replayed_public_reason(stored.response.body())?,
+                None,
             )?;
             check_current_proposal_grant(input.authority)?;
             guarded
@@ -1321,28 +1495,39 @@ impl MutationTransaction {
             } else {
                 None
             };
+        let membership = if input.authority.locks_membership() {
+            self.lock_apply_memberships(
+                tx,
+                registry,
+                action,
+                input.authority,
+                input.proposal_id.ok_or(MutationError::InvalidRequest)?,
+            )
+            .await?
+        } else {
+            None
+        };
         let existing = if let Some(id) = input.proposal_id {
             let document =
                 proposal_store::load_document(tx, id, proposal_store::DocumentLock::Update).await?;
-            if let Err(error) = self
-                .authorize_proposal_document(tx, registry, &document, input.authority)
-                .await
+            if membership
+                .as_ref()
+                .is_some_and(|locks| locks.document_revision != document.header.workflow_revision)
+                || (input.authority.locks_membership()
+                    && document.header.state == "submitted"
+                    && membership.is_none())
             {
-                if matches!(
-                    (&error, input.operation),
-                    (
-                        MutationError::PreconditionFailed,
-                        ProposalAuthorityOperation::Lifecycle(
-                            ProposalOperation::Answer | ProposalOperation::Add
-                        )
-                    )
-                ) {
-                    return Err(MutationError::AuthorizationRefused(
-                        registry_platform_authcommon::FailedCheck::Visibility,
-                    ));
-                }
-                return Err(error);
+                return Err(MutationError::PreconditionFailed);
             }
+            self.check_proposal_document(
+                tx,
+                registry,
+                &document,
+                input.authority,
+                !input.authority.locks_membership(),
+            )
+            .await
+            .map_err(|error| proposal_mutation_target_error(input.operation, error))?;
             Some(document)
         } else {
             None
@@ -1379,6 +1564,7 @@ impl MutationTransaction {
                 0,
                 &[],
                 replayed_public_reason(stored.response.body())?,
+                None,
             )?;
             check_current_proposal_grant(input.authority)?;
             guarded
@@ -1399,6 +1585,7 @@ impl MutationTransaction {
         let mut result_count = 0u16;
         let mut changed_inputs = Vec::new();
         let mut terminal_error = None;
+        let mut bound_subject = None;
         let (id, from_state, transition) = match input.operation {
             ProposalAuthorityOperation::Start => {
                 if existing.is_some() {
@@ -1657,7 +1844,7 @@ impl MutationTransaction {
                         let resolved = proposal_prepare::resolve_targets(
                             registry, action, &values, effects, &creates,
                         )?;
-                        let (bases, guards) = self
+                        let (bases, guards, subject_field) = self
                             .load_submission_bases(
                                 tx,
                                 registry,
@@ -1669,6 +1856,16 @@ impl MutationTransaction {
                                 trusted_now,
                             )
                             .await?;
+                        bound_subject = self
+                            .bind_proposal_subject(
+                                tx,
+                                action,
+                                document,
+                                input.authority,
+                                &values,
+                                subject_field,
+                            )
+                            .await?;
                         // The exact-command replay lookup ran before plan evaluation.
                         // Reserve only for this fresh Submit, then include every
                         // generated value in the frozen effects and digest. Apply
@@ -1677,6 +1874,16 @@ impl MutationTransaction {
                         let mut create_fields = proposal_prepare::materialize_create_fields(
                             registry, &values, &resolved,
                         )?;
+                        proposal_prepare::authorize_candidates_before_allocation(
+                            tx,
+                            registry,
+                            input.authority,
+                            &values,
+                            &resolved,
+                            &create_fields,
+                            &bases,
+                        )
+                        .await?;
                         for effect in resolved
                             .effects
                             .iter()
@@ -1836,6 +2043,7 @@ impl MutationTransaction {
                             &values,
                             document.input.as_ref(),
                         )?;
+                        validate_bound_subject_input(action, document, &values)?;
                         changed_inputs = action
                             .inputs
                             .iter()
@@ -2079,6 +2287,8 @@ impl MutationTransaction {
                                 document,
                                 input.authority,
                                 frozen,
+                                membership.as_ref(),
+                                &targets,
                             )
                             .await?;
                             self.verify_frozen_guards(
@@ -2090,6 +2300,12 @@ impl MutationTransaction {
                                 frozen,
                             )
                             .await?;
+                            if let Some(error) = membership
+                                .as_ref()
+                                .and_then(|locks| locks.candidate_refusal.as_ref())
+                            {
+                                return Err(error.clone());
+                            }
                             self.apply_frozen_proposal(
                                 tx,
                                 registry,
@@ -2100,6 +2316,7 @@ impl MutationTransaction {
                                 &binding,
                                 application_id,
                                 timer_staging.as_ref(),
+                                membership.as_ref(),
                             )
                             .await
                         }
@@ -2198,6 +2415,7 @@ impl MutationTransaction {
                 0,
                 &[],
                 ProposalReadDisclosure::default(),
+                None,
             )?;
             if tokio::time::Instant::now() >= deadline {
                 return Err(MutationError::Unavailable);
@@ -2311,6 +2529,7 @@ impl MutationTransaction {
             result_count,
             &changed_inputs,
             ProposalReadDisclosure::for_value(&value),
+            bound_subject.as_deref(),
         )?;
         if tokio::time::Instant::now() >= deadline {
             return Err(MutationError::Unavailable);
@@ -2395,6 +2614,7 @@ impl MutationTransaction {
         count: u16,
         changed_inputs: &[String],
         disclosure: ProposalReadDisclosure,
+        bound_subject: Option<&str>,
     ) -> Result<AuditEntry, MutationError> {
         let terminal = TerminalAudit {
             context: input.authority.common.audit_context().cloned(),
@@ -2452,6 +2672,12 @@ impl MutationTransaction {
         if let Some(revision) = input.authority.system_grant_revision() {
             record["systemApplyGrantRevision"] = json!(revision);
         }
+        if let Some(party) = input.authority.party {
+            record["partyRole"] = json!(party);
+        }
+        if let Some(pseudonym) = bound_subject {
+            record["subjectPseudonym"] = json!(pseudonym);
+        }
         Ok(disclosure.annotate(
             registry_platform_audit::AuditEntry::response(
                 crate::audit::AUDIT_SCHEMA,
@@ -2502,14 +2728,8 @@ impl MutationTransaction {
                 .await
                 .map_err(|_| MutationError::PreconditionFailed)?;
             let row = load_proposal_row(tx, entity, *id, true).await?;
-            if !authority
-                .authorizes_snapshot(entity, *id, &row.data)
-                .map_err(|_| MutationError::PreconditionFailed)?
-            {
-                return Err(MutationError::PreconditionFailed);
-            }
+            require_proposal_target_snapshot(tx, authority, entity, *id, &row.data).await?;
         }
-        let _ = action;
         Ok(())
     }
 
@@ -2527,8 +2747,9 @@ impl MutationTransaction {
         trusted_now: time::OffsetDateTime,
     ) -> Result<
         (
-            BTreeMap<(String, Uuid), (i64, Map<String, Value>)>,
+            proposal_prepare::ProposalPatchBases,
             BTreeMap<String, (Uuid, i64, Map<String, Value>)>,
+            Option<Value>,
         ),
         MutationError,
     > {
@@ -2573,12 +2794,7 @@ impl MutationTransaction {
                 .await
                 .map_err(|_| MutationError::PreconditionFailed)?;
             let row = load_proposal_row(tx, entity, id, true).await?;
-            if !authority
-                .authorizes_snapshot(entity, id, &row.data)
-                .map_err(|_| MutationError::PreconditionFailed)?
-            {
-                return Err(MutationError::PreconditionFailed);
-            }
+            require_proposal_target_snapshot(tx, authority, entity, id, &row.data).await?;
             rows.insert((entity_id, id), (row.record_revision, row.data));
         }
         for ((entity, id), operation) in &resolved.records {
@@ -2629,9 +2845,215 @@ impl MutationTransaction {
                 .clone();
             guards.insert(input_id.clone(), (id, revision, row));
         }
-        Ok((bases, guards))
+        // The `field` form of a subject reads the referenced Record's field
+        // under the same Preparation read a commit guard uses. The value is
+        // compared and hashed, never returned to the submitter.
+        let subject_field = match &action.execution {
+            CompiledActionExecution::Proposal { proposal } => match &proposal.subject {
+                Some(crate::contract::ProposalSubjectSource {
+                    input: input_id,
+                    field: Some(field),
+                }) => {
+                    let entity = reference_input_entity(action, input_id)?;
+                    let id = input
+                        .get(input_id)
+                        .and_then(Value::as_str)
+                        .and_then(|id| Uuid::parse_str(id).ok())
+                        .ok_or(MutationError::InvalidRequest)?;
+                    let (_, row) = rows
+                        .get(&(entity.to_owned(), id))
+                        .ok_or(MutationError::PreconditionFailed)?;
+                    Some(row.get(field).cloned().unwrap_or(Value::Null))
+                }
+                _ => None,
+            },
+            CompiledActionExecution::Immediate => None,
+        };
+        Ok((bases, guards, subject_field))
     }
 
+    /// Bind the Proposal's subject at Submit, or confirm the bound one. The
+    /// subject is the declared input's value, or the field the reference
+    /// input's Record holds. A Submit that names someone other than the
+    /// submitter needs `submitsFor: anyone`. Returns the subject pseudonym
+    /// audit records when this Submit bound it.
+    async fn bind_proposal_subject(
+        &self,
+        tx: &Transaction<'_>,
+        action: &CompiledAction,
+        document: &ProposalDocument,
+        authority: &ProposalAuthority,
+        values: &Map<String, Value>,
+        subject_field: Option<Value>,
+    ) -> Result<Option<String>, MutationError> {
+        let CompiledActionExecution::Proposal { proposal } = &action.execution else {
+            return Err(MutationError::InvalidRequest);
+        };
+        let Some(subject) = &proposal.subject else {
+            return Ok(None);
+        };
+        let declared = action
+            .inputs
+            .iter()
+            .find(|input| input.id == subject.input)
+            .ok_or(MutationError::InvalidRequest)?;
+        let at_input = || {
+            MutationError::InvalidRequestAt(crate::problem_location::RequestLocation::action_input(
+                &declared.api_name,
+            ))
+        };
+        let value = match subject_field {
+            Some(field) => field,
+            None => values.get(&subject.input).cloned().unwrap_or(Value::Null),
+        };
+        let value = value.as_str().unwrap_or_default();
+        // A submitter who files only for themselves learns one thing: whether
+        // the subject is them. An empty value answers as anyone else does.
+        if value != authority.common.principal() && !authority.submits_for_anyone {
+            return Err(MutationError::ProposalSubjectNotCaller);
+        }
+        if value.is_empty() {
+            return Err(at_input());
+        }
+        let reference = self.proposal_subject_reference(value);
+        match &document.header.subject_reference {
+            Some(stored) if *stored == reference => Ok(None),
+            Some(_) => Err(MutationError::ProposalSubjectChanged),
+            None => {
+                proposal_store::bind_subject(tx, &action.id, document.proposal_id, &reference)
+                    .await?;
+                Ok(Some(self.proposal_subject_pseudonym(value)?))
+            }
+        }
+    }
+
+    async fn lock_apply_memberships(
+        &self,
+        tx: &Transaction<'_>,
+        registry: &CompiledRegistry,
+        action: &CompiledAction,
+        authority: &ProposalAuthority,
+        id: Uuid,
+    ) -> Result<Option<ProposalMembershipLocks>, MutationError> {
+        use super::membership::{keys_for_row, MembershipLocks};
+
+        let document =
+            proposal_store::load_document(tx, id, proposal_store::DocumentLock::None).await?;
+        self.check_proposal_visibility(tx, registry, &document, authority)
+            .await?;
+        if document.header.state != "submitted" || document.header.current_proposal_erased {
+            return Ok(None);
+        }
+        let workflow = proposal_store::load(tx, &document.action_id, id, false).await?;
+        let frozen = workflow
+            .current_proposal()
+            .ok_or(MutationError::PreconditionFailed)?;
+        let targets = proposal_store::load_targets(
+            tx,
+            &document.action_id,
+            id,
+            document.header.submission_version,
+        )
+        .await?;
+        proposal_prepare::validate_frozen_targets(frozen, &targets)?;
+
+        let profile = authority.common.access_profile();
+        let mut needed = BTreeSet::new();
+        let mut observed = BTreeMap::new();
+        let mut proofs = BTreeSet::new();
+        let mut sources = BTreeSet::new();
+        for ((entity_id, record_id), revision) in frozen_scope(frozen)? {
+            let boundaries = authority.target_membership(&entity_id);
+            if boundaries.is_empty() {
+                continue;
+            }
+            let entity = &registry.entities()[&entity_id];
+            authority
+                .install_target(
+                    tx,
+                    registry,
+                    id,
+                    frozen.version().get(),
+                    ProposalTargetPhase::Application,
+                    &entity_id,
+                    record_id,
+                    Operation::Get,
+                    &proposal_read_fields(action, &entity_id),
+                    revision,
+                    Some(frozen.effect_digest().as_str()),
+                )
+                .await
+                .map_err(target_install_error)?;
+            let row = load_proposal_row(tx, entity, record_id, false).await?;
+            let keys = keys_for_row(boundaries, Some(record_id), &row.data);
+            for (boundary, key) in boundaries.iter().zip(&keys) {
+                MembershipLocks::collect(&mut needed, profile, boundary, *key);
+            }
+            observed.insert((entity_id, record_id), keys);
+        }
+        for target in &targets {
+            let boundaries = authority.target_membership(&target.entity_id);
+            for (boundary, key) in
+                boundaries
+                    .iter()
+                    .zip(keys_for_row(boundaries, None, &target.after))
+            {
+                MembershipLocks::collect(&mut needed, profile, boundary, key);
+            }
+        }
+        // The shared package lock is already held. Take source locks before
+        // locking the Proposal state or any target row.
+        let locks = MembershipLocks::acquire(tx, needed).await?;
+        let mut admit = |entity: &str, keys: &[Option<Uuid>]| {
+            let boundaries = authority.target_membership(entity);
+            if !boundaries
+                .iter()
+                .zip(keys)
+                .all(|(boundary, key)| locks.allows(profile, boundary, *key))
+            {
+                return false;
+            }
+            for (boundary, key) in boundaries.iter().zip(keys.iter().flatten()) {
+                proofs.insert((
+                    crate::membership::target_function_name(profile, &boundary.membership_entity),
+                    *key,
+                ));
+                sources.insert(boundary.membership_entity.clone());
+            }
+            true
+        };
+        for ((entity, _), keys) in &observed {
+            if !admit(entity, keys) {
+                return Err(MutationError::MembershipPreconditionFailed);
+            }
+        }
+        let mut candidate_refusal = None;
+        for target in &targets {
+            if !admit(
+                &target.entity_id,
+                &keys_for_row(
+                    authority.target_membership(&target.entity_id),
+                    None,
+                    &target.after,
+                ),
+            ) {
+                if target.operation != Operation::Patch {
+                    candidate_refusal = Some(MutationError::MembershipPreconditionFailed);
+                } else if candidate_refusal.is_none() {
+                    candidate_refusal = Some(MutationError::MembershipWriteOutsideBoundary);
+                }
+            }
+        }
+        Ok(Some(ProposalMembershipLocks {
+            document_revision: document.header.workflow_revision,
+            observed,
+            candidate_refusal,
+            proofs,
+            sources,
+        }))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn lock_frozen_scope(
         &self,
         tx: &Transaction<'_>,
@@ -2640,40 +3062,10 @@ impl MutationTransaction {
         document: &ProposalDocument,
         authority: &ProposalAuthority,
         frozen: &crate::proposal_workflow::ProposalSnapshot,
+        membership: Option<&ProposalMembershipLocks>,
+        snapshots: &[ProposalTargetSnapshot],
     ) -> Result<(), MutationError> {
-        let mut targets = BTreeMap::new();
-        for target in frozen.input_targets() {
-            let id = Uuid::parse_str(target.record_id.as_str())
-                .map_err(|_| MutationError::PreconditionFailed)?;
-            targets.insert((target.record_type.clone(), id), None);
-        }
-        for effect in frozen.effects() {
-            if let Some(id) = effect.target().existing_record_id() {
-                targets.insert(
-                    (
-                        effect.target().entity_id().as_str().to_owned(),
-                        Uuid::parse_str(id.as_str())
-                            .map_err(|_| MutationError::PreconditionFailed)?,
-                    ),
-                    effect
-                        .target()
-                        .base_revision()
-                        .map(|revision| revision.get()),
-                );
-            }
-        }
-        if let Some(guards) = frozen.application_preconditions() {
-            for target in &guards.targets {
-                targets.insert(
-                    (
-                        target.entity_id.clone(),
-                        Uuid::parse_str(target.record_id.as_str())
-                            .map_err(|_| MutationError::PreconditionFailed)?,
-                    ),
-                    Some(target.expected_revision),
-                );
-            }
-        }
+        let targets = frozen_scope(frozen)?;
         for ((entity_id, id), revision) in targets {
             let entity = registry
                 .entities()
@@ -2696,11 +3088,37 @@ impl MutationTransaction {
                 .await
                 .map_err(|_| MutationError::PreconditionFailed)?;
             let row = load_proposal_row(tx, entity, id, true).await?;
+            if let Some(expected) =
+                membership.and_then(|locks| locks.observed.get(&(entity_id.clone(), id)))
+            {
+                if super::membership::keys_for_row(
+                    authority.target_membership(&entity_id),
+                    Some(id),
+                    &row.data,
+                ) != *expected
+                {
+                    return Err(MutationError::PreconditionFailed);
+                }
+            }
             if !authority
                 .authorizes_snapshot(entity, id, &row.data)
                 .map_err(|_| MutationError::PreconditionFailed)?
             {
                 return Err(MutationError::PreconditionFailed);
+            }
+            // A known candidate refusal prevents all writes. Check the frozen
+            // Patch bases here because the effect loop will never reach them.
+            if membership.is_some_and(|locks| locks.candidate_refusal.is_some())
+                && snapshots.iter().any(|snapshot| {
+                    snapshot.entity_id == entity_id
+                        && snapshot.record_id == id
+                        && snapshot.expected_revision.is_some_and(|revision| {
+                            revision != row.record_revision
+                                || snapshot.before.as_ref() != Some(&row.data)
+                        })
+                })
+            {
+                return Err(MutationError::ProposalTargetChanged);
             }
         }
         Ok(())
@@ -2852,6 +3270,7 @@ impl MutationTransaction {
         binding: &crate::idempotency::ResolvedIdempotencyBinding,
         application_id: Uuid,
         timer_staging: Option<&RecordTimerStaging>,
+        membership: Option<&ProposalMembershipLocks>,
     ) -> Result<(Vec<ObservedTarget>, Vec<ApplicationResultLink>), MutationError> {
         let action = proposal_action(registry, &document.action_id)?;
         let mut observed = Vec::new();
@@ -3007,6 +3426,9 @@ impl MutationTransaction {
                 PlanWriteOrigin::ProposalApplication,
             )
             .await?;
+            if let Some(locks) = membership.filter(|locks| locks.sources.contains(&entity.id)) {
+                locks.recheck(tx).await?;
+            }
             let reference = record_reference(
                 self.audit.profile(),
                 &self.expected.activation_id,
@@ -3236,10 +3658,8 @@ impl MutationTransaction {
         let CompiledActionExecution::Proposal { proposal } = &action.execution else {
             return Err(MutationError::PreconditionFailed);
         };
-        let permission = proposal
-            .permissions
-            .iter()
-            .find(|permission| permission.profile_id == authority.common.access_profile())
+        let permission = authority
+            .permission(proposal)
             .ok_or(MutationError::PreconditionFailed)?;
         if authority.operation
             == ProposalAuthorityOperation::Lifecycle(ProposalOperation::GetTaskGrantContext)
@@ -3288,7 +3708,7 @@ impl MutationTransaction {
             || document.action_id != authority.common.action_id()
             || document.header.current_proposal_erased
             || !permission.targets.is_empty()
-            || permission.ownership.is_some()
+            || permission.party.is_some()
             || authority
                 .proposal_scope
                 .as_ref()
@@ -3576,6 +3996,8 @@ impl MutationTransaction {
             if accepted.request_id != request.request_id || accepted.policy != request.policy {
                 return Err(MutationError::PreconditionFailed);
             }
+            self.check_proposal_targets(tx, registry, document, authority, false)
+                .await?;
             value["policy"] = json!(accepted.policy);
         }
         match authority.operation {
@@ -3673,6 +4095,10 @@ impl MutationTransaction {
         if let Some(title) = &document.action_title {
             value["title"] = json!(title);
         }
+        // The party whose entry admitted the caller; staff reads carry none.
+        if let Some(party) = current.party {
+            value["partyRole"] = json!(party);
+        }
         // `blockedReason` is the public package-compatibility marker. A
         // refused manual application is exposed through `applicationStatus`
         // instead, whose reason vocabulary already includes that outcome.
@@ -3735,6 +4161,7 @@ impl MutationTransaction {
             Some(current.common.access_profile()),
             ProposalAuthorityOperation::Lifecycle(ProposalOperation::Get),
             Some(document.proposal_id),
+            self.party_selection(document, current),
         ) {
             Some(authority) => link_readable(
                 self.check_proposal_document(tx, registry, document, &authority, false)
@@ -3794,11 +4221,7 @@ impl MutationTransaction {
             let CompiledActionExecution::Proposal { proposal } = &action.execution else {
                 return Err(MutationError::InvalidRequest);
             };
-            if let Some(permission) = proposal
-                .permissions
-                .iter()
-                .find(|permission| permission.profile_id == get_authority.common.access_profile())
-            {
+            if let Some(permission) = get_authority.permission(proposal) {
                 if let Some(inputs) =
                     public_inputs(action, &permission.readable_inputs, document.input.as_ref())
                 {
@@ -3891,6 +4314,7 @@ impl MutationTransaction {
                     Some(current.common.access_profile()),
                     ProposalAuthorityOperation::Lifecycle(operation),
                     Some(document.proposal_id),
+                    self.party_selection(document, current),
                 )
             };
             let Some(authority) = authority else {
@@ -3904,6 +4328,7 @@ impl MutationTransaction {
                     Some(current.common.access_profile()),
                     ProposalAuthorityOperation::Start,
                     None,
+                    crate::api::proposals::PartySelection::Any,
                 )
                 .is_none()
             {
@@ -4069,10 +4494,7 @@ impl MutationTransaction {
         let CompiledActionExecution::Proposal { proposal: policy } = &action.execution else {
             return Err(MutationError::Unavailable);
         };
-        let permission = policy
-            .permissions
-            .iter()
-            .find(|permission| permission.profile_id == current.common.access_profile());
+        let permission = current.permission(policy);
         if let Some(permission) = permission {
             // Attachments are Get-scoped like the inputs: the same gate decides them.
             let read = get_authority.as_ref();
@@ -4083,6 +4505,7 @@ impl MutationTransaction {
                 Some(current.common.access_profile()),
                 ProposalAuthorityOperation::Lifecycle(ProposalOperation::Edit),
                 Some(document.proposal_id),
+                self.party_selection(document, current),
             );
             let write = match write {
                 Some(authority) => link_readable(
@@ -4403,6 +4826,7 @@ fn application_actor_disclosed(
     };
     Ok(proposal.permissions.iter().any(|permission| {
         permission.profile_id == authority.common.access_profile()
+            && permission.party == authority.party
             && permission
                 .operations
                 .contains(&ProposalOperation::GetApplicationActor)
@@ -4422,6 +4846,44 @@ fn public_application(
         value["appliedAt"] = json!(application.applied_at().as_str());
     }
     value
+}
+
+fn frozen_scope(
+    frozen: &crate::proposal_workflow::ProposalSnapshot,
+) -> Result<BTreeMap<(String, Uuid), Option<i64>>, MutationError> {
+    let mut targets = BTreeMap::new();
+    for target in frozen.input_targets() {
+        let id = Uuid::parse_str(target.record_id.as_str())
+            .map_err(|_| MutationError::PreconditionFailed)?;
+        targets.insert((target.record_type.clone(), id), None);
+    }
+    for effect in frozen.effects() {
+        if let Some(id) = effect.target().existing_record_id() {
+            targets.insert(
+                (
+                    effect.target().entity_id().as_str().to_owned(),
+                    Uuid::parse_str(id.as_str()).map_err(|_| MutationError::PreconditionFailed)?,
+                ),
+                effect
+                    .target()
+                    .base_revision()
+                    .map(|revision| revision.get()),
+            );
+        }
+    }
+    if let Some(guards) = frozen.application_preconditions() {
+        for target in &guards.targets {
+            targets.insert(
+                (
+                    target.entity_id.clone(),
+                    Uuid::parse_str(target.record_id.as_str())
+                        .map_err(|_| MutationError::PreconditionFailed)?,
+                ),
+                Some(target.expected_revision),
+            );
+        }
+    }
+    Ok(targets)
 }
 
 fn proposal_action<'a>(
@@ -4604,17 +5066,17 @@ fn proposal_turn_context(
 pub(crate) const PUBLIC_REASON_REFERENCE: &str = "proposal-review-public-reason";
 pub(crate) const REVIEW_PROGRESS_REFERENCE: &str = "proposal-review-progress";
 
-/// Whether a Get-authority document check lets the caller read the Proposal.
-/// Only the two refusals a Proposal read gives a caller who may not read it
-/// withhold what Get serves. A conflict, a retryable conflict or any other
-/// failure stays an error, so nobody takes a failure for a refusal that would
-/// silently omit what the caller may read.
+/// Whether the document check lets the caller see a Proposal in a projection.
+/// A refusal omits the candidate from a collection or a link. A store failure
+/// still fails the request, since the caller may be entitled to the candidate.
 pub(crate) fn link_readable(outcome: Result<(), MutationError>) -> Result<bool, MutationError> {
     match outcome {
         Ok(()) => Ok(true),
-        Err(MutationError::AuthorizationRefused(_) | MutationError::PreconditionFailed) => {
-            Ok(false)
-        }
+        Err(
+            MutationError::AuthorizationRefused(_)
+            | MutationError::PreconditionFailed
+            | MutationError::MembershipPreconditionFailed,
+        ) => Ok(false),
         Err(error) => Err(error),
     }
 }
@@ -4917,6 +5379,36 @@ async fn load_proposal_row(
 #[cfg(test)]
 mod disclosure_tests {
     use super::*;
+
+    #[test]
+    fn attachment_and_answer_target_concealment_keeps_the_observed_cause() {
+        use registry_platform_authcommon::FailedCheck;
+
+        for operation in [ProposalOperation::Answer, ProposalOperation::Add] {
+            let operation = ProposalAuthorityOperation::Lifecycle(operation);
+            assert_eq!(
+                proposal_mutation_target_error(operation, MutationError::PreconditionFailed),
+                MutationError::AuthorizationRefused(FailedCheck::Visibility),
+            );
+            for error in [
+                MutationError::MembershipPreconditionFailed,
+                MutationError::Unavailable,
+            ] {
+                assert_eq!(
+                    proposal_mutation_target_error(operation, error.clone()),
+                    error
+                );
+            }
+        }
+        assert_eq!(
+            proposal_mutation_target_error(
+                ProposalAuthorityOperation::Lifecycle(ProposalOperation::Edit),
+                MutationError::PreconditionFailed,
+            ),
+            MutationError::PreconditionFailed,
+        );
+    }
+
     fn coordinator(database: &str, activation: &str, key: u8, issuer: &str) -> MutationTransaction {
         let (audit, _capture) = crate::audit::test_support::capturing(
             registry_platform_audit::AuditProfile::production_from_secret_bytes(
@@ -5130,6 +5622,7 @@ mod disclosure_tests {
                 current_proposal_erased: false,
                 applier_reference: None,
                 application_reason_present: false,
+                subject_reference: None,
             },
         };
         let authority_for = |issuer: Option<&str>| {
@@ -5139,6 +5632,7 @@ mod disclosure_tests {
                 ProposalAuthorityOperation::Lifecycle(ProposalOperation::Get),
                 "alice",
                 "directory-editor",
+                Some(ProposalParty::Owner),
                 Some("directory-administration"),
                 BTreeMap::from([(
                     "contact".to_owned(),
@@ -5222,14 +5716,16 @@ mod disclosure_tests {
 /// The check a Proposal document fails against the caller's authority, if
 /// any: another action, a Proposal outside the grant's bound scope, or a
 /// Proposal another caller owns.
+#[allow(clippy::too_many_arguments)]
 fn proposal_document_refusal(
     document_action_id: &str,
     authority_action_id: &str,
     scope: Option<&BTreeSet<Uuid>>,
     proposal_id: Uuid,
-    ownership: Option<ProposalOwnership>,
+    party: Option<ProposalParty>,
     document_owner: &str,
     caller_owner: impl FnOnce() -> String,
+    caller_subject: impl FnOnce() -> bool,
 ) -> Option<registry_platform_authcommon::FailedCheck> {
     use registry_platform_authcommon::FailedCheck;
     if document_action_id != authority_action_id {
@@ -5238,8 +5734,14 @@ fn proposal_document_refusal(
     if scope.is_some_and(|scope| !scope.contains(&proposal_id)) {
         return Some(FailedCheck::TaskGrantScope);
     }
-    if ownership == Some(ProposalOwnership::Caller) && document_owner != caller_owner() {
-        return Some(FailedCheck::Ownership);
+    match party {
+        Some(ProposalParty::Owner) if document_owner != caller_owner() => {
+            return Some(FailedCheck::Ownership);
+        }
+        Some(ProposalParty::Subject) if !caller_subject() => {
+            return Some(FailedCheck::Ownership);
+        }
+        _ => {}
     }
     None
 }
@@ -5257,7 +5759,14 @@ mod document_refusal_tests {
         let check =
             |action: &str, scope: Option<&BTreeSet<Uuid>>, proposal: Uuid, ownership, who: &str| {
                 proposal_document_refusal(
-                    action, "action-a", scope, proposal, ownership, who, owner,
+                    action,
+                    "action-a",
+                    scope,
+                    proposal,
+                    ownership,
+                    who,
+                    owner,
+                    || false,
                 )
             };
         assert_eq!(
@@ -5279,7 +5788,7 @@ mod document_refusal_tests {
                 "action-a",
                 Some(&scope),
                 id,
-                Some(ProposalOwnership::Caller),
+                Some(ProposalParty::Owner),
                 "owner-b"
             ),
             Some(FailedCheck::Ownership)
@@ -5289,13 +5798,35 @@ mod document_refusal_tests {
                 "action-a",
                 Some(&scope),
                 id,
-                Some(ProposalOwnership::Caller),
+                Some(ProposalParty::Owner),
                 "owner-a"
             ),
             None
         );
         // Another owner's Proposal is admitted when ownership is not the caller's.
         assert_eq!(check("action-a", None, id, None, "owner-b"), None);
+        // A subject entry admits only the bound subject, whoever owns it.
+        assert_eq!(
+            check(
+                "action-a",
+                None,
+                id,
+                Some(ProposalParty::Subject),
+                "owner-a"
+            ),
+            Some(FailedCheck::Ownership)
+        );
+        let subject = proposal_document_refusal(
+            "action-a",
+            "action-a",
+            None,
+            id,
+            Some(ProposalParty::Subject),
+            "owner-b",
+            owner,
+            || true,
+        );
+        assert_eq!(subject, None);
     }
 }
 
@@ -5397,7 +5928,7 @@ mod input_write_tests {
                     {"id":"value","type":"string","required":true,"maximumLength":64,"classification":"internal"},
                     {"id":"licence-number","type":"string","required":false,"maximumLength":64,"classification":"internal"}],
                 "plan":{"type":"fixed","effects":[{"id":"name","target":{"fromInput":"target"},"operation":"patch","set":{"name":{"fromInput":"value"}}}]}}},
-            "accessProfiles":{"clerk": {"default":true,"principalClaim":"sub","requiredScopes":"unrestricted","permissions":{
+            "accessProfiles":{"clerk": {"default":true,"principalClaim":"sub","requiredScopes":["records:write"],"permissions":{
                 "actions":[{"action":"correct-name","operations":["start"],"targets":[{"recordType":"target","rowBoundaries":"unrestricted"}]}]}}}});
         let project =
             crate::contract::parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();

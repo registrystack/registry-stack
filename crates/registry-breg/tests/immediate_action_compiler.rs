@@ -559,7 +559,7 @@ fn create_effects_may_rely_entirely_on_server_generated_fields() {
             "accessProfiles": {"operator": {
                 "default": true,
                 "principalClaim": "principal",
-                "requiredScopes": "unrestricted",
+                "requiredScopes": ["records:write"],
                 "permissions": {"actions": [{
                     "action": "register",
                     "operations": [operation],
@@ -721,7 +721,7 @@ fn action_effect_graph_rejects_invalid_sources_cycles_and_overlaps() {
           "set":{"label":{"fromInput":"label"},"alpha":{"fromEffect":"alpha"}}
         }]}
       }},
-      "accessProfiles":{"operator": {"default":true,"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{"actions":[{
+      "accessProfiles":{"operator": {"default":true,"principalClaim":"principal","requiredScopes":["records:write"],"permissions":{"actions":[{
         "action":"make-cycle",
         "operations":["invoke"],
         "targets":[{"recordType":"alpha","rowBoundaries":"unrestricted"},{"recordType":"beta","rowBoundaries":"unrestricted"}]
@@ -749,7 +749,7 @@ fn action_inputs_resolve_project_vocabulary_values_for_type_compatibility() {
             "inputs":[{"id":"kind","type":"vocabulary-code","vocabulary":"asset-type","required":true,"classification":"internal"}],
             "plan":{"type":"fixed","effects":[{"id":"asset","target":{"recordType":"asset"},"operation":"create","set":{"kind":{"fromInput":"kind"}}}]}
           }},
-          "accessProfiles":{"operator": {"default":true,"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{"actions":[{
+          "accessProfiles":{"operator": {"default":true,"principalClaim":"principal","requiredScopes":["records:write"],"permissions":{"actions":[{
             "action":"create-asset",
             "operations":["invoke"],
             "targets":[{"recordType":"asset","rowBoundaries":"unrestricted"}],
@@ -780,7 +780,7 @@ fn action_inputs_reject_unknown_project_vocabulary_references() {
             "inputs":[{"id":"kind","type":"vocabulary-code","vocabulary":"asset-type","required":true,"classification":"internal"}],
             "plan":{"type":"fixed","effects":[{"id":"asset","target":{"recordType":"asset"},"operation":"create","set":{"kind":{"fromInput":"kind"}}}]}
           }},
-          "accessProfiles":{"operator": {"default":true,"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{"actions":[{
+          "accessProfiles":{"operator": {"default":true,"principalClaim":"principal","requiredScopes":["records:write"],"permissions":{"actions":[{
             "action":"create-asset",
             "operations":["invoke"],
             "targets":[{"recordType":"asset","rowBoundaries":"unrestricted"}]
@@ -821,7 +821,7 @@ fn action_bounds_apply_before_runtime_target_work() {
           "recordTypes":{{"record":{{"primaryDataset":"test-dataset","route":"records","mutationMode":"mutable",
             "fields":[{{"id":"label","type":"string","maximumLength":32,"classification":"internal"}}]}}}},
           "actions":{{"bulk-fix":{{"execution":{{"mode":"immediate"}},"inputs":[{}],"plan":{{"type":"fixed","effects":[{}]}}}}}},
-          "accessProfiles":{{"operator":{{"default":true,"principalClaim":"principal","requiredScopes":"unrestricted",
+          "accessProfiles":{{"operator":{{"default":true,"principalClaim":"principal","requiredScopes":["records:write"],
             "permissions":{{"actions":[{{"action":"bulk-fix","operations":["invoke"],"targets":[{}]}}]}}}}}}
         }}"#,
         inputs.join(","),
@@ -882,7 +882,7 @@ fn action_field_and_snapshot_ceilings_refuse_otherwise_valid_plans() {
                     "operation": "create", "set": Value::Object(assignments)
                 }]}
             }},
-            "accessProfiles": {"operator": { "default": true, "principalClaim": "principal", "requiredScopes": "unrestricted",
+            "accessProfiles": {"operator": { "default": true, "principalClaim": "principal", "requiredScopes": ["records:write"],
                 "permissions": {"actions": [{
                     "action": "create-bounded-record", "operations": ["invoke"],
                     "targets": [{"recordType": "bounded-record", "rowBoundaries": "unrestricted"}]
@@ -981,7 +981,7 @@ fn generated_create_fields_count_toward_the_proposal_snapshot_ceiling() {
         "accessProfiles": {"operator": {
             "default": true,
             "principalClaim": "principal",
-            "requiredScopes": "unrestricted",
+            "requiredScopes": ["proposals:write"],
             "permissions": {"actions": [{
                 "action": "create-bounded-record",
                 "operations": ["start"],

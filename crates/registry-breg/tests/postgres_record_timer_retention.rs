@@ -797,7 +797,7 @@ fn timer_project_source() -> Value {
             }]}
         }},
         "accessProfiles":{"service-editor": {"default":true,"principalClaim":"registry_principal",
-            "requiredScopes":"unrestricted","requiredPurposes":["service-administration"],
+            "requiredScopes":["records:write"],"requiredPurposes":["service-administration"],
             "permissions":{"records":[{
                 "recordType":"service","operations":["create","get","patch"],
                 "readableFields":["jurisdiction","status","activates-at"],

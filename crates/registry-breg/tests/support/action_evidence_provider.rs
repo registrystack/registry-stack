@@ -30,6 +30,10 @@ impl EvidenceProvider {
     pub async fn start() -> Self {
         let mut key = registry_platform_crypto::PrivateJwk::parse(r#"{"kty":"EC","crv":"P-256","d":"MInq88dvxx-e1-MEfmdes4I6Gt2QbsKoEmYyk2j0Oj4","x":"3kpzAK6fK6xyfqbdp0HvfZCqfgz7MajMviKyM6bsNE4","y":"GkSdSn8xqge52rp9Sv-4qPaw1Q9TJ2eMUyY22flavLU","alg":"ES256"}"#).unwrap();
         key.kid = Some(key.public().jkt().unwrap());
+        Self::start_with_key(key).await
+    }
+
+    pub async fn start_with_key(key: registry_platform_crypto::PrivateJwk) -> Self {
         let key = Arc::new(key);
         let public = serde_json::to_value(key.public()).unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));

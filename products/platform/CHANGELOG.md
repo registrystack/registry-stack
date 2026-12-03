@@ -149,6 +149,7 @@
   The runner pins the checked numeric address in the generated product URLs.
   Verified TLS remains the default. Production and `provision` keep their
   existing transport rules.
+- The closed set of refusal checks includes `membership` in the admission class.
 
 ## 0.50.0 - 2026-12-01
 

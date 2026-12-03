@@ -310,7 +310,7 @@
   "accessProfiles": {
     "inspection-inspector": {
       "principalClaim": "registry_principal",
-      "requiredScopes": "unrestricted",
+      "requiredScopes": ["inspection:manage"],
       "requiredPurposes": [
         "facility-inspection"
       ],

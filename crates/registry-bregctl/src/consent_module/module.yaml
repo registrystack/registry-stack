@@ -38,6 +38,7 @@ recordTypes:
     - {id: data-life, type: string, maximumLength: 80, classification: public}
     - {id: description, type: text, maximumLength: 4000, required: true, classification: public}
   __SUBJECT__-consent-link:
+    membership: {key: subject, principal: principal, active: active}
     primaryDataset: consent
     route: __SUBJECT__-consent-links
     mutationMode: mutable

@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::contract::FieldTypeSource;
+use crate::postgres::ActionTargetMembershipObservation;
 
 pub(super) enum Availability {
     Satisfied {
@@ -115,6 +116,12 @@ pub(super) async fn observe(
         record_id,
         &guard_fields,
         &boundaries,
+        action
+            .context
+            .target_memberships()
+            .get(target)
+            .map(Vec::as_slice)
+            .unwrap_or_default(),
         correlation,
     )
     .await?
@@ -184,6 +191,7 @@ pub(in crate::api) async fn observe_target(
     record_id: &str,
     guard_fields: &BTreeSet<String>,
     boundaries: &[crate::postgres::RowBoundaryContext],
+    memberships: &[crate::model::CompiledMembershipBoundary],
     correlation: &RequestCorrelation,
 ) -> Result<Option<ObservedTarget>, Response> {
     let target = &entity.id;
@@ -195,6 +203,13 @@ pub(in crate::api) async fn observe_target(
                 .iter()
                 .filter(|boundary| boundary.field() != entity.canonical_id.id)
                 .map(|boundary| boundary.field().to_owned()),
+        )
+        // The canonical identifier is the row itself, not a readable field.
+        .chain(
+            memberships
+                .iter()
+                .filter(|boundary| boundary.field != entity.canonical_id.id)
+                .map(|boundary| boundary.field.clone()),
         )
         .collect::<BTreeSet<_>>();
     let Some(route) = service
@@ -222,6 +237,7 @@ pub(in crate::api) async fn observe_target(
     if let Some(refusal) = field_encryption_refusal(service, entity) {
         return Err(refusal);
     }
+    let membership_context = (!memberships.is_empty()).then(|| surface.context.clone());
     let read = service
         .records
         .get(RecordReadRequest {
@@ -285,6 +301,30 @@ pub(in crate::api) async fn observe_target(
     .map_err(|_| unavailable())?
     {
         return Err(concealed(FailedCheck::RowBoundary));
+    }
+    if let Some(context) = &membership_context {
+        let mutations = service.mutations.as_ref().ok_or_else(unavailable)?;
+        let observation = mutations
+            .observe_action_target_membership(
+                context,
+                entity,
+                Uuid::parse_str(record_id).map_err(|_| unavailable())?,
+                i64::try_from(revision).map_err(|_| unavailable())?,
+                memberships,
+                &fields,
+            )
+            .await
+            .map_err(|_| unavailable())?;
+        match observation {
+            ActionTargetMembershipObservation::Authorized => {}
+            ActionTargetMembershipObservation::OutsideBoundary => {
+                return Err(concealed(FailedCheck::Membership));
+            }
+            ActionTargetMembershipObservation::Withheld => return Ok(None),
+            ActionTargetMembershipObservation::Missing => {
+                return Err(concealed(FailedCheck::Visibility));
+            }
+        }
     }
     Ok(Some(ObservedTarget { revision, current }))
 }

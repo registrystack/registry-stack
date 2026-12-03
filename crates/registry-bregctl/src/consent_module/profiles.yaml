@@ -4,9 +4,8 @@ __SUBJECT__-consent-self:
   permissions:
     records:
     - recordType: __SUBJECT__-consent-decision
-      rowBoundaries: unrestricted
-      membershipBoundaries:
-      - {field: subject, membershipRecordType: __SUBJECT__-consent-link, membershipKeyField: subject, principalField: principal, activeField: active}
+      rowBoundaries:
+      - {field: subject, membership: __SUBJECT__-consent-link}
       operations: [get, list]
       readableFields: [subject, notice, clause, recipient, purpose, scope, decision, effective-at, expires-at, channel]
     - recordType: __SUBJECT__-consent-link

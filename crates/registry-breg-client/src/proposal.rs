@@ -624,6 +624,8 @@ pub struct BRegProposal {
     application_status: Option<BRegProposalApplicationStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn: Option<BRegProposalTurn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    party_role: Option<BRegProposalPartyRole>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -637,7 +639,24 @@ pub struct BRegProposal {
     #[serde(skip)]
     source: Option<String>,
 }
+/// Which party of a Proposal a party-bound grant admitted the caller as.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BRegProposalPartyRole {
+    /// The caller filed the Proposal.
+    Owner,
+    /// The Proposal is about the caller, who may not have filed it.
+    Subject,
+}
+
 impl BRegProposal {
+    /// The party a party-bound grant admitted the caller as. `None` for an
+    /// officer's read and from a server that predates the member.
+    #[must_use]
+    pub const fn party_role(&self) -> Option<BRegProposalPartyRole> {
+        self.party_role
+    }
     /// Only input fields explicitly disclosed to the selected caller profile.
     pub fn input(&self) -> Option<&serde_json::Map<String, Value>> {
         self.input.as_ref()

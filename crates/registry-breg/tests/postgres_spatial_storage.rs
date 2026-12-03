@@ -140,7 +140,7 @@ fn compiled_spatial_registry() -> registry_breg::CompiledRegistry {
                 ],
                 "geojson":{"geometryField":"location"}
               }},
-              "accessProfiles":{"map-reader": {"default":true,"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{"records":[{
+              "accessProfiles":{"map-reader": {"default":true,"principalClaim":"principal","requiredScopes":["records:write"],"permissions":{"records":[{
                   "recordType":"site","operations":["create","get","list","patch","tombstone"],
                   "readableFields":["code","location"],"writableFields":["code","location"],
                   "spatialQueries":{"bbox":{"maximumLongitudeSpanDegrees":0.25,"maximumLatitudeSpanDegrees":1.5}},
@@ -173,7 +173,7 @@ fn compiled_spatial_derived_registry() -> registry_breg::CompiledRegistry {
               "fields":[{"id":"map-label","type":"string","maximumLength":64,"classification":"internal"}]
             }]
           }},
-          "accessProfiles":{"map-reader": {"default":true,"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{"records":[{
+          "accessProfiles":{"map-reader": {"default":true,"principalClaim":"principal","requiredScopes":["records:write"],"permissions":{"records":[{
               "recordType":"site","operations":["create","get","list","patch"],
               "readableFields":["code","location","map-label"],
               "writableFields":["code","location"],
@@ -222,7 +222,7 @@ fn compiled_spatial_cross_entity_derived_registry() -> registry_breg::CompiledRe
               "fields":[{"id":"map-label","type":"string","maximumLength":96,"classification":"internal"}]
             }]
           }},
-          "accessProfiles":{"map-reader": {"default":true,"principalClaim":"principal","requiredScopes":"unrestricted","permissions":{"records":[{
+          "accessProfiles":{"map-reader": {"default":true,"principalClaim":"principal","requiredScopes":["records:write"],"permissions":{"records":[{
               "recordType":"zone","operations":["create","get","list"],
               "readableFields":["code","label"],"writableFields":["code","label"],
               "rowBoundaries": "unrestricted"

@@ -52,7 +52,7 @@ accessProfiles:
   reviewer:
     default: true
     principalClaim: registry_principal
-    requiredScopes: unrestricted
+    requiredScopes: [proposals:write]
     permissions:
       actions:
         - action: correction
@@ -63,7 +63,7 @@ accessProfiles:
       proposals:
         - action: correction
           operations: [get, edit, submit, apply]
-          ownership: caller
+          party: owner
           readableInputs: [asset, label]
           targets:
             - recordType: asset

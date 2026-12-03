@@ -109,6 +109,7 @@ pub(crate) struct PackageDdlStatement<'a> {
     pub checksum: &'a str,
     pub kind: DdlStatementKind,
     pub pattern_field: Option<(&'a str, &'a str)>,
+    pub membership_source: Option<&'a str>,
     pub ordinal: i32,
 }
 
@@ -445,6 +446,7 @@ impl DedicatedApplyConnection {
                 statement.sql,
                 statement.kind,
                 statement.pattern_field,
+                statement.membership_source,
                 runtime_role,
             )
             .await
@@ -898,6 +900,7 @@ impl DedicatedApplyConnection {
                 statement.sql,
                 statement.kind,
                 statement.pattern_field,
+                statement.membership_source,
                 runtime_role,
             )
             .await?;
@@ -3070,6 +3073,7 @@ async fn execute_initial_package_ddl_in(
             statement.sql,
             statement.kind,
             statement.pattern_field,
+            statement.membership_source,
             runtime_role,
         )
         .await?;
@@ -3080,6 +3084,7 @@ async fn execute_initial_package_ddl_in(
             statement.sql,
             statement.kind,
             statement.pattern_field,
+            statement.membership_source,
             runtime_role,
         )
         .await?;
@@ -5086,6 +5091,7 @@ mod tests {
             checksum: "",
             kind,
             pattern_field: None,
+            membership_source: None,
             ordinal: 0,
         };
         assert!(compiler_statement_runs_after_reviewed_steps(&statement(
@@ -5171,7 +5177,7 @@ mod tests {
                 "accessProfiles": {"caseworker": {
                     "default": true,
                     "principalClaim": "principal",
-                    "requiredScopes": "unrestricted",
+                    "requiredScopes": ["records:write"],
                     "permissions": {"records": [{
                         "recordType": "case",
                         "rowBoundaries": "unrestricted",

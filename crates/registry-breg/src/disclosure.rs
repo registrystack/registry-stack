@@ -82,6 +82,33 @@ impl DisclosurePlan<'_> {
         })
     }
 
+    #[cfg(feature = "runtime")]
+    pub(crate) fn withholds_record_before_allocation(
+        &self,
+        state: &Map<String, Value>,
+    ) -> Result<bool, DisclosureError> {
+        for condition in &self.conditions {
+            if matches!(condition.withhold, DisclosureWithhold::Record)
+                && condition.when.iter().all(|predicate| {
+                    let field = match predicate {
+                        DisclosureWhenPredicate::FieldEquals { field, .. }
+                        | DisclosureWhenPredicate::FieldIn { field, .. }
+                        | DisclosureWhenPredicate::FieldIsNull { field }
+                        | DisclosureWhenPredicate::FieldIsNotNull { field } => field,
+                    };
+                    self.entity
+                        .fields
+                        .get(field)
+                        .is_none_or(|field| field.generate.is_none())
+                })
+                && when_matches(self.entity, &condition.when, state)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Whether a `record` or `history` condition matches `state`, so the
     /// record's revisions and snapshots behave as absent.
     pub fn withholds_history(&self, state: &Map<String, Value>) -> Result<bool, DisclosureError> {
