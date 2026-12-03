@@ -1,5 +1,7 @@
 #![cfg(feature = "postgres-test")]
 
+#[path = "support/ask_form_http.rs"]
+mod ask_form_http;
 #[path = "support/ask_limit_http.rs"]
 mod ask_limit_http;
 
@@ -128,6 +130,12 @@ impl ReviewContextProvider for ReviewSource {
             identity.subject.version = "2".into();
         }
         Ok(HumanDisplayObservation {
+            additional_forms: if request.identity.subject.id == "form-ask" {
+                BTreeMap::from([("household-details".into(), "Household details".into())])
+            } else {
+                BTreeMap::new()
+            },
+            messages: None,
             answers: self
                 .delegated_barrier
                 .as_ref()
@@ -6172,6 +6180,8 @@ impl ReviewContextProvider for SeparateHumanSource {
             return Err(ReviewContextError::Concealed);
         }
         Ok(HumanDisplayObservation {
+            additional_forms: Default::default(),
+            messages: None,
             answers: Default::default(),
             identity: request.identity.clone(),
             reviewable: true,
@@ -7735,6 +7745,7 @@ async fn delegated_institutional_reads_carry_neither_asks_nor_markers() {
     barrier.answers.lock().unwrap().insert(
         asked.ask.ask_id,
         ReviewContextAnswer {
+            form_entries: Vec::new(),
             text: Some("source answer excluded from institutional delegation".into()),
             documents: vec![],
             answered_at: asked.ask.asked_at,
@@ -7913,6 +7924,8 @@ impl ReviewContextProvider for RecordingSourceProvider {
             return Err(ReviewContextError::Concealed);
         }
         Ok(HumanDisplayObservation {
+            additional_forms: Default::default(),
+            messages: None,
             answers: if request.include_answers {
                 self.answers.lock().unwrap().clone()
             } else {
@@ -9579,6 +9592,7 @@ async fn human_source_disclosure_matches_breg_release_refuses_other_subject_and_
     answers.lock().unwrap().insert(
         ask_id,
         ReviewContextAnswer {
+            form_entries: Vec::new(),
             text: Some(answer_sentinel.into()),
             documents: vec![],
             answered_at: asked_at,

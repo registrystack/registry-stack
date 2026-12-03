@@ -64,6 +64,8 @@ impl ReviewContextProvider for Source {
         request: HumanDisplayRequest<'_>,
     ) -> Result<HumanDisplayObservation, ReviewContextError> {
         Ok(HumanDisplayObservation {
+            additional_forms: Default::default(),
+            messages: None,
             answers: Default::default(),
             identity: request.identity.clone(),
             reviewable: true,

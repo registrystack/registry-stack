@@ -71,6 +71,7 @@ pub enum CaseworkProblemCode {
     RequestUnsupportedMediaType,
     ReviewAskAlreadyOpen,
     ReviewAskAnswerTimeInvalid,
+    ReviewAskFormUnknown,
     ReviewAskLimitReached,
     ReviewAskNotOffered,
     ReviewAskNotOpen,
@@ -101,7 +102,7 @@ impl CaseworkProblemCode {
     ///
     /// `Unknown` is absent: it carries whatever a newer Casework service
     /// answered, so it names no registered code.
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 47] = [
         Self::AbsenceCoverCycle,
         Self::AbsenceInvalidPeriod,
         Self::AbsenceOverlap,
@@ -127,6 +128,7 @@ impl CaseworkProblemCode {
         Self::RequestUnsupportedMediaType,
         Self::ReviewAskAlreadyOpen,
         Self::ReviewAskAnswerTimeInvalid,
+        Self::ReviewAskFormUnknown,
         Self::ReviewAskLimitReached,
         Self::ReviewAskNotOffered,
         Self::ReviewAskNotOpen,
@@ -182,6 +184,7 @@ impl CaseworkProblemCode {
             Self::ReviewAskAlreadyOpen => "review.ask-already-open",
             Self::ReviewAskLimitReached => "review.ask-limit-reached",
             Self::ReviewAskAnswerTimeInvalid => "review.ask-answer-time-invalid",
+            Self::ReviewAskFormUnknown => "review.ask-form-unknown",
             Self::ReviewAskNotOffered => "review.ask-not-offered",
             Self::ReviewAskNotOpen => "review.ask-not-open",
             Self::ReviewAskProducerUnsupported => "review.ask-producer-unsupported",
@@ -234,6 +237,7 @@ impl CaseworkProblemCode {
             "review.ask-already-open" => Self::ReviewAskAlreadyOpen,
             "review.ask-limit-reached" => Self::ReviewAskLimitReached,
             "review.ask-answer-time-invalid" => Self::ReviewAskAnswerTimeInvalid,
+            "review.ask-form-unknown" => Self::ReviewAskFormUnknown,
             "review.ask-not-offered" => Self::ReviewAskNotOffered,
             "review.ask-not-open" => Self::ReviewAskNotOpen,
             "review.ask-producer-unsupported" => Self::ReviewAskProducerUnsupported,
@@ -324,6 +328,7 @@ impl CaseworkProblemCode {
             Self::RequestUnsupportedMediaType => 415,
             Self::RequestUnprocessable
             | Self::ReviewAskAnswerTimeInvalid
+            | Self::ReviewAskFormUnknown
             | Self::ReviewInitiatorRequired => 422,
             Self::ReviewQueryTooBroad => 422,
             Self::PreconditionRequired => 428,
@@ -432,6 +437,10 @@ impl CaseworkProblemCode {
             Self::ReviewAskAnswerTimeInvalid => (
                 "Review ask answer time invalid",
                 "Report the time the applicant's answer was committed: not before the ask was made and no more than five minutes ahead of Casework's clock.",
+            ),
+            Self::ReviewAskFormUnknown => (
+                "Unknown review ask form",
+                "The review source does not declare the requested form.",
             ),
             Self::ReviewAskNotOffered => (
                 "Review ask not offered",
@@ -1033,6 +1042,22 @@ mod tests {
             *code.unwrap()
         );
         assert_eq!(code.unwrap().expected_text(),Some(("Review ask limit reached","This review request has reached its limit of 50 asks. Continue the review without opening another ask.")));
+    }
+
+    #[test]
+    fn unknown_ask_form_has_an_exact_recovery_contract() {
+        let value = "review.ask-form-unknown";
+        let code = CaseworkProblemCode::parse(value);
+        assert!(CaseworkProblemCode::ALL.contains(&code));
+        assert_eq!(code.code(), value);
+        assert_eq!(code.expected_status(), Some(422));
+        assert_eq!(
+            code.expected_text(),
+            Some((
+                "Unknown review ask form",
+                "The review source does not declare the requested form.",
+            ))
+        );
     }
 
     #[test]

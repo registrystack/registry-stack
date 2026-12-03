@@ -1,8 +1,90 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Authored Proposal journeys exercise only the ordinary authenticated source API.
+use std::time::Duration;
+
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::{timeout, Instant};
+
 use super::*;
 use crate::contract::ProposalOperation;
 use crate::model::{CompiledActionExecution, CompiledProposalPermission};
+use crate::startup::{BackgroundTask, OperationalEvent, SupervisedTask};
+
+struct ApplicationAttempt {
+    step_deadline: Instant,
+    result: oneshot::Sender<bool>,
+}
+
+/// The schema test owns this worker until cleanup. Each waiting step can ask
+/// for one production application attempt at a time.
+pub(super) struct ApplicationWorker {
+    attempts: mpsc::Sender<ApplicationAttempt>,
+    shutdown: watch::Sender<bool>,
+    task: SupervisedTask,
+}
+
+impl ApplicationWorker {
+    pub(super) fn spawn(mutations: Arc<PostgresRecordMutationService>) -> Self {
+        let (attempts, mut requested) = mpsc::channel::<ApplicationAttempt>(1);
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let task = SupervisedTask::spawn(
+            BackgroundTask::ReviewWorker,
+            async move {
+                while let Some(attempt) = requested.recv().await {
+                    let worked =
+                        if attempt.result.is_closed() || Instant::now() >= attempt.step_deadline {
+                            false
+                        } else {
+                            match mutations.run_automatic_proposal_once().await {
+                                Ok(worked) => worked,
+                                Err(_) => {
+                                    OperationalEvent::ReviewWorkerIterationFailed.emit();
+                                    false
+                                }
+                            }
+                        };
+                    // The step may have timed out. The worker's transaction
+                    // and lease govern the attempt even without a waiter.
+                    let _ = attempt.result.send(worked);
+                }
+            },
+            shutdown_rx,
+            None,
+        );
+        Self {
+            attempts,
+            shutdown,
+            task,
+        }
+    }
+
+    pub(super) async fn run_once(&self, step_deadline: Instant) -> Result<bool, FixtureError> {
+        let (result, completed) = oneshot::channel();
+        self.attempts
+            .send(ApplicationAttempt {
+                step_deadline,
+                result,
+            })
+            .await
+            .map_err(|_| FixtureError::ExecutionRefused)?;
+        completed.await.map_err(|_| FixtureError::ExecutionRefused)
+    }
+
+    pub(super) async fn shutdown(self, grace: Duration) {
+        let Self {
+            attempts,
+            shutdown,
+            mut task,
+        } = self;
+        shutdown.send_replace(true);
+        drop(attempts);
+        if timeout(grace, task.join()).await.is_err() {
+            // Cancel and join like serve. An unfinished committed claim
+            // retains its token, attempt count and expiry for lease recovery.
+            task.abort_and_join().await;
+        }
+    }
+}
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -19,6 +101,10 @@ pub(super) enum ProposalJourneyOperation {
     Apply,
     GetReviewContext,
     GetReviewStatus,
+    /// Write `text` to the Proposal's message thread.
+    Message,
+    /// Mark the thread read through the newest message the capture shows.
+    ReadMessages,
 }
 
 impl ProposalJourneyOperation {
@@ -35,6 +121,7 @@ impl ProposalJourneyOperation {
             Self::Apply => ProposalOperation::Apply,
             Self::GetReviewContext => ProposalOperation::GetReviewContext,
             Self::GetReviewStatus => ProposalOperation::GetReviewStatus,
+            Self::Message | Self::ReadMessages => ProposalOperation::Message,
         })
     }
     fn path(self) -> &'static str {
@@ -50,6 +137,8 @@ impl ProposalJourneyOperation {
             Self::Apply => "apply",
             Self::GetReviewContext => "review-context",
             Self::GetReviewStatus => "review-status",
+            Self::Message => "messages",
+            Self::ReadMessages => "messages/read",
         }
     }
     fn reads(self) -> bool {
@@ -102,11 +191,13 @@ pub(super) fn validate_step(
         submission_capture,
         input,
         idempotency_key,
+        text,
+        wait_seconds,
     } = &step.request
     else {
         return Err(FixtureError::JourneyShapeRefused);
     };
-    if !step.entity.is_empty() || !step.capture_results.is_empty() {
+    if !step.entity.is_empty() {
         return Err(FixtureError::JourneyShapeRefused);
     }
     let action = registry
@@ -155,6 +246,10 @@ pub(super) fn validate_step(
         || is_start && (etag_capture.is_some() || submission_capture.is_some())
         || *operation != ProposalJourneyOperation::Apply && submission_capture.is_some()
         || operation.reads() && (etag_capture.is_some() || idempotency_key.is_some())
+        // Only a message writes text; mark-read takes neither a condition nor a key.
+        || (*operation == ProposalJourneyOperation::Message) != text.is_some()
+        || *operation == ProposalJourneyOperation::ReadMessages
+            && (etag_capture.is_some() || idempotency_key.is_some())
     {
         return Err(FixtureError::JourneyShapeRefused);
     }
@@ -181,11 +276,26 @@ pub(super) fn validate_step(
     } else if !input.is_empty() {
         return Err(FixtureError::JourneyShapeRefused);
     }
+    // A wait repeats only a read, until fields of a success match.
+    if wait_seconds.is_some_and(|seconds| {
+        *operation != ProposalJourneyOperation::Get
+            || !(1..=MAXIMUM_WAIT_SECONDS).contains(&seconds)
+            || step.expect.outcome != ExpectedOutcome::Success
+            || step.expect.fields.is_empty()
+    }) {
+        return Err(FixtureError::JourneyShapeRefused);
+    }
+    let result_captures = validate_result_captures(&step, *operation, action, captures, ids)?;
     let mut expect = step.expect.clone();
     if expect.fields.keys().any(|key| {
         !matches!(
             key.as_str(),
-            "state" | "submissionVersion" | "effectDigest" | "applicationStatus"
+            "state"
+                | "submissionVersion"
+                | "effectDigest"
+                | "applicationStatus"
+                | "status"
+                | "turn"
         )
     }) {
         return Err(FixtureError::JourneyShapeRefused);
@@ -260,8 +370,116 @@ pub(super) fn validate_step(
         expect: step.expect,
         problem_bindings,
         capture: step.capture,
-        capture_results: BTreeMap::new(),
+        capture_results: result_captures,
     })
+}
+
+/// The longest a Proposal Get step may wait.
+const MAXIMUM_WAIT_SECONDS: u8 = 60;
+
+/// How long a Proposal step waits, when it is a waiting Get.
+pub(super) fn wait_seconds(step: &ValidatedStep) -> Option<u8> {
+    match &step.action {
+        ActionSource::Proposal { wait_seconds, .. } => *wait_seconds,
+        _ => None,
+    }
+}
+
+/// Validate `captureResults` on a Proposal step and register each alias as a
+/// record capture. An application's result links name a Record type and a
+/// record, not an effect, so an effect is captured only when it is the
+/// Action's one effect on its Record type; the returned map is keyed by that
+/// Record type.
+fn validate_result_captures(
+    step: &StepSource,
+    operation: ProposalJourneyOperation,
+    action: &CompiledAction,
+    captures: &mut BTreeMap<String, CaptureSource>,
+    ids: &mut BTreeSet<String>,
+) -> Result<BTreeMap<String, String>, FixtureError> {
+    let mut by_record_type = BTreeMap::new();
+    if step.capture_results.is_empty() {
+        return Ok(by_record_type);
+    }
+    if !matches!(
+        operation,
+        ProposalJourneyOperation::Get | ProposalJourneyOperation::Apply
+    ) || step.expect.outcome != ExpectedOutcome::Success
+    {
+        return Err(FixtureError::JourneyShapeRefused);
+    }
+    for (effect, alias) in &step.capture_results {
+        let record_type = &action
+            .effects
+            .iter()
+            .find(|compiled| compiled.id == *effect)
+            .ok_or(FixtureError::LogicalReferenceRefused)?
+            .target
+            .entity_id;
+        if action
+            .effects
+            .iter()
+            .filter(|compiled| compiled.target.entity_id == *record_type)
+            .count()
+            != 1
+        {
+            return Err(FixtureError::LogicalReferenceRefused);
+        }
+        if !valid_stable_id(alias) {
+            return Err(FixtureError::LogicalReferenceRefused);
+        }
+        if !ids.insert(alias.clone()) {
+            return Err(FixtureError::DuplicateIdentifier);
+        }
+        captures.insert(
+            alias.clone(),
+            CaptureSource {
+                entity: Some(record_type.clone()),
+                has_etag: false,
+                condition_map: false,
+                proposal_action: None,
+            },
+        );
+        by_record_type.insert(record_type.clone(), alias.clone());
+    }
+    Ok(by_record_type)
+}
+
+/// Capture each record the step names from the application's result links.
+pub(super) fn capture_results(
+    step: &ValidatedStep,
+    document: &Value,
+    observations: &mut BTreeMap<String, Observation>,
+) -> Result<(), FixtureError> {
+    let links = document
+        .pointer("/application/resultLinks")
+        .and_then(Value::as_array)
+        .ok_or(FixtureError::ResponseShapeRefused)?;
+    for (record_type, alias) in &step.capture_results {
+        let mut matching = links
+            .iter()
+            .filter(|link| link["recordType"].as_str() == Some(record_type));
+        let (Some(link), None) = (matching.next(), matching.next()) else {
+            return Err(FixtureError::ResponseShapeRefused);
+        };
+        let record_id = link["recordId"]
+            .as_str()
+            .filter(|value| uuid::Uuid::parse_str(value).is_ok_and(|id| id.to_string() == *value))
+            .ok_or(FixtureError::ResponseShapeRefused)?;
+        let revision = link["revision"]
+            .as_u64()
+            .ok_or(FixtureError::ResponseShapeRefused)?;
+        observations.insert(
+            alias.clone(),
+            Observation {
+                kind: ObservationKind::Record {
+                    record_id: record_id.to_owned(),
+                    etag: format!("\"breg-action-result-{revision}\""),
+                },
+            },
+        );
+    }
+    Ok(())
 }
 
 fn observed<'a>(
@@ -291,6 +509,8 @@ pub(super) fn request(
         submission_capture,
         input,
         idempotency_key,
+        text,
+        ..
     } = &step.action
     else {
         return Err(FixtureError::RequestConstructionRefused);
@@ -303,7 +523,7 @@ pub(super) fn request(
             .as_str()
             .ok_or(FixtureError::RequestConstructionRefused)?;
         path = path.replace("{proposal_id}", id);
-        if !operation.reads() {
+        if !operation.reads() && *operation != ProposalJourneyOperation::ReadMessages {
             if_match = Some(
                 etag_capture
                     .as_deref()
@@ -332,6 +552,20 @@ pub(super) fn request(
             let (document, _) = observed(observations, reference)?;
             json!({"submissionVersion":document["submissionVersion"],"effectDigest":document["effectDigest"]})
         }
+        ProposalJourneyOperation::Message => {
+            json!({"text":text.as_deref().ok_or(FixtureError::RequestConstructionRefused)?})
+        }
+        // Read through the newest message the captured document shows.
+        ProposalJourneyOperation::ReadMessages => {
+            let reference = proposal_capture
+                .as_ref()
+                .ok_or(FixtureError::RequestConstructionRefused)?;
+            let (document, _) = observed(observations, reference)?;
+            let through = document["messages"]["items"][0]["id"]
+                .as_str()
+                .ok_or(FixtureError::RequestConstructionRefused)?;
+            json!({ "through": through })
+        }
         _ => json!({}),
     };
     let mut request = authenticated_json_request(
@@ -347,7 +581,7 @@ pub(super) fn request(
     if operation.reads() {
         *request.body_mut() = Body::empty();
         request.headers_mut().remove(CONTENT_TYPE);
-    } else {
+    } else if *operation != ProposalJourneyOperation::ReadMessages {
         let key = format!(
             "fixture-{journey}-{}-{}",
             step.action_id
@@ -375,17 +609,23 @@ pub(super) fn assert_response(step: &ValidatedStep, document: &Value) -> Result<
     let ActionSource::Proposal { operation, .. } = &step.action else {
         return Err(FixtureError::ResponseShapeRefused);
     };
-    if !matches!(
+    // A thread command answers a reviewer without Get with the review context.
+    let review_document = matches!(
         *operation,
         ProposalJourneyOperation::GetReviewContext | ProposalJourneyOperation::GetReviewStatus
-    ) && (document["actionId"].as_str() != step.action_id.as_deref()
-        || document["id"]
-            .as_str()
-            .is_none_or(|id| uuid::Uuid::parse_str(id).is_err())
-        || !matches!(
-            document["state"].as_str(),
-            Some("draft" | "submitted" | "applied" | "cancelled" | "rejected")
-        ))
+    ) || matches!(
+        *operation,
+        ProposalJourneyOperation::Message | ProposalJourneyOperation::ReadMessages
+    ) && document.get("context").is_some();
+    if !review_document
+        && (document["actionId"].as_str() != step.action_id.as_deref()
+            || document["id"]
+                .as_str()
+                .is_none_or(|id| uuid::Uuid::parse_str(id).is_err())
+            || !matches!(
+                document["state"].as_str(),
+                Some("draft" | "submitted" | "applied" | "cancelled" | "rejected")
+            ))
     {
         return Err(FixtureError::ResponseShapeRefused);
     }
@@ -541,6 +781,295 @@ mod tests {
         assert!(
             validate_fixture_journeys(&serde_json::to_vec(&changed).unwrap(), &registry).is_err()
         );
+    }
+
+    const AUTOMATIC_PROJECT: &[u8] =
+        include_bytes!("../../tests/fixtures/automatic-application/project.yaml");
+    const AUTOMATIC_JOURNEYS: &[u8] =
+        include_bytes!("../../tests/fixtures/automatic-application/journeys.yaml");
+
+    fn automatic_registry() -> CompiledRegistry {
+        compile_project_with_assets(
+            &parse_project_yaml(AUTOMATIC_PROJECT).unwrap(),
+            &[],
+            &[],
+            CompileProfile::Authoring,
+        )
+        .unwrap()
+    }
+
+    fn step<'a>(suite: &'a ValidatedFixtureJourneys, id: &str) -> &'a ValidatedStep {
+        suite
+            .journeys
+            .iter()
+            .flat_map(|journey| &journey.steps)
+            .find(|step| step.id == id)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_get_step_may_wait_and_capture_the_record_its_effect_wrote() {
+        let suite = validate_fixture_journeys(AUTOMATIC_JOURNEYS, &automatic_registry()).unwrap();
+        let wait = step(&suite, "await-application");
+        assert_eq!(wait_seconds(wait), Some(10));
+        // Result links carry no effect ID, so the capture is held by the
+        // effect's Record type, which names that effect alone.
+        assert_eq!(
+            wait.capture_results,
+            BTreeMap::from([("note".to_owned(), "filed-note".to_owned())])
+        );
+        assert_eq!(wait_seconds(step(&suite, "submit-note")), None);
+    }
+
+    #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "tests edit a checked-in synthetic authored journey to assert refusals"
+    )]
+    fn waits_and_result_captures_are_refused_where_they_cannot_hold() {
+        let registry = automatic_registry();
+        let original: Value = serde_norway::from_slice(AUTOMATIC_JOURNEYS).unwrap();
+        let refused = |step_id: &str, edit: &dyn Fn(&mut Value)| {
+            let mut changed = original.clone();
+            let step = changed["journeys"][0]["steps"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|step| step["id"] == step_id)
+                .unwrap();
+            edit(step);
+            validate_fixture_journeys(&serde_json::to_vec(&changed).unwrap(), &registry).is_err()
+        };
+        // Only a Get waits; a command is never repeated.
+        assert!(refused("submit-note", &|step| step["request"]
+            ["waitSeconds"] =
+            json!(5)));
+        // The wait is bounded at one minute and is never zero.
+        for bound in [0, 61] {
+            assert!(refused("await-application", &|step| step["request"]
+                ["waitSeconds"] =
+                json!(bound)));
+        }
+        // A wait needs fields to wait for, and a success to read them from.
+        assert!(refused("await-application", &|step| {
+            step["expect"].as_object_mut().unwrap().remove("fields");
+        }));
+        assert!(refused("await-application", &|step| {
+            step["expect"] =
+                json!({"outcome": "refusal", "status": 404, "problemCode": "resource.not-found"});
+            step.as_object_mut().unwrap().remove("captureResults");
+        }));
+        // A result capture names one of the Action's effects, on a read or
+        // apply response that carries the application.
+        assert!(refused("await-application", &|step| step
+            ["captureResults"] =
+            json!({"unknown-effect": "filed-note"})));
+        assert!(refused("submit-note", &|step| step["captureResults"] =
+            json!({"note": "filed-note"})));
+        // A captured alias is unique in the journey.
+        assert!(refused("await-application", &|step| step
+            ["captureResults"] =
+            json!({"filed": "draft"})));
+    }
+
+    #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "tests edit a checked-in synthetic authored project to assert refusals"
+    )]
+    fn two_effects_on_one_record_type_cannot_be_told_apart_in_the_result_links() {
+        let mut project: Value = serde_norway::from_slice(AUTOMATIC_PROJECT).unwrap();
+        project["actions"]["file-note"]["plan"]["effects"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "copy", "target": {"recordType": "note"}, "operation": "create", "set": {"body": {"fromInput": "body"}}}));
+        let registry = compile_project_with_assets(
+            &crate::contract::parse_project_json(&serde_json::to_vec(&project).unwrap()).unwrap(),
+            &[],
+            &[],
+            CompileProfile::Authoring,
+        )
+        .unwrap();
+        assert!(validate_fixture_journeys(AUTOMATIC_JOURNEYS, &registry).is_err());
+    }
+
+    #[test]
+    fn a_result_capture_takes_the_link_for_its_effects_record_type() {
+        let suite = validate_fixture_journeys(AUTOMATIC_JOURNEYS, &automatic_registry()).unwrap();
+        let wait = step(&suite, "await-application");
+        let record = uuid::Uuid::new_v4();
+        let mut observations = BTreeMap::new();
+        capture_results(
+            wait,
+            &json!({"application": {"resultLinks": [
+                {"recordType": "note", "recordId": record, "revision": 1}
+            ]}}),
+            &mut observations,
+        )
+        .unwrap();
+        let ObservationKind::Record { record_id, .. } = &observations["filed-note"].kind else {
+            panic!("a result capture is a record observation");
+        };
+        assert_eq!(record_id, &record.to_string());
+        for document in [
+            json!({}),
+            json!({"application": {"resultLinks": []}}),
+            json!({"application": {"resultLinks": [
+                {"recordType": "other", "recordId": record, "revision": 1}
+            ]}}),
+            json!({"application": {"resultLinks": [
+                {"recordType": "note", "recordId": "not-a-uuid", "revision": 1}
+            ]}}),
+        ] {
+            assert!(capture_results(wait, &document, &mut BTreeMap::new()).is_err());
+        }
+    }
+
+    #[test]
+    fn the_starter_journeys_wait_for_their_automatic_registration() {
+        let registry = compile_project_with_assets(
+            &parse_project_yaml(include_bytes!(
+                "../../../../products/breg/examples/minimal/registry.yaml"
+            ))
+            .unwrap(),
+            &[],
+            &[],
+            CompileProfile::Authoring,
+        )
+        .unwrap();
+        let suite = validate_fixture_journeys(
+            include_bytes!("../../../../products/breg/examples/minimal/tests/journeys.yaml"),
+            &registry,
+        )
+        .unwrap();
+        assert!(wait_seconds(step(&suite, "await-registration")).is_some());
+    }
+
+    const MESSAGE_PROJECT: &[u8] =
+        include_bytes!("../../tests/fixtures/message-journeys/project.yaml");
+
+    const MESSAGE_JOURNEY: &[u8] =
+        include_bytes!("../../tests/fixtures/message-journeys/journeys.yaml");
+
+    fn message_registry() -> CompiledRegistry {
+        crate::compiler::compile_project(
+            &parse_project_yaml(MESSAGE_PROJECT).unwrap(),
+            &[],
+            CompileProfile::Authoring,
+        )
+        .unwrap()
+    }
+
+    fn message_step<'a>(suite: &'a ValidatedFixtureJourneys, id: &str) -> &'a ValidatedStep {
+        suite.journeys[0]
+            .steps
+            .iter()
+            .find(|step| step.id == id)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn message_journeys_write_through_the_thread_route_and_read_through_the_newest_message() {
+        let registry = message_registry();
+        let suite = validate_fixture_journeys(MESSAGE_JOURNEY, &registry).unwrap();
+        let id = uuid::Uuid::new_v4();
+        let newest = uuid::Uuid::new_v4();
+        let observations = BTreeMap::from([
+            (
+                "office-view".to_owned(),
+                Observation {
+                    kind: ObservationKind::Proposal {
+                        document: json!({"id":id}),
+                        etag: "\"office-condition\"".to_owned(),
+                    },
+                },
+            ),
+            (
+                "applicant-view".to_owned(),
+                Observation {
+                    kind: ObservationKind::Proposal {
+                        document: json!({"id":id,"messages":{"items":[{"id":newest},{"id":uuid::Uuid::new_v4()}]}}),
+                        etag: "\"applicant-condition\"".to_owned(),
+                    },
+                },
+            ),
+        ]);
+
+        let write = fixture_request(
+            "thread",
+            message_step(&suite, "office-writes"),
+            &observations,
+            "synthetic-token",
+        )
+        .unwrap();
+        assert_eq!(write.method(), Method::POST);
+        assert_eq!(write.uri().path(), format!("/v1/proposals/{id}/messages"));
+        assert_eq!(write.uri().query(), Some("accessProfile=office"));
+        assert_eq!(write.headers()[IF_MATCH], "\"office-condition\"");
+        assert!(write.headers().contains_key("idempotency-key"));
+        let bytes = axum::body::to_bytes(write.into_body(), 4096).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body, json!({"text":"Please add the full address."}));
+
+        let read = fixture_request(
+            "thread",
+            message_step(&suite, "applicant-reads"),
+            &observations,
+            "synthetic-token",
+        )
+        .unwrap();
+        assert_eq!(read.method(), Method::POST);
+        assert_eq!(
+            read.uri().path(),
+            format!("/v1/proposals/{id}/messages/read")
+        );
+        // Mark-read only moves the reader's side forward: no condition, no key.
+        assert!(!read.headers().contains_key(IF_MATCH));
+        assert!(!read.headers().contains_key("idempotency-key"));
+        let bytes = axum::body::to_bytes(read.into_body(), 4096).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body, json!({"through":newest}));
+    }
+
+    #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "tests edit an inline synthetic journey to assert refusals"
+    )]
+    fn message_steps_take_text_only_where_they_write_and_need_the_grant() {
+        let registry = message_registry();
+        let original: Value = serde_norway::from_slice(MESSAGE_JOURNEY).unwrap();
+        let edit = |id: &str, change: &dyn Fn(&mut Value)| {
+            let mut changed = original.clone();
+            let step = changed["journeys"][0]["steps"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|step| step["id"] == id)
+                .unwrap();
+            change(step);
+            validate_fixture_journeys(&serde_json::to_vec(&changed).unwrap(), &registry)
+        };
+        // A message without text, text on a step that writes none, and a
+        // mark-read that names a key are each refused.
+        assert!(edit("office-writes", &|step| {
+            step["request"].as_object_mut().unwrap().remove("text");
+        })
+        .is_err());
+        assert!(edit("applicant-view", &|step| {
+            step["request"]["text"] = json!("Not a message");
+        })
+        .is_err());
+        assert!(edit("applicant-reads", &|step| {
+            step["request"]["idempotencyKey"] = json!("read-once");
+        })
+        .is_err());
+        // The applicant's grant holds message; a profile without it cannot
+        // be named for a message step.
+        assert!(edit("office-writes", &|step| {
+            step["accessProfile"] = json!("missing-profile");
+        })
+        .is_err());
     }
 
     #[test]

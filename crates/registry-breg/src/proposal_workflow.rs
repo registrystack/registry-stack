@@ -292,6 +292,23 @@ impl ProposalWorkflow {
         Ok(transition)
     }
 
+    /// Record a message on the thread, or one side reading it, without
+    /// changing the submission. The thread is open while the Proposal is.
+    pub fn record_message(
+        mut self,
+        _context: TrustedTransitionContext,
+    ) -> Result<WorkflowTransition, WorkflowError> {
+        self.refuse_rejected()?;
+        if !matches!(self.state, ProposalState::Draft | ProposalState::Submitted) {
+            return Err(WorkflowError::InvalidTransition);
+        }
+        self.workflow_revision = self.workflow_revision.next()?;
+        Ok(WorkflowTransition {
+            workflow: self,
+            effect: TransitionEffect::Messaged,
+        })
+    }
+
     /// Records the review authority's rejection of the current submission.
     /// A rejection is terminal: the review policy's changes-requested outcome,
     /// not this state, is how a reviewer allows another attempt.
@@ -1740,6 +1757,7 @@ pub enum TransitionEffect {
     Asked,
     AskChanged,
     Answered,
+    Messaged,
     RetryScheduled,
     Submitted {
         version: SubmissionVersion,
@@ -2374,6 +2392,7 @@ impl fmt::Debug for TransitionEffect {
             Self::Asked => formatter.write_str("Asked"),
             Self::AskChanged => formatter.write_str("AskChanged"),
             Self::Answered => formatter.write_str("Answered"),
+            Self::Messaged => formatter.write_str("Messaged"),
             Self::RetryScheduled => formatter.write_str("RetryScheduled"),
             Self::Submitted { version, .. } => formatter
                 .debug_struct("Submitted")

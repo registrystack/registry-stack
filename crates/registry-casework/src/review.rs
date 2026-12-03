@@ -126,6 +126,8 @@ pub enum ReviewRuntimeError {
     ReviewAskLimitReached,
     #[error("the answer time precedes the ask or lies in the future")]
     ReviewAskAnswerTimeInvalid,
+    #[error("the source does not declare the requested form")]
+    ReviewAskFormUnknown,
     #[error("the stage of this task does not offer asks")]
     ReviewAskNotOffered,
     #[error("the ask is not open")]
@@ -1067,6 +1069,8 @@ impl CaseworkService {
         };
         let mut retained_author_required = false;
         let mut live_answers = std::collections::BTreeMap::new();
+        let mut additional_forms = std::collections::BTreeMap::new();
+        let mut live_messages = None;
         let context = match record.context.as_ref().ok_or(ReviewRuntimeError::Corrupt)? {
             ReviewContext::Submitted { snapshot } => ReviewTaskContextData::Submitted {
                 snapshot: snapshot.clone(),
@@ -1134,6 +1138,8 @@ impl CaseworkService {
                     .map_err(|error| invalid_provider_display(&record.policy, error))?;
                 if delegated.is_none() {
                     live_answers = view.answers;
+                    additional_forms = view.additional_forms;
+                    live_messages = view.messages;
                 }
                 ReviewTaskContextData::CurrentSource {
                     reference: binding.reference.clone(),
@@ -1173,7 +1179,9 @@ impl CaseworkService {
             policy_closure: record.policy,
             result_constraints: record.result_constraints,
             context,
+            additional_forms,
             asks,
+            messages: live_messages,
         })
     }
 
@@ -1677,11 +1685,31 @@ impl CaseworkService {
         source_profile_id: Option<&str>,
         token: &str,
     ) -> Result<(), ReviewRuntimeError> {
+        self.preflight_review_disclosure_with_forms(
+            record,
+            disclosure,
+            source_profile_id,
+            token,
+            &[],
+        )
+        .await
+    }
+
+    async fn preflight_review_disclosure_with_forms(
+        &self,
+        record: &ReviewRequestRecord,
+        disclosure: SourceDisclosure,
+        source_profile_id: Option<&str>,
+        token: &str,
+        requested_forms: &[&str],
+    ) -> Result<(), ReviewRuntimeError> {
         let require_reviewable = disclosure == SourceDisclosure::Reviewable;
         match &record.policy.context {
             ReviewContextPolicy::Submitted => {
                 if source_profile_id.is_some() && self.pending_source.is_none() {
                     Err(ReviewRuntimeError::SourceProfileNotApplicable)
+                } else if !requested_forms.is_empty() {
+                    Err(ReviewRuntimeError::ReviewAskFormUnknown)
                 } else {
                     Ok(())
                 }
@@ -1722,6 +1750,12 @@ impl CaseworkService {
                     .map_err(map_review_source_error)?;
                 if status.identity != identity || (require_reviewable && !status.reviewable) {
                     return Err(ReviewRuntimeError::NotFound);
+                }
+                if requested_forms
+                    .iter()
+                    .any(|id| !view.additional_forms.contains_key(*id))
+                {
+                    return Err(ReviewRuntimeError::ReviewAskFormUnknown);
                 }
                 Ok(())
             }

@@ -46,8 +46,22 @@ impl CaseworkService {
             .review_request_for_reviewer_task(actor, task_id)
             .await?;
         ensure_review_result_retained(&record)?;
-        self.preflight_review_record_source(&record, source_profile_id, token)
-            .await?;
+        let requested_forms = request
+            .wants
+            .iter()
+            .filter_map(|want| match want {
+                ReviewAskWant::Form { form } => Some(form.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        self.preflight_review_disclosure_with_forms(
+            &record,
+            SourceDisclosure::Reviewable,
+            source_profile_id,
+            token,
+            &requested_forms,
+        )
+        .await?;
         let producer_reads_asks = self
             .project
             .trusted_producers

@@ -12,6 +12,9 @@ use crate::postgres::{begin_proposal_transaction, ProposalAuthority, ProposalAut
 use crate::proposal_store;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "proposal_messages.rs"]
+mod messages;
+
 const REVIEW_PROGRESS_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
 const REVIEW_PROGRESS_FINAL_READ_RESERVE: std::time::Duration =
     std::time::Duration::from_millis(250);
@@ -248,7 +251,7 @@ impl PostgresRecordMutationService {
             return Ok(false);
         };
         let result = async {
-            let (authority, etag) = {
+            let authority = {
                 let mut client = tokio::time::timeout_at(deadline, self.pool.get())
                     .await
                     .map_err(|_| MutationError::Unavailable)?
@@ -277,19 +280,17 @@ impl PostgresRecordMutationService {
                 )
                 .await
                 .map_err(|_| MutationError::PreconditionFailed)?;
-                let document = proposal_store::load_document(
-                    guarded.transaction(),
-                    id,
-                    proposal_store::DocumentLock::None,
-                )
-                .await?;
-                let etag = self.coordinator.proposal_etag(&document, &authority)?;
                 guarded
                     .commit()
                     .await
                     .map_err(|_| MutationError::Unavailable)?;
-                (authority, etag)
+                authority
             };
+            #[cfg(feature = "postgres-test")]
+            if let Some(barrier) = &self.automatic_apply_barrier_for_test {
+                barrier.loaded.notify_one();
+                barrier.resume.notified().await;
+            }
             let correlation = crate::correlation::RequestCorrelation::breg_created();
             let key = format!("breg-proposal-automatic-{job_id}");
             self.proposal_mutation_with_deadline(
@@ -299,7 +300,12 @@ impl PostgresRecordMutationService {
                     operation: ProposalAuthorityOperation::Lifecycle(ProposalOperation::Apply),
                     authority: &authority,
                     idempotency_key: &key,
-                    expected_etag: Some(&etag),
+                    // The claimed lease, the submission version and the
+                    // frozen effect digest fence this Apply inside its own
+                    // transaction. A Proposal ETag read earlier would also
+                    // fence on thread activity, which never changes what is
+                    // applied.
+                    expected_etag: None,
                     input: None,
                     submission_version: Some(frozen.version().get()),
                     effect_digest: Some(frozen.effect_digest().as_str()),
@@ -310,7 +316,9 @@ impl PostgresRecordMutationService {
                     }),
                     rebase_start_authority: None,
                     attachment: None,
+                    form: None,
                     answer: None,
+                    message: None,
                     correlation: &correlation,
                     human_identity: None,
                     claims: None,

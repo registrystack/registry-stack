@@ -180,9 +180,14 @@ impl Fixture {
 fn failure(entries: &[Value], removed: u64, reason: &str) {
     assert_eq!(entries.len(), 1, "one operational failure per tick");
     assert_eq!(entries[0]["level"], "ERROR");
+    let code = if reason == "lock-timeout" {
+        "hook.retention.lock_timeout"
+    } else {
+        "hook.retention.failed"
+    };
     assert_eq!(
         entries[0]["fields"],
-        json!({"message":"hook metadata retention failed", "removed":removed, "reason":reason})
+        json!({"message":"hook metadata retention failed", "code":code, "removed":removed, "reason":reason})
     );
 }
 

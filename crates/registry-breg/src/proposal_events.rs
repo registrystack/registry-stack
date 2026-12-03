@@ -23,6 +23,7 @@ pub(crate) struct ProposalLifecycleEvent<'a> {
     pub from_state: &'a str,
     pub state: &'a str,
     pub transition: &'a str,
+    pub message_from: Option<&'a str>,
     pub effect_digest: Option<&'a str>,
     pub authority_kind: &'a str,
     pub system_grant_revision: Option<&'a str>,
@@ -47,6 +48,11 @@ pub(crate) async fn insert_proposal_lifecycle_event(
     if event.version == 0
         || event.revision == 0
         || event.action_id.is_empty()
+        || match (event.transition, event.message_from) {
+            ("messaged", Some("party" | "official")) => false,
+            ("messaged", _) | (_, Some(_)) => true,
+            _ => false,
+        }
         || !matches!(
             event.transition,
             "started"
@@ -62,6 +68,7 @@ pub(crate) async fn insert_proposal_lifecycle_event(
                 | "applied"
                 | "rejected"
                 | "review-returned"
+                | "messaged"
         )
     {
         return Err(OutboxError::InvalidProjection);
@@ -83,6 +90,14 @@ pub(crate) async fn insert_proposal_lifecycle_event(
         event_type.clone(),
         crate::proposal_hooks::PROPOSAL_EVENT_SCHEMA.to_owned(),
     )]);
+    let mut data = json!({"actionId":event.action_id,"actionRevision":event.action_revision,
+                "proposalId":event.proposal_id,"submissionVersion":event.version,"revision":event.revision,
+                "fromState":event.from_state,"state":event.state,"transition":event.transition,
+                "effectDigest":event.effect_digest,"authorityKind":event.authority_kind,
+                "systemApplyGrantRevision":event.system_grant_revision,"turn":event.turn});
+    if let Some(side) = event.message_from {
+        data["messageFrom"] = json!(side);
+    }
     let envelope = capture_envelope(
         &EnvelopeBinding {
             source: event.source,
@@ -97,11 +112,7 @@ pub(crate) async fn insert_proposal_lifecycle_event(
                 event.reference,
                 i64::try_from(event.revision).map_err(|_| OutboxError::Unavailable)?,
             ),
-            data: json!({"actionId":event.action_id,"actionRevision":event.action_revision,
-                "proposalId":event.proposal_id,"submissionVersion":event.version,"revision":event.revision,
-                "fromState":event.from_state,"state":event.state,"transition":event.transition,
-                "effectDigest":event.effect_digest,"authorityKind":event.authority_kind,
-                "systemApplyGrantRevision":event.system_grant_revision,"turn":event.turn}),
+            data,
         },
     )?;
     let payload = envelope_payload(

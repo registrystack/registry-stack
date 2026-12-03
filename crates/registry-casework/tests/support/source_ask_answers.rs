@@ -112,11 +112,13 @@ async fn source_answers_join_known_asks_live_without_entering_the_display_schema
         vec![false],
         "claim preflight must not request applicant answers"
     );
+    let mut question = ask_request("Why?");
+    question.wants.clear();
     let asked = service
         .ask_applicant(
             &fixture.reviewer_a,
             task,
-            ask_request("Why?"),
+            question,
             Some("staff"),
             "human-token",
             held.revision,
@@ -165,26 +167,33 @@ async fn source_answers_join_known_asks_live_without_entering_the_display_schema
     assert!(!logs.contains("unknown-answer-must-not-appear"));
     let mut inconsistent = answer.clone();
     inconsistent["answeredAt"] = json!(asked.ask.asked_at - chrono::Duration::seconds(1));
-    *answers.lock().unwrap() = json!({(asked.ask.ask_id.to_string()):inconsistent});
-    let captured = CapturedLogs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .with_writer(captured.clone())
-        .finish();
-    let partial = service
-        .review_task_context(&fixture.reviewer_a, task, Some("staff"), "human-token")
-        .with_subscriber(subscriber)
-        .await
-        .unwrap();
-    let partial = serde_json::to_value(partial).unwrap();
-    assert_eq!(
-        partial["context"], value["context"],
-        "one bad answer must not hide the authored fields"
-    );
-    assert!(partial["asks"][0].get("answer").is_none());
-    let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
-    assert!(logs.contains("\"dropped_answers\":1"), "{logs}");
-    assert!(!logs.contains("synthetic-answer-live-only"));
+    let empty = json!({"documents":[],"answeredAt":asked.ask.asked_at});
+    for (case, invalid) in [
+        ("predates the ask", inconsistent),
+        ("has no content", empty),
+    ] {
+        *answers.lock().unwrap() = json!({(asked.ask.ask_id.to_string()):invalid});
+        let captured = CapturedLogs::default();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(captured.clone())
+            .finish();
+        let partial = service
+            .review_task_context(&fixture.reviewer_a, task, Some("staff"), "human-token")
+            .with_subscriber(subscriber)
+            .await
+            .unwrap();
+        let partial = serde_json::to_value(partial).unwrap();
+        assert_eq!(
+            partial["context"], value["context"],
+            "one bad answer must not hide the authored fields"
+        );
+        assert_eq!(partial["asks"][0]["askId"], json!(asked.ask.ask_id));
+        assert!(partial["asks"][0].get("answer").is_none(), "{case}");
+        let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("\"dropped_answers\":1"), "{case}: {logs}");
+        assert!(!logs.contains("synthetic-answer-live-only"));
+    }
     for table in [
         "casework_review_requests",
         "casework_review_tasks",

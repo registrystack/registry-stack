@@ -145,6 +145,9 @@ pub struct ProposalDetailErasure {
     pub review_asks: u64,
     pub review_answers: u64,
     pub review_answer_files: u64,
+    pub messages: u64,
+    pub form_entries: u64,
+    pub review_answer_form_entries: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -1251,6 +1254,94 @@ async fn load_erasure_plan(
     })
 }
 
+// A later round's response can include the earlier thread. Erase that
+// exact receipt as well when its stored body contains text from this version.
+// The message ID still identifies the round after its live text is erased.
+const DETAIL_RECEIPT_KEYS: &str = "
+    SELECT l.key_reference
+      FROM registry_internal.registry_proposal_idempotency_links l
+     WHERE l.action_id=$1 AND l.proposal_id=$2
+       AND (l.submission_version=$3 OR EXISTS (
+           SELECT 1 FROM registry_internal.registry_proposal_messages m
+            WHERE m.action_id=$1 AND m.proposal_id=$2
+              AND m.submission_version=$3
+              AND jsonb_path_exists(
+                  coalesce(
+                      convert_from(receipt.response_body,'UTF8')::jsonb #> '{messages,items}',
+                      convert_from(receipt.response_body,'UTF8')::jsonb #> '{context,messages,items}',
+                      convert_from(receipt.response_body,'UTF8')::jsonb #> '{items}'
+                  ),
+                  '$[*] ? (@.id == $id && exists(@.text))',
+                  jsonb_build_object('id',m.message_id)
+              )
+       ))";
+
+#[cfg(all(test, feature = "postgres-test"))]
+mod receipt_erasure_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn message_receipt_erasure_covers_each_document_shape() {
+        let url = std::env::var("BREG_TEST_DATABASE_URL")
+            .expect("BREG_TEST_DATABASE_URL is required for erasure selection");
+        let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+            .await
+            .expect("connect to disposable PostgreSQL");
+        let connection = tokio::spawn(connection);
+        let message = Uuid::from_u128(1);
+        let item = json!({"id":message,"text":"example"});
+        let receipts = json!({
+            "proposal":{"version":2,"body":{"messages":{"items":[item]}}},
+            "review":{"version":2,"body":{"context":{"messages":{"items":[item]}}}},
+            "thread":{"version":2,"body":{"count":1,"items":[item]}},
+            "textless":{"version":2,"body":{"count":1,"items":[{"id":message}]}},
+            "unrelated":{"version":2,"body":{"count":1,"items":[{"id":Uuid::from_u128(2),"text":"example"}]}},
+            "scoped":{"version":1,"body":{"state":"submitted"}}
+        });
+        // Use the production selector over synthetic rows without creating or
+        // updating a registry. Repeat it with the source text already erased.
+        let selector = DETAIL_RECEIPT_KEYS.replace("registry_internal.", "");
+        let query = format!(
+            "WITH registry_proposal_messages(action_id, proposal_id, submission_version, message_id, text) AS (
+                VALUES ($1::text, $2::uuid, $3::bigint, $4::uuid, $5::text)
+            ), receipts AS (
+                SELECT key AS key_reference, convert_to((value->'body')::text,'UTF8') AS response_body,
+                       (value->>'version')::bigint AS submission_version
+                  FROM jsonb_each($6)
+            ), registry_proposal_idempotency_links AS (
+                SELECT key_reference, $1 AS action_id, $2 AS proposal_id, submission_version
+                  FROM receipts
+            )
+            SELECT key_reference FROM receipts receipt
+             WHERE key_reference IN ({selector}) ORDER BY key_reference"
+        );
+        for text in [Some("example"), None] {
+            let rows = client
+                .query(
+                    &query,
+                    &[
+                        &"synthetic",
+                        &Uuid::from_u128(3),
+                        &1_i64,
+                        &message,
+                        &text,
+                        &receipts,
+                    ],
+                )
+                .await
+                .expect("evaluate receipt erasure selection");
+            let keys = rows
+                .iter()
+                .map(|row| row.get::<_, &str>(0))
+                .collect::<Vec<_>>();
+            assert_eq!(keys, ["proposal", "review", "scoped", "thread"]);
+        }
+        drop(client);
+        connection.await.unwrap().unwrap();
+    }
+}
+
 async fn count_request_detail_erasure(
     transaction: &tokio_postgres::Transaction<'_>,
     scope: ProposalDetailErasureScope<'_>,
@@ -1258,7 +1349,7 @@ async fn count_request_detail_erasure(
 ) -> Result<ProposalDetailErasure> {
     let row = transaction
         .query_one(
-            "SELECT
+            &format!("SELECT
                 (SELECT count(*) FROM registry_internal.registry_proposal_submissions
                   WHERE action_id = $1
                     AND proposal_id = $2
@@ -1269,15 +1360,8 @@ async fn count_request_detail_erasure(
                     AND proposal_id = $2
                     AND submission_version = $3
                     AND (base_snapshot IS NOT NULL OR after_snapshot IS NOT NULL)),
-                (SELECT count(*) FROM registry_internal.registry_idempotency
-                  WHERE key_reference IN (
-                        SELECT key_reference
-                          FROM registry_internal.registry_proposal_idempotency_links
-                         WHERE action_id = $1
-                           AND proposal_id = $2
-                           AND submission_version = $3
-                    )
-                    AND response_body IS NOT NULL),
+                (SELECT count(*) FROM registry_internal.registry_idempotency receipt
+                  WHERE response_body IS NOT NULL AND key_reference IN ({DETAIL_RECEIPT_KEYS})),
                 (SELECT count(*) FROM registry_internal.registry_proposal_applications
                   WHERE action_id = $1
                     AND proposal_id = $2
@@ -1292,7 +1376,7 @@ async fn count_request_detail_erasure(
                 (SELECT count(*)
                    FROM registry_internal.registry_proposal_review_submissions s
                   WHERE s.action_id=$1 AND s.proposal_id=$2 AND s.submission_version=$3
-                    AND s.create_request <> '{}'::jsonb
+                    AND s.create_request <> '{{}}'::jsonb
                     AND (s.state IN ('cancelled','failed') OR (
                         s.state='accepted' AND EXISTS (
                             SELECT 1
@@ -1306,7 +1390,7 @@ async fn count_request_detail_erasure(
                    FROM registry_internal.registry_proposal_review_submissions s
                   WHERE s.action_id=$1 AND s.proposal_id=$2 AND s.submission_version=$3
                     AND s.accepted_binding IS NOT NULL
-                    AND s.accepted_binding <> '{}'::jsonb
+                    AND s.accepted_binding <> '{{}}'::jsonb
                     AND (s.state IN ('cancelled','failed') OR (
                         s.state='accepted' AND EXISTS (
                             SELECT 1
@@ -1318,10 +1402,13 @@ async fn count_request_detail_erasure(
                     ))),
                 (SELECT count(*) FROM registry_internal.registry_proposal_review_results
                   WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3
-                    AND result <> '{}'::jsonb),
+                    AND result <> '{{}}'::jsonb),
                 (SELECT count(*) FROM registry_internal.registry_proposal_review_asks WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND text IS NOT NULL),
                 (SELECT count(*) FROM registry_internal.registry_proposal_review_ask_answers WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND detail_erased_at IS NULL),
-                (SELECT count(*) FROM registry_internal.registry_proposal_review_ask_files WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3)",
+                (SELECT count(*) FROM registry_internal.registry_proposal_review_ask_files WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3),
+                (SELECT count(*) FROM registry_internal.registry_proposal_form_entries WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND detail_erased_at IS NULL),
+                (SELECT count(*) FROM registry_internal.registry_proposal_review_ask_form_entries WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3),
+                (SELECT count(*) FROM registry_internal.registry_proposal_messages WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND detail_erased_at IS NULL)"),
             &[
                 &scope.action_id,
                 &scope.proposal_id,
@@ -1343,6 +1430,9 @@ async fn count_request_detail_erasure(
         review_asks: count_to_u64(row.get(8))?,
         review_answers: count_to_u64(row.get(9))?,
         review_answer_files: count_to_u64(row.get(10))?,
+        form_entries: count_to_u64(row.get(11))?,
+        review_answer_form_entries: count_to_u64(row.get(12))?,
+        messages: count_to_u64(row.get(13))?,
     })
 }
 
@@ -1369,6 +1459,24 @@ async fn erase_proposal_detail_in_transaction(
         .map_err(map_retention_error)?;
     // Remove citation references with their source-owned answer detail before
     // attachment erasure considers whether any bytes are still referenced.
+    let version = &[
+        &scope.action_id as &(dyn tokio_postgres::types::ToSql + Sync),
+        &scope.proposal_id,
+        &scope.submission_version,
+    ];
+    let review_answer_form_entries = transaction
+        .execute(
+            "DELETE FROM registry_internal.registry_proposal_review_ask_form_entries
+         WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3",
+            version,
+        )
+        .await
+        .map_err(map_retention_error)?;
+    let form_entries = transaction.execute(
+        "UPDATE registry_internal.registry_proposal_form_entries
+         SET input=NULL, added_by=NULL, detail_erased_at=transaction_timestamp()
+         WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND detail_erased_at IS NULL", version,
+    ).await.map_err(map_retention_error)?;
     let review_answer_files=transaction.execute("DELETE FROM registry_internal.registry_proposal_review_ask_files WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3",&[&scope.action_id,&scope.proposal_id,&scope.submission_version]).await.map_err(map_retention_error)?;
     let review_answers=transaction.execute("UPDATE registry_internal.registry_proposal_review_ask_answers SET text=NULL,answered_by=NULL,detail_erased_at=transaction_timestamp(),claim_token=NULL,lease_until=NULL,delivery_state=CASE WHEN delivery_state='pending' THEN 'superseded' ELSE delivery_state END WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND detail_erased_at IS NULL",&[&scope.action_id,&scope.proposal_id,&scope.submission_version]).await.map_err(map_retention_error)?;
     let review_asks=transaction.execute("UPDATE registry_internal.registry_proposal_review_asks SET text=NULL,detail_erased_at=transaction_timestamp() WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND text IS NOT NULL",&[&scope.action_id,&scope.proposal_id,&scope.submission_version]).await.map_err(map_retention_error)?;
@@ -1495,25 +1603,21 @@ async fn erase_proposal_detail_in_transaction(
         .map_err(map_retention_error)?;
     let idempotency_results = transaction
         .execute(
-            "UPDATE registry_internal.registry_idempotency
-                SET response_body = NULL,
-                    erased_at = transaction_timestamp()
-              WHERE key_reference IN (
-                    SELECT key_reference
-                      FROM registry_internal.registry_proposal_idempotency_links
-                     WHERE action_id = $1
-                       AND proposal_id = $2
-                       AND submission_version = $3
-                )
-                AND response_body IS NOT NULL",
-            &[
-                &scope.action_id,
-                &scope.proposal_id,
-                &scope.submission_version,
-            ],
+            &format!(
+                "UPDATE registry_internal.registry_idempotency receipt
+                SET response_body=NULL,erased_at=transaction_timestamp()
+              WHERE response_body IS NOT NULL AND key_reference IN ({DETAIL_RECEIPT_KEYS})"
+            ),
+            version,
         )
         .await
         .map_err(map_retention_error)?;
+    let messages = transaction.execute(
+        "UPDATE registry_internal.registry_proposal_messages
+         SET text=NULL,sent_by=NULL,detail_erased_at=transaction_timestamp()
+         WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND detail_erased_at IS NULL",
+        version,
+    ).await.map_err(map_retention_error)?;
     let draft_inputs = if plan.erase_draft_input {
         transaction
             .execute(
@@ -1549,6 +1653,9 @@ async fn erase_proposal_detail_in_transaction(
         review_asks,
         review_answers,
         review_answer_files,
+        form_entries,
+        review_answer_form_entries,
+        messages,
     };
     if erasure != plan.erasure {
         return Err(ProposalRetentionError::Unavailable);
@@ -1637,6 +1744,9 @@ fn retention_terminal_entry(
         .and_then(|count| count.checked_add(erasure.review_asks))
         .and_then(|count| count.checked_add(erasure.review_answers))
         .and_then(|count| count.checked_add(erasure.review_answer_files))
+        .and_then(|count| count.checked_add(erasure.messages))
+        .and_then(|count| count.checked_add(erasure.form_entries))
+        .and_then(|count| count.checked_add(erasure.review_answer_form_entries))
         .ok_or(ProposalRetentionError::Unavailable)?;
     terminal_entry(
         profile,

@@ -23,6 +23,8 @@ pub struct BRegProposalReviewAnswer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     pub documents: Vec<BRegProposalReviewAnswerDocument>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub form_entries: Vec<serde_json::Value>,
     pub answered_at: String,
 }
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -93,7 +95,10 @@ pub(super) fn valid(document: &BRegProposalReviewDocument) -> bool {
                     text.trim().is_empty() || text.len() > 2000 || text.contains('\0')
                 })
                 || (answer.text.is_none() && ask.wants.contains(&BRegProposalAskWant::Answer {}))
-                || (answer.text.is_none() && answer.documents.is_empty())
+                || (answer.text.is_none()
+                    && answer.documents.is_empty()
+                    && answer.form_entries.is_empty())
+                || answer.form_entries.len() > 32
                 || answer.documents.len() > 32
                 || (answer.documents.is_empty()
                     && ask.wants.contains(&BRegProposalAskWant::Document {}))

@@ -148,3 +148,35 @@ fn answer_openapi_declares_the_exact_problem_set_and_closed_ask_documents() {
     assert_eq!(body["additionalProperties"], false);
     assert_eq!(body["properties"]["additions"]["maxItems"], 32);
 }
+
+#[test]
+fn a_messaged_event_is_selected_by_unfiltered_hooks_and_requires_a_side() {
+    use registry_breg::contract::ProposalEventTransition;
+    use registry_breg::proposal_hooks::{matching_transitions, proposal_event_schema};
+    use serde_json::json;
+    use std::collections::BTreeSet;
+
+    assert!(matching_transitions(&BTreeSet::new())
+        .any(|transition| transition == ProposalEventTransition::Messaged));
+    assert!(
+        !matching_transitions(&BTreeSet::from([ProposalEventTransition::Added]))
+            .any(|transition| transition == ProposalEventTransition::Messaged)
+    );
+    let event = json!({
+        "actionId":"correct-name","actionRevision":format!("sha256:{}","a".repeat(64)),
+        "proposalId":"00000000-0000-4000-8000-000000000001","submissionVersion":1,"revision":3,
+        "fromState":"submitted","state":"submitted","transition":"messaged","effectDigest":null,
+        "authorityKind":"caller","systemApplyGrantRevision":null,"turn":"party"
+    });
+    let schema = proposal_event_schema();
+    let validator = jsonschema::JSONSchema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .compile(&schema)
+        .unwrap();
+    assert!(!validator.is_valid(&event));
+    let mut event = event;
+    event["messageFrom"] = json!("official");
+    assert!(validator.is_valid(&event));
+    event["transition"] = json!("added");
+    assert!(!validator.is_valid(&event));
+}

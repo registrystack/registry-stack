@@ -31,7 +31,7 @@ PLACEHOLDER = re.compile(r"\b(?:TODO|TBD|FIXME|placeholder)\b", re.IGNORECASE)
 CONTRACT_STATES = {"enforced", "partial", "planned"}
 V1_REQUIREMENT_IDS = tuple(f"BREG-V1-{index:02d}" for index in range(1, 45))
 ACCEPTANCE_JOURNEY_IDS = tuple(f"BREG-J{index:02d}" for index in range(1, 25))
-SECURITY_INVARIANT_IDS = tuple(f"BREG-SEC-{index:02d}" for index in range(1, 275) if index not in {61, 62})
+SECURITY_INVARIANT_IDS = tuple(f"BREG-SEC-{index:02d}" for index in range(1, 290) if index not in {61, 62})
 ACCEPTANCE_FIXTURES = {
     "BREG-J01": ("asset-site-placement", "acceptance/asset-site-placement"),
     "BREG-J02": ("asset-site-placement", "acceptance/asset-site-placement"),
@@ -168,6 +168,7 @@ POSTGRES_TEST_COMMANDS = (
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_proposal_human_recovery",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_reviewed_change_example",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_proposal_hooks",
+    "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_proposal_messages",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_proposal_review_delivery",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_proposal_guard_failure",
     "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_proposal_security",

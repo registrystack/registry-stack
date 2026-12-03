@@ -2708,6 +2708,87 @@ async fn ask_read_refuses_every_mismatched_binding_and_invalid_ask() {
     server.abort();
 }
 
+#[tokio::test]
+async fn ask_responses_validate_known_form_wants() {
+    let (request_id, ask_id) = (Uuid::from_u128(7), Uuid::from_u128(5));
+    let binding = expected_binding(request_id);
+    let token = BearerToken::new("one-call-secret").expect("fixture token");
+    for (want, valid) in [
+        (json!({"kind":"answer"}), true),
+        (json!({"kind":"document"}), true),
+        (json!({"kind":"answer","formId":"extra-details"}), true),
+        (json!({"kind":"document","formId":"extra-details"}), true),
+        (json!({"kind":"form","form":"extra-details","futureWantMember":true}), true),
+        (json!({"kind":"form","formId":"extra-details"}), false),
+        (json!({"kind":"form","form":"Invalid"}), false),
+        (json!({"kind":"future-want"}), false),
+    ] {
+        let mut read = ask_json(request_id, ask_id);
+        let mut answered = answered_ask_json(request_id, ask_id);
+        // Additive fields remain compatible. The known tag and its required
+        // members still have to describe a valid want.
+        read["providerMetadata"] = json!({"revision": 1});
+        answered["providerMetadata"] = json!({"revision": 1});
+        read["wants"] = json!([want]);
+        answered["wants"] = read["wants"].clone();
+        let app = Router::new()
+            .route(
+                "/v1/review-requests/{id}/asks/{ask}",
+                get(move || {
+                    let read = read.clone();
+                    async move { json_response(StatusCode::OK, read) }
+                }),
+            )
+            .route(
+                "/v1/review-requests/{id}/asks/{ask}/answer",
+                post(move || {
+                    let answered = answered.clone();
+                    async move { json_response(StatusCode::OK, answered) }
+                }),
+            );
+        let (client, server) = serve(app).await;
+        let read = client
+            .ask(ReviewAuth::new(&token, "producer"), &binding, ask_id)
+            .await;
+        let answered = client
+            .answer_ask(
+                ReviewAuth::new(&token, "producer"),
+                "answer-5",
+                &binding,
+                ask_id,
+                &ask_answer(),
+            )
+            .await;
+        if valid {
+            assert!(
+                matches!(read, Ok(ReviewAskResponse::Available(_))),
+                "{read:?}"
+            );
+            assert!(
+                matches!(answered, Ok(ReviewAskAnswerResponse::Answered(_))),
+                "{answered:?}"
+            );
+        } else {
+            for error in [
+                read.expect_err("invalid want"),
+                answered.expect_err("invalid want"),
+            ] {
+                assert!(
+                    matches!(
+                        error,
+                        ReviewClientError::Protocol {
+                            failure: ReviewProtocolFailure::Body,
+                            ..
+                        }
+                    ),
+                    "{error:?}"
+                );
+            }
+        }
+        server.abort();
+    }
+}
+
 /// Every response the ask read and the answer call must refuse for a defined
 /// refusal status instead of mapping it to a typed outcome.
 fn refusals_that_are_not_typed_outcomes(status: StatusCode) -> Vec<(&'static str, Response<Body>)> {

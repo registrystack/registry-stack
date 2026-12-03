@@ -209,8 +209,20 @@ fn route_set(service: Arc<HttpService>) -> Router {
             )
             .route("/v1/proposals/{proposal_id}", get(proposals::get))
             .route(
+                "/v1/proposals/{proposal_id}/additional-forms/{form_id}",
+                post(proposals::add_form),
+            )
+            .route(
                 "/v1/proposals/{proposal_id}/asks/{ask_id}/answer",
                 post(proposals::answer),
+            )
+            .route(
+                "/v1/proposals/{proposal_id}/messages",
+                get(proposals::messages::list).post(proposals::messages::write),
+            )
+            .route(
+                "/v1/proposals/{proposal_id}/messages/read",
+                post(proposals::messages::mark_read),
             )
             .route(
                 "/v1/proposals/{proposal_id}/submissions/{submission_version}",
@@ -6167,10 +6179,15 @@ fn mutation_problem_response(error: MutationError) -> Response {
             FailedCheck::Ownership,
         ),
         MutationError::ProposalSubjectChanged => fixed_problem(ProblemCode::ProposalSubjectChanged),
+        MutationError::ProposalMessageLimitReached => {
+            fixed_problem(ProblemCode::ProposalMessageLimitReached)
+        }
         MutationError::AttachmentSlotWriteOnce => {
             fixed_problem(ProblemCode::AttachmentSlotWriteOnce)
         }
         MutationError::AttachmentTooLarge => fixed_problem(ProblemCode::AttachmentTooLarge),
+        MutationError::FormUndeclared => fixed_problem(ProblemCode::ProposalFormUndeclared),
+        MutationError::FormLimitReached => fixed_problem(ProblemCode::ProposalFormLimitReached),
         MutationError::AttachmentLimitReached => fixed_problem(ProblemCode::AttachmentLimitReached),
         MutationError::AttachmentRequired { slot } => {
             attachment_slot_problem(ProblemCode::AttachmentRequired, &slot)

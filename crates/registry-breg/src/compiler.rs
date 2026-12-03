@@ -3437,7 +3437,15 @@ pub fn module_digest(module: &RegistryModule) -> String {
 }
 
 pub fn module_digest_with_assets(module: &RegistryModule, assets: &[ModuleAssetSource]) -> String {
-    let mut value = serde_json::to_value(module).expect("module serializes");
+    let value = serde_json::to_value(module).expect("module serializes");
+    module_source_digest(&module.id, value, assets)
+}
+
+pub(crate) fn module_source_digest(
+    id: &str,
+    mut value: serde_json::Value,
+    assets: &[ModuleAssetSource],
+) -> String {
     // Both module digest domains use the sealed Action Plan vocabulary.
     // Project and module authoring use the current names independently.
     let members = value
@@ -3459,7 +3467,7 @@ pub fn module_digest_with_assets(module: &RegistryModule, assets: &[ModuleAssetS
     let bytes = canonicalize_json(&value).expect("module canonicalizes");
     let mut module_assets = assets
         .iter()
-        .filter(|asset| asset.module.as_deref() == Some(module.id.as_str()))
+        .filter(|asset| asset.module.as_deref() == Some(id))
         .collect::<Vec<_>>();
     if module_assets.is_empty() {
         let digest = Sha256::digest(bytes);
