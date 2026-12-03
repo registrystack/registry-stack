@@ -217,9 +217,10 @@
       "reason": "The unknown BReg request.plan_refused Problem is a synthetic client decoding fixture, not a current runtime Problem inventory entry."
     },
     {
-      "glob": "crates/registry-discovery-client-node/__test__/surface.test.js",
+      "path": "crates/registry-discovery-client/tests/fixtures/http-responses.json",
+      "uri": "https://id.registrystack.org/problems/registry-discovery/future-conflict",
       "classification": "fixture",
-      "reason": "The unknown future Registry Discovery Problem is a synthetic client decoding fixture outside the active resolver catalog by design."
+      "reason": "The shared Discovery SDK response fixture represents a future Problem outside the active resolver catalog."
     },
     {
       "glob": "crates/registry-discovery-client/src/client.rs",

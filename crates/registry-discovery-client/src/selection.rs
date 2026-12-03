@@ -11,31 +11,78 @@ use url::Url;
 
 use crate::{
     client::{validate_resolve_response_shape, validate_search_response_shape},
+    wire::Named,
     DiscoveryClientError, EvidenceServiceQuery,
 };
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", content = "id", rename_all = "kebab-case")]
 pub enum MatchedCapability {
     EvidenceType(String),
 }
 
-/// Complete, inert provenance for one resolved Evidence Type AND-list.
-///
-/// This is discovery metadata, not a request or a trust decision. Keeping the
-/// whole list prevents a saved selection from turning one required set of
-/// Evidence Types into a single, lossy type identifier.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct EvidenceResolutionContext {
-    pub requirement_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub jurisdiction: Option<String>,
-    pub mapping_revision: String,
-    pub evidence_type_list_id: String,
-    pub evidence_type_ids: Vec<String>,
-    pub mapping_id: String,
-    pub mapping_authority_id: String,
+impl<'de> Deserialize<'de> for MatchedCapability {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            kind: String,
+            id: String,
+        }
+
+        let Named(Fields { kind, id }) = Named::deserialize(deserializer)?;
+        match kind.as_str() {
+            "evidence-type" => Ok(Self::EvidenceType(id)),
+            _ => Err(serde::de::Error::custom("unknown matched capability kind")),
+        }
+    }
+}
+
+// Declare saved selection fields once and deserialize through a private map-only proxy.
+macro_rules! named_selection_struct {
+    ($(#[$metadata:meta])* $model:ident, $remote:literal { $($fields:tt)* }) => {
+        $(#[$metadata])*
+        #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+        #[serde(rename_all = "camelCase")]
+        pub struct $model {
+            $($fields)*
+        }
+
+        impl<'de> Deserialize<'de> for $model {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                #[derive(Deserialize)]
+                #[serde(remote = $remote, deny_unknown_fields, rename_all = "camelCase")]
+                struct Fields {
+                    $($fields)*
+                }
+
+                #[derive(Deserialize)]
+                #[serde(transparent)]
+                struct Object(#[serde(with = "Fields")] $model);
+
+                let Named(Object(value)) = Named::deserialize(deserializer)?;
+                Ok(value)
+            }
+        }
+    };
+}
+
+named_selection_struct! {
+    /// Complete, inert provenance for one resolved Evidence Type AND-list.
+    ///
+    /// This is discovery metadata, not a request or a trust decision. Keeping the
+    /// whole list prevents a saved selection from turning one required set of
+    /// Evidence Types into a single, lossy type identifier.
+    EvidenceResolutionContext, "EvidenceResolutionContext" {
+        pub requirement_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub jurisdiction: Option<String>,
+        pub mapping_revision: String,
+        pub evidence_type_list_id: String,
+        pub evidence_type_ids: Vec<String>,
+        pub mapping_id: String,
+        pub mapping_authority_id: String,
+    }
 }
 
 impl EvidenceResolutionContext {
@@ -142,39 +189,39 @@ pub struct SelectionRequest {
     pub mapping_revision: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ServiceSelection {
-    pub record_id: String,
-    pub binding_id: String,
-    pub service_id: String,
-    pub service_kind: ServiceKind,
-    pub endpoint_url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub publisher_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub operator_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub registry_authority_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub legal_issuer_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub technical_provider_id: Option<String>,
-    pub jurisdictions: Vec<String>,
-    pub conforms_to: Vec<String>,
-    pub evidence_type_ids: Vec<String>,
-    pub semantic_class_ids: Vec<String>,
-    pub operation_family_ids: Vec<String>,
-    pub matched_capability: MatchedCapability,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub evidence_resolution: Option<EvidenceResolutionContext>,
-    pub origin_id: String,
-    pub origin_url: String,
-    pub origin_content_digest: String,
-    pub origin_fetched_at: String,
-    pub catalog_revision: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mapping_revision: Option<String>,
+named_selection_struct! {
+    ServiceSelection, "ServiceSelection" {
+        pub record_id: String,
+        pub binding_id: String,
+        pub service_id: String,
+        pub service_kind: ServiceKind,
+        pub endpoint_url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub publisher_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub operator_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub registry_authority_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub legal_issuer_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub technical_provider_id: Option<String>,
+        pub jurisdictions: Vec<String>,
+        pub conforms_to: Vec<String>,
+        pub evidence_type_ids: Vec<String>,
+        pub semantic_class_ids: Vec<String>,
+        pub operation_family_ids: Vec<String>,
+        pub matched_capability: MatchedCapability,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub evidence_resolution: Option<EvidenceResolutionContext>,
+        pub origin_id: String,
+        pub origin_url: String,
+        pub origin_content_digest: String,
+        pub origin_fetched_at: String,
+        pub catalog_revision: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub mapping_revision: Option<String>,
+    }
 }
 
 impl ServiceSelection {
@@ -1060,6 +1107,75 @@ mod tests {
             "urn:registrystack:discovery:binding:sha256:2f9ccc4629c7ea2409d986a9c0ee6e3afe6e63326ca7b1be7d9eb8c69082d96c"
         );
         assert_eq!(serde_json::to_vec(&selection).unwrap(), fixture);
+    }
+
+    #[test]
+    fn persisted_selection_refuses_positional_objects_and_unknown_capability_members() {
+        let fixture = include_bytes!(
+            "../../../products/discovery/fixtures/compatibility/pre-retirement-evidence-selection.json"
+        );
+        let selection: serde_json::Value = serde_json::from_slice(fixture).unwrap();
+        let fields = [
+            "recordId",
+            "bindingId",
+            "serviceId",
+            "serviceKind",
+            "endpointUrl",
+            "publisherId",
+            "operatorId",
+            "registryAuthorityId",
+            "legalIssuerId",
+            "technicalProviderId",
+            "jurisdictions",
+            "conformsTo",
+            "evidenceTypeIds",
+            "semanticClassIds",
+            "operationFamilyIds",
+            "matchedCapability",
+            "evidenceResolution",
+            "originId",
+            "originUrl",
+            "originContentDigest",
+            "originFetchedAt",
+            "catalogRevision",
+            "mappingRevision",
+        ];
+        let positional = fields
+            .iter()
+            .map(|field| selection[*field].clone())
+            .collect();
+        let mut positional_resolution = selection.clone();
+        positional_resolution["evidenceResolution"] = serde_json::json!([
+            "urn:requirement",
+            null,
+            format!("sha256:{}", "1".repeat(64)),
+            "urn:list",
+            ["urn:evidence"],
+            "urn:mapping",
+            "urn:authority"
+        ]);
+        let mut positional_capability = selection.clone();
+        positional_capability["matchedCapability"] =
+            serde_json::json!(["evidence-type", "urn:evidence"]);
+        let mut unknown_capability = selection;
+        unknown_capability["matchedCapability"]["unexpected"] = serde_json::json!(true);
+        let accepted: Vec<_> = [
+            ("selection", serde_json::Value::Array(positional)),
+            ("resolution", positional_resolution),
+            ("capability", positional_capability),
+            ("unknown capability member", unknown_capability),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| {
+            serde_json::from_value::<ServiceSelection>(value)
+                .is_ok()
+                .then_some(name)
+        })
+        .collect();
+        assert!(
+            accepted.is_empty(),
+            "accepted invalid objects: {accepted:?}"
+        );
     }
 
     #[test]

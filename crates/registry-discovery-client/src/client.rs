@@ -12,6 +12,7 @@ use registry_discovery::{
     MAXIMUM_RESULT_RECORDS,
 };
 use registry_platform_canonical_json::parse_json_strict;
+use registry_platform_httpsec::{response_trace_id, TraceId};
 use registry_platform_httputil::client::{
     build_client, read_failure_kind, send_failure_kind, OutboundOptions, ServiceBaseUrl,
 };
@@ -22,7 +23,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::wire::{EvidenceTypeResolveWire, ServiceSearchWire};
+use crate::wire::{EvidenceTypeResolveWire, Named, ServiceSearchWire};
 use crate::{DiscoveryClientError, DiscoveryProblem};
 
 const JSON: &str = "application/json";
@@ -277,6 +278,11 @@ impl DiscoveryClient {
             return Err(DiscoveryClientError::Protocol);
         }
         let content_type = response_content_type(response.headers());
+        let response_trace = if status.is_success() {
+            None
+        } else {
+            response_trace_id(response.headers()).ok()
+        };
         let maximum = if status.is_success() {
             self.maximum_response_bytes
         } else {
@@ -300,7 +306,7 @@ impl DiscoveryClient {
             {
                 return Err(DiscoveryClientError::Protocol);
             }
-            Err(problem_from_response(status, &bytes)?)
+            Err(problem_from_response(status, &bytes, response_trace)?)
         }
     }
 }
@@ -382,7 +388,9 @@ fn quoted_media_parameter(value: &str) -> bool {
 
 fn strict_decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, DiscoveryClientError> {
     let value = parse_json_strict(bytes).map_err(|_| DiscoveryClientError::Protocol)?;
-    serde_json::from_value(value).map_err(|_| DiscoveryClientError::Protocol)
+    serde_json::from_value::<Named<T>>(value)
+        .map(|Named(decoded)| decoded)
+        .map_err(|_| DiscoveryClientError::Protocol)
 }
 
 #[derive(Deserialize)]
@@ -390,6 +398,8 @@ struct ProblemBody {
     #[serde(rename = "type")]
     type_uri: String,
     status: u16,
+    #[serde(rename = "title")]
+    _title: String,
     #[serde(flatten)]
     additional: serde_json::Map<String, serde_json::Value>,
 }
@@ -397,11 +407,20 @@ struct ProblemBody {
 fn problem_from_response(
     status: StatusCode,
     bytes: &[u8],
+    response_trace: Option<TraceId>,
 ) -> Result<DiscoveryClientError, DiscoveryClientError> {
     let body: ProblemBody = strict_decode(bytes)?;
     if body.status != status.as_u16() {
         return Err(DiscoveryClientError::Protocol);
     }
+    // Retain a trace only when the header and body agree. Correlation is
+    // optional in the native client, including for legacy Problem documents.
+    let trace_id = response_trace.filter(|trace| {
+        body.additional
+            .get("traceId")
+            .and_then(serde_json::Value::as_str)
+            == Some(trace.as_str())
+    });
     // Classification reads the type, status and code only; `title` and
     // `detail` are prose a compatible server may reword.
     let problem = match body.type_uri.as_str() {
@@ -438,6 +457,7 @@ fn problem_from_response(
                 status: status.as_u16(),
                 problem_type: body.type_uri,
                 code,
+                trace_id,
             });
         }
         _ => return Err(DiscoveryClientError::Protocol),
@@ -457,6 +477,7 @@ fn problem_from_response(
                 status: status.as_u16(),
                 problem_type: body.type_uri,
                 code: Some(code.clone()),
+                trace_id,
             });
         }
         Some(_) => return Err(DiscoveryClientError::Protocol),
@@ -934,7 +955,24 @@ mod tests {
         body: serde_json::Value,
         traceparents: &[&str],
     ) -> DiscoveryClientError {
-        let bytes = serde_json::to_vec(&body).unwrap();
+        exchange_response(
+            StatusCode::BAD_REQUEST,
+            PROBLEM_JSON,
+            serde_json::to_vec(&body).unwrap(),
+            traceparents,
+            false,
+        )
+        .await
+        .expect_err("fixture responds with a problem")
+    }
+
+    async fn exchange_response(
+        status: StatusCode,
+        media_type: &'static str,
+        bytes: Vec<u8>,
+        traceparents: &[&str],
+        resolve: bool,
+    ) -> Result<serde_json::Value, DiscoveryClientError> {
         let parents = traceparents
             .iter()
             .map(|value| reqwest::header::HeaderValue::from_str(value).unwrap())
@@ -945,8 +983,7 @@ mod tests {
                 let bytes = bytes.clone();
                 let parents = parents.clone();
                 async move {
-                    let mut response =
-                        response_with_media_type(StatusCode::BAD_REQUEST, PROBLEM_JSON, bytes);
+                    let mut response = response_with_media_type(status, media_type, bytes);
                     for parent in parents {
                         response.headers_mut().append("traceparent", parent);
                     }
@@ -961,9 +998,117 @@ mod tests {
             url::Url::parse(&format!("http://{address}")).unwrap(),
         ))
         .unwrap();
-        let result = client.search_services(ServiceFilters::default()).await;
+        let result = if resolve {
+            client
+                .resolve_evidence_types(EvidenceTypeResolveRequest {
+                    requirement_id: "urn:example:requirement".into(),
+                    jurisdiction: None,
+                })
+                .await
+                .map(|response| serde_json::to_value(response).unwrap())
+        } else {
+            client
+                .search_services(ServiceFilters::default())
+                .await
+                .map(|response| serde_json::to_value(response).unwrap())
+        };
         server.abort();
-        result.expect_err("fixture responds with a problem")
+        result
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct HttpResponseFixture {
+        name: String,
+        status: u16,
+        media_type: String,
+        body: String,
+        #[serde(default)]
+        traceparents: Vec<String>,
+        kind: String,
+        #[serde(default)]
+        resolve: bool,
+        problem: Option<String>,
+        problem_type: Option<String>,
+        code: Option<String>,
+        trace_id: Option<String>,
+    }
+
+    #[tokio::test]
+    async fn shared_raw_http_responses_preserve_the_reader_contract() {
+        let cases: Vec<HttpResponseFixture> =
+            serde_json::from_str(include_str!("../tests/fixtures/http-responses.json")).unwrap();
+        for case in cases {
+            let parents: Vec<_> = case.traceparents.iter().map(String::as_str).collect();
+            let media_type = match case.media_type.as_str() {
+                JSON => JSON,
+                PROBLEM_JSON => PROBLEM_JSON,
+                _ => panic!("unexpected fixture media type"),
+            };
+            let result = exchange_response(
+                StatusCode::from_u16(case.status).unwrap(),
+                media_type,
+                case.body.into_bytes(),
+                &parents,
+                case.resolve,
+            )
+            .await;
+            if case.kind == "success" {
+                let response = result.expect(&case.name);
+                assert_eq!(response["items"][0]["recordId"], "record-a");
+                assert!(response.get("futureSearchMetadata").is_none());
+                assert!(response["items"][0].get("futureServiceMetadata").is_none());
+                continue;
+            }
+            let error = result.expect_err(&case.name);
+            if case.kind == "protocol" {
+                assert_eq!(error, DiscoveryClientError::Protocol, "{}", case.name);
+            } else if case.problem.is_some() {
+                let DiscoveryClientError::Problem { status, problem } = &error else {
+                    panic!("{}: {error}", case.name);
+                };
+                assert_eq!(*status, case.status, "{}", case.name);
+                assert_eq!(Some(problem.code()), case.code.as_deref(), "{}", case.name);
+            } else {
+                let DiscoveryClientError::UnrecognizedProblem {
+                    status,
+                    problem_type,
+                    code,
+                    ..
+                } = &error
+                else {
+                    panic!("{}: {error}", case.name);
+                };
+                assert_eq!(*status, case.status, "{}", case.name);
+                assert_eq!(
+                    Some(problem_type),
+                    case.problem_type.as_ref(),
+                    "{}",
+                    case.name
+                );
+                assert_eq!(code, &case.code, "{}", case.name);
+                assert_eq!(
+                    DiscoveryClientError::trace_id(&error),
+                    case.trace_id.as_deref(),
+                    "{}",
+                    case.name
+                );
+                assert!(
+                    !format!("{error:?} {error}").contains(problem_type),
+                    "{}",
+                    case.name
+                );
+                if let Some(code) = code {
+                    assert!(
+                        !format!("{error:?} {error}").contains(code),
+                        "{}",
+                        case.name
+                    );
+                }
+            }
+            assert!(!format!("{error:?} {error}").contains("service-text-canary"));
+            assert!(!format!("{error:?} {error}").contains("service-detail-canary"));
+        }
     }
 
     #[tokio::test]
@@ -1027,6 +1172,7 @@ mod tests {
                     "https://id.registrystack.org/problems/registry-discovery/invalid-request"
                         .into(),
                 code: Some("request.query-too-long".into()),
+                trace_id: None,
             }
         );
     }
@@ -1036,6 +1182,7 @@ mod tests {
         let body = json!({
             "type": "https://id.registrystack.org/problems/registry-discovery/not-found",
             "status": 400,
+            "title": "Reworded not found",
             "code": "request.not-found",
         });
         assert_eq!(
@@ -1289,6 +1436,7 @@ mod tests {
                     "https://id.registrystack.org/problems/registry-discovery/future-conflict"
                         .into(),
                 code: Some("future-conflict".into()),
+                trace_id: None,
             }
         );
         let rendered = format!("{error:?} {error}");
@@ -1311,6 +1459,7 @@ mod tests {
                 problem_type:
                     "https://id.registrystack.org/problems/registry-discovery/future-limit".into(),
                 code: None,
+                trace_id: None,
             }
         );
         for code in [json!("Not A Code"), json!(7), json!("")] {
