@@ -186,3 +186,120 @@ impl Drop for AttachmentStagingGuard {
         }
     }
 }
+
+#[cfg(all(test, feature = "postgres-tls-test"))]
+mod tests {
+    use std::{env, fs, future::poll_fn, pin::pin};
+
+    use futures_core::Stream;
+    use tokio::time::{sleep, timeout};
+    use tokio_postgres::{error::SqlState, SimpleQueryMessage};
+
+    use super::*;
+    use crate::postgres::{ConnectionConfig, PoolBounds};
+
+    const STATEMENT: &str = "SELECT 1 FROM pg_catalog.pg_sleep(30)";
+
+    async fn tls_backend_pid(client: &Client) -> i32 {
+        let row = client
+            .query_one(
+                "SELECT pid, ssl FROM pg_catalog.pg_stat_ssl WHERE pid = pg_backend_pid()",
+                &[],
+            )
+            .await
+            .unwrap_or_else(|_| panic!("read TLS state for this backend"));
+        assert!(row.get::<_, bool>(1), "the staging backend must use TLS");
+        row.get(0)
+    }
+
+    #[tokio::test]
+    async fn verified_tls_attachment_staging_cancels_on_drop() {
+        let url = env::var("BREG_TEST_TLS_DATABASE_URL").expect("TLS fixture URL is required");
+        let ca_path = env::var("BREG_TEST_TLS_CA_DER_PATH").expect("TLS fixture CA is required");
+        let ca = fs::read(ca_path).unwrap_or_else(|_| panic!("read the TLS fixture CA"));
+        let connection_bound = Duration::from_secs(3);
+        let bounds = PoolBounds::new(1, connection_bound, connection_bound, connection_bound)
+            .expect("valid fixture connection bounds");
+        let pool = ConnectionConfig::require_tls_with_custom_ca(&url, &ca, bounds)
+            .expect("configure verified TLS with the fixture CA")
+            .build_pool()
+            .expect("build the fixture pool");
+
+        timeout(Duration::from_secs(10), async {
+            let observer = pool
+                .get()
+                .await
+                .unwrap_or_else(|_| panic!("open the observer session"));
+            let mut staging = pool
+                .attachment_staging_connection()
+                .await
+                .unwrap_or_else(|_| panic!("open staging while the pool is full"));
+            tls_backend_pid(staging.client()).await;
+            staging.disarm();
+
+            let mut staging = pool
+                .attachment_staging_connection()
+                .await
+                .unwrap_or_else(|_| panic!("reacquire staging after disarm"));
+            let staging_pid = tls_backend_pid(staging.client()).await;
+            staging
+                .client()
+                .batch_execute("SET statement_timeout = 0")
+                .await
+                .unwrap_or_else(|_| panic!("disable the fixture's statement timeout"));
+            // Queue the statement without waiting for a server response. Keep
+            // its stream to read the result after dropping the guard.
+            let mut rows = pin!(staging
+                .client()
+                .simple_query_raw(STATEMENT)
+                .await
+                .unwrap_or_else(|_| panic!("start the test-owned statement")));
+            timeout(connection_bound, async {
+                loop {
+                    let waiting = observer
+                        .query_one(
+                            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity
+                              WHERE pid = $1 AND state = 'active' AND query = $2
+                              AND wait_event_type = 'Timeout' AND wait_event = 'PgSleep')",
+                            &[&staging_pid, &STATEMENT],
+                        )
+                        .await
+                        .unwrap_or_else(|_| panic!("observe the test-owned statement"))
+                        .get::<_, bool>(0);
+                    if waiting {
+                        break;
+                    }
+                    sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("the test-owned statement must reach its wait before cancellation");
+            drop(staging);
+            let result = match poll_fn(|cx| rows.as_mut().poll_next(cx)).await {
+                Some(Ok(SimpleQueryMessage::RowDescription(_))) => {
+                    poll_fn(|cx| rows.as_mut().poll_next(cx)).await
+                }
+                result => result,
+            };
+            let Some(Err(error)) = result else {
+                panic!("the test-owned statement must report cancellation");
+            };
+            assert!(
+                error.code() == Some(&SqlState::QUERY_CANCELED),
+                "the server must report SQLSTATE 57014 for the cancelled statement"
+            );
+
+            let mut replacement = pool
+                .attachment_staging_connection()
+                .await
+                .unwrap_or_else(|_| panic!("reacquire staging after discard"));
+            assert!(
+                tls_backend_pid(replacement.client()).await != staging_pid,
+                "reacquired staging must use a fresh backend"
+            );
+            replacement.disarm();
+        })
+        .await
+        .expect("the staging TLS proof must finish within ten seconds");
+    }
+}
