@@ -39,17 +39,18 @@
     - ['`values`', 'Object', 'Exactly the declared projection, using authored field IDs; unset optional fields are null. A `read` event carries an empty object.']
     - ['`access`', 'Object', 'Present on a `read` event only: `accessProfile`, `operationId`, `requester`, `purpose` (string or null), `accessReason` (string or null) and `accessLogEventId` (UUID of the subject access log entry).']
 - id: proposal-payload
-  title: Required Proposal event data fields
-  columns: [Field, Type, Meaning]
+  title: Proposal event data fields
+  columns: [Field, Type, Required, Meaning]
   rows:
-    - ['`actionId`, `actionRevision`', 'String and digest', 'Exact governed Action binding.']
-    - ['`proposalId`, `submissionVersion`, `revision`', 'UUID and positive integers', 'Exact durable work and transition revision.']
-    - ['`fromState`, `state`, `transition`', 'Closed strings', 'Native lifecycle transition and its states. `transition` is `started`, `edited`, `submitted`, `revised`, `rebased`, `retried`, `cancelled`, `applied`, `rejected`, `review-returned` or `messaged`; `rejected` ends the Proposal in the terminal `rejected` state.']
-    - ['`messageFrom`', '`party` or `official`', 'On `messaged` only: the side the message was written from. The event never carries the text.']
-    - ['`effectDigest`', 'Digest or null', 'Frozen plan identity when available.']
-    - ['`authorityKind`', '`caller`, `system` or `review`', 'Authority used for the transition; `review` for a transition a recorded review result caused.']
-    - ['`systemApplyGrantRevision`', 'Digest or null', 'Restricted system grant binding for automatic application.']
-    - ['`turn`', '`party`, `official` or `nobody`', 'Whose move the Proposal waits on after the transition.']
+    - ['`actionId`, `actionRevision`', 'String and digest', 'Yes', 'Exact governed Action binding.']
+    - ['`proposalId`, `submissionVersion`, `revision`', 'UUID and positive integers', 'Yes', 'Exact durable work and transition revision.']
+    - ['`fromState`, `state`', 'Closed strings', 'Yes', 'Proposal states before and after the transition.']
+    - ['`transition`', '`started`, `edited`, `submitted`, `revised`, `rebased`, `retried`, `cancelled`, `applied`, `rejected`, `review-returned`, `added`, `asked`, `answered` or `messaged`', 'Yes', 'Native lifecycle transition. `rejected` ends the Proposal in the terminal `rejected` state.']
+    - ['`messageFrom`', '`party` or `official`', 'Only on `messaged`', 'Side that wrote the message. The event never carries the text.']
+    - ['`effectDigest`', 'Digest or null', 'Yes', 'Frozen plan identity when available.']
+    - ['`authorityKind`', '`caller`, `system` or `review`', 'Yes', 'Authority used for the transition. `review` applies when a recorded review result caused the transition.']
+    - ['`systemApplyGrantRevision`', 'Digest or null', 'Yes', 'Restricted system grant binding for automatic application.']
+    - ['`turn`', '`party`, `official` or `nobody`', 'Yes', 'Whose move the Proposal waits on after the transition.']
 - id: delivery
   title: Delivery limits and outcomes
   columns: [Property, Contract]

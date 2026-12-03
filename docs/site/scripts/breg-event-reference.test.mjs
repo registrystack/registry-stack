@@ -69,9 +69,26 @@ test('trigger matrix covers the schema enum and the trigger-specific snapshot ru
 
 test('Proposal payload fields match the closed native schema and omit retired request data', () => {
   const schema = JSON.parse(read('../../../products/breg/generated/event-schemas/proposal-lifecycle.schema.json'));
-  const documented = tables.find((table) => table.id === 'proposal-payload').rows
-    .flatMap((row) => [...row[0].matchAll(/`([^`]+)`/g)].map((match) => match[1]));
-  assert.deepEqual(documented.sort(), [...schema.required].sort());
+  const { columns, rows } = tables.find((table) => table.id === 'proposal-payload');
+  const codeValues = (cell) => Array.from(cell.matchAll(/`([^`]+)`/g), (match) => match[1]);
+  const fields = (entries) => entries.flatMap(([field]) => codeValues(field)).sort();
+  assert.equal(schema.additionalProperties, false);
+  assert.deepEqual(fields(rows), Object.keys(schema.properties).sort(), 'Proposal event properties');
+
+  const requiredColumn = columns.indexOf('Required');
+  const typeColumn = columns.indexOf('Type');
+  assert.deepEqual(fields(rows.filter((row) => row[requiredColumn] === 'Yes')), [...schema.required].sort());
+
+  const transition = rows.find(([field]) => field === '`transition`');
+  assert.deepEqual(codeValues(transition[typeColumn]), schema.properties.transition.enum);
+
+  const messageFrom = rows.find(([field]) => field === '`messageFrom`');
+  assert.deepEqual(codeValues(messageFrom[typeColumn]), schema.properties.messageFrom.enum);
+  assert.equal(messageFrom[requiredColumn], 'Only on `messaged`');
+  assert.deepEqual(schema.if, { properties: { transition: { const: 'messaged' } } });
+  assert.deepEqual(schema.then, { required: ['messageFrom'] });
+  assert.deepEqual(schema.else, { not: { required: ['messageFrom'] } });
+
   const recordPayload = tables.find((table) => table.id === 'payload').rows.map((row) => row[0]);
   assert.ok(recordPayload.includes('`recordType`'));
   assert.ok(!recordPayload.includes('`entity`'));
