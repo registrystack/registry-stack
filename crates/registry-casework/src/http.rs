@@ -2124,6 +2124,7 @@ pub enum HttpError {
     ReviewAskLimitReached,
     ReviewAskAnswerTimeInvalid,
     ReviewAskNotOffered,
+    ReviewAskFormUnknown,
     ReviewAskNotOpen,
     ReviewAskProducerUnsupported,
     ReviewAskTaskInactive,
@@ -2205,6 +2206,7 @@ impl From<ReviewRuntimeError> for HttpError {
             ReviewRuntimeError::ReviewAskLimitReached => Self::ReviewAskLimitReached,
             ReviewRuntimeError::ReviewAskAnswerTimeInvalid => Self::ReviewAskAnswerTimeInvalid,
             ReviewRuntimeError::ReviewAskNotOffered => Self::ReviewAskNotOffered,
+            ReviewRuntimeError::ReviewAskFormUnknown => Self::ReviewAskFormUnknown,
             ReviewRuntimeError::ReviewAskNotOpen => Self::ReviewAskNotOpen,
             ReviewRuntimeError::ReviewAskProducerUnsupported => Self::ReviewAskProducerUnsupported,
             ReviewRuntimeError::ReviewAskTaskInactive => Self::ReviewAskTaskInactive,
@@ -2313,6 +2315,7 @@ impl HttpError {
             | Self::ReviewAskLimitReached
             | Self::ReviewAskAnswerTimeInvalid
             | Self::ReviewAskNotOffered
+            | Self::ReviewAskFormUnknown
             | Self::ReviewAskNotOpen
             | Self::ReviewAskProducerUnsupported
             | Self::ReviewAskTaskInactive
@@ -2392,6 +2395,7 @@ impl HttpError {
             Self::ReviewAskLimitReached => ProblemCode::ReviewAskLimitReached,
             Self::ReviewAskAnswerTimeInvalid => ProblemCode::ReviewAskAnswerTimeInvalid,
             Self::ReviewAskNotOffered => ProblemCode::ReviewAskNotOffered,
+            Self::ReviewAskFormUnknown => ProblemCode::ReviewAskFormUnknown,
             Self::ReviewAskNotOpen => ProblemCode::ReviewAskNotOpen,
             Self::ReviewAskProducerUnsupported => ProblemCode::ReviewAskProducerUnsupported,
             Self::ReviewAskTaskInactive => ProblemCode::ReviewAskTaskInactive,

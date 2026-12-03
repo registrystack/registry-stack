@@ -474,7 +474,12 @@ impl BregDeliverySeams {
             let batch = match self.prune_terminal_batch().await {
                 Ok(batch) => batch,
                 Err(reason) => {
+                    let code = match reason {
+                        RetentionFailureReason::LockTimeout => "hook.retention.lock_timeout",
+                        _ => "hook.retention.failed",
+                    };
                     tracing::error!(
+                        code,
                         removed,
                         reason = reason.as_str(),
                         "hook metadata retention failed"

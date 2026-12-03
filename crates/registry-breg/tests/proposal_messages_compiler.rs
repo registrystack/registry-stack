@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! An Action opens a message thread on its Proposals by declaring
+//! `execution.proposal.messages`. The thread needs no review, and the
+//! declaration changes the registry package but not the Action revision.
+#[path = "support/proposal_hooks_model.rs"]
+#[allow(dead_code)]
+mod model;
+
+use registry_breg::{
+    compiler::{compile_project, CompileProfile},
+    contract::parse_project_json,
+    diagnostics::CompileFailure,
+    immediate_actions::migration_review_revision,
+    model::CompiledRegistry,
+};
+use serde_json::{json, Value};
+
+const PROPOSAL: &str = "/actions/correct-name/execution/proposal";
+const CLERK_GRANT: &str = "/accessProfiles/clerk/permissions/proposals/0";
+
+fn compile(source: &Value) -> Result<CompiledRegistry, CompileFailure> {
+    let project = parse_project_json(&serde_json::to_vec(source).unwrap())?;
+    compile_project(&project, &[], CompileProfile::Authoring)
+}
+
+fn compiled(source: &Value) -> CompiledRegistry {
+    compile(source).unwrap_or_else(|failure| panic!("{:?}", failure.diagnostics()))
+}
+
+fn with_messages(mut source: Value, messages: Value) -> Value {
+    source.pointer_mut(PROPOSAL).unwrap()["messages"] = messages;
+    source
+}
+
+fn required_review(mut source: Value) -> Value {
+    source["reviewAuthorities"] =
+        json!({"local-review":{"protocol":"id.registrystack.org/protocols/review/v1"}});
+    source.pointer_mut(PROPOSAL).unwrap()["review"] = json!({
+        "type":"required", "authority":"local-review", "source":"proposal-test",
+        "policy":{"id":"name-correction"}
+    });
+    source
+}
+
+fn execution(registry: &CompiledRegistry) -> Value {
+    serde_json::to_value(&registry.actions().actions[0].execution).unwrap()
+}
+
+fn refusals(source: &Value) -> Vec<(String, String)> {
+    match compile(source) {
+        Ok(_) => panic!("project compiled; expected a refusal"),
+        Err(failure) => failure
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| (diagnostic.code.clone(), diagnostic.path.clone()))
+            .collect(),
+    }
+}
+
+/// Presence opens the thread, with or without review (D6), and leaves the
+/// Action revision alone: requests already in flight get the thread at
+/// activation.
+#[test]
+fn messages_open_a_thread_with_or_without_review_without_changing_the_action_revision() {
+    for base in [
+        model::source(json!([])),
+        required_review(model::source(json!([]))),
+    ] {
+        let omitted = compiled(&base);
+        let enabled = compiled(&with_messages(base.clone(), json!({"maximumCount": 50})));
+        assert_ne!(enabled.revision(), omitted.revision());
+        let before = &omitted.actions().actions[0];
+        let after = &enabled.actions().actions[0];
+        assert!(execution(&omitted)["proposal"].get("messages").is_none());
+        assert_eq!(
+            execution(&enabled)["proposal"]["messages"],
+            json!({"maximumCount": 50})
+        );
+        assert_eq!(
+            execution(&enabled)["proposal"]["permissions"],
+            execution(&omitted)["proposal"]["permissions"]
+        );
+        assert_eq!(before.definition_revision, after.definition_revision);
+        assert_eq!(
+            migration_review_revision(before),
+            migration_review_revision(after)
+        );
+        assert_eq!(omitted.actions().routes, enabled.actions().routes);
+    }
+}
+
+#[test]
+fn the_message_count_defaults_to_two_hundred_and_stays_within_one_to_one_thousand() {
+    let defaulted = compiled(&with_messages(model::source(json!([])), json!({})));
+    assert_eq!(
+        execution(&defaulted)["proposal"]["messages"]["maximumCount"],
+        200
+    );
+    for accepted in [1, 1000] {
+        let registry = compiled(&with_messages(
+            model::source(json!([])),
+            json!({ "maximumCount": accepted }),
+        ));
+        assert_eq!(
+            execution(&registry)["proposal"]["messages"]["maximumCount"],
+            accepted
+        );
+    }
+    for refused in [json!(0), json!(1001), json!(-1), json!("200")] {
+        let source = with_messages(
+            model::source(json!([])),
+            json!({ "maximumCount": refused.clone() }),
+        );
+        assert!(
+            refusals(&source)
+                .iter()
+                .any(|(_, path)| path.contains("messages")),
+            "maximumCount {refused} was not refused at the messages key"
+        );
+    }
+    let unknown = with_messages(model::source(json!([])), json!({"maximumBytes": 10}));
+    assert!(refusals(&unknown)
+        .iter()
+        .any(|(_, path)| path.contains("messages")));
+}
+
+/// The archived boolean is not the key: one concept has one word.
+#[test]
+fn applicant_correspondence_is_not_a_proposal_key() {
+    let mut source = model::source(json!([]));
+    source.pointer_mut(PROPOSAL).unwrap()["applicantCorrespondence"] = json!(true);
+    assert!(compile(&source).is_err());
+}
+
+#[test]
+fn the_message_operation_needs_a_thread_and_a_human_profile() {
+    // Owner and staff grants may hold `message` on an Action with a thread.
+    let mut source = with_messages(model::source(json!([])), json!({"maximumCount": 20}));
+    source.pointer_mut(CLERK_GRANT).unwrap()["operations"] =
+        json!(["get", "edit", "submit", "cancel", "apply", "message"]);
+    let mut staff = source["accessProfiles"]["clerk"].clone();
+    staff["default"] = json!(false);
+    staff["permissions"]["actions"] = json!([]);
+    staff["permissions"]["records"] = json!([]);
+    let grant = &mut staff["permissions"]["proposals"][0];
+    grant.as_object_mut().unwrap().remove("party");
+    grant["operations"] = json!(["get-review-context", "message"]);
+    grant["readableInputs"] = json!([]);
+    grant["readableAttachments"] = json!([]);
+    grant["writableAttachments"] = json!([]);
+    grant["readableContextFields"] = json!(["value"]);
+    source["accessProfiles"]["reviewer"] = staff.clone();
+    let registry = compiled(&source);
+    let permissions = execution(&registry)["proposal"]["permissions"].to_string();
+    assert!(permissions.contains("\"message\""), "{permissions}");
+
+    // The same grant on an Action without a thread is refused.
+    let mut without = source.clone();
+    without
+        .pointer_mut(PROPOSAL)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("messages");
+    assert!(
+        refusals(&without)
+            .iter()
+            .any(|(code, _)| code == "breg.proposal.message-grant-invalid"),
+        "{:?}",
+        refusals(&without)
+    );
+
+    // Agents and services neither read nor write messages.
+    for kind in ["agent", "service"] {
+        let mut machine = source.clone();
+        machine["accessProfiles"]["reviewer"]["actorKind"] = json!(kind);
+        // A standing agent reads review context only for a named client.
+        machine["accessProfiles"]["reviewer"]["requesterClients"] = json!(["assistant-client"]);
+        assert!(
+            refusals(&machine)
+                .iter()
+                .any(|(code, path)| code == "breg.proposal.message-grant-invalid"
+                    && path.contains("reviewer")),
+            "{kind}: {:?}",
+            refusals(&machine)
+        );
+    }
+}
+
+#[test]
+fn message_openapi_describes_the_three_routes_and_their_preconditions() {
+    let mut source = with_messages(model::source(json!([])), json!({}));
+    source.pointer_mut(CLERK_GRANT).unwrap()["operations"] =
+        json!(["get", "edit", "submit", "cancel", "apply", "message"]);
+    let registry = compiled(&source);
+    let api: Value =
+        serde_json::from_slice(&registry.artifacts().entries()["generated/openapi.json"].bytes)
+            .unwrap();
+    let thread = &api["paths"]["/v1/proposals/{proposal_id}/messages"];
+    let send = &thread["post"];
+    assert_eq!(thread["get"]["operationId"], "proposals.list-messages");
+    assert_eq!(send["operationId"], "proposals.message");
+    for header in ["If-Match", "Idempotency-Key"] {
+        assert!(send["parameters"].as_array().unwrap().iter().any(|entry| {
+            entry["in"] == "header" && entry["name"] == header && entry["required"] == true
+        }));
+    }
+    assert!(send
+        .pointer("/responses/409/content/application~1problem+json/examples/proposal.message-limit-reached")
+        .is_some());
+    let read = &api["paths"]["/v1/proposals/{proposal_id}/messages/read"]["post"];
+    assert_eq!(read["operationId"], "proposals.mark-messages-read");
+    assert!(read["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|entry| entry["name"] != "If-Match" && entry["name"] != "Idempotency-Key"));
+    let response_schema = "/responses/200/content/application~1json/schema";
+    let send_schema = send.pointer(response_schema).unwrap();
+    for path in [
+        "/oneOf/0/properties/messages",
+        "/oneOf/1/properties/context/properties/messages",
+        "/oneOf/2",
+    ] {
+        let messages = send_schema.pointer(path).unwrap();
+        assert_eq!(messages["properties"]["count"]["maximum"], 2000, "{path}");
+        assert_eq!(messages["properties"]["unread"]["maximum"], 1000, "{path}");
+        assert_eq!(messages["properties"]["items"]["maxItems"], 20, "{path}");
+    }
+    let list = thread["get"].pointer(response_schema).unwrap();
+    assert_eq!(list["properties"]["items"]["maxItems"], 50);
+}

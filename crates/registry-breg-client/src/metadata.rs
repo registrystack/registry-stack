@@ -1116,6 +1116,8 @@ pub struct BRegActionDescriptor {
     input_mode: Option<String>,
     maximum_input_string_bytes: Option<u64>,
     inputs: Vec<BRegActionInputDescriptor>,
+    additional_forms: BTreeMap<String, Vec<BRegActionInputDescriptor>>,
+    maximum_message_count: Option<u16>,
     attachments: Vec<BRegActionAttachmentDescriptor>,
     reference_inputs: Vec<BRegActionReferenceInputDescriptor>,
     required_condition_keys: Vec<String>,
@@ -1130,6 +1132,14 @@ pub struct BRegActionDescriptor {
 }
 
 impl BRegActionDescriptor {
+    pub fn maximum_message_count(&self) -> Option<u16> {
+        self.maximum_message_count
+    }
+
+    pub fn additional_forms(&self) -> &BTreeMap<String, Vec<BRegActionInputDescriptor>> {
+        &self.additional_forms
+    }
+
     pub fn api_name(&self) -> &str {
         &self.api_name
     }
@@ -3457,6 +3467,47 @@ fn parse_actions(value: Value) -> Result<Vec<BRegActionDescriptor>, BRegMetadata
             .collect::<Result<Vec<_>, _>>()?;
         ensure_unique(inputs.iter().map(|input| input.id.as_str()))?;
         ensure_unique(inputs.iter().map(|input| input.api_name.as_str()))?;
+        let maximum_message_count = action
+            .remove("messages")
+            .map(|value| {
+                let mut messages = object(value)?;
+                let maximum = positive_integer(required(&mut messages, "maximumCount")?)?;
+                let text_bytes = positive_integer(required(&mut messages, "maximumTextBytes")?)?;
+                finish(messages)?;
+                if mode != BRegActionMode::Proposal || maximum > 1000 || text_bytes != 2000 {
+                    return Err(metadata_error(BRegMetadataErrorKind::Shape));
+                }
+                Ok(maximum as u16)
+            })
+            .transpose()?;
+        let additional_forms = action
+            .remove("additionalForms")
+            .map(object)
+            .transpose()?
+            .unwrap_or_default();
+        if additional_forms.len() > 8
+            || mode == BRegActionMode::Immediate && !additional_forms.is_empty()
+        {
+            return Err(metadata_error(BRegMetadataErrorKind::Shape));
+        }
+        let additional_forms = additional_forms
+            .into_iter()
+            .map(|(id, value)| {
+                let id = identifier(Value::String(id))?;
+                let mut form = object(value)?;
+                let inputs = array(required(&mut form, "inputs")?)?
+                    .into_iter()
+                    .map(parse_action_input)
+                    .collect::<Result<Vec<_>, _>>()?;
+                if !(1..=16).contains(&inputs.len()) {
+                    return Err(metadata_error(BRegMetadataErrorKind::Shape));
+                }
+                ensure_unique(inputs.iter().map(|input| input.id.as_str()))?;
+                ensure_unique(inputs.iter().map(|input| input.api_name.as_str()))?;
+                finish(form)?;
+                Ok((id, inputs))
+            })
+            .collect::<Result<BTreeMap<_, _>, BRegMetadataError>>()?;
         let reference_inputs = array(required(&mut action, "referenceInputs")?)?
             .into_iter()
             .map(parse_action_reference_input)
@@ -3599,6 +3650,8 @@ fn parse_actions(value: Value) -> Result<Vec<BRegActionDescriptor>, BRegMetadata
             input_mode,
             maximum_input_string_bytes,
             inputs,
+            additional_forms,
+            maximum_message_count,
             attachments,
             reference_inputs,
             required_condition_keys,

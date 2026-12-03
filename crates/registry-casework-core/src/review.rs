@@ -1526,9 +1526,97 @@ pub struct ReviewTaskContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_constraints: Option<Value>,
     pub context: ReviewTaskContextData,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub additional_forms: BTreeMap<String, String>,
     /// The asks of the applicant on this request, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<ReviewContextAsk>,
+    /// The source's live message thread with the applicant, as the source
+    /// served it to this reviewer. Casework stores none of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<SourceMessageThread>"))]
+    pub messages: Option<Value>,
+}
+
+/// The published shape of a source's message thread. Casework passes the
+/// thread through as the source served it; this type only describes it.
+#[cfg(feature = "schema")]
+#[derive(schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[allow(dead_code)]
+struct SourceMessageThread {
+    count: u16,
+    unread: u16,
+    #[schemars(with = "Option<chrono::DateTime<chrono::Utc>>")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_sent_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    items: Option<Vec<SourceMessage>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    links: Option<BTreeMap<String, SourceMessageLink>>,
+}
+
+/// One message as the source serves it: plain text, never markup.
+#[cfg(feature = "schema")]
+#[derive(schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[allow(dead_code)]
+struct SourceMessage {
+    id: Uuid,
+    from: SourceMessageSide,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    party_role: Option<SourceMessagePartyRole>,
+    mine: bool,
+    #[schemars(with = "chrono::DateTime<chrono::Utc>")]
+    sent_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+}
+
+#[cfg(feature = "schema")]
+#[derive(schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+#[allow(dead_code)]
+enum SourceMessageSide {
+    Party,
+    Official,
+}
+
+#[cfg(feature = "schema")]
+#[derive(schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+#[allow(dead_code)]
+enum SourceMessagePartyRole {
+    Owner,
+    Subject,
+}
+
+/// A thread command the reviewer follows with their own source token.
+#[cfg(feature = "schema")]
+#[derive(schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[allow(dead_code)]
+struct SourceMessageLink {
+    method: String,
+    path: String,
+    access_profile: String,
+    operation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    if_match: Option<String>,
+    availability: Option<SourceMessageAvailability>,
+}
+
+#[cfg(feature = "schema")]
+#[derive(schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[allow(dead_code)]
+struct SourceMessageAvailability {
+    available: bool,
+    observed_revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

@@ -5,8 +5,776 @@
 #![cfg(feature = "tooling")]
 
 use super::*;
+use serde_json::json;
 use std::fs;
 use std::path::Path;
+
+const MEMBER_GRANT: &str = "/accessProfiles/member/permissions/records/0";
+
+fn membership_source() -> Value {
+    serde_json::from_slice(include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../products/breg/fixtures/organization-membership-access/registry.yaml"
+    )))
+    .expect("the maintained membership fixture parses")
+}
+
+fn historical_member_grant(source: &mut Value) {
+    source["recordTypes"]["membership"]
+        .as_object_mut()
+        .unwrap()
+        .remove("membership");
+    let grant = source.pointer_mut(MEMBER_GRANT).unwrap();
+    grant["rowBoundaries"] = json!([{"field":"label","claim":"label","operator":"equals"}]);
+    grant["membershipBoundaries"] = json!([{
+        "field": "organization",
+        "membershipRecordType": "membership",
+        "membershipKeyField": "organization",
+        "principalField": "principal",
+        "activeField": "active"
+    }]);
+}
+
+#[test]
+fn predecessor_sources_refuse_current_membership_elsewhere_in_a_historical_file() {
+    let mut previous = membership_source();
+    historical_member_grant(&mut previous);
+    let mut different_declaration =
+        membership_source()["recordTypes"]["membership"]["membership"].clone();
+    different_declaration["principal"] = json!("private-note");
+    for (pointer, key, value) in [
+        (
+            "/recordTypes/membership",
+            "membership",
+            membership_source()["recordTypes"]["membership"]["membership"].clone(),
+        ),
+        (
+            "/recordTypes/membership",
+            "membership",
+            different_declaration,
+        ),
+        (
+            "/accessProfiles/steward/permissions/records/2",
+            "rowBoundaries",
+            json!([{"field":"organization","membership":"membership"}]),
+        ),
+        (
+            "/accessProfiles/steward/permissions",
+            "actions",
+            json!([{"action":"review","operations":["invoke"],"targets":[{
+                "recordType":"facility",
+                "rowBoundaries":[{"field":"organization","membership":"membership"}]
+            }]}]),
+        ),
+        (
+            "/accessProfiles/steward/permissions",
+            "proposals",
+            json!([{"action":"review","operations":["apply"],"targets":[{
+                "recordType":"facility",
+                "rowBoundaries":[{"field":"organization","membership":"membership"}]
+            }]}]),
+        ),
+        (
+            "",
+            "rowBoundarySets",
+            json!({"unused":[{"field":"organization","membership":"membership"}]}),
+        ),
+    ] {
+        let mut mixed = previous.clone();
+        mixed.pointer_mut(pointer).unwrap()[key] = value;
+        let bytes = serde_json::to_vec(&mixed).unwrap();
+        let error = parse_predecessor_project_yaml(&bytes).unwrap_err();
+        assert_eq!(
+            error.diagnostics()[0].code,
+            "breg.membership.mixed-spelling"
+        );
+        assert_eq!(
+            PackageSourceMode::Predecessor.project(&bytes).err(),
+            Some(PackageError::Integrity)
+        );
+        assert!(PackageSourceMode::Strict.project(&bytes).is_err());
+    }
+
+    previous["rowBoundarySets"] = json!({
+        "same-organization":[{"field":"organization","membership":"membership"}]
+    });
+    previous["accessProfiles"]["steward"]["permissions"]["records"][2]["rowBoundaries"] =
+        json!({"rowBoundarySet":"same-organization"});
+    let error =
+        parse_predecessor_project_yaml(&serde_json::to_vec(&previous).unwrap()).unwrap_err();
+    assert_eq!(
+        error.diagnostics()[0].code,
+        "breg.membership.mixed-spelling"
+    );
+}
+
+#[test]
+fn predecessor_sources_refuse_mixed_membership_across_project_and_module() {
+    let mut project = membership_source();
+    historical_member_grant(&mut project);
+    let historical_grant = project.pointer(MEMBER_GRANT).unwrap()["membershipBoundaries"].clone();
+    let mut module = json!({
+        "apiVersion": crate::contract::MODULE_API_VERSION,
+        "kind": crate::contract::MODULE_KIND,
+        "id": "member-grants",
+        "version": "1",
+        "extendRecordTypes": {"facility":{"accessProfiles":{"observer":{
+            "principalClaim":"principal", "requiredScopes":["membership:use"],
+            "operations":["get"], "readableFields":["label"],
+            "rowBoundaries":"unrestricted"
+        }}}}
+    });
+    let prepared = prepare_membership_candidate(&membership_source());
+    let mut manifest = prepared.manifest;
+    let mut files = prepared.files;
+    let module_path = "source/modules/member-grants/module.yaml".to_owned();
+    manifest.sources.modules.push(CapturedModule {
+        id: "member-grants".to_owned(),
+        path: module_path.clone(),
+        assets: Vec::new(),
+    });
+    files.insert(
+        manifest.sources.project.clone(),
+        serde_json::to_vec(&project).unwrap(),
+    );
+    for (key, declaration) in [
+        (
+            "recordTypes",
+            json!({"membership": membership_source()["recordTypes"]["membership"].clone()}),
+        ),
+        (
+            "rowBoundarySets",
+            json!({"unused":[{"field":"organization","membership":"membership"}]}),
+        ),
+    ] {
+        module[key] = declaration;
+        files.insert(module_path.clone(), serde_json::to_vec(&module).unwrap());
+        assert_eq!(
+            parse_package_sources(&manifest, &files, PackageSourceMode::Predecessor).err(),
+            Some(PackageError::Integrity),
+            "{key}"
+        );
+        module.as_object_mut().unwrap().remove(key);
+    }
+
+    module["extendRecordTypes"]["facility"]["accessProfiles"]["observer"]["membershipBoundaries"] =
+        historical_grant;
+    files.insert(
+        manifest.sources.project.clone(),
+        serde_json::to_vec(&membership_source()).unwrap(),
+    );
+    files.insert(module_path, serde_json::to_vec(&module).unwrap());
+    assert_eq!(
+        parse_package_sources(&manifest, &files, PackageSourceMode::Predecessor).err(),
+        Some(PackageError::Integrity)
+    );
+}
+
+#[test]
+fn predecessor_sources_rehearse_a_historically_maintained_membership_source() {
+    let mut current = membership_source();
+    current.pointer_mut(MEMBER_GRANT).unwrap()["rowBoundaries"]
+        .as_array_mut()
+        .unwrap()
+        .insert(
+            0,
+            json!({"field":"label","claim":"label","operator":"equals"}),
+        );
+    let mut prepared = prepare_membership_candidate(&current);
+    let source_path = prepared.manifest.sources.project.clone();
+    let mut historical: Value = serde_json::from_slice(&prepared.files[&source_path]).unwrap();
+    let writer_path = "/accessProfiles/steward/permissions/records/1";
+    let maintenance_boundary =
+        json!([{"field":"principal","claim":"principal","operator":"equals"}]);
+    current.pointer_mut(writer_path).unwrap()["rowBoundaries"] = maintenance_boundary.clone();
+    let edited = parse_project_yaml(&serde_json::to_vec(&current).unwrap()).unwrap();
+    for profile in [CompileProfile::Authoring, CompileProfile::Production] {
+        let error = compile_project_with_assets(&edited, &[], &[], profile).unwrap_err();
+        assert!(error
+            .diagnostics()
+            .iter()
+            .any(|diagnostic| { diagnostic.code == "breg.access.membership-source-key-write" }));
+    }
+
+    historical_member_grant(&mut historical);
+    historical.pointer_mut(writer_path).unwrap()["rowBoundaries"] = maintenance_boundary.clone();
+    let entry = unique_manifest_file(&prepared.manifest, PackageFileRole::GovernedModel).unwrap();
+    let mut model: Value = serde_json::from_slice(&prepared.files[&entry.path]).unwrap();
+    let source = &mut model["recordTypes"]["membership"];
+    source.as_object_mut().unwrap().remove("membership");
+    source["accessProfiles"]["steward"]["rowBoundaries"] = maintenance_boundary;
+    prepared
+        .files
+        .insert(entry.path.clone(), canonicalize_json(&model).unwrap());
+    let bytes = serde_json::to_vec(&historical).unwrap();
+    assert_eq!(
+        parse_project_yaml(&bytes).unwrap_err().diagnostics()[0].code,
+        "config.removed-key"
+    );
+    prepared.files.insert(source_path, bytes);
+    assert!(matches!(
+        rederive(&prepared.manifest, &prepared.files),
+        Err(PackageError::PreviousReleaseSources(_))
+    ));
+
+    let governed = package_predecessor_governed_model(&prepared.manifest, &prepared.files).unwrap();
+    let baseline = governed.migration_baseline(
+        "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        current_engine_features(),
+        None,
+    );
+    let registry = project_rehearsal_baseline(&prepared.manifest, &prepared.files, &baseline)
+        .expect("the historical baseline preserves the archived read and maintenance grants");
+    assert_eq!(registry.entities(), &baseline.entities);
+    assert_eq!(registry.physical_names(), &baseline.physical_names);
+    assert_eq!(registry.access(), &baseline.access);
+    assert_eq!(
+        registry.ddl(),
+        prepared
+            .registry
+            .with_migration_baseline_schema(&baseline)
+            .ddl()
+    );
+    let previous_writer = edited
+        .access_profiles
+        .iter()
+        .find(|profile| profile.id == "steward")
+        .unwrap()
+        .permissions
+        .entities
+        .iter()
+        .find(|grant| grant.entity == "membership")
+        .unwrap();
+    assert_eq!(
+        registry.entities()["membership"].access_profiles["steward"].row_boundaries,
+        previous_writer.row_boundaries
+    );
+    assert!(registry.ddl().functions.iter().any(|function| {
+        function.name == crate::membership::function_name("facility", "member", 0)
+    }));
+    assert!(!registry
+        .ddl()
+        .statements
+        .iter()
+        .any(|statement| { statement.id == "entity.membership.membership.key-index" }));
+    let maintenance = current.pointer_mut(writer_path).unwrap();
+    maintenance["operations"] = json!(["get", "patch"]);
+    maintenance["writableFields"] = json!(["private-note"]);
+    let successor = prepare_membership_candidate(&current);
+    assert!(successor
+        .registry
+        .ddl()
+        .statements
+        .iter()
+        .any(|statement| { statement.id == "entity.membership.membership.key-index" }));
+    let changes = compiled_registry_change_set_from_baseline(
+        &baseline,
+        &successor.registry,
+        &baseline.package_digest,
+    );
+    assert_eq!(changes.from_package_digest, baseline.package_digest);
+    assert!(changes.changes.iter().any(|change| {
+        change.code == CompiledRegistryChangeCode::AccessProfileChanged
+            && change.target.record_type_id.as_deref() == Some("membership")
+    }));
+}
+
+fn prepare_membership_candidate(source: &Value) -> PreparedPackage {
+    let mut source = source.clone();
+    source["package"] = json!({
+        "sourceRevision":"0123456789abcdef0123456789abcdef01234567"
+    });
+    prepare_package(PackageBuildRequest {
+        from_package_digest: None,
+        compiler_source_revision: "0123456789abcdef0123456789abcdef01234567".to_owned(),
+        schema_fingerprint:
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111".to_owned(),
+        project: PackageSourceFile {
+            path: "source/project.yaml".to_owned(),
+            bytes: serde_json::to_vec(&source).unwrap(),
+        },
+        modules: Vec::new(),
+        fixture_journeys: PackageSourceFile {
+            path: FIXTURE_JOURNEYS_PATH.to_owned(),
+            bytes: b"journeys: []".to_vec(),
+        },
+        migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+    })
+    .expect("the maintained membership source compiles for a candidate")
+}
+
+#[test]
+fn predecessor_sources_preserve_a_historical_membership_and_claim_conjunction() {
+    let mut previous = membership_source();
+    historical_member_grant(&mut previous);
+    let mut current = membership_source();
+    current.pointer_mut(MEMBER_GRANT).unwrap()["rowBoundaries"]
+        .as_array_mut()
+        .unwrap()
+        .insert(
+            0,
+            previous.pointer(MEMBER_GRANT).unwrap()["rowBoundaries"][0].clone(),
+        );
+
+    let bytes = serde_json::to_vec(&previous).unwrap();
+    assert_eq!(
+        parse_project_yaml(&bytes).unwrap_err().diagnostics()[0].code,
+        "config.removed-key"
+    );
+    assert!(PackageSourceMode::Strict.project(&bytes).is_err());
+    let (project, legacy) = PackageSourceMode::Predecessor.project(&bytes).unwrap();
+    assert_eq!(legacy.historical.len(), 1);
+    let prepared = prepare_membership_candidate(&current);
+    let archive_profile = &prepared.registry.entities()["facility"].access_profiles["member"];
+    let historical_permission = &project
+        .access_profiles
+        .iter()
+        .find(|profile| profile.id == "member")
+        .unwrap()
+        .permissions
+        .entities[0];
+    assert_eq!(
+        historical_permission.row_boundaries,
+        archive_profile.row_boundaries
+    );
+    assert_eq!(
+        archive_profile.membership_boundaries,
+        vec![MembershipBoundarySource::Expanded(
+            legacy.historical.values().next().unwrap()[0].clone()
+        )]
+    );
+}
+
+#[test]
+fn predecessor_sources_refuse_malformed_or_mixed_historical_membership() {
+    let mut previous = membership_source();
+    historical_member_grant(&mut previous);
+    let cases: [(&str, Value, &str); 8] = [
+        ("membershipBoundaries", Value::Null, "config.null-value"),
+        (
+            "membershipBoundaries/0/principalField",
+            json!(false),
+            "config.expected-string",
+        ),
+        (
+            "membershipBoundaries/0/unknownField",
+            json!("extra"),
+            "config.unknown-key",
+        ),
+        (
+            "membershipBoundaries/0/field",
+            json!("id"),
+            "breg.access.membership-key-type",
+        ),
+        ("membershipBoundaries/1", json!(null), "config.null-value"),
+        (
+            "rowBoundaries/0",
+            json!({"field":"organization","membership":"membership"}),
+            "breg.membership.mixed-spelling",
+        ),
+        (
+            "operations",
+            json!(["patch"]),
+            "breg.access.membership-read-only",
+        ),
+        (
+            "writableFields",
+            json!(["label"]),
+            "breg.access.membership-read-only",
+        ),
+    ];
+    for (path, value, code) in cases {
+        let mut source = previous.clone();
+        let grant = source.pointer_mut(MEMBER_GRANT).unwrap();
+        if path == "membershipBoundaries/1" {
+            grant["membershipBoundaries"]
+                .as_array_mut()
+                .unwrap()
+                .push(value);
+        } else {
+            let pointer = format!("/{path}");
+            if let Some(target) = grant.pointer_mut(&pointer) {
+                *target = value;
+            } else if let Some((parent, key)) = pointer.rsplit_once('/') {
+                grant.pointer_mut(parent).unwrap()[key] = value;
+            }
+        }
+        let bytes = serde_json::to_vec(&source).unwrap();
+        let error = parse_predecessor_project_yaml(&bytes).unwrap_err();
+        assert_eq!(error.diagnostics()[0].code, code, "{path}: {error:?}");
+        assert!(PackageSourceMode::Strict.project(&bytes).is_err());
+    }
+
+    let bytes = serde_json::to_string(&previous).unwrap().replace(
+        "\"membershipBoundaries\":",
+        "\"membershipBoundaries\":[],\"membershipBoundaries\":",
+    );
+    for mode in [PackageSourceMode::Strict, PackageSourceMode::Predecessor] {
+        assert_eq!(
+            mode.project(bytes.as_bytes()).err(),
+            Some(PackageError::Integrity)
+        );
+    }
+
+    let grant = previous.pointer_mut(MEMBER_GRANT).unwrap();
+    let duplicate = grant["membershipBoundaries"][0].clone();
+    grant["membershipBoundaries"]
+        .as_array_mut()
+        .unwrap()
+        .push(duplicate);
+    let error =
+        parse_predecessor_project_yaml(&serde_json::to_vec(&previous).unwrap()).unwrap_err();
+    assert_eq!(
+        error.diagnostics()[0].code,
+        "breg.access.membership-duplicate"
+    );
+}
+
+#[test]
+fn predecessor_sources_still_refuse_an_unrelated_retired_key() {
+    let mut previous = membership_source();
+    historical_member_grant(&mut previous);
+    previous["recordTypes"]["facility"]["changeControl"] = json!({});
+    let error =
+        parse_predecessor_project_yaml(&serde_json::to_vec(&previous).unwrap()).unwrap_err();
+    assert_eq!(error.diagnostics()[0].code, "config.removed-key");
+    assert!(error.diagnostics()[0].path.ends_with(".changeControl"));
+}
+
+#[test]
+fn predecessor_sources_keep_the_module_lock_bound_to_the_exact_membership_fields() {
+    let mut previous = membership_source();
+    historical_member_grant(&mut previous);
+    let boundaries = previous.pointer(MEMBER_GRANT).unwrap()["membershipBoundaries"].clone();
+    previous["accessProfiles"]
+        .as_object_mut()
+        .unwrap()
+        .remove("member");
+    let mut module = json!({
+        "apiVersion": crate::contract::MODULE_API_VERSION,
+        "kind": crate::contract::MODULE_KIND,
+        "id": "member-grants",
+        "version": "1",
+        "extendRecordTypes": {
+            "facility": {"accessProfiles": {
+                "member": {
+                    "principalClaim": "principal",
+                    "requiredScopes": ["records:read", "membership:use"],
+                    "operations": ["get"],
+                    "readableFields": ["label"],
+                    "rowBoundaries": "unrestricted",
+                    "membershipBoundaries": boundaries
+                }
+            }}
+        }
+    });
+    let bytes = serde_json::to_vec(&module).unwrap();
+    assert!(parse_module_yaml(&bytes).is_err());
+    assert!(PackageSourceMode::Strict.module(&bytes).is_err());
+    let (original, original_memberships) = PackageSourceMode::Predecessor.module(&bytes).unwrap();
+    let assets = [ModuleAssetSource {
+        module: Some("member-grants".to_owned()),
+        path: "plans/check.rhai".to_owned(),
+        bytes: b"fn plan(ctx) { #{effects: []} }".to_vec(),
+    }];
+    let original_digest =
+        predecessor_module_digest(&original, &original_memberships, &assets).unwrap();
+    assert_ne!(
+        original_digest,
+        crate::compiler::module_digest_with_assets(&original, &assets)
+    );
+
+    let other = parse_module_yaml(
+        &serde_json::to_vec(&json!({
+            "apiVersion": crate::contract::MODULE_API_VERSION,
+            "kind": crate::contract::MODULE_KIND,
+            "id": "other",
+            "version": "2"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let other_digest = crate::compiler::module_digest_with_assets(&other, &assets);
+
+    previous["modules"] = json!({
+        "member-grants": {"version":"1", "digest": original_digest},
+        "other": {"version":"2", "digest":other_digest}
+    });
+    let project = parse_project_yaml(&serde_json::to_vec(&previous).unwrap()).unwrap();
+    module["extendRecordTypes"]["facility"]["accessProfiles"]["member"]["membershipBoundaries"]
+        [0]["principalField"] = json!("private-note");
+    let (changed, changed_memberships) = PackageSourceMode::Predecessor
+        .module(&serde_json::to_vec(&module).unwrap())
+        .unwrap();
+    assert_eq!(changed, original);
+    let changed_sources = ParsedPackageSources {
+        project: project.clone(),
+        modules: vec![other.clone(), changed],
+        project_memberships: PredecessorMemberships::default(),
+        module_memberships: vec![PredecessorMemberships::default(), changed_memberships],
+    };
+    assert_eq!(
+        validate_predecessor_module_locks(&changed_sources, &assets),
+        Err(PackageError::Derivation)
+    );
+
+    let original_sources = ParsedPackageSources {
+        project,
+        modules: vec![other, original],
+        project_memberships: PredecessorMemberships::default(),
+        module_memberships: vec![PredecessorMemberships::default(), original_memberships],
+    };
+    validate_predecessor_module_locks(&original_sources, &assets).unwrap();
+    assert_eq!(
+        validate_predecessor_module_locks(&original_sources, &[]),
+        Err(PackageError::Derivation)
+    );
+    assert_eq!(
+        original_sources.project.modules[0].digest.as_deref(),
+        Some(original_digest.as_str())
+    );
+}
+
+fn historical_membership_package() -> PreparedPackage {
+    let mut current = membership_source();
+    current.pointer_mut(MEMBER_GRANT).unwrap()["rowBoundaries"]
+        .as_array_mut()
+        .unwrap()
+        .insert(
+            0,
+            json!({"field":"label","claim":"label","operator":"equals"}),
+        );
+    let mut package = prepare_membership_candidate(&current);
+    let path = package.manifest.sources.project.clone();
+    let mut source: Value = serde_json::from_slice(&package.files[&path]).unwrap();
+    historical_member_grant(&mut source);
+    package
+        .files
+        .insert(path, serde_json::to_vec(&source).unwrap());
+    edit_governed_model(&mut package, |model| {
+        model["recordTypes"]["membership"]
+            .as_object_mut()
+            .unwrap()
+            .remove("membership");
+    });
+    package
+}
+
+fn edit_governed_model(package: &mut PreparedPackage, edit: impl FnOnce(&mut Value)) {
+    let entry = unique_manifest_file(&package.manifest, PackageFileRole::GovernedModel).unwrap();
+    let mut model = serde_json::from_slice(&package.files[&entry.path]).unwrap();
+    edit(&mut model);
+    package
+        .files
+        .insert(entry.path.clone(), canonicalize_json(&model).unwrap());
+}
+
+fn historical_membership_baseline(package: &PreparedPackage) -> CompiledRegistryMigrationBaseline {
+    let governed = package_predecessor_governed_model(&package.manifest, &package.files).unwrap();
+    governed.migration_baseline(
+        "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        current_engine_features(),
+        None,
+    )
+}
+
+#[test]
+fn predecessor_sources_rehearse_distinct_membership_tuples_on_one_source() {
+    let mut package = historical_membership_package();
+    let path = package.manifest.sources.project.clone();
+    let mut source: Value = serde_json::from_slice(&package.files[&path]).unwrap();
+    let stored_bounds = source.pointer_mut(MEMBER_GRANT).unwrap()["membershipBoundaries"]
+        .as_array_mut()
+        .unwrap();
+    let mut alternate = stored_bounds[0].clone();
+    alternate["principalField"] = json!("private-note");
+    stored_bounds.push(alternate.clone());
+    package
+        .files
+        .insert(path, serde_json::to_vec(&source).unwrap());
+
+    let alternate_column = package.registry.entities()["membership"].fields["private-note"]
+        .physical_name
+        .clone();
+    edit_governed_model(&mut package, |model| {
+        let entity = &mut model["recordTypes"]["facility"];
+        entity["accessProfiles"]["member"]["membershipBoundaries"]
+            .as_array_mut()
+            .unwrap()
+            .push(alternate);
+        let compiled = entity["membershipBoundaries"]["member"]
+            .as_array_mut()
+            .unwrap();
+        let mut alternate = compiled[0].clone();
+        alternate["principalColumn"] = json!(alternate_column);
+        compiled.push(alternate);
+    });
+    let baseline = historical_membership_baseline(&package);
+    let sources = parse_package_sources(
+        &package.manifest,
+        &package.files,
+        PackageSourceMode::Predecessor,
+    )
+    .unwrap();
+    validate_predecessor_membership_inventory(&sources, &baseline).unwrap();
+    let registry = project_rehearsal_baseline(&package.manifest, &package.files, &baseline)
+        .expect("rehearsal preserves each archived tuple");
+    let boundaries = &registry.entities()["facility"].membership_boundaries["member"];
+    assert_eq!(boundaries.len(), 2);
+    assert_ne!(
+        boundaries[0].principal_column,
+        boundaries[1].principal_column
+    );
+    for (ordinal, boundary) in boundaries.iter().enumerate() {
+        let probe = crate::membership::function_name("facility", "member", ordinal);
+        let statement = registry
+            .ddl()
+            .statements
+            .iter()
+            .find(|statement| statement.id == format!("registry_context.{probe}"))
+            .expect("one read probe per historical tuple");
+        assert!(statement
+            .sql
+            .contains(&format!("membership.\"{}\"", boundary.principal_column)));
+    }
+}
+
+#[test]
+fn predecessor_membership_inventory_refuses_unmatched_members() {
+    let package = historical_membership_package();
+    let sources = parse_package_sources(
+        &package.manifest,
+        &package.files,
+        PackageSourceMode::Predecessor,
+    )
+    .unwrap();
+    let baseline = historical_membership_baseline(&package);
+    validate_predecessor_membership_inventory(&sources, &baseline).unwrap();
+    let mut logical_only = baseline.clone();
+    let facility = logical_only.entities.get_mut("facility").unwrap();
+    facility
+        .access_profiles
+        .get_mut("steward")
+        .unwrap()
+        .membership_boundaries = baseline.entities["facility"].access_profiles["member"]
+        .membership_boundaries
+        .clone();
+    assert_eq!(
+        validate_predecessor_membership_inventory(&sources, &logical_only),
+        Err(PackageError::Derivation)
+    );
+
+    let mut mismatched = baseline.clone();
+    mismatched
+        .entities
+        .get_mut("facility")
+        .unwrap()
+        .membership_boundaries
+        .get_mut("member")
+        .unwrap()[0]
+        .principal_column = baseline.entities["membership"].fields["private-note"]
+        .physical_name
+        .clone();
+    assert_eq!(
+        validate_predecessor_membership_inventory(&sources, &mismatched),
+        Err(PackageError::Derivation)
+    );
+}
+
+#[test]
+fn predecessor_membership_inventory_refuses_granted_read_paths_to_protected_records() {
+    let package = historical_membership_package();
+    let sources = parse_package_sources(
+        &package.manifest,
+        &package.files,
+        PackageSourceMode::Predecessor,
+    )
+    .unwrap();
+    let baseline = historical_membership_baseline(&package);
+    for (through, to) in [("facility", "organization"), ("organization", "facility")] {
+        let mut archive = baseline.clone();
+        let entity = archive.entities.get_mut("organization").unwrap();
+        let path = crate::model::CompiledReadPath {
+            id: "related".to_owned(),
+            route: "related".to_owned(),
+            through: through.to_owned(),
+            to: to.to_owned(),
+            source_ref: "organization".to_owned(),
+            target_ref: "organization".to_owned(),
+        };
+        entity.read_paths.insert(path.id.clone(), path);
+        validate_predecessor_membership_inventory(&sources, &archive).unwrap();
+
+        archive
+            .entities
+            .get_mut("organization")
+            .unwrap()
+            .access_profiles
+            .get_mut("steward")
+            .unwrap()
+            .read_paths
+            .push(serde_json::from_value(json!({"path":"related"})).unwrap());
+        assert_eq!(
+            validate_predecessor_membership_inventory(&sources, &archive),
+            Err(PackageError::Derivation)
+        );
+    }
+}
+
+#[test]
+fn predecessor_membership_inventory_refuses_current_action_and_proposal_targets() {
+    let package = historical_membership_package();
+    let sources = parse_package_sources(
+        &package.manifest,
+        &package.files,
+        PackageSourceMode::Predecessor,
+    )
+    .unwrap();
+    let mut baseline = historical_membership_baseline(&package);
+    baseline.actions = serde_json::from_slice(include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../products/breg/generated/facility/compiled/actions.json"
+    )))
+    .unwrap();
+    validate_predecessor_membership_inventory(&sources, &baseline).unwrap();
+    let boundary = &baseline.entities["facility"].membership_boundaries["member"][0];
+    let mut immediate = baseline.clone();
+    let action = immediate
+        .actions
+        .actions
+        .iter_mut()
+        .find(|action| !action.execution.is_proposal())
+        .unwrap();
+    action.permissions[0].targets[0]
+        .membership_boundaries
+        .push(boundary.clone());
+    assert_eq!(
+        validate_predecessor_membership_inventory(&sources, &immediate),
+        Err(PackageError::Derivation)
+    );
+
+    let mut proposal = baseline.clone();
+    let policy = proposal
+        .actions
+        .actions
+        .iter_mut()
+        .find_map(|action| match &mut action.execution {
+            crate::model::CompiledActionExecution::Proposal { proposal } => Some(proposal),
+            crate::model::CompiledActionExecution::Immediate => None,
+        })
+        .unwrap();
+    let target = policy
+        .permissions
+        .iter_mut()
+        .flat_map(|grant| &mut grant.targets)
+        .next()
+        .unwrap();
+    target.membership_boundaries.push(boundary.clone());
+    assert_eq!(
+        validate_predecessor_membership_inventory(&sources, &proposal),
+        Err(PackageError::Derivation)
+    );
+}
 
 /// An exact historical package built before access profiles were keyed by id,
 /// so its stored sources list them.

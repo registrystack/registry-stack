@@ -120,3 +120,32 @@ journeys:
           directClaims: {jurisdiction: zone-a}
         request: {type: proposal, transition: submit, proposalCapture: registration-draft, idempotencyKey: submit-registration}
         expect: {outcome: success, status: 200, fields: {state: submitted}}
+      - id: await-registration
+        actor: editor
+        action: register-contact
+        accessProfile: directory-editor
+        claims:
+          principal: synthetic-directory-editor
+          scopes: [registry:directory:write]
+          purpose: directory-administration
+          directClaims: {jurisdiction: zone-a}
+        request: {type: proposal, transition: get, proposalCapture: registration-draft, waitSeconds: 10}
+        expect:
+          outcome: success
+          status: 200
+          fields: {state: applied, applicationStatus: {mode: automatic, state: applied}}
+        captureResults: {contact: registered-contact}
+      - id: read-registered-contact
+        actor: editor
+        recordType: contact
+        accessProfile: directory-editor
+        claims:
+          principal: synthetic-directory-editor
+          scopes: [registry:directory:write]
+          purpose: directory-administration
+          directClaims: {jurisdiction: zone-a}
+        request: {type: get, recordCapture: registered-contact}
+        expect:
+          outcome: success
+          status: 200
+          fields: {name: Registered contact, email: registered@example.test, jurisdiction: zone-a}

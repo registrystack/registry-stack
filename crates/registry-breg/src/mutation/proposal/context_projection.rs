@@ -107,6 +107,22 @@ pub(super) async fn fields(
         .chain(fields.filter(|(_, source)| !record_source(source)))
     {
         let resolved = match source {
+            ProposalContextValueSource::AdditionalForm { form } => {
+                if authority.operation
+                    != ProposalAuthorityOperation::Lifecycle(ProposalOperation::GetReviewContext)
+                    || !authority.receives_form_values
+                {
+                    return Err(MutationError::PreconditionFailed);
+                }
+                Value::Array(
+                    super::forms::items(tx, document, Some(form), None, &proposal.additional_forms)
+                        .await?
+                        .into_iter()
+                        .filter(|item| item.get("input").is_some())
+                        .collect(),
+                )
+            }
+
             ProposalContextValueSource::Additions { slot } => {
                 let schema = document_contract
                     .as_ref()

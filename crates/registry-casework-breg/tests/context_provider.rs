@@ -1109,3 +1109,89 @@ async fn human_reads_forward_only_source_token_with_scalar_breg_audience_single_
         assert_ne!(auth, "Bearer status-bearer");
     }
 }
+
+/// The message thread lives in BReg. The displayed task context asks for it
+/// beside the answers, under the reviewer's own bearer, and passes it
+/// through with its links; preflight reads never ask for it.
+#[tokio::test]
+async fn display_passes_the_live_message_thread_through_and_preflight_never_requests_it() {
+    let server = MockServer::start().await;
+    let export = export();
+    let identity = identity(&export);
+    let provider = provider(&server, export.clone());
+    mocks(&server, "reviewer", "human-bearer", true, DIGEST).await;
+    let messages = json!({
+        "count": 1,
+        "unread": 1,
+        "lastSentAt": "2026-12-01T10:00:00.000000Z",
+        "items": [{"id": uuid::Uuid::from_u128(9), "from": "party", "partyRole": "owner", "mine": false,
+            "sentAt": "2026-12-01T10:00:00.000000Z", "text": "<b>Is a scan enough?</b>"}],
+        "links": {
+            "message": {"method": "POST", "path": format!("/v1/proposals/{ID}/messages"),
+                "operation": "message", "accessProfile": "reviewer", "availability":{"available":true,"observedRevision":2}, "ifMatch": "\"breg-proposal-2\""},
+            "markRead": {"method": "POST", "path": format!("/v1/proposals/{ID}/messages/read"),
+                "operation": "message", "accessProfile": "reviewer", "availability":{"available":true,"observedRevision":2}},
+            "list": {"method": "GET", "path": format!("/v1/proposals/{ID}/messages"),
+                "operation": "message", "accessProfile": "reviewer", "availability":{"available":true,"observedRevision":2}}
+        }
+    });
+    Mock::given(method("GET")).and(path(format!("/v1/proposals/{ID}/review-context"))).and(query_param("accessProfile","reviewer")).and(|request: &wiremock::Request| request.url.query_pairs().any(|(key, value)| key == "include" && value.split(',').any(|item| item == "messages"))).and(header("authorization","Bearer human-bearer")).respond_with(response(json!({"id":ID,"actionId":"correct-address","actionRevision":DIGEST,"submissionVersion":1,"revision":2,"effectDigest":DIGEST,"subject":{"source":"source","subjectType":"proposal","id":ID,"version":"1","digest":DIGEST},"context":{"reference":"native-proposal","contract":export.contract,"fields":{"reference":"REF-42"},"messages":messages},"reviewable":true}))).with_priority(1).mount(&server).await;
+
+    let preflight = provider
+        .human_display(HumanDisplayRequest {
+            include_answers: false,
+            identity: &identity,
+            source_profile_id: "reviewer",
+            credential: EphemeralCredential::new("human-bearer"),
+        })
+        .await;
+    let display = provider
+        .human_display(HumanDisplayRequest {
+            include_answers: true,
+            identity: &identity,
+            source_profile_id: "reviewer",
+            credential: EphemeralCredential::new("human-bearer"),
+        })
+        .await;
+
+    let requests = server.received_requests().await.unwrap();
+    let includes = |request: &wiremock::Request| {
+        request
+            .url
+            .query_pairs()
+            .filter(|(key, _)| key == "include")
+            .flat_map(|(_, value)| value.split(',').map(str::to_owned).collect::<Vec<_>>())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let contexts: Vec<_> = requests
+        .iter()
+        .filter(|r| r.url.path().ends_with("/review-context"))
+        .collect();
+    assert_eq!(contexts.len(), 2);
+    assert!(
+        includes(contexts[0]).is_empty(),
+        "preflight asked for {}",
+        contexts[0].url
+    );
+    assert_eq!(
+        includes(contexts[1]),
+        ["answers", "messages"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        "the displayed context must ask for the thread beside the answers: {}",
+        contexts[1].url
+    );
+    assert!(requests
+        .iter()
+        .all(|request| request.headers.get("authorization").unwrap() == "Bearer human-bearer"));
+
+    preflight.expect("preflight reads the context without the thread");
+    let display = display.expect("the displayed context carries the live thread");
+    let observed = serde_json::to_value(&display).unwrap();
+    assert_eq!(
+        observed["messages"], messages,
+        "the thread passes through unchanged, links included"
+    );
+    assert_eq!(observed["fields"], json!({"reference":"REF-42"}));
+}

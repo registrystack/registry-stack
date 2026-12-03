@@ -10,6 +10,13 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use zeroize::Zeroizing;
 
 mod additions;
+mod forms;
+mod messages;
+pub use forms::{BRegProposalForm, BRegProposalFormEntry};
+pub use messages::{
+    BRegProposalMessage, BRegProposalMessageOutcome, BRegProposalMessagePage,
+    BRegProposalMessageSide, BRegProposalMessageTarget, BRegProposalMessages,
+};
 mod asks;
 pub use asks::{
     BRegProposalAnswerRequest, BRegProposalAsk, BRegProposalAskAnswer, BRegProposalAskState,
@@ -408,6 +415,12 @@ pub struct BRegProposalReviewContext {
     pub fields: Option<BTreeMap<String, Value>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<BRegProposalReviewAsk>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub additional_forms: BTreeMap<String, String>,
+    /// The Proposal's message thread, read live: its newest messages and
+    /// links on a displayed context, its counts on a batch read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages: Option<BRegProposalMessages>,
 }
 /// Exact local interface exported by the governed producer, independent of a review policy pin.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -616,6 +629,12 @@ pub struct BRegProposal {
     attachments: BTreeMap<String, BRegProposalAttachment>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     additions: BTreeMap<String, BRegProposalAdditionSlot>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    additional_forms: BTreeMap<String, BRegProposalForm>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    form_entry_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    messages: Option<BRegProposalMessages>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     asks: Vec<BRegProposalAsk>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -901,6 +920,14 @@ impl BRegProposal {
             }
         }
         self.validate_additions()?;
+        self.validate_forms()?;
+        if self
+            .messages
+            .as_ref()
+            .is_some_and(|thread| !messages::valid_thread(thread, &self.id, self.revision))
+        {
+            return Err(refusal());
+        }
         self.validate_asks()?;
         Ok(())
     }
@@ -994,6 +1021,16 @@ impl BRegProposal {
                     .flat_map(|slot| slot.links.values()),
             )
             .chain(self.addition_links())
+            .chain(
+                self.additional_forms
+                    .values()
+                    .flat_map(|form| form.links.values()),
+            )
+            .chain(
+                self.messages
+                    .iter()
+                    .flat_map(|thread| thread.links.values()),
+            )
             .chain(self.asks.iter().flat_map(|ask| ask.links.values()))
             .any(|link| link.access_profile != profile)
         {
@@ -1424,7 +1461,8 @@ impl BaseRegistryClient {
             serde_json::from_value(value).map_err(|_| refusal())?;
         let is_context = binding.operation == "get-review-context";
         if document.id != id
-            || (!include_answers && !document.context.asks.is_empty())
+            || (!include_answers
+                && (!document.context.asks.is_empty() || document.context.messages.is_some()))
             || document.action_id != binding.action
             || !valid_review_document(&document, is_context, false)
             || !review_asks::profiles(&document, &binding.profile)
@@ -1493,6 +1531,9 @@ impl BaseRegistryClient {
                         && context.id == id
                         && context.action_id == binding.action
                         && valid_review_document(&context, true, false)
+                        && context.context.messages.as_ref().is_none_or(|thread| {
+                            thread.items.is_none() && thread.links.is_empty()
+                        })
                         && review_asks::profiles(&context, &binding.profile) =>
                 {
                     values.push(Some(*context))
@@ -2155,6 +2196,12 @@ fn valid_review_document(
     is_context: bool,
     include_progress: bool,
 ) -> bool {
+    if document.context.messages.as_ref().is_some_and(|thread| {
+        !is_context || !messages::valid_thread(thread, &document.id, document.revision)
+    }) {
+        return false;
+    }
+
     canonical_proposal_id(&document.id)
         && identifier(&document.action_id)
         && digest(&document.action_revision)
@@ -4472,6 +4519,46 @@ mod tests {
                     .is_err());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn proposal_get_accepts_both_sides_of_the_thread_and_enforces_message_bounds() {
+        let mut value = document();
+        value["messages"] = json!({
+            "count": 1001, "unread": 1000, "lastSentAt": "2026-12-01T10:00:00Z",
+            "items": [{"id": ID, "from": "official", "mine": false,
+                "sentAt": "2026-12-01T10:00:00Z", "text": "Received"}],
+            "links": {"list": {"method": "GET", "path": format!("/v1/proposals/{ID}/messages"),
+                "accessProfile": "author", "operation": "message",
+                "availability": {"available": true, "observedRevision": 2}}}
+        });
+        let (client, response, server) = proposal_response_client(value.clone()).await;
+        let binding = BRegProposalGetBinding::from_metadata(
+            &json!({"method":"GET","path":"/v1/proposals/{proposal_id}","accessProfiles":["author"]}),
+            &client.source_binding(),
+            "author",
+        )
+        .unwrap();
+        for count in [1001, 2000] {
+            value["messages"]["count"] = json!(count);
+            *response.lock().unwrap() = value.clone();
+            let proposal = client.get_proposal(&binding, ID).await.unwrap().value;
+            let messages = proposal.messages().unwrap();
+            assert_eq!((messages.count, messages.unread), (count, 1000));
+        }
+        for (count, unread) in [(2001, 1000), (2000, 1001), (12, 13)] {
+            value["messages"]["count"] = json!(count);
+            value["messages"]["unread"] = json!(unread);
+            *response.lock().unwrap() = value.clone();
+            assert!(
+                matches!(
+                    client.get_proposal(&binding, ID).await,
+                    Err(BaseRegistryClientError::InvalidRequest { .. })
+                ),
+                "count={count}, unread={unread}"
+            );
+        }
+        server.abort();
     }
 
     #[tokio::test]

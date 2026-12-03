@@ -1669,6 +1669,11 @@ pub(crate) const REVIEW_TABLES: &[(&str, &[&str])] = &[
         "registry_proposal_review_ask_answers",
         &["INSERT", "SELECT", "UPDATE"],
     ),
+    ("registry_proposal_form_entries", &["INSERT", "SELECT"]),
+    (
+        "registry_proposal_review_ask_form_entries",
+        &["INSERT", "SELECT"],
+    ),
     ("registry_proposal_review_ask_files", &["INSERT", "SELECT"]),
     (
         "registry_proposal_review_ask_feed_events",

@@ -914,7 +914,8 @@ pub(crate) fn is_proposal_write(operation: ProposalOperation) -> bool {
         | ProposalOperation::Cancel
         | ProposalOperation::Apply
         | ProposalOperation::Rebase
-        | ProposalOperation::Retry => true,
+        | ProposalOperation::Retry
+        | ProposalOperation::Message => true,
         ProposalOperation::Get
         | ProposalOperation::List
         | ProposalOperation::GetReviewStatus

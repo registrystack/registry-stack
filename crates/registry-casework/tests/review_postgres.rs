@@ -90,6 +90,8 @@ impl ReviewContextProvider for ReviewSource {
             return Err(ReviewContextError::BindingMoved);
         }
         Ok(HumanDisplayObservation {
+            additional_forms: Default::default(),
+            messages: None,
             answers: Default::default(),
             identity: request.identity.clone(),
             reviewable: *self.state.lock().unwrap(),

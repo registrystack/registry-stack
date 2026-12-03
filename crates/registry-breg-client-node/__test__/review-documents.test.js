@@ -53,7 +53,7 @@ test('review-only binding reads context and exact document without Proposal Get'
     const binding = contract.selectProposalReviewContext('reviewer', 'correct');
     assert.ok(binding instanceof BRegProposalReviewBinding);
     const observed = (await client.readProposalReviewById(binding, id)).value;
-    assert.equal(new URL(requests.at(-1), 'http://local').searchParams.get('include'), 'answers');
+    assert.deepEqual(new URL(requests.at(-1), 'http://local').searchParams.getAll('include'), ['answers', 'messages']);
     const batch = await client.readProposalReviewContextBatch(binding, [id, concealedId]);
     assert.deepEqual(batch.value, [observed, null]);
     const batchUrl = new URL(requests.at(-1), 'http://local');

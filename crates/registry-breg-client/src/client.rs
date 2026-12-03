@@ -1451,7 +1451,7 @@ impl BaseRegistryClient {
         &self,
         link: &BRegProposalLink,
     ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
-        self.proposal_review_include_exchange(link, "get-review-status", "progress")
+        self.proposal_review_include_exchange(link, "get-review-status", &["progress"])
             .await
     }
 
@@ -1459,7 +1459,8 @@ impl BaseRegistryClient {
         &self,
         link: &BRegProposalLink,
     ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
-        self.proposal_review_include_exchange(link, "get-review-context", "answers")
+        // The displayed context carries the live answers and message thread.
+        self.proposal_review_include_exchange(link, "get-review-context", &["answers", "messages"])
             .await
     }
 
@@ -1467,7 +1468,7 @@ impl BaseRegistryClient {
         &self,
         link: &BRegProposalLink,
         operation: &str,
-        include: &str,
+        includes: &[&str],
     ) -> Result<BRegComplete<BRegRawDocument>, BaseRegistryClientError> {
         if link.method() != "GET" || link.operation() != operation {
             return Err(BaseRegistryClientError::invalid_request(
@@ -1476,7 +1477,11 @@ impl BaseRegistryClient {
         }
         let segments = fixed_operation_segments(link.path())?;
         let mut pairs = access_profile_query(Some(link.access_profile()))?;
-        pairs.push(("include".to_owned(), include.to_owned()));
+        pairs.extend(
+            includes
+                .iter()
+                .map(|include| ("include".to_owned(), (*include).to_owned())),
+        );
         let url = self.url_with_query(&segments, &pairs)?;
         let builder = self
             .authorize(

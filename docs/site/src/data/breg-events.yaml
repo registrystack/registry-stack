@@ -44,7 +44,8 @@
   rows:
     - ['`actionId`, `actionRevision`', 'String and digest', 'Exact governed Action binding.']
     - ['`proposalId`, `submissionVersion`, `revision`', 'UUID and positive integers', 'Exact durable work and transition revision.']
-    - ['`fromState`, `state`, `transition`', 'Closed strings', 'Native lifecycle transition and its states. `transition` is `started`, `edited`, `submitted`, `revised`, `rebased`, `retried`, `cancelled`, `applied`, `rejected` or `review-returned`; `rejected` ends the Proposal in the terminal `rejected` state.']
+    - ['`fromState`, `state`, `transition`', 'Closed strings', 'Native lifecycle transition and its states. `transition` is `started`, `edited`, `submitted`, `revised`, `rebased`, `retried`, `cancelled`, `applied`, `rejected`, `review-returned` or `messaged`; `rejected` ends the Proposal in the terminal `rejected` state.']
+    - ['`messageFrom`', '`party` or `official`', 'On `messaged` only: the side the message was written from. The event never carries the text.']
     - ['`effectDigest`', 'Digest or null', 'Frozen plan identity when available.']
     - ['`authorityKind`', '`caller`, `system` or `review`', 'Authority used for the transition; `review` for a transition a recorded review result caused.']
     - ['`systemApplyGrantRevision`', 'Digest or null', 'Restricted system grant binding for automatic application.']

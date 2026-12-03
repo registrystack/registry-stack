@@ -27,6 +27,11 @@ pub(super) fn join(
                     .iter()
                     .any(|want| matches!(want, ReviewAskWant::Document {}))
                     && answer.documents.is_empty()
+                || ask
+                    .wants
+                    .iter()
+                    .any(|want| matches!(want, ReviewAskWant::Form { .. }))
+                    && answer.form_entries.is_empty()
             {
                 inconsistent += 1;
                 continue;
@@ -46,7 +51,13 @@ fn validate(answer: &ReviewContextAnswer) -> Result<(), ReviewRuntimeError> {
         .text
         .as_ref()
         .is_some_and(|text| text.trim().is_empty() || text.len() > 2000 || text.contains('\0'))
+        || (answer.text.is_none() && answer.documents.is_empty() && answer.form_entries.is_empty())
         || answer.documents.len() > 32
+        || answer.form_entries.len() > 32
+        || answer
+            .form_entries
+            .iter()
+            .any(|entry| entry.id.is_nil() || entry.contract_changed == entry.input.is_some())
         || !answer
             .answered_at
             .timestamp_subsec_nanos()
@@ -128,6 +139,32 @@ mod tests {
             assert!(asks[1].answer.is_some());
             assert_eq!(asks[0].text, "Why?");
         }
+    }
+
+    #[test]
+    fn a_source_answer_requires_content_even_when_the_ask_has_no_wants() {
+        let mut asks = vec![ask(), ask(), ask()];
+        for ask in &mut asks {
+            ask.wants.clear();
+        }
+        let mut empty = answer();
+        empty.text = None;
+        let mut document_only = empty.clone();
+        document_only.documents = serde_json::from_value(json!([{
+            "id":"cited-file", "sha256":"a".repeat(64),
+            "contentType":"text/plain", "byteSize":1
+        }]))
+        .unwrap();
+        let answers = BTreeMap::from([
+            (asks[0].ask_id, empty),
+            (asks[1].ask_id, answer()),
+            (asks[2].ask_id, document_only),
+        ]);
+
+        assert_eq!(join(&mut asks, answers, false).unwrap(), 1);
+        assert!(asks[0].answer.is_none());
+        assert!(asks[1].answer.as_ref().unwrap().text.is_some());
+        assert_eq!(asks[2].answer.as_ref().unwrap().documents.len(), 1);
     }
 
     #[test]
