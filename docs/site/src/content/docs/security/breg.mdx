@@ -1664,13 +1664,12 @@ Each lists the condition, the consequence, the mitigation, and the related matri
 
 ### `BREG-RES-27`: a disclosure condition does not hide every trace
 
-- Condition: a disclosure condition binds a profile that reviews, writes, or references the Records
-  it withholds.
+- Condition: a disclosure condition binds a profile that reviews or writes the Records it withholds.
 - Consequence: the condition hides values, not every effect of their existence.
   A Proposal's reviewers see its inputs, even for a field their own profile would not read.
   Their review reads and attachment downloads write no subject-log entry.
   A `409 mutation.conflict` on a unique value confirms that a hidden Record or a withheld value
-  exists, and a reference write confirms that its target exists.
+  exists.
   A `403 write.outside-boundary` tells a bound writer that a condition matches the Record.
   A `history` condition answers the revisions of a readable Record as not found.
   An automatic Proposal cannot change a Record a `record` condition matches, or set a `record` mark,
@@ -1689,7 +1688,18 @@ Each lists the condition, the consequence, the mitigation, and the related matri
   marked roots out.
 - Related: `BREG-RES-12`, `BREG-RES-14`.
 
-{/* Evidence: crates/registry-breg/tests/disclosure/writes.rs,
+To set a reference in a direct write, the same access profile needs an admitted `get` or `reference`
+grant on the target Record type.
+BReg checks that the target is active and within the grant's row boundaries, including any membership
+boundaries.
+BReg also applies any `withhold: record` condition that binds the profile.
+A `reference` grant authorises only naming targets in direct writes.
+See [Referenced records in direct writes](#referenced-records-in-direct-writes).
+
+{/* Evidence: crates/registry-breg/src/access.rs, validate_reference_targets;
+    crates/registry-breg/src/mutation/reference_reach.rs, require_readable_references;
+    crates/registry-breg/src/generated_ddl.rs, disclosure_record_policies;
+    crates/registry-breg/tests/disclosure/writes.rs,
     known_limit_an_automatic_proposal_cannot_set_a_record_mark_even_for_an_exempt_submitter,
     known_limit_an_automatic_proposal_cannot_patch_a_record_a_record_condition_hides;
     crates/registry-breg/tests/disclosure_compile.rs,
