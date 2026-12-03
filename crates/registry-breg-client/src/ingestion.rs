@@ -255,14 +255,9 @@ impl BRegIngestionAttempt {
         let attempt = value
             .as_object()
             .ok_or(BRegIngestionError::InvalidResponse)?;
-        if attempt.len() != 2
-            || !attempt.contains_key("outcome")
-            || !attempt.contains_key("chunkIndex")
-        {
-            return Err(BRegIngestionError::InvalidResponse);
-        }
-        let outcome = attempt["outcome"]
-            .as_str()
+        let outcome = attempt
+            .get("outcome")
+            .and_then(Value::as_str)
             .and_then(BRegIngestionAttemptOutcome::parse)
             .ok_or(BRegIngestionError::InvalidResponse)?;
         let chunk_index = match attempt.get("chunkIndex") {
@@ -446,9 +441,7 @@ impl BRegIngestionRun {
         ];
         let refuse = BRegIngestionError::InvalidResponse;
         let object = value.as_object().ok_or(refuse)?;
-        if object.len() != MEMBERS.len()
-            || MEMBERS.iter().any(|member| !object.contains_key(*member))
-        {
+        if MEMBERS.iter().any(|member| !object.contains_key(*member)) {
             return Err(refuse);
         }
         let run_id = text_member(object, "runId")?;
@@ -597,7 +590,7 @@ impl BRegIngestionRunPage {
                 Some(canonical_run_cursor(cursor).ok_or(refuse)?)
             }
         };
-        if has_more != next_cursor.is_some() || !object.is_empty() {
+        if has_more != next_cursor.is_some() {
             return Err(refuse);
         }
         Ok(Self {
@@ -653,9 +646,7 @@ impl BRegIngestionChunkReceipt {
         const MEMBERS: [&str; 5] = ["chunkIndex", "digest", "replayed", "erased", "batch"];
         let refuse = BRegIngestionError::InvalidResponse;
         let object = value.as_object().ok_or(refuse)?;
-        if object.len() != MEMBERS.len()
-            || MEMBERS.iter().any(|member| !object.contains_key(*member))
-        {
+        if MEMBERS.iter().any(|member| !object.contains_key(*member)) {
             return Err(refuse);
         }
         let chunk_index = count_member(object, "chunkIndex")?;
@@ -705,12 +696,9 @@ impl BRegIngestionReceiptBatch {
     fn from_value(value: &Value) -> Result<Self, BRegIngestionError> {
         let refuse = BRegIngestionError::InvalidResponse;
         let object = value.as_object().ok_or(refuse)?;
-        if object.len() != 2 || !object.contains_key("snapshot") || !object.contains_key("results")
-        {
-            return Err(refuse);
-        }
-        let snapshot = object["snapshot"]
-            .as_str()
+        let snapshot = object
+            .get("snapshot")
+            .and_then(Value::as_str)
             .filter(|value| {
                 value.len() <= MAXIMUM_SNAPSHOT_REFERENCE_BYTES
                     && value
@@ -724,7 +712,11 @@ impl BRegIngestionReceiptBatch {
             })
             .ok_or(refuse)?
             .to_owned();
-        let results = object["results"].as_array().ok_or(refuse)?.clone();
+        let results = object
+            .get("results")
+            .and_then(Value::as_array)
+            .ok_or(refuse)?
+            .clone();
         Ok(Self { snapshot, results })
     }
 }
@@ -751,9 +743,6 @@ impl BRegIngestionChunkSubmission {
     fn from_members(object: &mut Map<String, Value>) -> Result<Self, BRegIngestionError> {
         let run = BRegIngestionRun::from_value(take_member(object, "run")?)?;
         let receipt = BRegIngestionChunkReceipt::from_value(take_member(object, "receipt")?)?;
-        if !object.is_empty() {
-            return Err(BRegIngestionError::InvalidResponse);
-        }
         Ok(Self { run, receipt })
     }
 }
@@ -1401,8 +1390,20 @@ fn serialize_uuid<S: serde::Serializer>(value: &Uuid, serializer: S) -> Result<S
 fn decode_envelope<T>(
     raw: BRegComplete<BRegRawDocument>,
     expected_status: u16,
-    members: &[&str],
     decode: impl FnOnce(&mut Map<String, Value>) -> Result<T, BRegIngestionError>,
+) -> Result<BRegComplete<T>, BaseRegistryClientError> {
+    decode_response(raw, expected_status, |value| {
+        let Value::Object(mut object) = value else {
+            return Err(BRegIngestionError::InvalidResponse);
+        };
+        decode(&mut object)
+    })
+}
+
+fn decode_response<T>(
+    raw: BRegComplete<BRegRawDocument>,
+    expected_status: u16,
+    decode: impl FnOnce(Value) -> Result<T, BRegIngestionError>,
 ) -> Result<BRegComplete<T>, BaseRegistryClientError> {
     let refuse = || {
         BaseRegistryClientError::protocol(
@@ -1412,11 +1413,7 @@ fn decode_envelope<T>(
         )
     };
     let value = crate::strict_json::from_slice(raw.value.as_bytes()).map_err(|_| refuse())?;
-    let mut object = value.as_object().cloned().ok_or_else(refuse)?;
-    if object.len() != members.len() || members.iter().any(|member| !object.contains_key(*member)) {
-        return Err(refuse());
-    }
-    let value = decode(&mut object).map_err(|_| refuse())?;
+    let value = decode(value).map_err(|_| refuse())?;
     Ok(BRegComplete {
         value,
         metadata: raw.metadata,
@@ -1523,17 +1520,12 @@ impl BaseRegistryClient {
                 access_reason,
             )
             .await?;
-        decode_envelope(
-            raw,
-            reqwest::StatusCode::CREATED.as_u16(),
-            &["run"],
-            |object| {
-                bound_created_run(
-                    BRegIngestionRun::from_value(take_member(object, "run")?)?,
-                    request,
-                )
-            },
-        )
+        decode_envelope(raw, reqwest::StatusCode::CREATED.as_u16(), |object| {
+            bound_created_run(
+                BRegIngestionRun::from_value(take_member(object, "run")?)?,
+                request,
+            )
+        })
     }
 
     /// Read one bounded page of ingestion runs for one record route.
@@ -1564,7 +1556,6 @@ impl BaseRegistryClient {
         decode_envelope(
             raw,
             reqwest::StatusCode::OK.as_u16(),
-            &["runs", "hasMore", "nextCursor"],
             BRegIngestionRunPage::from_members,
         )
     }
@@ -1606,7 +1597,7 @@ impl BaseRegistryClient {
                 access_reason,
             )
             .await?;
-        decode_envelope(raw, reqwest::StatusCode::OK.as_u16(), &["run"], |object| {
+        decode_envelope(raw, reqwest::StatusCode::OK.as_u16(), |object| {
             bound_run(
                 BRegIngestionRun::from_value(take_member(object, "run")?)?,
                 run_id,
@@ -1664,18 +1655,13 @@ impl BaseRegistryClient {
                 access_reason,
             )
             .await?;
-        decode_envelope(
-            raw,
-            reqwest::StatusCode::OK.as_u16(),
-            &["run", "receipt"],
-            |object| {
-                bound_submission(
-                    BRegIngestionChunkSubmission::from_members(object)?,
-                    run_id,
-                    chunk,
-                )
-            },
-        )
+        decode_envelope(raw, reqwest::StatusCode::OK.as_u16(), |object| {
+            bound_submission(
+                BRegIngestionChunkSubmission::from_members(object)?,
+                run_id,
+                chunk,
+            )
+        })
     }
 
     /// Cancel an open ingestion run. Committed chunks stay committed.
@@ -1721,7 +1707,7 @@ impl BaseRegistryClient {
                 access_reason,
             )
             .await?;
-        decode_envelope(raw, reqwest::StatusCode::OK.as_u16(), &["run"], |object| {
+        decode_envelope(raw, reqwest::StatusCode::OK.as_u16(), |object| {
             bound_run(
                 BRegIngestionRun::from_value(take_member(object, "run")?)?,
                 run_id,
@@ -1778,17 +1764,9 @@ impl BaseRegistryClient {
                 access_reason,
             )
             .await?;
-        decode_envelope(
-            raw,
-            reqwest::StatusCode::OK.as_u16(),
-            &["receipt"],
-            |object| {
-                bound_receipt(
-                    BRegIngestionChunkReceipt::from_value(take_member(object, "receipt")?)?,
-                    chunk_index,
-                )
-            },
-        )
+        decode_response(raw, reqwest::StatusCode::OK.as_u16(), |value| {
+            bound_receipt(BRegIngestionChunkReceipt::from_value(value)?, chunk_index)
+        })
     }
 }
 
@@ -1932,9 +1910,7 @@ mod tests {
             |wire: &mut Value| wire["blockedReason"] = json!("import_authority_closed"),
             |wire: &mut Value| wire["operation"] = json!("delete"),
             |wire: &mut Value| wire["lastAttempt"]["outcome"] = json!("crashed"),
-            |wire: &mut Value| {
-                wire["lastAttempt"] = json!({"outcome": "committed"})
-            },
+            |wire: &mut Value| wire["lastAttempt"] = json!({"outcome": "committed"}),
             |wire: &mut Value| drop(wire.as_object_mut().unwrap().remove("blockedReason")),
             |wire: &mut Value| wire["inputDigest"] = json!("AAAA"),
             |wire: &mut Value| wire["runId"] = json!("not-a-uuid"),
@@ -2102,24 +2078,18 @@ mod tests {
 
     #[test]
     fn envelope_decode_maps_strict_failures_to_protocol_body_failures() {
-        let error = decode_envelope(
-            raw_document(&json!({"extra": 1})),
-            201,
-            &["run"],
-            |object| BRegIngestionRun::from_value(take_member(object, "run")?),
-        )
+        let error = decode_envelope(raw_document(&json!({"extra": 1})), 201, |object| {
+            BRegIngestionRun::from_value(take_member(object, "run")?)
+        })
         .expect_err("an envelope missing its run is a protocol failure");
         let BaseRegistryClientError::Protocol { status, .. } = error else {
             panic!("a body mismatch is a protocol failure");
         };
         assert_eq!(status, 201);
 
-        let complete = decode_envelope(
-            raw_document(&json!({"run": run_wire()})),
-            201,
-            &["run"],
-            |object| BRegIngestionRun::from_value(take_member(object, "run")?),
-        )
+        let complete = decode_envelope(raw_document(&json!({"run": run_wire()})), 201, |object| {
+            BRegIngestionRun::from_value(take_member(object, "run")?)
+        })
         .expect("the run envelope decodes");
         assert_eq!(complete.value.run_id().to_string(), RUN_ID);
     }
