@@ -642,15 +642,19 @@ export interface BRegBatchInput {
   readonly items: ReadonlyArray<BRegBatchItem>
   readonly changeContext?: BRegChangeContext
 }
+export interface BRegBatchResult {
+  readonly operation: 'create' | 'patch'
+  readonly record: {
+    readonly recordId: string
+    readonly revisionId: string
+    readonly domainData: Readonly<Record<string, JsonValue>>
+  }
+  readonly etag: string
+}
+
 export interface BRegBatchReceipt {
   readonly snapshot: string
-  readonly results: ReadonlyArray<{
-    readonly operation: 'create' | 'patch'
-    readonly recordId: string
-    readonly revisionIdentifier: string
-    readonly etag: string
-    readonly domainData: Readonly<Record<string, JsonValue>>
-  }>
+  readonly results: ReadonlyArray<BRegBatchResult>
 }
 
 export type BRegIngestionOperation = 'create' | 'patch'
@@ -726,10 +730,7 @@ export interface BRegIngestionRunPage {
   readonly nextCursor: string | null
 }
 
-export interface BRegIngestionReceiptBatch {
-  readonly snapshot: string
-  readonly results: ReadonlyArray<JsonObject>
-}
+export type BRegIngestionReceiptBatch = BRegBatchReceipt
 
 export interface BRegIngestionChunkReceipt {
   readonly chunkIndex: SafeInteger
